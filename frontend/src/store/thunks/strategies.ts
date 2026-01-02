@@ -268,11 +268,6 @@ export const loadStrategyDetail = createAsyncThunk<
     throw new Error('缺少访问令牌，无法加载策略详情');
   }
   const snapshot = await getStrategyDetailSnapshot(token, strategyId);
-  try {
-    console.groupCollapsed('[ExitConfig][Thunk] loadStrategyDetail', 'id=', strategyId);
-    console.log('detail.exit_config', snapshot.detail.exit_config);
-    console.groupEnd();
-  } catch (e) { void e; }
   return { id: strategyId, detail: snapshot.detail, runtime: snapshot.runtime, risk: snapshot.risk };
 }, {
   condition: (params, { getState }) => {
@@ -503,12 +498,6 @@ export const updateStrategyParameters = createAsyncThunk<
 
   const response = await updateStrategyParametersRequest(token, filteredParams);
   const id = strategyKey;
-  try {
-    console.groupCollapsed('[ExitConfig][Thunk] updateParameters', 'id=', strategyKey);
-    console.log('response.parameters', response.parameters ?? {});
-    console.log('response.exit_config', response.exit_config ?? null);
-    console.groupEnd();
-  } catch (e) { void e; }
   return { id, parameters: response.parameters ?? {}, exitConfig: response.exit_config ?? null };
 });
 

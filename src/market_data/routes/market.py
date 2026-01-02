@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import asyncio
+import logging
+import time
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -15,6 +18,7 @@ from ..service import (
 )
 
 router = APIRouter(prefix="/market", tags=["market-data"])
+LOGGER = logging.getLogger(__name__)
 
 
 def _get_query_service(request: Request) -> MarketDataQueryService:
@@ -25,6 +29,13 @@ def _get_query_service(request: Request) -> MarketDataQueryService:
             detail="Market data query service unavailable",
         )
     return service
+
+
+def _get_historical_provider(request: Request):
+    resources = getattr(request.app.state, "resources", None)
+    if resources is None:
+        return None
+    return getattr(resources, "provider", None)
 
 
 def _get_default_timeframe(request: Request) -> str:
@@ -39,10 +50,25 @@ _FALLBACK_REASONS = {
     "index_out_of_date",
 }
 
+_IB_BACKOFF_DELAY_SECONDS = 5.0
+_IB_BACKOFF_MAX_SECONDS = 300.0
+_IB_BACKOFF_NEXT_ALLOWED = 0.0
+_IB_HISTORICAL_TIMEOUT_SECONDS = 45.0
+
 
 def _get_market_service(request: Request) -> MarketDataService | None:
     service = getattr(request.app.state, "market_data_service", None)
     return service
+
+
+def _resolve_ib_timeout(market_service: MarketDataService) -> float:
+    timeout = float(
+        getattr(getattr(market_service, "settings", None), "ib_connection_timeout", 0.0)
+        or 0.0
+    )
+    if timeout <= 0:
+        timeout = _IB_HISTORICAL_TIMEOUT_SECONDS
+    return max(1.0, timeout)
 
 
 async def _fetch_ib_bars(
@@ -54,33 +80,70 @@ async def _fetch_ib_bars(
     end: datetime | None,
     timezone: str | None = None,
 ) -> list[dict[str, Any]]:
+    global _IB_BACKOFF_DELAY_SECONDS, _IB_BACKOFF_NEXT_ALLOWED
+    now_mono = time.monotonic()
+    if now_mono < _IB_BACKOFF_NEXT_ALLOWED:
+        return []
     market_service = _get_market_service(request)
     if market_service is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Market data service unavailable",
         )
+    timeout_seconds = _resolve_ib_timeout(market_service)
     try:
-        return await market_service.fetch_direct_bars(
-            symbol,
-            timeframe=timeframe,
-            start=start,
-            end=end,
-            timezone=timezone,
-            use_rth=False,
+        items = await asyncio.wait_for(
+            market_service.fetch_direct_bars(
+                symbol,
+                timeframe=timeframe,
+                start=start,
+                end=end,
+                timezone=timezone,
+                use_rth=False,
+            ),
+            timeout=timeout_seconds,
         )
+        _IB_BACKOFF_DELAY_SECONDS = 5.0
+        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        return items
     except TypeError:
-        return await market_service.fetch_direct_bars(
-            symbol,
-            timeframe=timeframe,
-            start=start,
-            end=end,
-            use_rth=False,
+        items = await asyncio.wait_for(
+            market_service.fetch_direct_bars(
+                symbol,
+                timeframe=timeframe,
+                start=start,
+                end=end,
+                use_rth=False,
+            ),
+            timeout=timeout_seconds,
         )
+        _IB_BACKOFF_DELAY_SECONDS = 5.0
+        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        return items
+    except asyncio.TimeoutError:
+        _IB_BACKOFF_DELAY_SECONDS = min(
+            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+        )
+        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        LOGGER.warning(
+            "IB historical request timed out",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "timeout_seconds": timeout_seconds,
+            },
+        )
+        return []
     except MarketDataServiceError as exc:
         cause = exc.__cause__
         if isinstance(cause, SymbolSubscriptionError):
             return []
+        _IB_BACKOFF_DELAY_SECONDS = min(
+            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+        )
+        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
         # Falling back to Interactive Brokers is a best-effort attempt. When the
         # upstream request fails we should not surface a 503 response to the
         # client because the cached data pipeline can still return an empty
@@ -137,6 +200,37 @@ async def _historical_ib_fallback(
         end=end,
         timezone=timezone,
     )
+    provider = _get_historical_provider(request)
+    if provider is not None and fallback_items:
+        normalized: list[dict[str, Any]] = []
+        for item in fallback_items:
+            if not isinstance(item, Mapping):
+                continue
+            record = dict(item)
+            timestamp = record.get("timestamp")
+            if isinstance(timestamp, str):
+                text = timestamp.strip()
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                try:
+                    parsed = datetime.fromisoformat(text)
+                except ValueError:
+                    continue
+                record["timestamp"] = ensure_utc_datetime(parsed)
+            elif isinstance(timestamp, datetime):
+                record["timestamp"] = ensure_utc_datetime(timestamp)
+            else:
+                continue
+            normalized.append(record)
+        if normalized:
+            try:
+                await provider.cache_bars(symbol, normalized, timeframe=timeframe)
+            except Exception:
+                LOGGER.debug(
+                    "Failed to cache IB fallback bars locally",
+                    extra={"symbol": symbol, "timeframe": timeframe},
+                    exc_info=True,
+                )
     return _build_historical_response(
         symbol=symbol,
         timeframe=timeframe,

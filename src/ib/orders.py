@@ -143,6 +143,7 @@ class OrderResult:
     remaining: float
     avg_fill_price: float | None
     contract: dict[str, object]
+    perm_id: str | None = None
 
 
 def _build_order(

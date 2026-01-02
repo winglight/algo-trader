@@ -810,20 +810,22 @@ function StrategiesPanel({
                       );
                     })()}
                   </div>
-                  <button
-                    type="button"
-                    className={`${styles.actionButton} ${styles.subtleButton}`}
-                    onClick={handleEdit}
-                  >
-                    {t('dashboard_strategies.card.actions.edit')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.actionButton} ${styles.primaryButton}`}
-                    onClick={handleToggle}
-                  >
-                    {strategy.status === 'running' ? t('dashboard_strategies.card.actions.stop') : t('dashboard_strategies.card.actions.start')}
-                  </button>
+                  <div className={styles.actionButtonsColumn}>
+                    <button
+                      type="button"
+                      className={`${styles.actionButton} ${styles.subtleButton}`}
+                      onClick={handleEdit}
+                    >
+                      {t('dashboard_strategies.card.actions.edit')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.actionButton} ${styles.primaryButton}`}
+                      onClick={handleToggle}
+                    >
+                      {strategy.status === 'running' ? t('dashboard_strategies.card.actions.stop') : t('dashboard_strategies.card.actions.start')}
+                    </button>
+                  </div>
                 </div>
               </div>
             );

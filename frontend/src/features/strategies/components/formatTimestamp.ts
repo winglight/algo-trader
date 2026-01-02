@@ -65,18 +65,6 @@ export const formatTimestamp = (
     preferredTimeZone ?? null
   );
 
-  try {
-    // 临时调试输出：输入、归一化、时区偏好与最终格式化结果
-    console.debug('[TimeDebug]', {
-      input: value,
-      normalized,
-      timezone: preferredTimeZone ?? null,
-      formatted: formatted ?? null
-    });
-  } catch (e) {
-    void e;
-  }
-
   if (formatted) {
     return formatted.replace(/\u202f/g, ' ');
   }
@@ -84,15 +72,6 @@ export const formatTimestamp = (
   try {
     const date = new Date(normalized);
     if (!Number.isNaN(date.getTime())) {
-      try {
-        console.debug('[TimeDebug][fallback]', {
-          input: value,
-          normalized,
-          timezone: preferredTimeZone ?? undefined
-        });
-      } catch (e) {
-        void e;
-      }
       return date.toLocaleString(locale, { ...TIMESTAMP_FORMAT, timeZone: preferredTimeZone ?? undefined });
     }
   } catch (error) {

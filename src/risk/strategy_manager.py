@@ -674,6 +674,16 @@ class StrategyRiskManager:
 
             unrealized_loss = min(unrealized_value, 0.0)
 
+            # Skip unrealized loss check if average entry price is zero/invalid
+            # This prevents false positives when the account service returns zero cost for open positions
+            if (
+                state.avg_entry_price is not None
+                and abs(state.avg_entry_price) < 1e-9
+                and abs(current_position) > 1e-9
+            ):
+                unrealized_loss = 0.0
+                unrealized_value = 0.0
+
             limit = -abs(max_loss)
             breach = unrealized_loss <= limit - tolerance
             block_new_exposure = False

@@ -151,6 +151,7 @@ class AsyncOrdersClient:
             else None
         )
         self._base_url_lock = asyncio.Lock()
+        self._client_lock = asyncio.Lock()
         self._max_retries = max(0, int(max_retries))
         self._retry_backoff = retry_backoff if retry_backoff > 0 else 0.0
 
@@ -330,15 +331,41 @@ class AsyncOrdersClient:
         except Exception:
             return False
 
+    async def _wait_for_orders_health(self) -> None:
+        if not self._base_url:
+            raise OrdersClientUnavailable("Orders service base URL is not configured")
+        attempt = 0
+        base_delay = self._retry_backoff if self._retry_backoff > 0 else 0.5
+        while True:
+            await self._maybe_refresh_base_url(force=attempt > 0)
+            if await self._reachable_probe():
+                return
+            attempt += 1
+            delay = min(30.0, base_delay * (2 ** max(0, attempt - 1)))
+            LOGGER.warning(
+                "Orders service health check failed; retrying in %.1fs",
+                delay,
+                extra={
+                    "orders_client.base_url": self._base_url,
+                    "orders_client.health_attempt": attempt,
+                },
+            )
+            await asyncio.sleep(delay)
+
     async def _ensure_client(self) -> httpx.AsyncClient:
-        if self._client is None:
+        if self._client is not None:
+            return self._client
+        async with self._client_lock:
+            if self._client is not None:
+                return self._client
+            await self._wait_for_orders_health()
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,
                 timeout=self._timeout,
                 headers=dict(self._headers),
                 transport=self._transport,
             )
-        return self._client
+            return self._client
 
 
 RiskEvaluator = Callable[[str, OrderSubmissionRequest], Awaitable[RiskDecision]]

@@ -636,6 +636,7 @@ class MarketSubscriptionCoordinator:
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
                     enable_bars=requested_bars,
+                    bar_timeframe=timeframe,
                     metadata=metadata or None,
                 )
                 update_response = await self._client.start_subscription(request)
@@ -702,6 +703,7 @@ class MarketSubscriptionCoordinator:
                         enable_dom=new_dom,
                         enable_ticker=new_ticker,
                         enable_bars=new_bars,
+                        bar_timeframe=timeframe or record.timeframe,
                         metadata=metadata or None,
                     )
                     update_response = await self._client.start_subscription(request)

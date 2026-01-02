@@ -8,12 +8,19 @@ export interface FetchMarketSnapshotArgs {
   timeframe: string;
   durationSeconds?: number;
   refreshAvailability?: boolean;
+  force?: boolean;
 }
 
 export type FetchMarketSnapshotPayload = MarketSnapshotResult & {
   symbol: string;
   timeframe: string;
 };
+
+const SNAPSHOT_REQUEST_COOLDOWN_MS = 5000;
+const EMPTY_SNAPSHOT_COOLDOWN_MS = 60000;
+
+const buildSnapshotKey = (args: FetchMarketSnapshotArgs): string =>
+  `${args.symbol}__${args.timeframe}__${args.durationSeconds ?? ''}`;
 
 export const fetchMarketSnapshot = createAsyncThunk<
   FetchMarketSnapshotPayload,
@@ -41,5 +48,27 @@ export const fetchMarketSnapshot = createAsyncThunk<
     symbol,
     timeframe
   };
-}
+},
+  {
+    condition: (args, { getState }) => {
+      if (args.force) {
+        return true;
+      }
+      const state = getState();
+      const market = state.market;
+      if (market.status === 'loading') {
+        return false;
+      }
+      const key = buildSnapshotKey(args);
+      if (!market.lastSnapshotAt || market.lastSnapshotKey !== key) {
+        return true;
+      }
+      const now = Date.now();
+      const elapsed = now - market.lastSnapshotAt;
+      const cooldown = market.lastSnapshotEmpty
+        ? EMPTY_SNAPSHOT_COOLDOWN_MS
+        : SNAPSHOT_REQUEST_COOLDOWN_MS;
+      return elapsed >= cooldown;
+    }
+  }
 );

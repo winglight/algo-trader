@@ -4,13 +4,14 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
-from src.common.market_data import MinuteBarAggregator
+from src.common.market_data import MinuteBarAggregator, normalize_interval_token
 from src.market_data.history_chunks import load_history_with_backoff
 from src.data_layer import DataSubscriptionRequest, get_data_source_manager
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
+from src.strategy.exit import ExitEvaluationResult, ExitMode
 
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
 from .candle import CandleSubscriptionStrategy
@@ -24,6 +25,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     name: str = "5m Momentum Trend Following"
     strategy_type: str = "five_minute_momentum"
+    use_base_exit = False
     description: str = (
         "基于1分钟数据聚合多周期，利用EMA顺序与RSI确认趋势后，在5分钟图上寻找动能K线顺势入场"
     )
@@ -62,6 +64,14 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _hourly_backfill_failed: bool = field(default=False, init=False, repr=False)
     _five_backfill_requested: bool = field(default=False, init=False, repr=False)
     _five_backfill_failed: bool = field(default=False, init=False, repr=False)
+    _hourly_backfill_next_attempt: float = field(default=0.0, init=False, repr=False)
+    _five_backfill_next_attempt: float = field(default=0.0, init=False, repr=False)
+    _hourly_backfill_attempts: int = field(default=0, init=False, repr=False)
+    _five_backfill_attempts: int = field(default=0, init=False, repr=False)
+    _last_backfill_error: Dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    _active_stop_loss: Optional[float] = field(default=None, init=False, repr=False)
+    _active_take_profit: Optional[float] = field(default=None, init=False, repr=False)
+    _exit_dispatched: bool = field(default=False, init=False, repr=False)
     summary_points: List[str] = field(default_factory=list, init=False)
     file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
 
@@ -92,9 +102,27 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def _setup_state(self) -> None:
         symbol = (self.symbol or "").upper()
+        token = normalize_interval_token(self.interval) or "1m"
+        unit = token[-1]
+        try:
+            value = int(token[:-1])
+        except ValueError:
+            value = 1
+        multiplier = {"s": 1, "m": 60, "h": 3600, "d": 86400}.get(unit, 60)
+        source_seconds = max(1, value * multiplier)
         self._aggregators = {
-            "5m": MinuteBarAggregator("5m", symbol=symbol, interval_label="5m"),
-            "1h": MinuteBarAggregator("1h", symbol=symbol, interval_label="1h"),
+            "5m": MinuteBarAggregator(
+                "5m",
+                symbol=symbol,
+                interval_label="5m",
+                source_interval_seconds=source_seconds,
+            ),
+            "1h": MinuteBarAggregator(
+                "1h",
+                symbol=symbol,
+                interval_label="1h",
+                source_interval_seconds=source_seconds,
+            ),
         }
         self._history = {"5m": deque(maxlen=600), "1h": deque(maxlen=600)}
         self._ema_5m = {period: EmaTracker(period) for period in (21, 50, 200)}
@@ -107,6 +135,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._candles_since_touch_short = None
         self._last_signal_monotonic = 0.0
         self._last_signal_bar = None
+        self._active_stop_loss = None
+        self._active_take_profit = None
+        self._exit_dispatched = False
 
     def _register_parameters(self) -> None:
         symbol_default = (self.symbol or "").upper()
@@ -213,10 +244,215 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
         self.set_parameter_definitions(definitions)
 
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        applied = super().apply_parameter_updates(updates)
+        if "interval" in applied or "symbol" in applied:
+            self._setup_state()
+        return applied
+
+    def _required_hourly_bars(self) -> int:
+        return max(int(self.min_hourly_bars), 200)
+
+    async def on_start(self) -> None:
+        await super().on_start()
+        if self._history_replay_in_progress:
+            return
+        backfill = getattr(self, "_backfill_history_with_fallback", None)
+        now_monotonic = self._monotonic_now()
+        required_hourly = self._required_hourly_bars()
+        if len(self._history.get("1h", [])) < required_hourly:
+            if now_monotonic >= self._hourly_backfill_next_attempt and not self._hourly_backfill_requested:
+                self._hourly_backfill_requested = True
+                try:
+                    if callable(backfill):
+                        backfilled = backfill(
+                            timeframe="1h",
+                            min_bars=required_hourly,
+                            minutes_per_bar=60,
+                        )
+                    else:
+                        backfilled = self._backfill_history_from_data_layer(
+                            timeframe="1h",
+                            min_bars=required_hourly,
+                            minutes_per_bar=60,
+                        )
+                finally:
+                    self._hourly_backfill_requested = False
+                if backfilled:
+                    self._hourly_backfill_failed = False
+                    have_after = len(self._history.get("1h", []))
+                    if have_after >= required_hourly:
+                        self._hourly_backfill_attempts = 0
+                        self._hourly_backfill_next_attempt = 0.0
+                    else:
+                        self._hourly_backfill_attempts += 1
+                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                        delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                        self._hourly_backfill_next_attempt = now_monotonic + delay
+                else:
+                    self._hourly_backfill_failed = True
+                    self._hourly_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                    self._hourly_backfill_next_attempt = now_monotonic + delay
+        if len(self._history.get("5m", [])) < self.min_five_bars:
+            if now_monotonic >= self._five_backfill_next_attempt and not self._five_backfill_requested:
+                self._five_backfill_requested = True
+                try:
+                    if callable(backfill):
+                        backfilled = backfill(
+                            timeframe="5m",
+                            min_bars=self.min_five_bars,
+                            minutes_per_bar=5,
+                        )
+                    else:
+                        backfilled = self._backfill_history_from_data_layer(
+                            timeframe="5m",
+                            min_bars=self.min_five_bars,
+                            minutes_per_bar=5,
+                        )
+                finally:
+                    self._five_backfill_requested = False
+                if backfilled:
+                    self._five_backfill_failed = False
+                    have_after = len(self._history.get("5m", []))
+                    if have_after >= self.min_five_bars:
+                        self._five_backfill_attempts = 0
+                        self._five_backfill_next_attempt = 0.0
+                    else:
+                        self._five_backfill_attempts += 1
+                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                        delay = max(30.0, base_delay * (backoff ** max(0, self._five_backfill_attempts - 1)))
+                        self._five_backfill_next_attempt = now_monotonic + delay
+                else:
+                    self._five_backfill_failed = True
+                    self._five_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._five_backfill_attempts - 1)))
+                    self._five_backfill_next_attempt = now_monotonic + delay
+        if self._hourly_backfill_failed and len(self._history.get("1h", [])) < required_hourly:
+            error_reason = self._last_backfill_error.get("1h")
+            status_reason = "1小时历史K线回填失败"
+            if error_reason:
+                status_reason = f"{status_reason}: {error_reason}"
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="error",
+                status_code="data_unavailable",
+                status_reason=status_reason,
+                status_details={
+                    "timeframe": "1h",
+                    "have_bars": len(self._history.get("1h", [])),
+                    "need_bars": required_hourly,
+                    "symbol": self.symbol,
+                    "error": error_reason,
+                    "next_retry_seconds": max(
+                        0.0, self._hourly_backfill_next_attempt - now_monotonic
+                    ),
+                },
+            )
+            self._telemetry_log_phase_detail(
+                phase=self._PHASE_SIGNALS,
+                message=status_reason,
+                level="WARN",
+                tone="warning",
+                details={
+                    "timeframe": "1h",
+                    "have_bars": len(self._history.get("1h", [])),
+                    "need_bars": required_hourly,
+                    "symbol": self.symbol,
+                    "error": error_reason,
+                    "next_retry_seconds": max(
+                        0.0, self._hourly_backfill_next_attempt - now_monotonic
+                    ),
+                },
+            )
+        if self._five_backfill_failed and len(self._history.get("5m", [])) < self.min_five_bars:
+            error_reason = self._last_backfill_error.get("5m")
+            status_reason = "5分钟历史K线回填失败"
+            if error_reason:
+                status_reason = f"{status_reason}: {error_reason}"
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="error",
+                status_code="data_unavailable",
+                status_reason=status_reason,
+                status_details={
+                    "timeframe": "5m",
+                    "have_bars": len(self._history.get("5m", [])),
+                    "need_bars": self.min_five_bars,
+                    "symbol": self.symbol,
+                    "error": error_reason,
+                    "next_retry_seconds": max(
+                        0.0, self._five_backfill_next_attempt - now_monotonic
+                    ),
+                },
+            )
+            self._telemetry_log_phase_detail(
+                phase=self._PHASE_SIGNALS,
+                message=status_reason,
+                level="WARN",
+                tone="warning",
+                details={
+                    "timeframe": "5m",
+                    "have_bars": len(self._history.get("5m", [])),
+                    "need_bars": self.min_five_bars,
+                    "symbol": self.symbol,
+                    "error": error_reason,
+                    "next_retry_seconds": max(
+                        0.0, self._five_backfill_next_attempt - now_monotonic
+                    ),
+                },
+            )
+
     def on_candle(self, candle: Mapping[str, Any]) -> None:
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
             return
+        backfill = getattr(self, "_backfill_history_with_fallback", None)
+        required_hourly = self._required_hourly_bars()
+        if not self._history_replay_in_progress and len(self._history.get("1h", [])) < required_hourly:
+            now_monotonic = self._monotonic_now()
+            if now_monotonic >= self._hourly_backfill_next_attempt and not self._hourly_backfill_requested:
+                self._hourly_backfill_requested = True
+                try:
+                    if callable(backfill):
+                        backfilled = backfill(
+                            timeframe="1h",
+                            min_bars=required_hourly,
+                            minutes_per_bar=60,
+                        )
+                    else:
+                        backfilled = self._backfill_history_from_data_layer(
+                            timeframe="1h",
+                            min_bars=required_hourly,
+                            minutes_per_bar=60,
+                        )
+                finally:
+                    self._hourly_backfill_requested = False
+                if backfilled:
+                    self._hourly_backfill_failed = False
+                    have_after = len(self._history.get("1h", []))
+                    if have_after >= required_hourly:
+                        self._hourly_backfill_attempts = 0
+                        self._hourly_backfill_next_attempt = 0.0
+                    else:
+                        self._hourly_backfill_attempts += 1
+                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                        delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                        self._hourly_backfill_next_attempt = now_monotonic + delay
+                else:
+                    self._hourly_backfill_failed = True
+                    self._hourly_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                    self._hourly_backfill_next_attempt = now_monotonic + delay
         closed = self._update_aggregations(normalized)
         for hourly in closed.get("1h", []):
             self._process_hourly(hourly)
@@ -281,50 +517,158 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         try:
             have = len(self._history.get(timeframe, []))
             missing = max(min_bars - have, 1)
-            delta = self._interval_delta
+            token = (timeframe or "").strip().lower()
+            if token.endswith("m") and token[:-1].isdigit():
+                delta = timedelta(minutes=int(token[:-1]))
+            elif token.endswith("h") and token[:-1].isdigit():
+                delta = timedelta(hours=int(token[:-1]))
+            else:
+                delta = timedelta(minutes=max(1, minutes_per_bar))
             now = datetime.now(timezone.utc)
-            start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
+            start = _floor_timestamp(now - (delta * missing), delta)
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval=self.interval,
-                options={"interval": self.interval, "start": start, "end": now},
+                interval=timeframe,
+                options={"interval": timeframe, "start": start, "end": now},
             )
             config = self._history_replay_config()
-            records = self._run_coro(
-                load_history_with_backoff(
-                    manager,
-                    request,
-                    start=start,
-                    end=now,
-                    interval=delta,
-                    config=config,
-                    logger=self.logger,
+            def _load_records(force_ib: bool = False) -> list[Mapping[str, Any]]:
+                if force_ib:
+                    options = dict(request.options or {})
+                    options["force_ib"] = True
+                    effective_request = DataSubscriptionRequest(
+                        channel=request.channel,
+                        symbol=request.symbol,
+                        interval=request.interval,
+                        options=options,
+                    )
+                else:
+                    effective_request = request
+                return self._run_coro(
+                    load_history_with_backoff(
+                        manager,
+                        effective_request,
+                        start=start,
+                        end=now,
+                        interval=delta,
+                        config=config,
+                        logger=self.logger,
+                    )
                 )
-            )
+
+            records = _load_records()
             if not records:
+                extended_missing = min(
+                    int(self.history_limit),
+                    max(int(min_bars) * 5, int(min_bars) + 10),
+                )
+                extended_start = _floor_timestamp(now - (delta * extended_missing), delta)
+                if extended_start < start:
+                    records = self._run_coro(
+                        load_history_with_backoff(
+                            manager,
+                            request,
+                            start=extended_start,
+                            end=now,
+                            interval=delta,
+                            config=config,
+                            logger=self.logger,
+                        )
+                    )
+            if records and len(records) < min_bars:
+                ib_records = _load_records(force_ib=True)
+                if len(ib_records) > len(records):
+                    records = ib_records
+            if not records:
+                self._last_backfill_error[timeframe] = "empty_history"
                 return False
             ingested_before = len(self._history.get(timeframe, []))
             previous_replay_state = self._history_replay_in_progress
             self._history_replay_in_progress = True
             try:
                 for item in list(records or [])[-self.history_limit :]:
-                    normalized = self._coerce_source_candle(item)
-                    if normalized is None:
+                    if timeframe == self.interval:
+                        normalized = self._coerce_source_candle(item)
+                        if normalized is None:
+                            continue
+                        closed = self._update_aggregations(normalized)
+                        for hourly in closed.get("1h", []):
+                            self._process_hourly(hourly)
+                        for five in closed.get("5m", []):
+                            self._process_five_minute(five)
                         continue
-                    closed = self._update_aggregations(normalized)
-                    for hourly in closed.get("1h", []):
-                        self._process_hourly(hourly)
-                    for five in closed.get("5m", []):
-                        self._process_five_minute(five)
+                    try:
+                        start_ts = parse_timestamp(item.get("timestamp") or item.get("start"))
+                    except Exception:
+                        start_ts = None
+                    if not isinstance(start_ts, datetime):
+                        continue
+                    start_ts = _floor_timestamp(start_ts, delta)
+                    bucket = {
+                        "start": start_ts,
+                        "end": start_ts + delta,
+                        "open": coerce_float(item.get("open")),
+                        "high": coerce_float(item.get("high")),
+                        "low": coerce_float(item.get("low")),
+                        "close": coerce_float(item.get("close")),
+                        "volume": coerce_float(item.get("volume"), default=0.0),
+                        "interval": timeframe,
+                    }
+                    self._history[timeframe].append(bucket)
+                    if timeframe == "1h":
+                        self._process_hourly(bucket)
+                    elif timeframe == "5m":
+                        self._process_five_minute(bucket)
             finally:
                 self._history_replay_in_progress = previous_replay_state
             return len(self._history.get(timeframe, [])) > ingested_before
-        except Exception:
+        except Exception as exc:
+            self._last_backfill_error[timeframe] = str(exc)
             self.logger.debug(
                 "Backfill attempt failed", extra={"timeframe": timeframe, "symbol": self.symbol}, exc_info=True
             )
             return False
+
+    def _interval_to_minutes(self, token: str) -> int:
+        cleaned = (token or "").strip().lower()
+        if cleaned.endswith("m") and cleaned[:-1].isdigit():
+            return max(1, int(cleaned[:-1]))
+        if cleaned.endswith("h") and cleaned[:-1].isdigit():
+            return max(1, int(cleaned[:-1])) * 60
+        if cleaned.endswith("d") and cleaned[:-1].isdigit():
+            return max(1, int(cleaned[:-1])) * 1440
+        return 1
+
+    def _backfill_history_with_fallback(
+        self, *, timeframe: str, min_bars: int, minutes_per_bar: int
+    ) -> bool:
+        before = len(self._history.get(timeframe, []))
+        backfilled = self._backfill_history_from_data_layer(
+            timeframe=timeframe, min_bars=min_bars, minutes_per_bar=minutes_per_bar
+        )
+        if backfilled:
+            self._last_backfill_error.pop(timeframe, None)
+            return True
+        if timeframe == self.interval:
+            return False
+        if before >= min_bars:
+            return False
+        source_token = normalize_interval_token(self.interval) or "1m"
+        source_minutes = self._interval_to_minutes(source_token)
+        target_minutes = max(1, minutes_per_bar)
+        multiplier = max(1, int(math.ceil(target_minutes / max(1, source_minutes))))
+        missing = max(min_bars - before, 1)
+        needed_source_bars = missing * multiplier
+        self._backfill_history_from_data_layer(
+            timeframe=self.interval,
+            min_bars=needed_source_bars,
+            minutes_per_bar=source_minutes,
+        )
+        after = len(self._history.get(timeframe, []))
+        if after > before:
+            self._last_backfill_error.pop(timeframe, None)
+        return after > before
 
     def _format_bucket(self, bucket: Mapping[str, Any], interval: str) -> Dict[str, Any]:
         start = bucket.get("start")
@@ -344,39 +688,112 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "interval": interval,
         }
 
+    def _format_rule(
+        self,
+        current: float | int | str | None,
+        threshold: float | int | str | None,
+        op: str,
+        passed: bool,
+    ) -> str:
+        def _fmt(value: float | int | str | None) -> str:
+            if value is None:
+                return "n/a"
+            if isinstance(value, str):
+                return value
+            if isinstance(value, float):
+                if math.isnan(value) or math.isinf(value):
+                    return "n/a"
+                return f"{value:.3f}"
+            return str(value)
+
+        return f"{_fmt(current)} {op} {_fmt(threshold)} -> {'PASS' if passed else 'FAIL'}"
+
     def _process_hourly(self, candle: Mapping[str, Any]) -> None:
         close_price = candle["close"]
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
-        if len(self._history.get("1h", [])) < self.min_hourly_bars:
+        ts = None
+        try:
+            ts = candle.get("end")
+        except Exception:
+            ts = None
+        required_hourly = self._required_hourly_bars()
+        if len(self._history.get("1h", [])) < required_hourly:
             if self._history_replay_in_progress:
                 self._hourly_bias_value = None
                 return
-            fetch_failed = False
+            self._telemetry_log_signal_waiting(
+                step="小时级别EMA",
+                reason="等待足够的1小时K线以确定趋势偏向",
+                metric=float(len(self._history.get("1h", []))),
+                threshold=float(required_hourly),
+                comparison="bars",
+                details={
+                    "timeframe": "1h",
+                    "have_bars": len(self._history.get("1h", [])),
+                    "need_bars": required_hourly,
+                    "symbol": self.symbol,
+                },
+                timestamp=ts,
+            )
+            now_monotonic = self._monotonic_now()
+            if now_monotonic < self._hourly_backfill_next_attempt:
+                self._hourly_bias_value = None
+                return
             if not self._hourly_backfill_requested:
                 self._hourly_backfill_requested = True
-                backfilled = self._backfill_history_from_data_layer(
-                    timeframe="1h", min_bars=self.min_hourly_bars, minutes_per_bar=60
-                )
-                self._hourly_backfill_failed = not backfilled
-            fetch_failed = self._hourly_backfill_failed
-            if fetch_failed:
-                self._telemetry_log_signal_waiting(
-                    step="小时级别EMA",
-                    reason="等待足够的1小时K线以确定趋势偏向",
-                    metric=float(len(self._history.get("1h", []))),
-                    threshold=float(self.min_hourly_bars),
-                    comparison="bars",
-                    details={
-                        "timeframe": "1h",
-                        "have_bars": len(self._history.get("1h", [])),
-                        "need_bars": self.min_hourly_bars,
-                        "symbol": self.symbol,
-                    },
-                )
+                try:
+                    backfilled = self._backfill_history_with_fallback(
+                        timeframe="1h", min_bars=required_hourly, minutes_per_bar=60
+                    )
+                finally:
+                    self._hourly_backfill_requested = False
+                if backfilled:
+                    self._hourly_backfill_failed = False
+                    have_after = len(self._history.get("1h", []))
+                    if have_after >= required_hourly:
+                        self._hourly_backfill_attempts = 0
+                        self._hourly_backfill_next_attempt = 0.0
+                    else:
+                        self._hourly_backfill_attempts += 1
+                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                        delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                        self._hourly_backfill_next_attempt = now_monotonic + delay
+                else:
+                    self._hourly_backfill_failed = True
+                    self._hourly_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
+                    self._hourly_backfill_next_attempt = now_monotonic + delay
             self._hourly_bias_value = None
             return
         self._hourly_bias_value = self._derive_hourly_bias(close_price)
+
+    def evaluate_exit_signal(
+        self,
+        position: float,
+        entry_price: float | None,
+        account_equity: float | None = None,
+        bar: Mapping[str, Any] | None = None,
+        is_dom: bool | None = None,
+    ) -> ExitEvaluationResult | None:
+        if self._active_stop_loss is None and self._active_take_profit is None:
+            return super().evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=account_equity,
+                bar=bar,
+                is_dom=is_dom,
+            )
+        return ExitEvaluationResult(
+            stop_loss=self._active_stop_loss,
+            take_profit=self._active_take_profit,
+            changed=False,
+            mode=ExitMode.FIXED_RR,
+            details={"reason": "stored_levels"},
+        )
 
     def _derive_hourly_bias(self, close_price: float) -> Optional[str]:
         ema21 = self._hourly_ema_values.get(21)
@@ -403,45 +820,315 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema21 = self._five_ema_values.get(21)
         ema50 = self._five_ema_values.get(50)
         ema200 = self._five_ema_values.get(200)
+        ts = None
+        try:
+            ts = candle.get("end")
+        except Exception:
+            ts = None
+        self._maybe_exit(candle)
         if ema21 is None or ema50 is None or ema200 is None:
             return
         self._update_touch_counters(candle, ema21, ema50, ema200)
         if len(self._history.get("5m", [])) < self.min_five_bars:
             if self._history_replay_in_progress:
                 return
+            self._telemetry_log_signal_waiting(
+                step="五分钟历史",
+                reason="等待足够的5分钟K线以计算RSI/EMA",
+                metric=float(len(self._history.get("5m", []))),
+                threshold=float(self.min_five_bars),
+                comparison="bars",
+                details={
+                    "timeframe": "5m",
+                    "have_bars": len(self._history.get("5m", [])),
+                    "need_bars": self.min_five_bars,
+                    "symbol": self.symbol,
+                },
+                timestamp=ts,
+            )
+            now_monotonic = self._monotonic_now()
+            if now_monotonic < self._five_backfill_next_attempt:
+                return
             if not self._five_backfill_requested:
                 self._five_backfill_requested = True
-                backfilled = self._backfill_history_from_data_layer(
-                    timeframe="5m", min_bars=self.min_five_bars, minutes_per_bar=5
-                )
-                self._five_backfill_failed = not backfilled
-            if self._five_backfill_failed:
-                self._telemetry_log_signal_waiting(
-                    step="五分钟历史",
-                    reason="等待足够的5分钟K线以计算RSI/EMA",
-                    metric=float(len(self._history.get("5m", []))),
-                    threshold=float(self.min_five_bars),
-                    comparison="bars",
-                    details={
-                        "timeframe": "5m",
-                        "have_bars": len(self._history.get("5m", [])),
-                        "need_bars": self.min_five_bars,
-                        "symbol": self.symbol,
-                    },
-                )
+                try:
+                    backfilled = self._backfill_history_with_fallback(
+                        timeframe="5m", min_bars=self.min_five_bars, minutes_per_bar=5
+                    )
+                finally:
+                    self._five_backfill_requested = False
+                if backfilled:
+                    self._five_backfill_failed = False
+                    have_after = len(self._history.get("5m", []))
+                    if have_after >= self.min_five_bars:
+                        self._five_backfill_attempts = 0
+                        self._five_backfill_next_attempt = 0.0
+                    else:
+                        self._five_backfill_attempts += 1
+                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                        delay = max(30.0, base_delay * (backoff ** max(0, self._five_backfill_attempts - 1)))
+                        self._five_backfill_next_attempt = now_monotonic + delay
+                else:
+                    self._five_backfill_failed = True
+                    self._five_backfill_attempts += 1
+                    base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                    backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                    delay = max(30.0, base_delay * (backoff ** max(0, self._five_backfill_attempts - 1)))
+                    self._five_backfill_next_attempt = now_monotonic + delay
             return
         if self._hourly_bias_value is None:
-            self._telemetry_log_signal_waiting(
-                step="趋势确认",
-                reason="等待1小时趋势确认信号",
-                details={"symbol": self.symbol},
-                comparison="status",
+            ema21 = self._hourly_ema_values.get(21)
+            ema50 = self._hourly_ema_values.get(50)
+            ema200 = self._hourly_ema_values.get(200)
+            tolerance = abs(ema50) * self.bias_tolerance if ema50 is not None else None
+            bar_end_value = ts.isoformat() if isinstance(ts, datetime) else None
+            have_hourly_bars = len(self._history.get("1h", []))
+            long_ok = (
+                ema21 is not None
+                and ema50 is not None
+                and close_price > ema50
+                and (ema21 - ema50) > (tolerance or 0.0)
+                and (ema200 is None or ema50 >= ema200)
+            )
+            short_ok = (
+                ema21 is not None
+                and ema50 is not None
+                and close_price < ema50
+                and (ema50 - ema21) > (tolerance or 0.0)
+                and (ema200 is None or ema50 <= ema200)
+            )
+            long_threshold = (
+                (ema50 + tolerance) if ema50 is not None and tolerance is not None else None
+            )
+            short_threshold = (
+                (ema50 - tolerance) if ema50 is not None and tolerance is not None else None
+            )
+            evaluations = [
+                {
+                    "condition": "ema21>=ema50+tolerance",
+                    "current": {"ema21": ema21, "ema50": ema50, "tolerance": tolerance},
+                    "threshold": long_threshold,
+                    "passed": bool(ema21 is not None and ema50 is not None and (ema21 - ema50) > (tolerance or 0.0)),
+                    "details": {"bias": "long", "bar_end": bar_end_value},
+                },
+                {
+                    "condition": "close>ema50",
+                    "current": close_price,
+                    "threshold": ema50,
+                    "passed": bool(ema50 is not None and close_price > ema50),
+                    "details": {"bias": "long", "bar_end": bar_end_value},
+                },
+                {
+                    "condition": "ema50>=ema200",
+                    "current": {"ema50": ema50, "ema200": ema200},
+                    "passed": bool(ema200 is None or (ema50 is not None and ema50 >= ema200)),
+                    "details": {"bias": "long", "bar_end": bar_end_value},
+                },
+                {
+                    "condition": "ema50>=ema21+tolerance",
+                    "current": {"ema21": ema21, "ema50": ema50, "tolerance": tolerance},
+                    "threshold": short_threshold,
+                    "passed": bool(ema21 is not None and ema50 is not None and (ema50 - ema21) > (tolerance or 0.0)),
+                    "details": {"bias": "short", "bar_end": bar_end_value},
+                },
+                {
+                    "condition": "close<ema50",
+                    "current": close_price,
+                    "threshold": ema50,
+                    "passed": bool(ema50 is not None and close_price < ema50),
+                    "details": {"bias": "short", "bar_end": bar_end_value},
+                },
+                {
+                    "condition": "ema50<=ema200",
+                    "current": {"ema50": ema50, "ema200": ema200},
+                    "passed": bool(ema200 is None or (ema50 is not None and ema50 <= ema200)),
+                    "details": {"bias": "short", "bar_end": bar_end_value},
+                },
+            ]
+            def _ema_status(value: float | None, period: int) -> float | str:
+                if value is None:
+                    return f"n/a (have={have_hourly_bars}, need={period})"
+                return value
+
+            long_threshold_value = (
+                (ema50 + tolerance)
+                if ema50 is not None and tolerance is not None
+                else _ema_status(None, 50)
+            )
+            short_threshold_value = (
+                (ema21 + tolerance)
+                if ema21 is not None and tolerance is not None
+                else _ema_status(None, 21)
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="conditions_not_met",
+                status_reason="1小时趋势尚未确认",
+                status_details={
+                    "symbol": self.symbol,
+                    "bar_end": bar_end_value,
+                    "long_ok": long_ok,
+                    "short_ok": short_ok,
+                },
+                timestamp=ts,
+            )
+            self._telemetry_log(
+                "1小时趋势尚未确认",
+                level="INFO",
+                tone="neutral",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": self.symbol,
+                    "interval": "1h",
+                    "bar_end": bar_end_value,
+                    "long.ema21>=ema50+tolerance": self._format_rule(
+                        _ema_status(ema21, 21),
+                        long_threshold_value,
+                        ">=",
+                        bool(evaluations[0]["passed"]),
+                    ),
+                    "long.close>=ema50": self._format_rule(
+                        close_price,
+                        _ema_status(ema50, 50),
+                        ">=",
+                        bool(evaluations[1]["passed"]),
+                    ),
+                    "long.ema50>=ema200": self._format_rule(
+                        _ema_status(ema50, 50),
+                        _ema_status(ema200, 200),
+                        ">=",
+                        bool(evaluations[2]["passed"]),
+                    ),
+                    "short.ema50>=ema21+tolerance": self._format_rule(
+                        _ema_status(ema50, 50),
+                        short_threshold_value,
+                        ">=",
+                        bool(evaluations[3]["passed"]),
+                    ),
+                    "short.close<=ema50": self._format_rule(
+                        close_price,
+                        _ema_status(ema50, 50),
+                        "<=",
+                        bool(evaluations[4]["passed"]),
+                    ),
+                    "short.ema50<=ema200": self._format_rule(
+                        _ema_status(ema50, 50),
+                        _ema_status(ema200, 200),
+                        "<=",
+                        bool(evaluations[5]["passed"]),
+                    ),
+                    "hourly_bars": have_hourly_bars,
+                },
+                deduplicate=False,
+                timestamp=ts,
             )
             return
         if self._hourly_bias_value == "long":
-            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value)
+            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
+            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
         elif self._hourly_bias_value == "short":
-            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value)
+            self._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
+            self._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
+
+    def _maybe_exit(self, candle: Mapping[str, Any]) -> None:
+        price = self._coerce_float(candle.get("close"))
+        if price is None:
+            return
+        risk = getattr(self, "risk_manager", None)
+        position = 0.0
+        entry_price: float | None = None
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                try:
+                    position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    position = 0.0
+                try:
+                    entry_value = state.get("avg_entry_price") or state.get("entry_price")
+                    entry_price = float(entry_value) if entry_value is not None else None
+                except Exception:
+                    entry_price = None
+        if abs(position) <= 1e-9:
+            self._exit_dispatched = False
+            self._active_stop_loss = None
+            self._active_take_profit = None
+            return
+        exit_targets = self.evaluate_exit_signal(
+            position=float(position),
+            entry_price=entry_price,
+            account_equity=getattr(self, "account_equity", None),
+            bar=candle,
+            is_dom=False,
+        )
+        if exit_targets is None:
+            return
+        stop_price = exit_targets.stop_loss
+        take_profit = exit_targets.take_profit
+        if stop_price is None and take_profit is None:
+            return
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        if direction > 0:
+            if stop_price is not None and price <= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price >= take_profit:
+                triggered_tp = True
+        else:
+            if stop_price is not None and price >= stop_price:
+                triggered_sl = True
+            if take_profit is not None and price <= take_profit:
+                triggered_tp = True
+        if not (triggered_sl or triggered_tp):
+            return
+        if getattr(self, "use_risk_service_exit", False):
+            return
+        if self._exit_dispatched:
+            return
+        qty = abs(position)
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        side = "SELL" if position > 0 else "BUY"
+        reason = "five_minute_momentum_exit_tp" if triggered_tp else "five_minute_momentum_exit_sl"
+        metadata: Dict[str, Any] = {
+            "symbol": self.symbol,
+            "entry_price": entry_price if entry_price is not None else None,
+            "exit_mode": exit_targets.mode.value,
+        }
+        if stop_price is not None:
+            metadata["evaluated_stop_loss"] = float(stop_price)
+        if take_profit is not None:
+            metadata["evaluated_take_profit"] = float(take_profit)
+        order_payload: Dict[str, Any] = {
+            "side": side,
+            "quantity": float(qty),
+            "order_type": "MARKET",
+            "symbol": self.symbol,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "reason": reason,
+            "metadata": metadata,
+        }
+        if self.queue_order(order_payload):
+            self._exit_dispatched = True
+            try:
+                trigger_label = "止盈" if triggered_tp else "止损"
+                self._telemetry_log(
+                    f"5m momentum {trigger_label}",
+                    level="INFO",
+                    tone="neutral",
+                    phase=self._PHASE_SIGNALS,
+                    details={"side": side, "quantity": float(qty)},
+                    deduplicate=False,
+                )
+            except Exception:
+                pass
 
     def _update_touch_counters(
         self,
@@ -482,6 +1169,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema50: float,
         ema200: float,
         rsi_value: Optional[float],
+        *,
+        allow_order: bool = True,
     ) -> None:
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
@@ -509,38 +1198,55 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             and cond_cooldown
             and cond_stop_ok
         )
-        if not all_pass:
-            evaluations = [
-                {"condition": "touch_recent_ema", "current": self._candles_since_touch_long, "passed": cond_touch},
-                {"condition": f"rsi>={self.rsi_long_threshold}", "current": rsi_value, "passed": cond_rsi},
-                {"condition": "ema21>ema50>ema200", "current": {"ema21": ema21, "ema50": ema50, "ema200": ema200}, "passed": cond_ema},
-                {"condition": "body>0", "current": body, "passed": cond_body_pos},
-                {"condition": "range>0", "current": range_size, "passed": cond_range},
-                {"condition": f"body_ratio>={self.momentum_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
-                {"condition": f"push>={self.momentum_push_threshold}", "current": push, "passed": cond_push},
-                {"condition": "cooldown_pass", "current": None, "passed": cond_cooldown},
-                {"condition": "risk>0", "current": (entry_price - (stop_price or 0.0)) if stop_price is not None else None, "passed": cond_stop_ok},
-            ]
-            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
-            self._telemetry_log(
-                "5m momentum long conditions evaluated",
-                level="INFO",
-                tone="neutral",
-                phase=self._PHASE_SIGNALS,
-                details={
-                    "symbol": getattr(self, "symbol", "") or "",
-                    "rsi": rsi_value,
-                    "ema21": ema21,
-                    "ema50": ema50,
-                    "ema200": ema200,
-                    "body": body,
-                    "range": range_size,
-                    "body_ratio": body_ratio,
-                    "push": push,
-                    "evaluations": evaluations,
-                },
-                deduplicate=False,
-            )
+        ema_order_gap = None
+        if ema21 is not None and ema50 is not None and ema200 is not None:
+            ema_order_gap = min(ema21 - ema50, ema50 - ema200)
+        self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
+        self._telemetry_log(
+            "5m momentum long conditions evaluated",
+            level="INFO",
+            tone="neutral",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "interval": "5m",
+                "bar_end": candle.get("end").isoformat() if isinstance(candle.get("end"), datetime) else None,
+                "touch_ema": self._format_rule(
+                    self._candles_since_touch_long,
+                    self.ema_touch_lookback,
+                    "<=",
+                    cond_touch,
+                ),
+                "rsi": self._format_rule(
+                    rsi_value,
+                    self.rsi_long_threshold,
+                    ">=",
+                    cond_rsi,
+                ),
+                "ema_order": self._format_rule(
+                    ema_order_gap,
+                    0.0,
+                    ">",
+                    cond_ema,
+                ),
+                "body_ratio": self._format_rule(
+                    body_ratio,
+                    self.momentum_body_ratio,
+                    ">=",
+                    cond_body_ratio,
+                ),
+                "push": self._format_rule(
+                    push,
+                    self.momentum_push_threshold,
+                    ">=",
+                    cond_push,
+                ),
+                "order_allowed": "PASS" if allow_order else "FAIL",
+            },
+            deduplicate=False,
+            timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
+        )
+        if not all_pass or not allow_order:
             return
         risk = entry_price - (stop_price or 0.0)
         take_profit = (
@@ -572,6 +1278,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema50: float,
         ema200: float,
         rsi_value: Optional[float],
+        *,
+        allow_order: bool = True,
     ) -> None:
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
@@ -599,38 +1307,55 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             and cond_cooldown
             and cond_stop_ok
         )
-        if not all_pass:
-            evaluations = [
-                {"condition": "touch_recent_ema", "current": self._candles_since_touch_short, "passed": cond_touch},
-                {"condition": f"rsi<={self.rsi_short_threshold}", "current": rsi_value, "passed": cond_rsi},
-                {"condition": "ema21<ema50<ema200", "current": {"ema21": ema21, "ema50": ema50, "ema200": ema200}, "passed": cond_ema},
-                {"condition": "body<0", "current": body, "passed": cond_body_neg},
-                {"condition": "range>0", "current": range_size, "passed": cond_range},
-                {"condition": f"body_ratio>={self.momentum_body_ratio}", "current": body_ratio, "passed": cond_body_ratio},
-                {"condition": f"push>={self.momentum_push_threshold}", "current": push, "passed": cond_push},
-                {"condition": "cooldown_pass", "current": None, "passed": cond_cooldown},
-                {"condition": "risk>0", "current": ((stop_price or 0.0) - entry_price) if stop_price is not None else None, "passed": cond_stop_ok},
-            ]
-            self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
-            self._telemetry_log(
-                "5m momentum short conditions evaluated",
-                level="INFO",
-                tone="neutral",
-                phase=self._PHASE_SIGNALS,
-                details={
-                    "symbol": getattr(self, "symbol", "") or "",
-                    "rsi": rsi_value,
-                    "ema21": ema21,
-                    "ema50": ema50,
-                    "ema200": ema200,
-                    "body": body,
-                    "range": range_size,
-                    "body_ratio": body_ratio,
-                    "push": push,
-                    "evaluations": evaluations,
-                },
-                deduplicate=False,
-            )
+        ema_order_gap = None
+        if ema21 is not None and ema50 is not None and ema200 is not None:
+            ema_order_gap = min(ema50 - ema21, ema200 - ema50)
+        self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
+        self._telemetry_log(
+            "5m momentum short conditions evaluated",
+            level="INFO",
+            tone="neutral",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "interval": "5m",
+                "bar_end": candle.get("end").isoformat() if isinstance(candle.get("end"), datetime) else None,
+                "touch_ema": self._format_rule(
+                    self._candles_since_touch_short,
+                    self.ema_touch_lookback,
+                    "<=",
+                    cond_touch,
+                ),
+                "rsi": self._format_rule(
+                    rsi_value,
+                    self.rsi_short_threshold,
+                    "<=",
+                    cond_rsi,
+                ),
+                "ema_order": self._format_rule(
+                    ema_order_gap,
+                    0.0,
+                    ">",
+                    cond_ema,
+                ),
+                "body_ratio": self._format_rule(
+                    body_ratio,
+                    self.momentum_body_ratio,
+                    ">=",
+                    cond_body_ratio,
+                ),
+                "push": self._format_rule(
+                    push,
+                    self.momentum_push_threshold,
+                    ">=",
+                    cond_push,
+                ),
+                "order_allowed": "PASS" if allow_order else "FAIL",
+            },
+            deduplicate=False,
+            timestamp=candle.get("end") if isinstance(candle.get("end"), datetime) else None,
+        )
+        if not all_pass or not allow_order:
             return
         risk = (stop_price or 0.0) - entry_price
         take_profit = (
@@ -720,6 +1445,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         },
                     )
                     return
+        stop, target = self._apply_fixed_rr_exit(side, entry, stop, target)
         quantity = self._determine_quantity(entry)
         if quantity <= 0:
             return
@@ -732,6 +1458,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             metadata["stop_loss"] = float(stop)
         if target is not None and target > 0:
             metadata["take_profit"] = float(target)
+        self._record_stop_levels_telemetry(stop, target)
         for key, value in metrics.items():
             if value is None:
                 continue
@@ -761,6 +1488,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             return
+        self._active_stop_loss = float(stop) if stop is not None and stop > 0 else None
+        self._active_take_profit = float(target) if target is not None and target > 0 else None
+        self._exit_dispatched = False
         self._last_signal_monotonic = time.monotonic()
         self._last_signal_bar = candle["end"]
         log_extra = {
@@ -776,6 +1506,51 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if target is not None and target > 0:
             log_extra["take_profit"] = float(target)
         self.logger.info("Five-minute momentum order queued", extra=log_extra)
+
+    def _apply_fixed_rr_exit(
+        self,
+        side: str,
+        entry: float,
+        stop: Optional[float],
+        target: Optional[float],
+    ) -> tuple[Optional[float], Optional[float]]:
+        config = getattr(self, "exit_config", None)
+        if config is None or config.mode != ExitMode.FIXED_RR:
+            return stop, target
+        risk_amount = getattr(config, "risk_amount", None)
+        if risk_amount is None:
+            return stop, target
+        try:
+            per_unit = abs(float(risk_amount))
+        except (TypeError, ValueError):
+            return stop, target
+        if per_unit <= 0:
+            return stop, target
+        direction = 1.0 if side.upper() == "BUY" else -1.0
+        try:
+            rr_ratio = max(float(getattr(config, "rr_ratio", 0.0)), 0.0)
+        except (TypeError, ValueError):
+            rr_ratio = 0.0
+        fixed_stop = entry - direction * per_unit
+        fixed_target = entry + direction * per_unit * rr_ratio if rr_ratio > 0 else None
+        return fixed_stop, fixed_target
+
+    def _record_stop_levels_telemetry(
+        self, stop: Optional[float], target: Optional[float]
+    ) -> None:
+        telemetry = getattr(self, "runtime_telemetry", None)
+        if telemetry is None:
+            return
+        try:
+            telemetry.record_stop_levels(
+                self._telemetry_strategy_id(),
+                stop_loss_enabled=stop is not None,
+                stop_loss_price=stop,
+                take_profit_enabled=target is not None,
+                take_profit_price=target,
+            )
+        except Exception:
+            self.logger.exception("Failed to record stop levels telemetry")
 
     def _determine_quantity(self, price: float) -> int:
         return max(1, int(self.default_quantity))

@@ -139,7 +139,10 @@ export const resolveOrderOriginLabel = (order: OrderItem): string | null => {
 };
 
 export const resolveOrderActionStatus = (order: OrderItem): string => {
-  const rawSource = (order.orderSource ?? order.source ?? '').trim().toLowerCase();
+  const sources = [order.source, order.orderSource]
+    .map((value) => (typeof value === 'string' ? value.trim().toLowerCase() : ''))
+    .filter((value) => value.length > 0);
+  const rawSource = sources[0] ?? '';
   const notes = (order.notes ?? '').toLowerCase();
 
   const labelOpen = i18n.language === 'zh' ? '开仓' : 'Entry';
@@ -160,6 +163,16 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
     return `${labelExit}-${labelTimeout}`;
   }
 
+  // Handle custom strategy stop loss notes (e.g. buy_the_dip_exit_sl)
+  if (notes.includes('strategy_exit') && (notes.includes('_sl') || notes.includes('stop_loss'))) {
+    return `${labelClose}-${labelStopLoss}`;
+  }
+
+  // Handle custom strategy take profit notes (e.g. buy_the_dip_exit_tp)
+  if (notes.includes('strategy_exit') && (notes.includes('_tp') || notes.includes('take_profit'))) {
+    return `${labelClose}-${labelTakeProfit}`;
+  }
+
   const isRiskByNotes =
     notes.includes('risk.') ||
     notes.includes('loss_breach') ||
@@ -167,7 +180,7 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
     notes.includes('unrealized_loss_threshold') ||
     notes.includes('unrealized_loss_duration_threshold');
 
-  if (rawSource === 'risk' || isRiskByNotes) {
+  if (sources.includes('risk') || isRiskByNotes) {
     const ruleCode = (order.ruleId ?? '').trim().toUpperCase();
     let ruleLabelKey = RISK_RULE_LABEL_KEYS.SL;
     if (ruleCode && RISK_RULE_LABEL_KEYS[ruleCode]) {
@@ -188,7 +201,7 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
     return labelOpen;
   }
 
-  if (rawSource.includes('close') || rawSource.includes('reverse')) {
+  if (sources.some((source) => source.includes('close') || source.includes('reverse'))) {
     return labelClose;
   }
   return labelOpen;

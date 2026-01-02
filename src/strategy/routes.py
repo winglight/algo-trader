@@ -83,6 +83,7 @@ _PARAMETER_DEFINITION_CACHE: dict[tuple[int, str], list[dict[str, Any]]] = {}
 _SCANNER_DEFINITION_CACHE: dict[tuple[int, str], dict[str, dict[str, Any]]] = {}
 _REGISTRY_REFRESH_INTERVAL_SECONDS = 60.0
 _REGISTRY_REFRESHED_AT: float | None = None
+_RUNTIME_FETCH_TIMEOUT_SECONDS = 2.5
 
 
 def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
@@ -220,6 +221,27 @@ def _coerce_metadata_filters(values: object) -> list[dict[str, Any]]:
         seen.add(key)
 
     return sanitised
+
+
+async def _await_with_timeout(
+    label: str, coroutine: Any, timeout_seconds: float
+) -> Any | None:
+    try:
+        return await asyncio.wait_for(coroutine, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        LOGGER.warning(
+            "Timed out while fetching %s (timeout=%.2fs)",
+            label,
+            timeout_seconds,
+            extra={"event": "strategy.runtime.fetch_timeout", "label": label},
+        )
+    except Exception:
+        LOGGER.exception(
+            "Failed while fetching %s",
+            label,
+            extra={"event": "strategy.runtime.fetch_failed", "label": label},
+        )
+    return None
 
 
 def _build_scanner_metadata_payload(
@@ -2150,10 +2172,18 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     )
     config_payload["scanner_filter_definitions"] = scanner_filter_definitions
 
-    runtime_snapshot = await performance.get_runtime_snapshot(record.id)
+    runtime_snapshot = await _await_with_timeout(
+        "runtime_snapshot",
+        performance.get_runtime_snapshot(record.id),
+        _RUNTIME_FETCH_TIMEOUT_SECONDS,
+    )
     runtime_payload: dict[str, Any] = dict(runtime_snapshot or {})
     if "summary" not in runtime_payload:
-        realtime = await performance.get_realtime_metrics(record.id)
+        realtime = await _await_with_timeout(
+            "realtime_metrics",
+            performance.get_realtime_metrics(record.id),
+            _RUNTIME_FETCH_TIMEOUT_SECONDS,
+        )
         if realtime is not None:
             runtime_payload["summary"] = dict(realtime)
     if "refreshed_at" not in runtime_payload:
@@ -2163,7 +2193,11 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
 
     risk_settings = None
     if risk_repository is not None and record is not None:
-        risk_settings = await risk_repository.get(record.id)
+        risk_settings = await _await_with_timeout(
+            "risk_settings",
+            risk_repository.get(record.id),
+            _RUNTIME_FETCH_TIMEOUT_SECONDS,
+        )
 
     runtime_status = {
         "active": strategy.active if strategy is not None else False,
@@ -2501,13 +2535,44 @@ async def resync_strategy_subscription(
         )
 
     if not refreshed:
+        # Attempt to re-ensure the subscription if the strategy is active.
+        # This handles cases where the initial subscription failed or was lost.
+        re_ensured = False
+        ensure_error: str | None = None
+        try:
+            manager = resources.manager
+            strategy = manager.get(record.name)
+            if strategy.active:
+                demand = resources.derive_subscription_target(strategy)
+                # Access private metadata builder to maintain consistency with attach_market_data_handlers
+                metadata = resources._strategy_metadata_payload(record.name)  # type: ignore[attr-defined]
+                outcome = await coordinator.ensure(record.name, demand, metadata=metadata)
+                if outcome.success:
+                    re_ensured = True
+                else:
+                    ensure_error = outcome.message
+        except Exception as exc:
+            ensure_error = str(exc)
+
+        if re_ensured:
+            return {
+                "strategy_id": record.id,
+                "strategy": record.name,
+                "refreshed": True,
+                "message": "Subscription re-ensured successfully",
+            }
+
+        message = "Subscription coordinator declined refresh request"
+        if ensure_error:
+            message = f"{message} (Ensure failed: {ensure_error})"
+
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
                 "strategy_id": record.id,
                 "strategy": record.name,
                 "refreshed": False,
-                "message": "Subscription coordinator declined refresh request",
+                "message": message,
             },
         )
 
@@ -2602,12 +2667,19 @@ async def update_parameters(
             if alt_key in params and "interval" not in params:
                 params["interval"] = params.pop(alt_key)
 
-    applied = manager.apply_parameters(runtime_name, params)
+    try:
+        applied = manager.apply_parameters(runtime_name, params)
+    except StrategyError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     current: list[dict[str, Any]] = []
 
     if exit_updates:
         strategy = manager.get(runtime_name)
-        strategy.configure_exit(exit_updates)
+        try:
+            strategy.configure_exit(exit_updates)
+        except StrategyError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     # Persist parameter updates to database
     if repository:

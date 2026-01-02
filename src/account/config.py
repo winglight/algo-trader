@@ -35,7 +35,7 @@ class AccountServiceSettings:
     redis_positions_channel: str = "account.positions"
     redis_channel_prefix: str = ""
     publish_on_startup: bool = True
-    subscription_poll_interval: float = 5.0
+    subscription_poll_interval: float = 2.0
     snapshot_timeout: float = 4.0
     request_id_header: str = "X-Request-ID"
     subscription_queue_name: str | None = None

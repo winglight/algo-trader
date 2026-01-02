@@ -345,6 +345,39 @@ const mergeRuntimeScannerSnapshot = (
   };
 };
 
+const mergeRuntimeSnapshotData = (
+  current: StrategyRuntimeSnapshotData | null | undefined,
+  incoming: StrategyRuntimeSnapshotData
+): StrategyRuntimeSnapshotData => {
+  const base: StrategyRuntimeSnapshotData = current
+    ? { ...current }
+    : {
+        summary: {},
+        scanner: null,
+        refreshedAt: null
+      };
+  const next: StrategyRuntimeSnapshotData = { ...base, ...incoming };
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'summary')) {
+    next.summary = base.summary;
+  }
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'data_push')) {
+    next.data_push = base.data_push;
+  }
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'stop_levels')) {
+    next.stop_levels = base.stop_levels;
+  }
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'logs')) {
+    next.logs = base.logs;
+  }
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'scanner')) {
+    next.scanner = base.scanner;
+  }
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'refreshedAt')) {
+    next.refreshedAt = base.refreshedAt;
+  }
+  return next;
+};
+
 const initialState: StrategiesState = {
   items: [],
   status: 'idle',
@@ -554,6 +587,24 @@ const strategiesSlice = createSlice({
     },
     setStrategyFallbackMode(state, action: PayloadAction<StrategyFallbackMode>) {
       state.fallbackMode = action.payload;
+    },
+    setStrategyRuntimeSnapshot(
+      state,
+      action: PayloadAction<{ id: string; snapshot: StrategyRuntimeSnapshotData }>
+    ) {
+      const { id, snapshot } = action.payload;
+      const existing = state.runtime[id] ?? null;
+      const mergedSnapshot = mergeRuntimeSnapshotData(existing?.snapshot, snapshot);
+      const runtime: StrategyRuntimeDetail = existing
+        ? { ...existing, snapshot: mergedSnapshot }
+        : {
+            strategyId: id,
+            status: { active: false, enabled: false },
+            snapshot: mergedSnapshot
+          };
+      state.runtime[id] = runtime;
+      state.runtimeStatus[id] = 'succeeded';
+      state.runtimeError[id] = undefined;
     },
     setMarketDataSubscriptions(
       state,
@@ -1613,6 +1664,7 @@ export const {
   setStrategyPerformance,
   setStrategyCandles,
   setStrategyFallbackMode,
+  setStrategyRuntimeSnapshot,
   setMarketDataSubscriptions,
   setMarketDataSubscriptionsStatus,
   setMarketDataSubscriptionsStreamingEnabled,

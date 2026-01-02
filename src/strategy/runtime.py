@@ -138,6 +138,7 @@ class _Session:
     data_label: str = "DOM"
     active: bool = True
     last_dom_at: datetime | None = None
+    last_payload_at: datetime | None = None
     processed_count: int = 0
     threshold_hits: int = 0
     buy_signals: int = 0
@@ -373,8 +374,10 @@ class DomRuntimeTelemetryService:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         session.active = True
-        now = self._normalise_timestamp(timestamp)
+        now = self._now()
+        event_ts = self._normalise_timestamp(timestamp) if timestamp else now
         session.last_dom_at = now
+        session.last_payload_at = event_ts
         session.processed_count += 1
         if subscription_id is not None:
             session.subscription_id = subscription_id
@@ -488,6 +491,14 @@ class DomRuntimeTelemetryService:
             details=details,
         )
         session.append_processing_step(entry, max_logs=self._max_logs)
+        self._notify_update()
+
+    def clear_phase_logs(self, strategy_id: StrategyIdentifier, phase: str) -> None:
+        """Drop all phase log entries for the provided phase."""
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
+        phase_state = session.get_phase(phase)
+        phase_state._logs.clear()
         self._notify_update()
 
     def record_stop_levels(
@@ -644,6 +655,7 @@ class DomRuntimeTelemetryService:
             "symbol": session.symbol,
             "subscription": session.subscription_id,
             "last_data_timestamp": _serialise_timestamp(session.last_dom_at),
+            "last_event_timestamp": _serialise_timestamp(session.last_payload_at),
             "status_reason": session.status_reason,
             "status_cause": session.status_cause,
             "status_cause_code": session.status_cause_code,
@@ -877,7 +889,17 @@ class DomRuntimeTelemetryService:
             except Exception:
                 LOGGER.exception("Failed to execute telemetry update callback")
             return
-        loop.create_task(self._invoke_update_callback())
+        coro = self._invoke_update_callback()
+        try:
+            loop.create_task(coro)
+        except RuntimeError:
+            try:
+                asyncio.run(coro)
+            except RuntimeError:
+                try:
+                    coro.close()
+                except Exception:
+                    pass
 
     def _humanise_data_label(self, label: str | None) -> str | None:
         if label is None:

@@ -1099,6 +1099,9 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     )
     ticker_snapshot: bool = Field(False, description="Request a snapshot tick")
     bar_size: str | None = Field(None, description="Bar size (e.g. 1 min)")
+    bar_timeframe: str | None = Field(
+        None, description="Bar timeframe (e.g. bar_1m)"
+    )
     bar_duration: str | None = Field(None, description="Historical duration to load")
     bar_what_to_show: str | None = Field(
         None, description="IB whatToShow argument for bars"
@@ -1133,6 +1136,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
             "bar_throttle_seconds",
             "ticker_snapshot",
             "bar_size",
+            "bar_timeframe",
             "bar_duration",
             "bar_what_to_show",
             "bar_use_rth",
@@ -2792,6 +2796,11 @@ class MarketDataServiceClient:
             entry.pop("features", None)
             entry.pop("active_streams", None)
         return result
+
+    async def healthz(self) -> Mapping[str, Any]:
+        """Return the upstream market data service health payload."""
+        payload = await self._request("GET", "/healthz")
+        return payload if isinstance(payload, Mapping) else {}
 
     async def stop_subscription(
         self,

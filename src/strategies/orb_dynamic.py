@@ -91,30 +91,12 @@ INPUT_PARAMETER_METADATA = [
         "ATR Multiplier",
         {"min": 0.5, "max": 3.0, "step": 0.1},
     ),
-    (
-        "volume_ma_length",
-        "int",
-        "Volume MA Length",
-        {"min": 1, "max": 200},
-    ),
-    (
-        "volume_multiplier",
-        "float",
-        "Volume Multiplier",
-        {"min": 0.5, "step": 0.1},
-    ),
-    (
-        "strong_volume_multiplier",
-        "float",
-        "Strong Volume Multiplier",
-        {"min": 1.0, "step": 0.1},
-    ),
-    (
-        "fixed_risk",
-        "float",
-        "Fixed Risk ($)",
-        {"min": 10.0, "max": 10000.0},
-    ),
+    ("volume_ma_length", "int", "Volume MA Length", {"min": 1, "max": 200}),
+    ("enable_volume_filter", "bool", "Enable Volume Filter", {}),
+    ("volume_multiplier", "float", "Volume Multiplier", {"min": 0.5, "step": 0.1}),
+    ("strong_volume_multiplier", "float", "Strong Volume Multiplier", {"min": 1.0, "step": 0.1}),
+    ("enable_trend_filter", "bool", "Enable Trend Filter", {}),
+    ("fixed_risk", "float", "Fixed Risk ($)", {"min": 10.0, "max": 10000.0}),
     (
         "risk_pct",
         "float",
@@ -224,6 +206,22 @@ def _calculate_atr(candles: Iterable[Mapping[str, Any]], length: int) -> float |
     return sum(window) / len(window)
 
 
+def _calculate_ema(candles: Iterable[Mapping[str, Any]], length: int) -> float | None:
+    closes: list[float] = []
+    for candle in candles:
+        close = _coerce_float(candle.get("close"), float("nan"))
+        if math.isfinite(close):
+            closes.append(close)
+    if len(closes) < length:
+        return None
+    # Calculate initial SMA
+    ema = sum(closes[:length]) / length
+    multiplier = 2.0 / (length + 1)
+    for price in closes[length:]:
+        ema = (price - ema) * multiplier + ema
+    return ema
+
+
 def _interval_to_minutes(interval: str) -> int:
     text = (interval or "1m").strip().lower()
     if text.endswith("ms"):
@@ -320,6 +318,9 @@ class ORBStageState:
     ) -> bool:
         if not self.enabled or self.completed_at is not None:
             return False
+        if self.last_candle_time is not None and close_time <= self.last_candle_time:
+            # Idempotency check: Don't process the same candle again
+            return False
         changed = False
         previous_high = self.range_high
         previous_low = self.range_low
@@ -374,6 +375,9 @@ class ORBStageState:
         retest_buffer: float,
         *,
         enable_retest: bool,
+        volume_ok: bool = True,
+        trend_ok_up: bool = True,
+        trend_ok_down: bool = True,
     ) -> bool:
         if not self.complete or self.range_high is None or self.range_low is None:
             return False
@@ -382,16 +386,18 @@ class ORBStageState:
         lower_trigger = self.range_low * (1.0 - breakout_buffer / 100.0)
         if close_price >= upper_trigger:
             if self.active_breakout != "up":
-                self.breakout_up += 1
-                self.active_breakout = "up"
-                self.last_error = None
-                changed = True
+                if volume_ok and trend_ok_up:
+                    self.breakout_up += 1
+                    self.active_breakout = "up"
+                    self.last_error = None
+                    changed = True
         elif close_price <= lower_trigger:
             if self.active_breakout != "down":
-                self.breakout_down += 1
-                self.active_breakout = "down"
-                self.last_error = None
-                changed = True
+                if volume_ok and trend_ok_down:
+                    self.breakout_down += 1
+                    self.active_breakout = "down"
+                    self.last_error = None
+                    changed = True
         else:
             if not enable_retest:
                 if self.active_breakout is not None and (
@@ -529,8 +535,10 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     atr_length: int = 14
     atr_multiplier: float = 1.5
     volume_ma_length: int = 20
+    enable_volume_filter: bool = False
     volume_multiplier: float = 1.0
     strong_volume_multiplier: float = 1.5
+    enable_trend_filter: bool = False
     fixed_risk: float = 200.0
     risk_pct: float = 1.0
 
@@ -606,15 +614,16 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._stage_signal_events.clear()
         self._last_ordered_stage = None
         self._last_ordered_at = None
-        self._telemetry_log(
-            "Reset ORB stage cache",
-            phase=self._PHASE_AGGREGATION,
-            deduplicate=False,
-            details={
-                "session_date": session_date.isoformat(),
-                "stages": [stage.name for stage in self._stage_cache.values()],
-            },
-        )
+        # self._telemetry_log(
+        #     "Reset ORB stage cache",
+        #     phase=self._PHASE_AGGREGATION,
+        #     level="DEBUG",
+        #     deduplicate=True,
+        #     details={
+        #         "session_date": session_date.isoformat(),
+        #         "stages": [stage.name for stage in self._stage_cache.values()],
+        #     },
+        # )
 
     # ------------------------------------------------------------------
     def _register_parameters(self) -> None:
@@ -725,6 +734,25 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 pass
         return True
 
+    def _check_volume_condition(self, volume: float, avg_volume: float | None) -> bool:
+        if not self.enable_volume_filter:
+            return True
+        if avg_volume is None or avg_volume <= 0:
+            return True
+        return volume > (avg_volume * self.volume_multiplier)
+
+    def _check_trend_condition(self, close_price: float, candles: Sequence[Mapping[str, Any]], side: str) -> bool:
+        if not self.enable_trend_filter:
+            return True
+        # Use EMA 20 for trend check
+        ema = _calculate_ema(candles, 20)
+        if ema is None:
+            return True
+        if side == "up":
+            return close_price > ema
+        else:
+            return close_price < ema
+
     # ------------------------------------------------------------------
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         if not bool(candle.get("is_closed", True)):
@@ -752,6 +780,10 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         atr_value = _calculate_atr(candles, int(self.atr_length))
         avg_volume = _moving_average_volume(candles, int(self.volume_ma_length))
         position_open = abs(self._current_position()) > 0.0
+        volume_ok = self._check_volume_condition(volume, avg_volume)
+        trend_ok_up = self._check_trend_condition(close_price, candles, "up")
+        trend_ok_down = self._check_trend_condition(close_price, candles, "down")
+
         for name, _, _ in STAGE_CONFIG:
             stage = self._stage_cache.get(name)
             if stage is None:
@@ -773,35 +805,16 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         self.breakout_buffer,
                         self.retest_buffer,
                         enable_retest=self.enable_retest,
-                )
+                        volume_ok=volume_ok,
+                        trend_ok_up=trend_ok_up,
+                        trend_ok_down=trend_ok_down,
+                    )
             if stage_changed:
-                self._publish_stage_update(stage, close_time, position_open)
-
-    async def on_market_event(self, event: Mapping[str, Any]) -> None:
-        if not isinstance(event, Mapping):
-            return
-
-        bar_payload = event.get("bar") if isinstance(event.get("bar"), Mapping) else None
-        interval_hint = (
-            (bar_payload or event).get("interval")
-            or (bar_payload or event).get("timeframe")
-        )
-        target_interval = _normalize_interval_token(self.interval)
-        if interval_hint is not None and target_interval is not None:
-            hint_token = _normalize_interval_token(str(interval_hint))
-            if hint_token is not None and hint_token != target_interval:
-                return
-
-        if event.get("is_closed") is False:
-            return
-        if bar_payload is not None and bar_payload.get("is_closed") is False:
-            return
-
-        self._handle_runner_bar_payload(event)
+                self._publish_stage_update(stage, close_time, position_open, close_price)
 
     # ------------------------------------------------------------------
     def _publish_stage_update(
-        self, stage: ORBStageState, close_time: datetime, position_open: bool
+        self, stage: ORBStageState, close_time: datetime, position_open: bool, close_price: float
     ) -> None:
         payload = stage.log_payload()
         snapshot_for_log = dict(payload)
@@ -834,6 +847,13 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             status_code, cause_code = self._stage_event_codes(
                 stage, previous_snapshot, snapshot_for_log
             )
+            
+            # Only log significant events (status_code present) to reduce noise
+            if not status_code:
+                stage.last_log_snapshot = snapshot_for_log
+                stage.last_position_open = position_open
+                return
+
             if status_code:
                 details["status_code"] = status_code
             if cause_code:
@@ -843,11 +863,26 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             details["stage"] = stage.name
             if status_code:
                 self._record_stage_signal_event(stage, close_time)
+
+            log_message = f"{stage.name} update"
+            tone = "neutral"
+            if status_code in ("breakout_up", "breakout_down"):
+                direction = "UP" if status_code == "breakout_up" else "DOWN"
+                trigger = stage.range_high if direction == "UP" else stage.range_low
+                trigger_val = f"{trigger:.2f}" if trigger is not None else "N/A"
+                log_message = f"Entry Signal: {stage.name} Breakout {direction} | Price: {close_price:.2f} | Trigger: {trigger_val} | Result: PASS"
+                tone = "positive"
+            elif status_code == "stage_completed":
+                high_val = f"{stage.range_high:.2f}" if stage.range_high is not None else "N/A"
+                low_val = f"{stage.range_low:.2f}" if stage.range_low is not None else "N/A"
+                log_message = f"{stage.name} Stage Complete | Range: {low_val}-{high_val}"
+
             self._telemetry_log(
-                f"{stage.name} stage updated",
+                log_message,
                 phase=self._PHASE_SIGNALS,
                 deduplicate=False,
                 details=details,
+                tone=tone,
             )
             stage.last_log_snapshot = snapshot_for_log
             stage.last_position_open = position_open

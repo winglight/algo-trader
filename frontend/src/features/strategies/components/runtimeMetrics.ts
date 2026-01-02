@@ -75,7 +75,7 @@ export interface KlineRuntimeMetricsViewModel {
   phases: KlineRuntimePhaseViewModel[];
 }
 
-const SIGNAL_STAGE_DISPLAY_LIMIT = 5;
+const SIGNAL_STAGE_DISPLAY_LIMIT = 3;
 const SIGNAL_EVENT_DISPLAY_LIMIT = 5;
 const SIGNAL_PROCESSING_DISPLAY_LIMIT = 10;
 
@@ -613,6 +613,37 @@ const formatPhaseMetricValue = (value: unknown): string => {
   return String(value);
 };
 
+const formatLogMetricValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return value.toString();
+    }
+    return value.toFixed(3);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return '—';
+    }
+    const timestamp = parseLogTimestamp(trimmed);
+    return timestamp ?? trimmed;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatLogMetricValue(item)).join(', ');
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '[object]';
+    }
+  }
+  return String(value);
+};
+
 const normalizeStageKey = (value: unknown): string | null => {
   if (typeof value !== 'string') {
     return null;
@@ -654,7 +685,8 @@ const describeProcessingOutcome = (
 
 const collectProcessingLogsForPhase = (
   snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined,
-  phaseKey: keyof typeof KLINE_PHASE_VARIANTS
+  phaseKey: keyof typeof KLINE_PHASE_VARIANTS,
+  normalizedTemplate?: string | null
 ): RuntimeLogEntry[] => {
   const records = extractProcessingLogSource(snapshot);
   if (!records.length) {
@@ -664,6 +696,8 @@ const collectProcessingLogsForPhase = (
     (PROCESSING_STAGE_VARIANTS[phaseKey] ?? []).map((stage) => normalizeStageKey(stage))
   );
   const entries: Array<{ entry: RuntimeLogEntry; timestampValue: number | null; order: number }> = [];
+  const stageCompleteDedup = new Set<string>();
+  const isDynamicOrb = normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY;
   let order = 0;
   for (const record of records) {
     if (!record || typeof record !== 'object') {
@@ -686,27 +720,43 @@ const collectProcessingLogsForPhase = (
     const thresholdValue = raw['threshold'] ?? raw['limit'];
     const metricValue = raw['metric'] ?? raw['value'];
     const outcome = describeProcessingOutcome(raw['passed']);
+    const isStageComplete = isDynamicOrb && isDynamicOrbStageCompleteMessage(step);
+    if (isStageComplete) {
+      const dedupKey = `${normalizeOrbStageName(step) ?? step}-${timestampValue ?? order}`;
+      if (stageCompleteDedup.has(dedupKey)) {
+        order += 1;
+        continue;
+      }
+      stageCompleteDedup.add(dedupKey);
+    }
     const predicateParts: string[] = [];
     if (comparison && thresholdValue !== null && thresholdValue !== undefined) {
-      predicateParts.push(`${comparison} ${formatPhaseMetricValue(thresholdValue)}`);
+      predicateParts.push(`${comparison} ${formatLogMetricValue(thresholdValue)}`);
     } else if (thresholdValue !== null && thresholdValue !== undefined) {
-      predicateParts.push(formatPhaseMetricValue(thresholdValue));
+      predicateParts.push(formatLogMetricValue(thresholdValue));
     }
     const predicateText = predicateParts.length ? ` (${predicateParts.join(' ')})` : '';
     const message = `${step}${predicateText} · ${outcome.label}`;
     const details: RuntimeLogDetailEntry[] = [];
-    if (metricValue !== null && metricValue !== undefined) {
-      details.push({ key: '当前值', value: formatPhaseMetricValue(metricValue) });
-    }
-    if (thresholdValue !== null && thresholdValue !== undefined) {
-      details.push({ key: '阈值', value: formatPhaseMetricValue(thresholdValue) });
-    }
-    if (comparison) {
-      details.push({ key: '比较', value: comparison });
-    }
-    const extraDetails = parseLogDetails(raw['details']);
-    if (extraDetails.length) {
-      details.push(...extraDetails);
+    if (isStageComplete) {
+      details.push({ key: '条件', value: step });
+      details.push({ key: '现值', value: formatLogMetricValue(metricValue) });
+      details.push({ key: '阈值', value: formatLogMetricValue(thresholdValue) });
+      details.push({ key: '结果', value: outcome.label });
+    } else {
+      if (metricValue !== null && metricValue !== undefined) {
+        details.push({ key: '当前值', value: formatLogMetricValue(metricValue) });
+      }
+      if (thresholdValue !== null && thresholdValue !== undefined) {
+        details.push({ key: '阈值', value: formatLogMetricValue(thresholdValue) });
+      }
+      if (comparison) {
+        details.push({ key: '比较', value: comparison });
+      }
+      const extraDetails = parseLogDetails(raw['details']);
+      if (extraDetails.length) {
+        details.push(...extraDetails);
+      }
     }
     entries.push({
       entry: {
@@ -1231,6 +1281,10 @@ const deriveSignalSide = (record: NormalizedLogRecord): 'BUY' | 'SELL' | null =>
     }
   }
   for (const detail of record.details) {
+    const normalizedKey = normalizeSignalFieldKey(detail.key);
+    if (!SIGNAL_SIDE_KEYWORDS.has(normalizedKey)) {
+      continue;
+    }
     const derived = extractSignalSideFromValue(detail.value, 1);
     if (derived) {
       return derived;
@@ -1243,21 +1297,55 @@ const deriveSignalSide = (record: NormalizedLogRecord): 'BUY' | 'SELL' | null =>
   return extractSignalSideFromValue(record.raw, 1);
 };
 
-const collectSignalEvents = (record: Record<string, unknown> | null): SignalEventViewModel[] => {
+const collectSnapshotSignalEvents = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
+): SignalEventViewModel[] => {
+  const source = Array.isArray(snapshot?.signals) ? snapshot?.signals : [];
+  if (!source.length) {
+    return [];
+  }
+  const events: SignalEventViewModel[] = [];
+  for (let index = source.length - 1; index >= 0; index -= 1) {
+    const entry = source[index] as Record<string, unknown> | null;
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const sideRaw =
+      (typeof entry.side === 'string' && entry.side) ||
+      (typeof entry.signal_side === 'string' && entry.signal_side) ||
+      (typeof entry.action === 'string' && entry.action) ||
+      (typeof entry.type === 'string' && entry.type) ||
+      null;
+    const side = sideRaw ? normalizeSignalSideString(sideRaw) : null;
+    if (!side) {
+      continue;
+    }
+    const timestamp =
+      (typeof entry.timestamp === 'string' && entry.timestamp) ||
+      (typeof entry.time === 'string' && entry.time) ||
+      (typeof entry.created_at === 'string' && entry.created_at) ||
+      null;
+    events.push({ side, timestamp });
+    if (events.length >= SIGNAL_EVENT_DISPLAY_LIMIT) {
+      break;
+    }
+  }
+  return events.reverse();
+};
+
+const collectSignalEvents = (
+  record: Record<string, unknown> | null,
+  snapshot?: StrategyRuntimeDetail['snapshot'] | null
+): SignalEventViewModel[] => {
+  const snapshotEvents = collectSnapshotSignalEvents(snapshot);
+  if (snapshotEvents.length) {
+    return snapshotEvents;
+  }
   if (!record) {
     return [];
   }
   const logRecords = sortLogRecords(
-    gatherLogRecords(
-      record['signal_events'],
-      record['signalEvents'],
-      record['events'],
-      record['logs'],
-      record['log_entries'],
-      record['logHistory'],
-      record['history'],
-      record['entries']
-    )
+    gatherLogRecords(record['signal_events'], record['signalEvents'], record['events'])
   );
 
   const events: SignalEventViewModel[] = [];
@@ -1401,9 +1489,43 @@ const collectOrderExecutions = (record: Record<string, unknown> | null): OrderEx
 interface CollectPhaseLogsOptions {
   normalizedTemplate?: string | null;
   phaseKey?: string | null;
+  includeEvents?: boolean;
 }
 
 const DYNAMIC_ORB_TEMPLATE_KEY = 'dynamic_orb_breakout';
+
+const isDynamicOrbStageCompleteMessage = (value: string | null | undefined): boolean => {
+  if (!value) {
+    return false;
+  }
+  return /orb\s*\d+.*stage\s*complete/i.test(value);
+};
+
+const normalizeOrbStageName = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const match = value.match(/orb\s*\d+/i);
+  return match ? match[0].replace(/\s+/g, '').toUpperCase() : null;
+};
+
+const buildDynamicOrbStageCompleteDetails = (
+  stageName: string | null,
+  rawDetails: Record<string, unknown> | null
+): RuntimeLogDetailEntry[] => {
+  const candlesProcessed = rawDetails?.['candles_processed'];
+  const candlesRequired = rawDetails?.['candles_required'];
+  const isComplete = toBooleanOrNull(rawDetails?.['complete']);
+  const conditionText = stageName ? `${stageName} 完成` : 'ORB 阶段完成';
+  const resultText = isComplete === false ? 'FAIL' : 'PASS';
+
+  return [
+    { key: '条件', value: conditionText },
+    { key: '现值', value: formatLogMetricValue(candlesProcessed) },
+    { key: '阈值', value: formatLogMetricValue(candlesRequired) },
+    { key: '结果', value: resultText }
+  ];
+};
 
 const formatOrbCount = (value: number | null): string | null => {
   if (value === null || Number.isNaN(value)) {
@@ -1466,6 +1588,65 @@ const deriveDynamicOrbStageSummary = (rawDetails: unknown): string | null => {
   return segments.join(' · ');
 };
 
+const OUTCOME_LABELS = ['pass', 'passed', 'success', 'ok', 'true'] as const;
+const OUTCOME_FAILURE_LABELS = ['fail', 'failed', 'error', 'false'] as const;
+
+const extractOutcomeFromText = (value: string): 'PASS' | 'FAIL' | null => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  if (/\bpass\b/.test(normalized)) {
+    return 'PASS';
+  }
+  if (/\bfail\b/.test(normalized)) {
+    return 'FAIL';
+  }
+  for (const token of OUTCOME_LABELS) {
+    if (normalized === token) {
+      return 'PASS';
+    }
+  }
+  for (const token of OUTCOME_FAILURE_LABELS) {
+    if (normalized === token) {
+      return 'FAIL';
+    }
+  }
+  return null;
+};
+
+const deriveOutcomeFromDetails = (
+  message: string,
+  details: RuntimeLogDetailEntry[]
+): 'PASS' | 'FAIL' | null => {
+  const messageOutcome = extractOutcomeFromText(message);
+  if (messageOutcome) {
+    return messageOutcome;
+  }
+  let sawPass = false;
+  for (const detail of details) {
+    const key = detail.key.trim().toLowerCase();
+    if (key === 'result' || key === 'outcome' || key === 'passed' || key === 'status') {
+      const outcome = extractOutcomeFromText(detail.value);
+      if (outcome) {
+        if (outcome === 'FAIL') {
+          return 'FAIL';
+        }
+        sawPass = true;
+      }
+      continue;
+    }
+    const outcomeFromValue = extractOutcomeFromText(detail.value);
+    if (outcomeFromValue) {
+      if (outcomeFromValue === 'FAIL') {
+        return 'FAIL';
+      }
+      sawPass = true;
+    }
+  }
+  return sawPass ? 'PASS' : null;
+};
+
 const collectPhaseLogs = (
   record: Record<string, unknown> | null,
   options: CollectPhaseLogsOptions = {}
@@ -1481,22 +1662,31 @@ const collectPhaseLogs = (
   const phaseKey = options.phaseKey ?? null;
   const enhanceDynamicOrbLogs =
     normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY && phaseKey === 'batch_aggregation';
+  const dedupeDynamicOrbStageComplete =
+    normalizedTemplate === DYNAMIC_ORB_TEMPLATE_KEY && phaseKey === 'signal_generation';
 
-  const logRecords = sortLogRecords(
-    gatherLogRecords(
-      record.logs,
-      record.log_entries,
-      record.logHistory,
-      record.history,
-      record.events,
-      record.entries
-    )
-  );
+  const includeEvents = options.includeEvents !== false;
+  const logSources = [
+    record.logs,
+    record.log_entries,
+    record.logHistory,
+    record.history,
+    includeEvents ? record.events : null,
+    record.entries
+  ];
+  const logRecords = sortLogRecords(gatherLogRecords(...logSources));
 
   const entries: RuntimeLogEntry[] = [];
+  const stageCompleteSeen = new Set<string>();
   for (const item of logRecords) {
     let message = item.message;
     let details = item.details;
+    const rawDetails = (() => {
+      const candidate = item.raw?.['details'];
+      return candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+        ? (candidate as Record<string, unknown>)
+        : null;
+    })();
 
     if (enhanceDynamicOrbLogs) {
       const summary = deriveDynamicOrbStageSummary(item.raw?.['details']);
@@ -1504,15 +1694,50 @@ const collectPhaseLogs = (
         const originalMessage = message;
         message = summary;
         if (originalMessage && originalMessage !== summary) {
-          details = [{ key: '原始消息', value: originalMessage }, ...details];
+          const normalizedOriginalMessage = originalMessage.replace(/stage\s+updated/gi, '阶段更新');
+          details = [{ key: '原始消息', value: normalizedOriginalMessage }, ...details];
+        }
+      }
+    }
+
+    if (dedupeDynamicOrbStageComplete) {
+      const statusCode = toStringOrNull(rawDetails?.['status_code']);
+      const stageName =
+        toStringOrNull(rawDetails?.['stage']) ?? normalizeOrbStageName(message) ?? normalizeOrbStageName(item.message);
+      const isStageComplete =
+        statusCode === 'stage_completed' || isDynamicOrbStageCompleteMessage(message);
+      if (isStageComplete) {
+        const timestampKey = item.timestampValue ?? item.timestamp ?? item.id;
+        const dedupKey = `${stageName ?? 'orb'}-${timestampKey}`;
+        if (stageCompleteSeen.has(dedupKey)) {
+          continue;
+        }
+        stageCompleteSeen.add(dedupKey);
+        details = buildDynamicOrbStageCompleteDetails(stageName, rawDetails);
+      }
+    }
+
+    let level = item.level;
+    let tone = item.tone;
+    if (phaseKey === 'signal_generation') {
+      const outcome = deriveOutcomeFromDetails(message, details);
+      if (outcome) {
+        if (!extractOutcomeFromText(message)) {
+          message = `${message} -> ${outcome}`;
+        }
+        if (outcome === 'FAIL') {
+          level = 'WARN';
+          tone = 'warning';
+        } else {
+          tone = 'success';
         }
       }
     }
 
     entries.push({
       id: item.id,
-      level: item.level,
-      tone: item.tone,
+      level,
+      tone,
       timestamp: item.timestamp,
       message,
       details,
@@ -1578,11 +1803,20 @@ const buildKlinePhase = (
     normalizedTemplate,
     phaseKey: normalizedKey
   });
-  const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey);
+  const processingLogs = collectProcessingLogsForPhase(snapshot ?? null, normalizedKey, normalizedTemplate);
   const logs = mergePhaseLogs(phaseLogs, processingLogs);
-  const signalEvents = key === 'signal_generation' ? collectSignalEvents(record) : [];
+  const signalEvents =
+    key === 'signal_generation' ? collectSignalEvents(record, snapshot ?? null) : [];
+  const stageLogs =
+    key === 'signal_generation'
+      ? collectPhaseLogs(record, {
+          normalizedTemplate,
+          phaseKey: normalizedKey,
+          includeEvents: false
+        })
+      : [];
   const stageSignals =
-    key === 'signal_generation' ? phaseLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
+    key === 'signal_generation' ? stageLogs.slice(0, SIGNAL_STAGE_DISPLAY_LIMIT) : [];
   const dataProcessingLogs =
     key === 'signal_generation'
       ? processingLogs.slice(0, SIGNAL_PROCESSING_DISPLAY_LIMIT)

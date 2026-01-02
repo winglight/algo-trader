@@ -40,6 +40,7 @@
 
 .cardWorking {
   border-color: rgba(96, 165, 250, 0.35);
+  background: linear-gradient(160deg, rgba(254, 249, 195, 0.8), #ffffff);
 }
 
 .cardCancelled,
@@ -56,6 +57,7 @@
 
 .cardPending {
   border-color: rgba(250, 204, 21, 0.35);
+  background: linear-gradient(160deg, rgba(254, 249, 195, 0.8), #ffffff);
 }
 
 .topRow {

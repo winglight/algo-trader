@@ -80,7 +80,6 @@ import type {
   ScannerProfileUpdatePayload,
   ScannerChildConfigUpdatePayload
 } from '@services/strategyApi';
-import StrategyPerformanceModal from './StrategyPerformanceModal';
 
 export { formatTimestamp } from './formatTimestamp';
 
@@ -95,6 +94,7 @@ interface DistributionBin {
 }
 
 const DEFAULT_DISTRIBUTION_BIN_COUNT = 12;
+const RUNTIME_PHASE_LOG_LIMIT = 3;
 
 const EMPTY_REQUEST_STATUS_MAP = Object.freeze({}) as Readonly<Record<string, RequestStatus>>;
 const EMPTY_ERROR_STRING_MAP = Object.freeze({}) as Readonly<Record<string, string>>;
@@ -273,9 +273,12 @@ interface StrategyDetailPanelProps {
   performance: StrategyPerformanceSnapshot | null;
   fallbackMode: StrategyFallbackMode;
   initialTab?: DetailTab;
+  selectedPeriod?: string;
+  onSelectedPeriodChange?: (value: string) => void;
+  headerExpanded?: boolean;
 }
 
-const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
+export const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '1 Day', value: 'day' },
   { label: '1 Week', value: '7d' },
   { label: '1 Month', value: '30d' },
@@ -1165,7 +1168,9 @@ const RiskLogList = ({ logs, status, error, onRefresh, disabled }: RiskLogListPr
                             className={styles.runtimeLogDetail}
                           >
                             <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                            <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                            <dd className={styles.runtimeLogDetailValue}>
+                              {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                            </dd>
                           </div>
                         ))}
                       </dl>
@@ -1195,6 +1200,40 @@ const BROKEN_SUBSCRIPTION_CAUSE_CODES = new Set([
 
 const normalizeDescriptor = (value: string | null | undefined): string =>
   typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+const PRICE_DETAIL_KEYWORDS = [
+  'price',
+  'close',
+  'open',
+  'high',
+  'low',
+  'level',
+  'threshold',
+  'entry',
+  'exit',
+  'stop',
+  'take',
+  'target',
+  'limit',
+  'range',
+  'ema'
+];
+
+const normalizeDetailKey = (value: string): string =>
+  value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+
+const formatRuntimeLogDetailValue = (key: string, raw: string): string => {
+  const normalizedKey = normalizeDetailKey(key);
+  const shouldFormat = PRICE_DETAIL_KEYWORDS.some((token) => normalizedKey.includes(token));
+  if (!shouldFormat) {
+    return raw;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return raw;
+  }
+  return parsed.toFixed(3);
+};
 
 const isBrokenSubscriptionCause = (causeCode: string | null, cause: string | null): boolean => {
   const normalizedCode = normalizeDescriptor(causeCode);
@@ -1845,15 +1884,16 @@ function StrategyDetailPanel({
   metrics,
   performance: performanceProp,
   fallbackMode,
-  initialTab = 'summary'
+  initialTab = 'summary',
+  selectedPeriod: selectedPeriodProp,
+  onSelectedPeriodChange,
+  headerExpanded: headerExpandedProp
 }: StrategyDetailPanelProps) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const strategyKey = strategy?.id !== undefined && strategy?.id !== null ? String(strategy.id) : null;
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
-  const [headerExpanded, setHeaderExpanded] = useState<boolean>(false);
-  const [performanceModalOpen, setPerformanceModalOpen] = useState<boolean>(false);
+  const [selectedPeriodState, setSelectedPeriodState] = useState<string>('day');
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
   const [resubscribeConId, setResubscribeConId] = useState<string>('');
@@ -1883,6 +1923,9 @@ function StrategyDetailPanel({
   const calendarLoading = Boolean(sectionLoading.calendar);
   const ordersSectionError = sectionErrors.orders ?? null;
 
+  const selectedPeriod = selectedPeriodProp ?? selectedPeriodState;
+  const setSelectedPeriod = onSelectedPeriodChange ?? setSelectedPeriodState;
+  const headerExpanded = headerExpandedProp ?? false;
   const performanceFromStore = useAppSelector((state) =>
     strategy?.id ? state.strategies.performance[strategy.id]?.[selectedPeriod] ?? null : null
   );
@@ -2304,23 +2347,6 @@ function StrategyDetailPanel({
     );
     return fromStrategyParams;
   }, [detail?.exit_config, detail?.parameters, strategy?.parameters]);
-  useEffect(() => {
-    try {
-      if (exitParameterDefinitions.length) {
-        const summary = exitParameterDefinitions.map((d) => `${d.name}:${toOptionValueString(d.value ?? d.defaultValue ?? '')}`).join(', ');
-        console.info('[ExitConfig][Panel.def-values] id=', strategy?.id ?? detail?.id, summary);
-      } else {
-        console.info('[ExitConfig][Panel.def-values] id=', strategy?.id ?? detail?.id, 'EMPTY');
-      }
-    } catch (e) { void e; }
-  }, [exitParameterDefinitions, strategy?.id, detail?.id]);
-  useEffect(() => {
-    try {
-      const detLen = Array.isArray(detail?.exit_config) ? (detail!.exit_config as Array<unknown>).length : null;
-      const stratLen = Array.isArray(strategy?.exit_config) ? (strategy!.exit_config as Array<unknown>).length : null;
-      console.info('[ExitConfig][Panel.inputs] id=', strategy?.id ?? detail?.id, 'detail.len=', detLen, 'strategy.len=', stratLen);
-    } catch (e) { void e; }
-  }, [detail?.exit_config, strategy?.exit_config, strategy?.id, detail?.id]);
   const detailParameters: Record<string, unknown> | null = useMemo(() => {
     const parameterRecord = isRecord(detail?.parameters)
       ? (detail?.parameters as Record<string, unknown>)
@@ -2334,16 +2360,6 @@ function StrategyDetailPanel({
       ...(exitRecord ?? {})
     };
   }, [detail?.parameters, detail?.parameterDefinitions, strategy?.parameters, exitParameterDefinitions]);
-  useEffect(() => {
-    try {
-      console.info(
-        '[ExitConfig][Panel.normalized] id=',
-        strategy?.id ?? detail?.id,
-        'defs.len=', exitParameterDefinitions.length,
-        'params.keys=', detailParameters ? Object.keys(detailParameters).length : null
-      );
-    } catch (e) { void e; }
-  }, [exitParameterDefinitions, detailParameters, strategy?.id, detail?.id]);
   const resubscribeInstrument = useMemo(
     () =>
       extractStrategyInstrumentMetadata(
@@ -4002,15 +4018,13 @@ function StrategyDetailPanel({
   );
 
   const beginScheduleTimezoneEdit = useCallback(() => {
-    if (!strategy?.id || summarySaving || detailStatus === 'loading' || !summaryEditAllowed) {
+    if (!strategy?.id || !summaryEditAllowed) {
       return;
     }
     setScheduleTimezoneDraft(scheduleTimezone);
     setIsEditingScheduleTimezone(true);
   }, [
     strategy?.id,
-    summarySaving,
-    detailStatus,
     summaryEditAllowed,
     scheduleTimezone
   ]);
@@ -4127,11 +4141,6 @@ function StrategyDetailPanel({
     getParameterValue,
     exitParameterDefinitions
   ]);
-  useEffect(() => {
-    try {
-      console.info('[ExitConfig][Panel.defs] id=', strategy?.id ?? detail?.id, 'defs.len=', parameterDefinitions.length);
-    } catch (e) { void e; }
-  }, [parameterDefinitions, strategy?.id, detail?.id]);
 
   type KlineParameterField = 'interval' | 'lookback' | 'aggregation';
 
@@ -4371,18 +4380,6 @@ function StrategyDetailPanel({
     const match = exitModeOptions.find((o) => o.value === currentValueString);
     return match?.label ?? (currentValueString || '—');
   }, [exitModeValueString, exitModeOptions, isDomStrategy]);
-  const exitLogRef = useRef<{ v: string | null; l: string | null; n: number } | null>(null);
-  useEffect(() => {
-    try {
-      const snapshot = { v: exitModeValueString, l: exitModeLabel, n: exitModeOptions.length };
-      const prev = exitLogRef.current;
-      if (prev && prev.v === snapshot.v && prev.l === snapshot.l && prev.n === snapshot.n) {
-        return;
-      }
-      exitLogRef.current = snapshot;
-      console.info('[ExitConfig][Panel.exitMode] id=', strategy?.id ?? detail?.id, 'value=', exitModeValueString, 'label=', exitModeLabel, 'options.len=', exitModeOptions.length);
-    } catch (e) { void e; }
-  }, [exitModeValueString, exitModeOptions.length, exitModeLabel, strategy?.id, detail?.id]);
 
   const exitSummaryFields = useMemo(() => {
     const fields: Array<{ label: string; value: string }> = [];
@@ -4736,31 +4733,6 @@ function StrategyDetailPanel({
       loadStrategyCandles({ strategyId: strategy.id, interval: resolvedCandlesInterval ?? '5m' })
     );
   }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval]);
-
-  useEffect(() => {
-    try {
-      console.info('[StrategyDetail][ExitTargets]', {
-        id: strategy?.id,
-        name: strategy?.name,
-        mode: exitModeString,
-        telemetry: {
-          sl: domRuntimeMetrics.stopLossPrice,
-          tp: domRuntimeMetrics.takeProfitPrice
-        },
-        computed: {
-          fixed_rr: computedFixedRrTargets,
-          atr: computedAtrTargets
-        },
-        latestOrder: latestOrder ? {
-          id: latestOrder.id,
-          side: latestOrder.side,
-          price: latestOrder.averagePrice ?? latestOrder.price ?? null,
-          qty: latestOrder.filledQuantity ?? latestOrder.quantity ?? null
-        } : null,
-        lastClose
-      });
-    } catch (e) { void e; }
-  }, [strategy?.id, strategy?.name, exitModeString, domRuntimeMetrics.stopLossPrice, domRuntimeMetrics.takeProfitPrice, computedFixedRrTargets.sl, computedFixedRrTargets.tp, computedAtrTargets.sl, computedAtrTargets.tp, latestOrder, lastClose]);
 
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),
@@ -5469,44 +5441,6 @@ function StrategyDetailPanel({
         className={clsx(styles.panelHeader, headerExpanded && styles.panelHeaderExpanded)}
       >
         <div className={styles.headerMeta}>
-          <div className={styles.titleRow}>
-            <h2 className={styles.panelTitle}>
-              {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - ${
-                normalizedStrategyFilePath ?? '未配置'
-              }`}
-            </h2>
-            <div className={styles.headerActions}>
-              <label className={styles.metaLabel} htmlFor="strategy-detail-period">
-                Interval
-              </label>
-              <select
-                id="strategy-detail-period"
-                className={styles.rangeSelect}
-                value={selectedPeriod}
-                onChange={(event) => setSelectedPeriod(event.target.value)}
-              >
-                {PERIOD_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className={styles.headerToggleButton}
-                onClick={() => setPerformanceModalOpen(true)}
-              >
-                绩效
-              </button>
-              <button
-                type="button"
-                className={styles.headerToggleButton}
-                onClick={() => setHeaderExpanded((current) => !current)}
-              >
-                {headerExpanded ? '收起日志' : '展开日志'}
-              </button>
-            </div>
-          </div>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Template</span>
@@ -6410,7 +6344,10 @@ function StrategyDetailPanel({
                                     >
                                       <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
                                       <dd className={styles.runtimeLogDetailValue}>
-                                        {formatDetailValue(detail.key, detail.value)}
+                                        {formatDetailValue(
+                                          detail.key,
+                                          formatRuntimeLogDetailValue(detail.key, detail.value)
+                                        )}
                                       </dd>
                                     </div>
                                   ))}
@@ -6462,7 +6399,9 @@ function StrategyDetailPanel({
                                       className={styles.runtimeLogDetail}
                                     >
                                       <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                      <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                      <dd className={styles.runtimeLogDetailValue}>
+                                        {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                                      </dd>
                                     </div>
                                   ))}
                                 </dl>
@@ -6554,7 +6493,10 @@ function StrategyDetailPanel({
                                                     {detail.key}
                                                   </dt>
                                                   <dd className={styles.runtimeLogDetailValue}>
-                                                    {detail.value}
+                                                    {formatRuntimeLogDetailValue(
+                                                      detail.key,
+                                                      detail.value
+                                                    )}
                                                   </dd>
                                                 </div>
                                               ))}
@@ -6639,7 +6581,10 @@ function StrategyDetailPanel({
                                                     {detail.key}
                                                   </dt>
                                                   <dd className={styles.runtimeLogDetailValue}>
-                                                    {detail.value}
+                                                    {formatRuntimeLogDetailValue(
+                                                      detail.key,
+                                                      detail.value
+                                                    )}
                                                   </dd>
                                                 </div>
                                               ))}
@@ -6659,7 +6604,7 @@ function StrategyDetailPanel({
                               <div className={styles.runtimePhaseLogs}>
                                 <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
                                 <ul className={styles.runtimeLogList}>
-                                  {phase.logs.map((log, index) => {
+                                  {phase.logs.slice(0, RUNTIME_PHASE_LOG_LIMIT).map((log, index) => {
                                     const logKey = `${phase.key}-${log.id}-${index}`;
                                     return (
                                       <li key={logKey} className={styles.runtimeLogItem}>
@@ -6683,13 +6628,15 @@ function StrategyDetailPanel({
                                           <dl className={styles.runtimeLogDetails}>
                                             {log.details.map((detail, detailIndex) => (
                                               <div
-                                                key={`${logKey}-detail-${detailIndex}`}
-                                                className={styles.runtimeLogDetail}
-                                              >
-                                                <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                                <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
-                                              </div>
-                                            ))}
+                                            key={`${logKey}-detail-${detailIndex}`}
+                                            className={styles.runtimeLogDetail}
+                                          >
+                                            <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                                            <dd className={styles.runtimeLogDetailValue}>
+                                              {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                                            </dd>
+                                          </div>
+                                        ))}
                                           </dl>
                                         ) : null}
                                       </li>
@@ -6704,7 +6651,7 @@ function StrategyDetailPanel({
                             <div className={styles.runtimePhaseLogs}>
                               <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
                               <ul className={styles.runtimeLogList}>
-                                {phase.logs.map((log, index) => {
+                                {phase.logs.slice(0, RUNTIME_PHASE_LOG_LIMIT).map((log, index) => {
                                   const logKey = `${phase.key}-${log.id}-${index}`;
                                   return (
                                     <li key={logKey} className={styles.runtimeLogItem}>
@@ -6732,7 +6679,9 @@ function StrategyDetailPanel({
                                               className={styles.runtimeLogDetail}
                                             >
                                               <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                              <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                              <dd className={styles.runtimeLogDetailValue}>
+                                                {formatRuntimeLogDetailValue(detail.key, detail.value)}
+                                              </dd>
                                             </div>
                                           ))}
                                         </dl>
@@ -7183,11 +7132,6 @@ function StrategyDetailPanel({
         />
       </section>
 
-      <StrategyPerformanceModal
-        open={performanceModalOpen}
-        onClose={() => setPerformanceModalOpen(false)}
-        anchorStrategy={strategy}
-      />
     </div>
   );
 }

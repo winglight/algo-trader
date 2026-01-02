@@ -202,12 +202,13 @@ class StrategyPerformanceRepository:
         end: datetime | None = None,
         page: int = 1,
         page_size: int = 50,
+        filled_only: bool = True,
     ) -> OrderPageResult:
         where_sql, params = await self._build_filters(
             strategy_id,
             start=start,
             end=end,
-            filled_only=False,
+            filled_only=filled_only,
         )
         
         base_sql = "SELECT * FROM orders"

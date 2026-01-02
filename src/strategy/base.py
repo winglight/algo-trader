@@ -489,7 +489,10 @@ class BaseStrategy:
         def _resolve_configured_risk() -> float | None:
             nonlocal atr_value
             if config.mode == ExitMode.FIXED_RR:
-                return _positive(config.risk_amount)
+                risk_val = _positive(config.risk_amount)
+                if risk_val is None:
+                    return None
+                return risk_val
             atr_source = atr_value
             if atr_source is None:
                 atr_source = state.current_atr(max(config.atr_length, 1))
