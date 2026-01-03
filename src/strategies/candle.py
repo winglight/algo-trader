@@ -2308,36 +2308,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if not math.isfinite(price):
             return
 
-        position: float | None = None
-        entry_price: float | None = None
-        risk = getattr(self, "risk_manager", None)
-        if risk is not None:
-            identifier = getattr(self, "identifier", None) or self.name
-            try:
-                state = risk.current_state(identifier)
-            except Exception:
-                state = None
-            if isinstance(state, Mapping):
-                try:
-                    position = float(state.get("net_position", 0.0) or 0.0)
-                except Exception:
-                    position = 0.0
-                try:
-                    entry_value = state.get("avg_entry_price") or state.get("entry_price")
-                    entry_price = float(entry_value) if entry_value is not None else None
-                except Exception:
-                    entry_price = None
-
-        if position is None:
-            try:
-                position = float(getattr(self, "_position", 0.0))
-            except Exception:
-                position = 0.0
-        if entry_price is None:
-            try:
-                entry_price = float(getattr(self, "_entry_price", 0.0))
-            except Exception:
-                entry_price = None
+        position, entry_price = self._resolve_position_state()
 
         if abs(position) <= 1e-9:
             self._base_exit_dispatched = False
@@ -2375,35 +2346,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if self._base_exit_dispatched:
             return
 
-        qty = abs(position)
-        side = "SELL" if position > 0 else "BUY"
-        reason_prefix = getattr(self, "strategy_type", None) or self.name or "strategy"
-        try:
-            reason_prefix = str(reason_prefix).strip().lower().replace(" ", "_")
-        except Exception:
-            reason_prefix = "strategy"
-        reason = f"{reason_prefix}_exit_tp" if triggered_tp else f"{reason_prefix}_exit_sl"
-        metadata: dict[str, Any] = {
-            "symbol": getattr(self, "symbol", "") or "",
-            "entry_price": entry_price if entry_price is not None else None,
-            "exit_mode": exit_targets.mode.value,
-        }
-        if stop_price is not None:
-            metadata["evaluated_stop_loss"] = float(stop_price)
-        if take_profit is not None:
-            metadata["evaluated_take_profit"] = float(take_profit)
-        mode_label = str(getattr(exit_targets.mode, "value", exit_targets.mode or "")).upper()
-        trigger_label = "止盈" if triggered_tp else "止损"
-        exit_label = f"{('固定RR' if mode_label == 'FIXED_RR' else mode_label)}-{trigger_label}"
-        metadata["exit_label"] = exit_label
-        order_payload: dict[str, Any] = {
-            "side": side,
-            "quantity": float(qty),
-            "order_type": "MARKET",
-            "symbol": getattr(self, "symbol", "") or "",
-            "reason": reason,
-            "metadata": metadata,
-        }
+        order_payload, exit_label = self._build_exit_order_payload(
+            position=position,
+            entry_price=entry_price,
+            exit_targets=exit_targets,
+            triggered_tp=triggered_tp,
+            triggered_sl=triggered_sl,
+        )
         try:
             setattr(self, "_position", float(position))
         except Exception:
@@ -2416,8 +2365,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 tone="positive",
                 phase=self._PHASE_SIGNALS,
                 details={
-                    "side": side,
-                    "quantity": float(qty),
+                    "side": order_payload.get("side"),
+                    "quantity": float(order_payload.get("quantity") or 0.0),
                     "trigger": "take_profit" if triggered_tp else "stop_loss",
                 },
                 deduplicate=False,

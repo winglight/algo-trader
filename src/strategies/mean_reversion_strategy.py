@@ -10,6 +10,7 @@ from typing import Any, Deque, Dict, Mapping
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from src.data_layer import DataSubscriptionRequest, get_data_source_manager
 from src.market_data.history_chunks import load_history_with_backoff
+from src.strategy.exit import ExitMode
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.templates import StrategySignal, StrategyTemplate
 
@@ -315,25 +316,15 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         raw_quantity = getattr(self, "order_quantity", 0)
         quantity, fractional_quantity = self._resolve_order_quantity(raw_quantity)
         quantity = int(quantity)
+        exit_mode = getattr(getattr(self, "exit_config", None), "mode", ExitMode.NONE)
+        exit_override = exit_mode is not ExitMode.NONE
 
         if quantity <= 0:
             return
 
-        exit_quantity = quantity
-        risk = getattr(self, "risk_manager", None)
-        if risk is not None:
-            identifier = getattr(self, "identifier", None) or self.name
-            try:
-                state = risk.current_state(identifier)
-            except Exception:
-                state = None
-            if isinstance(state, Mapping):
-                try:
-                    net_position = float(state.get("net_position", 0.0) or 0.0)
-                except Exception:
-                    net_position = 0.0
-                if abs(net_position) >= 1:
-                    exit_quantity = int(abs(net_position))
+        exit_quantity = int(self._resolve_exit_quantity(fallback_quantity=quantity))
+        if exit_quantity <= 0:
+            exit_quantity = quantity
 
         raw_quantity_float: float | None
         try:
@@ -498,26 +489,26 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     new_position=1,
                 )
                 return
-        elif self._position > 0 and zscore >= exit_threshold:
+        elif self._position > 0 and zscore >= exit_threshold and not exit_override:
             enqueue_signal(
                 StrategySignal(
                     side="SELL",
                     quantity=exit_quantity,
                     reason="mean-reversion-exit",
-                    metadata=build_metadata(),
+                    metadata={**build_metadata(), "close_position": True},
                 ),
                 event="exit",
                 tone="neutral",
                 new_position=0,
             )
             return
-        elif self._position < 0 and zscore <= -exit_threshold:
+        elif self._position < 0 and zscore <= -exit_threshold and not exit_override:
             enqueue_signal(
                 StrategySignal(
                     side="BUY",
                     quantity=exit_quantity,
                     reason="mean-reversion-exit",
-                    metadata=build_metadata(),
+                    metadata={**build_metadata(), "close_position": True},
                 ),
                 event="exit",
                 tone="neutral",

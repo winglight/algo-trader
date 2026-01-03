@@ -1705,6 +1705,66 @@ class OrderExecutionService:
                             else:
                                 candidate = await self._repository.get_by_id(candidate.id) or candidate
                         record = candidate
+            if record is not None:
+                context = self._extract_trade_match_context(update)
+                symbol_candidates = (
+                    self._symbol_candidates_for_match(context) if context is not None else ()
+                )
+                record_symbol = self._normalize_symbol_for_match(record.symbol)
+                if (
+                    record_symbol
+                    and symbol_candidates
+                    and record_symbol not in symbol_candidates
+                ):
+                    alternate = await self._match_order_by_context(update)
+                    if alternate is not None and alternate.id != record.id:
+                        if record.id is not None:
+                            try:
+                                await self._repository.update_fields(
+                                    record.id,
+                                    {"ib_order_id": None},
+                                )
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed to release conflicting ib_order_id %s from order %s during symbol mismatch",
+                                    identifier,
+                                    record.id,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.existing_order_id": record.id,
+                                    },
+                                )
+                        if alternate.id is not None and self._normalise_identifier(alternate.ib_order_id) != identifier:
+                            try:
+                                await self._repository.update_fields(
+                                    alternate.id,
+                                    {"ib_order_id": identifier},
+                                )
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed assigning ib_order_id %s to order %s during symbol mismatch",
+                                    identifier,
+                                    alternate.id,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.reassigned_to": alternate.id,
+                                    },
+                                )
+                            else:
+                                alternate = await self._repository.get_by_id(alternate.id) or alternate
+                        LOGGER.warning(
+                            "Reassigned ib_order_id %s after symbol mismatch (from=%s to=%s symbols=%s)",
+                            identifier,
+                            record.id,
+                            alternate.id,
+                            ",".join(symbol_candidates) if symbol_candidates else None,
+                            extra={
+                                "orders.ib_order_id": identifier,
+                                "orders.reassigned_from": record.id,
+                                "orders.reassigned_to": alternate.id,
+                            },
+                        )
+                        record = alternate
         if record is None and perm_identifier:
             record = await self._repository.get_by_ib_perm_id(perm_identifier)
         if record is None and update.client_order_id:

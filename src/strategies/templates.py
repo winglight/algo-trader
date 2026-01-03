@@ -307,6 +307,34 @@ class StrategyTemplate(BaseStrategy):
         while self._signals:
             signal = self._signals.popleft()
             payload = signal.as_dict()
+            metadata = payload.get("metadata")
+            if isinstance(metadata, Mapping) and metadata.get("close_position"):
+                current_position = self._current_position()
+                if abs(current_position) <= 1e-9:
+                    fallback_position, _ = self._resolve_position_state(
+                        use_strategy_position=False
+                    )
+                    current_position = fallback_position
+                if abs(current_position) <= 1e-9:
+                    fallback_quantity = self._coerce_float(payload.get("quantity") or 0.0)
+                    side_value = str(payload.get("side", "")).strip().upper()
+                    if fallback_quantity and side_value in {
+                        OrderSide.BUY.value,
+                        OrderSide.SELL.value,
+                    }:
+                        current_position = (
+                            fallback_quantity
+                            if side_value == OrderSide.BUY.value
+                            else -fallback_quantity
+                        )
+                if abs(current_position) <= 1e-9:
+                    continue
+                payload["side"] = (
+                    OrderSide.SELL.value if current_position > 0 else OrderSide.BUY.value
+                )
+                payload["quantity"] = abs(float(current_position))
+                orders.append(payload)
+                continue
             exit_targets = self.evaluate_exit_signal(
                 position=float(signal.quantity)
                 * (1.0 if signal.side.upper() == OrderSide.BUY.value else -1.0),
