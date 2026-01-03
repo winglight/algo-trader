@@ -578,6 +578,116 @@ class BaseStrategy:
         )
 
     # ------------------------------------------------------------------
+    def _resolve_position_state(
+        self,
+        *,
+        position: float | None = None,
+        entry_price: float | None = None,
+        use_strategy_position: bool = True,
+    ) -> tuple[float, float | None]:
+        resolved_position = position
+        resolved_entry = entry_price
+        risk = getattr(self, "risk_manager", None)
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
+            try:
+                state = risk.current_state(identifier)
+            except Exception:
+                state = None
+            if isinstance(state, Mapping):
+                if resolved_position is None:
+                    try:
+                        resolved_position = float(state.get("net_position", 0.0) or 0.0)
+                    except Exception:
+                        resolved_position = 0.0
+                if resolved_entry is None:
+                    try:
+                        entry_value = state.get("avg_entry_price") or state.get("entry_price")
+                        resolved_entry = (
+                            float(entry_value) if entry_value is not None else None
+                        )
+                    except Exception:
+                        resolved_entry = None
+        if resolved_position is None:
+            if use_strategy_position:
+                resolved_position = (
+                    self._coerce_float(getattr(self, "_position", 0.0), default=0.0) or 0.0
+                )
+            else:
+                resolved_position = 0.0
+        if resolved_entry is None:
+            resolved_entry = self._coerce_float(getattr(self, "_entry_price", None))
+        return resolved_position, resolved_entry
+
+    # ------------------------------------------------------------------
+    def _resolve_exit_quantity(self, *, fallback_quantity: float | None = None) -> float:
+        position, _ = self._resolve_position_state()
+        if abs(position) > 1e-9:
+            return abs(float(position))
+        current_position = getattr(self, "_current_position", None)
+        if callable(current_position):
+            try:
+                resolved = float(current_position())
+            except Exception:
+                resolved = 0.0
+            if abs(resolved) > 1e-9:
+                return abs(resolved)
+        if fallback_quantity is None:
+            return 0.0
+        try:
+            return abs(float(fallback_quantity))
+        except (TypeError, ValueError):
+            return 0.0
+
+    # ------------------------------------------------------------------
+    def _build_exit_order_payload(
+        self,
+        *,
+        position: float,
+        entry_price: float | None,
+        exit_targets: ExitEvaluationResult,
+        triggered_tp: bool,
+        triggered_sl: bool,
+        reason_prefix: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        qty = abs(float(position))
+        side = "SELL" if position > 0 else "BUY"
+        prefix = reason_prefix or getattr(self, "strategy_type", None) or self.name or "strategy"
+        try:
+            prefix = str(prefix).strip().lower().replace(" ", "_")
+        except Exception:
+            prefix = "strategy"
+        reason = f"{prefix}_exit_tp" if triggered_tp else f"{prefix}_exit_sl"
+        payload_metadata: dict[str, Any] = {
+            "symbol": getattr(self, "symbol", "") or "",
+            "entry_price": entry_price if entry_price is not None else None,
+            "exit_mode": exit_targets.mode.value,
+            "close_position": True,
+        }
+        stop_price = exit_targets.stop_loss
+        if stop_price is not None:
+            payload_metadata["evaluated_stop_loss"] = float(stop_price)
+        take_profit = exit_targets.take_profit
+        if take_profit is not None:
+            payload_metadata["evaluated_take_profit"] = float(take_profit)
+        if metadata:
+            payload_metadata.update(dict(metadata))
+        mode_label = str(getattr(exit_targets.mode, "value", exit_targets.mode or "")).upper()
+        trigger_label = "止盈" if triggered_tp else "止损"
+        exit_label = f"{('固定RR' if mode_label == 'FIXED_RR' else mode_label)}-{trigger_label}"
+        payload_metadata["exit_label"] = exit_label
+        order_payload: dict[str, Any] = {
+            "side": side,
+            "quantity": float(qty),
+            "order_type": "MARKET",
+            "symbol": getattr(self, "symbol", "") or "",
+            "reason": reason,
+            "metadata": payload_metadata,
+        }
+        return order_payload, exit_label
+
+    # ------------------------------------------------------------------
     def _coerce_float(self, value: Any, *, default: float | None = None) -> float | None:
         try:
             if value is None:

@@ -15,6 +15,7 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
 
 from .candle import CandleSubscriptionStrategy
 from .templates import StrategyTemplate
+from src.strategy.exit import ExitMode
 
 
 DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
@@ -687,8 +688,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         exchange, sec_type = self._resolve_instrument(self.symbol)
         metadata: Dict[str, Any] = {
             "entry_price": float(entry_price),
-            "stop_loss": float(stop_price),
-            "take_profit": float(target),
             "range_high": float(self._range_high or 0.0),
             "range_low": float(self._range_low or 0.0),
             "range_boundary": float(range_boundary),
@@ -697,6 +696,24 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             "timestamp": candle_ts.astimezone(timezone.utc).isoformat(),
             "quantity": float(quantity),
         }
+        exit_mode = getattr(getattr(self, "exit_config", None), "mode", ExitMode.NONE)
+        if exit_mode is ExitMode.NONE:
+            metadata["stop_loss"] = float(stop_price)
+            metadata["take_profit"] = float(target)
+        else:
+            metadata["exit_mode"] = exit_mode.value
+            exit_targets = self.evaluate_exit_signal(
+                position=float(quantity) * (1.0 if side == "BUY" else -1.0),
+                entry_price=float(entry_price),
+                account_equity=getattr(self, "account_equity", None),
+                bar=candle,
+                is_dom=False,
+            )
+            if exit_targets is not None:
+                if exit_targets.stop_loss is not None:
+                    metadata["evaluated_stop_loss"] = float(exit_targets.stop_loss)
+                if exit_targets.take_profit is not None:
+                    metadata["evaluated_take_profit"] = float(exit_targets.take_profit)
 
         order_payload: Dict[str, Any] = {
             "side": side,
