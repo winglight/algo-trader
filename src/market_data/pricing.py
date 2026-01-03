@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
+from ..common.pricing_defaults import extract_index_future_root
 
 __all__ = ["PriceNormalizationContext", "PriceNormalizer"]
 
@@ -92,16 +93,30 @@ class PriceNormalizer:
                 )
         symbol_key = (symbol or "").upper()
         sec_key = (sec_type or "").upper()
+        root_key = extract_index_future_root(symbol_key) if symbol_key else ""
         if sec_key and symbol_key:
             rule = self._sec_symbol_rules.get((sec_key, symbol_key))
             if rule is not None:
                 return PriceNormalizationContext(
                     scale=rule, source=f"rule.{sec_key}:{symbol_key}"
                 )
+        # Fallback to index future root symbol if present (e.g., M2KZ25 -> M2K)
+        if sec_key and root_key:
+            rule = self._sec_symbol_rules.get((sec_key, root_key))
+            if rule is not None:
+                return PriceNormalizationContext(
+                    scale=rule, source=f"rule.{sec_key}:{root_key}"
+                )
         if symbol_key:
             rule = self._symbol_rules.get(symbol_key)
             if rule is not None:
                 return PriceNormalizationContext(
                     scale=rule, source=f"rule.{symbol_key}"
+                )
+        if root_key:
+            rule = self._symbol_rules.get(root_key)
+            if rule is not None:
+                return PriceNormalizationContext(
+                    scale=rule, source=f"rule.{root_key}"
                 )
         return PriceNormalizationContext(scale=1.0, source="default")
