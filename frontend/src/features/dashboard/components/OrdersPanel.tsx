@@ -123,7 +123,7 @@ function OrdersPanel({
               className={`${styles.tag} ${styles.tagSelected}`}
               onClick={() => setScope(scope === 'active' ? 'all' : 'active')}
             >
-              {scope === 'active' ? '有效' : t('dashboard.orders.filter_all')}
+              {scope === 'active' ? t('dashboard.orders.filter_active') : t('dashboard.orders.filter_all')}
             </button>
           </div>
           <div className={styles.assetTags}>
