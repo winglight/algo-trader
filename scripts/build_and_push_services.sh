@@ -164,6 +164,7 @@ for i in "${!services[@]}"; do
       -t "$image_latest" \
       --build-arg VITE_API_BASE_URL="$api_base" \
       --build-arg VITE_WS_URL="$ws_url" \
+      --build-arg APP_VERSION="$TAG" \
       --push \
       .
   else

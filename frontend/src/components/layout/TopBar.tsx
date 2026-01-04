@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import ServiceStatusPanel from '@features/dashboard/components/ServiceStatusPanel';
 import { useAppSelector } from '@store/hooks';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useThrottledValue } from '../../hooks/useThrottledValue';
 import styles from './TopBar.module.css';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +22,21 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
     (state) => state.strategies.marketDataSubscriptions
   );
   const { t, i18n } = useTranslation();
+
+  const [version, setVersion] = useState<string>('');
+
+  useEffect(() => {
+    fetch('/version.json')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.version) {
+          setVersion(data.version);
+        }
+      })
+      .catch(() => {
+        // Ignore error
+      });
+  }, []);
 
   // 节流订阅数据以减少顶部按钮文本频繁刷新造成的闪烁
   const throttledSubscriptions = useThrottledValue(subscriptions, 1000);
@@ -100,13 +115,6 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
         </button>
         <button
           type="button"
-          className={clsx(styles.iconButton, styles.linkButton)}
-          onClick={() => window.open('/optimizer/plans', '_blank', 'noopener,noreferrer')}
-        >
-          {t('topbar.buttons.optimizerPlans')}
-        </button>
-        <button
-          type="button"
           className={styles.iconButton}
           onClick={toggleLanguage}
           title={i18n.language === 'zh' ? t('topbar.lang.switch_to_en') : t('topbar.lang.switch_to_zh')}
@@ -116,7 +124,7 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
         <div className={styles.userBadge}>
           <div className={styles.userInfo}>
             <span className={styles.userName}>{user?.username ?? t('topbar.user.guest')}</span>
-            <span className={styles.userRole}>{roleLabel || t('topbar.user.role_guest')}</span>
+            <span className={styles.userRole}>{roleLabel || (version ? `v${version}` : t('topbar.user.role_guest'))}</span>
           </div>
         </div>
       </div>
