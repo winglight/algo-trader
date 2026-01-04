@@ -8,11 +8,13 @@ ARG VITE_API_BASE_URL=""
 ARG VITE_WS_URL=""
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
 ENV VITE_WS_URL=${VITE_WS_URL}
+ARG APP_VERSION=""
 
 COPY frontend/package.json frontend/package-lock.json* ./
 RUN npm ci --include=dev
 
 COPY frontend/ .
+RUN if [ -n "$APP_VERSION" ]; then mkdir -p public && echo "{\"version\": \"$APP_VERSION\"}" > public/version.json; fi
 COPY packages/ui-kit/src /app/packages/ui-kit/src
 RUN npm run build
 
