@@ -346,6 +346,7 @@
       },
       "last_sync_prefix": "Last sync:",
       "filter_all": "All",
+      "filter_active": "Active",
       "empty": "No orders",
       "card": {
         "status": {

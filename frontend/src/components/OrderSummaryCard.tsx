@@ -148,13 +148,23 @@ function OrderSummaryCard({
     const dt = new Date(normalizedIso);
     const now = new Date();
     const sameDay = now.getFullYear() === dt.getFullYear() && now.getMonth() === dt.getMonth() && now.getDate() === dt.getDate();
-    if (!sameDay) return '1天前';
+    const isEn = i18n.language === 'en';
+    
+    if (!sameDay) {
+      if (isEn) {
+        const diffMs = now.getTime() - dt.getTime();
+        const diffDays = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+        return `${diffDays} D`;
+      }
+      return '1天前';
+    }
+    
     const diffSec = Math.max(0, Math.floor((now.getTime() - dt.getTime()) / 1000));
-    if (diffSec < 60) return `${diffSec}秒前`;
+    if (diffSec < 60) return isEn ? `${diffSec} s` : `${diffSec}秒前`;
     const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}分钟前`;
+    if (diffMin < 60) return isEn ? `${diffMin} m` : `${diffMin}分钟前`;
     const diffHour = Math.floor(diffMin / 60);
-    return `${diffHour}小时前`;
+    return isEn ? `${diffHour} h` : `${diffHour}小时前`;
   })();
 
   const timeIntensityClass = (() => {
@@ -186,6 +196,11 @@ function OrderSummaryCard({
     const diffDays = Math.floor((startOf(now).getTime() - startOf(executed).getTime()) / 86400000);
     if (diffDays <= 0) return t('dashboard.orders.card.executed_tag.today');
     if (diffDays === 1) return t('dashboard.orders.card.executed_tag.yesterday');
+    
+    if (i18n.language === 'en' && diffDays >= 2) {
+      return executed.toLocaleDateString('en-US', { weekday: 'short' });
+    }
+    
     if (diffDays === 2) return t('dashboard.orders.card.executed_tag.day_before_yesterday');
     return t('dashboard.orders.card.executed_tag.earlier');
   };
