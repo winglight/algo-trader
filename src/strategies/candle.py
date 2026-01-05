@@ -1041,6 +1041,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _extract_candle_end(self, candle: Mapping[str, Any]) -> datetime | None:
+        start = self._maybe_parse_timestamp(
+            candle.get("start") or candle.get("open_time")
+        )
+        if start is not None:
+            aligned = _floor_timestamp(start, self._interval_delta)
+            return aligned + self._interval_delta
         end = self._maybe_parse_timestamp(
             candle.get("end") or candle.get("close_time")
         )

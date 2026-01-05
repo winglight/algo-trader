@@ -619,9 +619,9 @@ class MinuteBarAggregator:
     @staticmethod
     def _normalise_record(record: Mapping[str, Any]) -> dict[str, Any] | None:
         timestamp_value = (
-            record.get("timestamp")
-            or record.get("start")
+            record.get("start")
             or record.get("open_time")
+            or record.get("timestamp")
             or record.get("time")
         )
         timestamp = ensure_utc_datetime(_coerce_timestamp(timestamp_value))
