@@ -1723,6 +1723,150 @@ class CandleSubscriptionStrategy(BaseStrategy):
             backoff_multiplier=backoff,
         )
 
+    def _resolve_market_data_client(self) -> Any | None:
+        bootstrapper = getattr(self, "market_data_bootstrapper", None)
+        if bootstrapper is not None:
+            candidate = getattr(bootstrapper, "_client", None)
+            if candidate is not None:
+                return candidate
+        candidate = getattr(self, "market_data_client", None)
+        if candidate is not None:
+            return candidate
+        return None
+
+    def _fetch_history_from_market_data_service(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        interval: timedelta,
+        force_ib: bool = False,
+    ) -> list[Mapping[str, Any]]:
+        if not symbol:
+            return []
+        client = self._resolve_market_data_client()
+        if client is None:
+            return []
+        try:
+            response = self._run_coro(
+                client.fetch_historical(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    start=start,
+                    end=end,
+                    force_ib=force_ib if force_ib else None,
+                )
+            )
+        except Exception:
+            self.logger.debug(
+                "Market data history request failed",
+                extra={"timeframe": timeframe, "symbol": symbol, "force_ib": force_ib},
+                exc_info=True,
+            )
+            return []
+        items = getattr(response, "items", None)
+        if not items:
+            return []
+        records: list[Mapping[str, Any]] = []
+        for item in list(items):
+            ts = getattr(item, "timestamp", None)
+            if not isinstance(ts, datetime):
+                continue
+            records.append(
+                {
+                    "symbol": symbol,
+                    "interval": timeframe,
+                    "start": ts.isoformat(),
+                    "open": getattr(item, "open", None),
+                    "high": getattr(item, "high", None),
+                    "low": getattr(item, "low", None),
+                    "close": getattr(item, "close", None),
+                    "volume": getattr(item, "volume", None) or 0.0,
+                    "is_closed": True,
+                }
+            )
+        return records
+
+    def _load_history_records(
+        self,
+        *,
+        request: DataSubscriptionRequest,
+        start: datetime,
+        end: datetime,
+        interval: timedelta,
+        config: HistoryReplayConfig | None = None,
+        force_ib: bool = False,
+        raise_on_failure: bool = False,
+    ) -> list[Mapping[str, Any]]:
+        if config is None:
+            config = self._history_replay_config()
+        manager = self._data_layer_manager
+        if manager is None:
+            try:
+                manager = get_data_source_manager()
+            except RuntimeError:
+                manager = None
+        if manager is not None:
+            try:
+                if force_ib:
+                    options = dict(request.options or {})
+                    options["force_ib"] = True
+                    effective_request = DataSubscriptionRequest(
+                        channel=request.channel,
+                        symbol=request.symbol,
+                        interval=request.interval,
+                        options=options,
+                    )
+                else:
+                    effective_request = request
+                return self._run_coro(
+                    load_history_with_backoff(
+                        manager,
+                        effective_request,
+                        start=start,
+                        end=end,
+                        interval=interval,
+                        config=config,
+                        logger=self.logger,
+                    )
+                )
+            except DataSourceError:
+                if self._resolve_market_data_client() is None and raise_on_failure:
+                    raise
+                self.logger.debug(
+                    "Data layer backfill failed; falling back to market data service",
+                    extra={"symbol": request.symbol, "interval": request.interval},
+                    exc_info=True,
+                )
+            except Exception:
+                if self._resolve_market_data_client() is None and raise_on_failure:
+                    raise DataSourceError("historical market data unavailable")
+                self.logger.debug(
+                    "Data layer backfill failed; falling back to market data service",
+                    extra={"symbol": request.symbol, "interval": request.interval},
+                    exc_info=True,
+                )
+
+        symbol = (request.symbol or self.symbol or "").strip().upper()
+        timeframe = str(
+            request.interval
+            or (request.options or {}).get("interval")
+            or self.interval
+        )
+        records = self._fetch_history_from_market_data_service(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            interval=interval,
+            force_ib=force_ib,
+        )
+        if records or not raise_on_failure:
+            return records
+        raise DataSourceError("historical market data unavailable")
+
     # ------------------------------------------------------------------
     def _ensure_unified_subscription(self) -> None:
         if not self._use_unified_data:
@@ -1775,16 +1919,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         history_records: Sequence[Mapping[str, Any]] = []
         if not self._history_backfill_completed:
             try:
-                history_records = self._run_coro(
-                    load_history_with_backoff(
-                        manager,
-                        request,
-                        start=start,
-                        end=now,
-                        interval=delta,
-                        config=config,
-                        logger=self.logger,
-                    )
+                history_records = self._load_history_records(
+                    request=request,
+                    start=start,
+                    end=now,
+                    interval=delta,
+                    config=config,
+                    raise_on_failure=True,
                 )
                 self._history_backfill_completed = True
                 self._history_backfill_failed = False
