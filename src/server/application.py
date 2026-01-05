@@ -1260,9 +1260,69 @@ def create_app(
     service_status_cache_lock = asyncio.Lock()
     service_status_cache_stop = asyncio.Event()
     service_status_cache_task: asyncio.Task | None = None
+    orders_registry_monitor_stop = asyncio.Event()
+    orders_registry_monitor_task: asyncio.Task | None = None
 
     app.state.service_status_cache = service_status_cache
     app.state.service_status_cache_lock = service_status_cache_lock
+
+    async def _resolve_orders_registry_url() -> str | None:
+        discovery = resources.service_discovery
+        if discovery is not None and settings.service_discovery_enabled:
+            try:
+                instance = await discovery.get_service("orders")
+            except Exception:
+                return None
+            if instance is not None:
+                resolved = build_service_url(instance)
+                normalized = normalize_service_url(resolved) or resolved
+                if isinstance(normalized, str) and normalized.strip():
+                    return normalized.strip().rstrip("/")
+        fallback = settings.orders_service_url
+        if isinstance(fallback, str) and fallback.strip():
+            return fallback.strip().rstrip("/")
+        return None
+
+    async def _refresh_orders_client(
+        *,
+        resolved_url: str | None,
+        current_client: OrderServiceClient | None,
+    ) -> bool:
+        nonlocal settings
+        if not resolved_url:
+            return False
+
+        target_url = resolved_url.rstrip("/")
+        current_url = (
+            current_client._base_url
+            if isinstance(current_client, OrderServiceClient)
+            else None
+        )
+        if current_url == target_url and current_url:
+            return True
+
+        async def _close_client(client: OrderServiceClient) -> None:
+            with suppress(Exception):
+                await client.aclose()
+
+        if current_client is not None:
+            await _close_client(current_client)
+
+        new_client = OrderServiceClient(
+            target_url,
+            timeout=settings.orders_request_timeout,
+        )
+        resources.orders_client = new_client
+        app.state.orders_client = new_client
+        app.state.orders_client_timeout = getattr(
+            new_client,
+            "_timeout",
+            settings.orders_request_timeout,
+        )
+        if settings.orders_service_url != target_url:
+            settings = replace(settings, orders_service_url=target_url)
+            app.state.settings = settings
+        return True
 
     async def _refresh_service_status_cache() -> bool:
         nonlocal settings, discovered_services, resolve_required_fn
@@ -1397,6 +1457,57 @@ def create_app(
             service_status_cache_task.cancel()
             with suppress(asyncio.CancelledError):
                 await service_status_cache_task
+
+    async def _orders_registry_monitor() -> None:
+        retry_delay = 3.0
+        normal_delay = max(
+            5.0, float(getattr(settings, "service_status_refresh_interval", 30.0))
+        )
+        while not orders_registry_monitor_stop.is_set():
+            current_client = resources.orders_client or getattr(
+                app.state, "orders_client", None
+            )
+            current_url = (
+                current_client._base_url
+                if isinstance(current_client, OrderServiceClient)
+                else None
+            )
+            needs_refresh = not current_url
+            resolved_url = None
+            if needs_refresh or current_url is None:
+                resolved_url = await _resolve_orders_registry_url()
+            elif current_url:
+                resolved_url = await _resolve_orders_registry_url()
+                if resolved_url and resolved_url.rstrip("/") != current_url:
+                    needs_refresh = True
+            if needs_refresh:
+                updated = await _refresh_orders_client(
+                    resolved_url=resolved_url, current_client=current_client
+                )
+                delay = normal_delay if updated else retry_delay
+            else:
+                delay = normal_delay
+            try:
+                await asyncio.wait_for(
+                    orders_registry_monitor_stop.wait(), timeout=delay
+                )
+            except asyncio.TimeoutError:
+                continue
+
+    @app.on_event("startup")
+    async def _start_orders_registry_monitor() -> None:
+        nonlocal orders_registry_monitor_task
+        orders_registry_monitor_task = asyncio.create_task(
+            _orders_registry_monitor()
+        )
+
+    @app.on_event("shutdown")
+    async def _stop_orders_registry_monitor() -> None:
+        orders_registry_monitor_stop.set()
+        if orders_registry_monitor_task is not None:
+            orders_registry_monitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await orders_registry_monitor_task
 
     service_controller = resources.service_controller or ServiceController(
         service_registry,
