@@ -484,8 +484,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
 
     def _update_aggregations(self, candle: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+        timestamp = candle.get("start")
+        if not isinstance(timestamp, datetime):
+            timestamp = candle.get("end")
         record = {
-            "timestamp": candle["end"],
+            "timestamp": timestamp,
             "open": candle["open"],
             "high": candle["high"],
             "low": candle["low"],
