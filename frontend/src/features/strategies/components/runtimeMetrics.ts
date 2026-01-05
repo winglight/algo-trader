@@ -621,6 +621,9 @@ const formatLogMetricValue = (value: unknown): string => {
     if (!Number.isFinite(value)) {
       return value.toString();
     }
+    if (Number.isInteger(value)) {
+      return value.toString();
+    }
     return value.toFixed(3);
   }
   if (typeof value === 'string') {
