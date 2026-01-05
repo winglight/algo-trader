@@ -8,8 +8,7 @@ from statistics import mean
 from typing import Any, Deque, Dict, Mapping
 
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
-from src.data_layer import DataSubscriptionRequest, get_data_source_manager
-from src.market_data.history_chunks import load_history_with_backoff
+from src.data_layer import DataSubscriptionRequest
 from src.strategy.exit import ExitMode
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.templates import StrategySignal, StrategyTemplate
@@ -216,62 +215,52 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         if len(self._history) < self._history.maxlen:
             if self._use_unified_data and not self._initial_backfill_requested:
-                manager = None
                 try:
-                    manager = self._data_layer_manager or get_data_source_manager()
-                except Exception:
-                    manager = None
-                if manager is not None:
+                    have = len(self._history)
+                    missing = max(self._history.maxlen - have, 1)
+                    delta = self._interval_delta
+                    now = datetime.now(timezone.utc)
+                    start = _floor_timestamp(now - (delta * missing), delta)
+                    request = DataSubscriptionRequest(
+                        channel=self._resolve_bar_channel(),
+                        symbol=self.symbol,
+                        interval=self.interval,
+                        options={
+                            "interval": self.interval,
+                            "start": start,
+                            "end": now,
+                        },
+                    )
+                    config = self._history_replay_config()
+                    records = self._load_history_records(
+                        request=request,
+                        start=start,
+                        end=now,
+                        interval=delta,
+                        config=config,
+                    )
+                    aggregated: list[Mapping[str, Any]] = []
+                    self._history_replay_in_progress = True
                     try:
-                        have = len(self._history)
-                        missing = max(self._history.maxlen - have, 1)
-                        delta = self._interval_delta
-                        now = datetime.now(timezone.utc)
-                        start = _floor_timestamp(now - (delta * missing), delta)
-                        request = DataSubscriptionRequest(
-                            channel=self._resolve_bar_channel(),
-                            symbol=self.symbol,
-                            interval=self.interval,
-                            options={
-                                "interval": self.interval,
-                                "start": start,
-                                "end": now,
-                            },
-                        )
-                        config = self._history_replay_config()
-                        records = self._run_coro(
-                            load_history_with_backoff(
-                                manager,
-                                request,
-                                start=start,
-                                end=now,
-                                interval=delta,
-                                config=config,
-                                logger=self.logger,
-                            )
-                        )
-                        aggregated: list[Mapping[str, Any]] = []
-                        self._history_replay_in_progress = True
-                        try:
-                            self._reset_unified_bucket()
-                            for item in list(records or [])[-self.history_limit :]:
-                                if not item:
-                                    continue
-                                closed = self._ingest_bar_payload(item)
-                                if closed is not None:
-                                    aggregated.append(closed)
-                            leftovers = self._flush_unified_bucket(close_partial=True)
-                            if leftovers:
-                                aggregated.extend(leftovers)
-                            for snapshot in aggregated:
-                                normalised = self._normalise_candle(snapshot, is_closed=True)
-                                if normalised is not None:
-                                    self._invoke_candle_handlers(normalised)
-                        finally:
-                            self._history_replay_in_progress = False
-                        self._initial_backfill_requested = True
-                    except Exception:
-                        self.logger.debug("Mean reversion unified backfill attempt failed", exc_info=True)
+                        self._reset_unified_bucket()
+                        for item in list(records or [])[-self.history_limit :]:
+                            if not item:
+                                continue
+                            closed = self._ingest_bar_payload(item)
+                            if closed is not None:
+                                aggregated.append(closed)
+                        leftovers = self._flush_unified_bucket(close_partial=True)
+                        if leftovers:
+                            aggregated.extend(leftovers)
+                        for snapshot in aggregated:
+                            normalised = self._normalise_candle(snapshot, is_closed=True)
+                            if normalised is not None:
+                                self._invoke_candle_handlers(normalised)
+                    finally:
+                        self._history_replay_in_progress = False
+                    self._initial_backfill_requested = True
+                except Exception:
+                    self.logger.debug("Mean reversion unified backfill attempt failed", exc_info=True)
             elif not self._use_unified_data and not self._initial_backfill_requested:
                 loader = getattr(self, "_history_loader", None)
                 if callable(loader):

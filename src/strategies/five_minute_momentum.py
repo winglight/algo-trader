@@ -8,8 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator, normalize_interval_token
-from src.market_data.history_chunks import load_history_with_backoff
-from src.data_layer import DataSubscriptionRequest, get_data_source_manager
+from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from src.strategy.exit import ExitEvaluationResult, ExitMode
 
@@ -512,12 +511,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self, *, timeframe: str, min_bars: int, minutes_per_bar: int
     ) -> bool:
         try:
-            manager = self._data_layer_manager or get_data_source_manager()
-        except Exception:
-            manager = None
-        if manager is None:
-            return False
-        try:
             have = len(self._history.get(timeframe, []))
             missing = max(min_bars - have, 1)
             token = (timeframe or "").strip().lower()
@@ -536,31 +529,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 options={"interval": timeframe, "start": start, "end": now},
             )
             config = self._history_replay_config()
-            def _load_records(force_ib: bool = False) -> list[Mapping[str, Any]]:
-                if force_ib:
-                    options = dict(request.options or {})
-                    options["force_ib"] = True
-                    effective_request = DataSubscriptionRequest(
-                        channel=request.channel,
-                        symbol=request.symbol,
-                        interval=request.interval,
-                        options=options,
-                    )
-                else:
-                    effective_request = request
-                return self._run_coro(
-                    load_history_with_backoff(
-                        manager,
-                        effective_request,
-                        start=start,
-                        end=now,
-                        interval=delta,
-                        config=config,
-                        logger=self.logger,
-                    )
-                )
-
-            records = _load_records()
+            records = self._load_history_records(
+                request=request,
+                start=start,
+                end=now,
+                interval=delta,
+                config=config,
+            )
             if not records:
                 extended_missing = min(
                     int(self.history_limit),
@@ -568,19 +543,22 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 )
                 extended_start = _floor_timestamp(now - (delta * extended_missing), delta)
                 if extended_start < start:
-                    records = self._run_coro(
-                        load_history_with_backoff(
-                            manager,
-                            request,
-                            start=extended_start,
-                            end=now,
-                            interval=delta,
-                            config=config,
-                            logger=self.logger,
-                        )
+                    records = self._load_history_records(
+                        request=request,
+                        start=extended_start,
+                        end=now,
+                        interval=delta,
+                        config=config,
                     )
             if records and len(records) < min_bars:
-                ib_records = _load_records(force_ib=True)
+                ib_records = self._load_history_records(
+                    request=request,
+                    start=start,
+                    end=now,
+                    interval=delta,
+                    config=config,
+                    force_ib=True,
+                )
                 if len(ib_records) > len(records):
                     records = ib_records
             if not records:

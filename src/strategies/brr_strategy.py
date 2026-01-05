@@ -8,8 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator
-from src.market_data.history_chunks import load_history_with_backoff
-from src.data_layer import DataSubscriptionRequest, get_data_source_manager
+from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
@@ -736,104 +735,95 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if self._entry_backfill_inflight.get(timeframe, False):
                 return None
             try:
-                manager = self._data_layer_manager or get_data_source_manager()
-            except Exception:
-                manager = None
-            if manager is not None:
-                try:
-                    self._entry_backfill_inflight[timeframe] = True
-                    have = len(history)
-                    missing = max(required - have, 1)
-                    minutes_per_bar = 1 if timeframe == "1m" else 5
-                    delta = _interval_to_delta(timeframe)
-                    now = datetime.now(timezone.utc)
-                    start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
-                    channel = self._resolve_bar_channel()
-                    request = DataSubscriptionRequest(
-                        channel=channel,
-                        symbol=self.symbol,
-                        interval=timeframe,
-                        options={
-                            "interval": timeframe,
-                            "start": start,
-                            "end": now,
-                        },
-                    )
-                    config = self._history_replay_config()
-                    records = self._run_coro(
-                        load_history_with_backoff(
-                            manager,
-                            request,
-                            start=start,
-                            end=now,
-                            interval=delta,
-                            config=config,
-                            logger=self.logger,
-                        )
-                    )
-                    ordered_records = list(records or [])
-                    if ordered_records:
-                        anchor = datetime.min.replace(tzinfo=timezone.utc)
-                        ordered_records.sort(
-                            key=lambda item: (
-                                self._maybe_parse_timestamp(
-                                    item.get("end")
-                                    or item.get("close_time")
-                                    or item.get("start")
-                                    or item.get("open_time")
-                                    or item.get("timestamp")
-                                )
-                                or anchor
+                self._entry_backfill_inflight[timeframe] = True
+                have = len(history)
+                missing = max(required - have, 1)
+                minutes_per_bar = 1 if timeframe == "1m" else 5
+                delta = _interval_to_delta(timeframe)
+                now = datetime.now(timezone.utc)
+                start = _floor_timestamp(now - (delta * missing * minutes_per_bar), delta)
+                channel = self._resolve_bar_channel()
+                request = DataSubscriptionRequest(
+                    channel=channel,
+                    symbol=self.symbol,
+                    interval=timeframe,
+                    options={
+                        "interval": timeframe,
+                        "start": start,
+                        "end": now,
+                    },
+                )
+                config = self._history_replay_config()
+                records = self._load_history_records(
+                    request=request,
+                    start=start,
+                    end=now,
+                    interval=delta,
+                    config=config,
+                )
+                ordered_records = list(records or [])
+                if ordered_records:
+                    anchor = datetime.min.replace(tzinfo=timezone.utc)
+                    ordered_records.sort(
+                        key=lambda item: (
+                            self._maybe_parse_timestamp(
+                                item.get("end")
+                                or item.get("close_time")
+                                or item.get("start")
+                                or item.get("open_time")
+                                or item.get("timestamp")
                             )
+                            or anchor
                         )
-                    aggregated: list[Mapping[str, Any]] = []
-                    self._reset_unified_bucket()
-                    for item in ordered_records[-self.history_limit :]:
-                        if not item:
-                            continue
-                        closed = self._ingest_bar_payload(item)
-                        if closed is not None:
-                            aggregated.append(closed)
-                    leftovers = self._flush_unified_bucket(close_partial=True)
-                    if leftovers:
-                        aggregated.extend(leftovers)
-                    if aggregated:
-                        anchor = datetime.min.replace(tzinfo=timezone.utc)
-                        aggregated.sort(
-                            key=lambda item: self._extract_candle_end(item) or anchor
-                        )
-                    previous_replay_state = self._history_replay_in_progress
-                    self._history_replay_in_progress = True
-                    self._last_processed_candle_start = None
-                    self._last_processed_candle_end = None
-                    try:
-                        for snapshot in aggregated:
-                            normalised = self._normalise_candle(snapshot, is_closed=True)
-                            if normalised is not None:
-                                self._invoke_candle_handlers(normalised)
-                    finally:
-                        self._history_replay_in_progress = previous_replay_state
-                    have_after = len(history)
-                    if records and have_after >= required:
-                        self._entry_backfill_attempts[timeframe] = 0
-                        self._entry_backfill_next_attempt[timeframe] = 0.0
-                    else:
-                        attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
-                        self._entry_backfill_attempts[timeframe] = attempts
-                        base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
-                        backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
-                        delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
-                        self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
-                except Exception:
+                    )
+                aggregated: list[Mapping[str, Any]] = []
+                self._reset_unified_bucket()
+                for item in ordered_records[-self.history_limit :]:
+                    if not item:
+                        continue
+                    closed = self._ingest_bar_payload(item)
+                    if closed is not None:
+                        aggregated.append(closed)
+                leftovers = self._flush_unified_bucket(close_partial=True)
+                if leftovers:
+                    aggregated.extend(leftovers)
+                if aggregated:
+                    anchor = datetime.min.replace(tzinfo=timezone.utc)
+                    aggregated.sort(
+                        key=lambda item: self._extract_candle_end(item) or anchor
+                    )
+                previous_replay_state = self._history_replay_in_progress
+                self._history_replay_in_progress = True
+                self._last_processed_candle_start = None
+                self._last_processed_candle_end = None
+                try:
+                    for snapshot in aggregated:
+                        normalised = self._normalise_candle(snapshot, is_closed=True)
+                        if normalised is not None:
+                            self._invoke_candle_handlers(normalised)
+                finally:
+                    self._history_replay_in_progress = previous_replay_state
+                have_after = len(history)
+                if records and have_after >= required:
+                    self._entry_backfill_attempts[timeframe] = 0
+                    self._entry_backfill_next_attempt[timeframe] = 0.0
+                else:
                     attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
                     self._entry_backfill_attempts[timeframe] = attempts
                     base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
                     backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
                     delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
                     self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
-                    self.logger.debug("Entry backfill attempt failed", exc_info=True)
-                finally:
-                    self._entry_backfill_inflight[timeframe] = False
+            except Exception:
+                attempts = self._entry_backfill_attempts.get(timeframe, 0) + 1
+                self._entry_backfill_attempts[timeframe] = attempts
+                base_delay = max(1.0, float(getattr(self, "history_retry_delay", 2.0)))
+                backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
+                delay = max(30.0, base_delay * (backoff ** max(0, attempts - 1)))
+                self._entry_backfill_next_attempt[timeframe] = now_monotonic + delay
+                self.logger.debug("Entry backfill attempt failed", exc_info=True)
+            finally:
+                self._entry_backfill_inflight[timeframe] = False
             self._telemetry_log_signal_waiting(
                 step="BRR突破检测",
                 reason="等待足够的历史K线以检测突破",
