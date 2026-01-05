@@ -428,6 +428,50 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         bias_timeframe = "15m" if timeframe == "1m" else "30m"
         bias = self._trend_bias.get(bias_timeframe)
         bias_token = bias if bias in {"long", "short"} else None
+        if bias_token is None:
+            ts = None
+            try:
+                ts = candle.get("end")
+            except Exception:
+                ts = None
+            trackers = self._trend_trackers.get(bias_timeframe) or {}
+            required = max(trackers.keys(), default=0)
+            have_bars = len(self._history.get(bias_timeframe, []))
+            self._telemetry_log_signal_waiting(
+                step="趋势确认",
+                reason=f"等待{bias_timeframe}趋势确认",
+                metric=float(have_bars),
+                threshold=float(required),
+                comparison="bars",
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "timeframe": timeframe,
+                    "bias_timeframe": bias_timeframe,
+                    "have_bars": have_bars,
+                    "need_bars": required,
+                },
+                timestamp=ts if isinstance(ts, datetime) else None,
+            )
+            try:
+                tag = f"trend_bias_missing.{timeframe}"
+                if self._should_log_waiting(tag, candle):
+                    self.logger.debug(
+                        "BRR waiting for higher timeframe trend confirmation",
+                        extra={
+                            "event": "strategy.signal.waiting",
+                            "strategy": self.name,
+                            "symbol": getattr(self, "symbol", "") or "",
+                            "timeframe": timeframe,
+                            "bias_timeframe": bias_timeframe,
+                            "have_bars": have_bars,
+                            "need_bars": required,
+                        },
+                    )
+            except Exception:
+                pass
+            for state in self._pattern_state.values():
+                state.reset()
+            return
         for state in self._pattern_state.values():
             desired_bias = state.direction
             if desired_bias == "long" and bias_token == "short":
