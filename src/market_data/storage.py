@@ -731,7 +731,7 @@ def _read_filtered_records(
     return filtered
 
 
-_TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>[smhdw])$", re.IGNORECASE)
+_TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>s|m|h|d|w|mo|y)$", re.IGNORECASE)
 
 
 def _normalise_timeframe(timeframe: str) -> str:
@@ -767,5 +767,7 @@ def _suggest_backfill_window(data_type: str) -> timedelta:
         "h": timedelta(days=14),
         "d": timedelta(days=90),
         "w": timedelta(days=180),
+        "mo": timedelta(days=365 * 2),
+        "y": timedelta(days=365 * 10),
     }
     return unit_windows.get(unit, timedelta(days=7))

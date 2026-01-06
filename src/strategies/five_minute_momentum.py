@@ -24,6 +24,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     name: str = "5m Momentum Trend Following"
     strategy_type: str = "five_minute_momentum"
+    _PHASE_EXECUTION = "execution"
     use_base_exit = False
     description: str = (
         "基于1分钟数据聚合多周期，利用EMA顺序与RSI确认趋势后，在5分钟图上寻找动能K线顺势入场"
@@ -76,6 +77,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        # Explicitly set intervals to [interval] because this strategy handles its own aggregation from the base stream
+        self.intervals = [self.interval]
+        
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.rsi_period = max(2, int(self.rsi_period))
@@ -408,10 +412,39 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
 
+        # Update aggregation phase status if backfill provided data or if we are waiting for live data
+        # This prevents "awaiting_data" from being displayed when we are actually just waiting for the next 1m bar
+        if not self._hourly_backfill_requested and not self._five_backfill_requested:
+             timestamp = datetime.now(timezone.utc)
+             self._telemetry_set_phase_status(
+                getattr(self, "_PHASE_AGGREGATION", "aggregation"),
+                status="running",
+                status_code="idle",
+                status_reason="Waiting for live 1m data",
+                timestamp=timestamp,
+            )
+             self._telemetry_set_phase_status(
+                self._PHASE_EXECUTION,
+                status="running",
+                status_code="idle",
+                status_reason="Monitoring signals",
+                timestamp=timestamp,
+            )
+
     def on_candle(self, candle: Mapping[str, Any]) -> None:
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
             return
+        
+        # Send execution heartbeat
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring signals",
+            timestamp=datetime.now(timezone.utc),
+        )
+
         backfill = getattr(self, "_backfill_history_with_fallback", None)
         required_hourly = self._required_hourly_bars()
         if not self._history_replay_in_progress and len(self._history.get("1h", [])) < required_hourly:
@@ -495,6 +528,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "volume": candle["volume"],
         }
         closed: Dict[str, List[Dict[str, Any]]] = {}
+        self._telemetry_set_phase_status(
+            getattr(self, "_PHASE_AGGREGATION", "aggregation"),
+            status="running",
+            status_code="active",
+            status_reason="Aggregating 1m bars",
+            timestamp=timestamp if isinstance(timestamp, datetime) else None,
+        )
         for token, aggregator in self._aggregators.items():
             buckets = aggregator.push(record, close_hint=True)
             if not buckets:
@@ -550,7 +590,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         interval=delta,
                         config=config,
                     )
-            if records and len(records) < min_bars:
+            if not records or len(records) < min_bars:
                 ib_records = self._load_history_records(
                     request=request,
                     start=start,
@@ -559,7 +599,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     config=config,
                     force_ib=True,
                 )
-                if len(ib_records) > len(records):
+                if not records or len(ib_records) > len(records):
                     records = ib_records
             if not records:
                 self._last_backfill_error[timeframe] = "empty_history"
@@ -1017,6 +1057,22 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         price = self._coerce_float(candle.get("close"))
         if price is None:
             return
+
+        # Add heartbeat for execution phase
+        ts = candle.get("end")
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring positions for exit conditions",
+            status_details={
+                "price": price,
+                "active_sl": self._active_stop_loss,
+                "active_tp": self._active_take_profit,
+            },
+            timestamp=ts if isinstance(ts, datetime) else None,
+        )
+
         risk = getattr(self, "risk_manager", None)
         position = 0.0
         entry_price: float | None = None

@@ -77,6 +77,9 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
+        # Explicitly set intervals to [interval] (1m)
+        self.intervals = [self.interval]
+        
         self.default_quantity = max(1, int(self.default_quantity))
         self.opening_range_minutes = max(1, int(self.opening_range_minutes))
         self.trade_window_minutes = max(
@@ -706,7 +709,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 position=float(quantity) * (1.0 if side == "BUY" else -1.0),
                 entry_price=float(entry_price),
                 account_equity=getattr(self, "account_equity", None),
-                bar=candle,
+                bar=candles[-1],
                 is_dom=False,
             )
             if exit_targets is not None:

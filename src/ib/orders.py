@@ -48,6 +48,7 @@ class StockOrderRequest:
     tif: str = "DAY"
     account: str | None = None
     client_order_id: str | None = None
+    outside_rth: bool | None = None
 
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
@@ -73,6 +74,7 @@ class StockOrderRequest:
             tif=self.tif,
             account=self.account,
             client_order_id=self.client_order_id,
+            outside_rth=self.outside_rth,
         )
         return contract, order
 
@@ -155,6 +157,7 @@ def _build_order(
     tif: str,
     account: str | None,
     client_order_id: str | None = None,
+    outside_rth: bool | None = None,
 ) -> Order:
     action = side.upper()
     if order_type == "MKT":
@@ -171,6 +174,8 @@ def _build_order(
         order.account = account
     if client_order_id:
         order.orderRef = client_order_id
+    if outside_rth is not None:
+        order.outsideRth = bool(outside_rth)
     return order
 
 

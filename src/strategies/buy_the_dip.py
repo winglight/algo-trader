@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional
+from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
+from src.data_layer import DataSubscriptionRequest
 from .candle import CandleSubscriptionStrategy
 from .templates import StrategyTemplate
 
@@ -53,6 +55,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
+        self.intervals = [self.interval]
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.rsi_period = max(2, int(self.rsi_period))
@@ -72,6 +75,145 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ]
         self.file_path = "src/strategies/buy_the_dip.py"
         self._register_parameters()
+
+    async def on_start(self) -> None:
+        """Initialize strategy and perform active history backfill."""
+        await super().on_start()
+        if self._history_replay_in_progress:
+            return
+
+        # Set initial status
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="starting",
+            status_reason="Strategy starting...",
+            timestamp=datetime.now(timezone.utc),
+        )
+
+        # Active history retrieval (Backfill)
+        with self._candles_lock:
+            candles = self.get_candles(self.interval)
+            current_count = len(candles)
+
+        required_history = self.history_limit
+        if current_count < required_history:
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="backfilling",
+                status_reason=f"Backfilling history ({current_count}/{required_history})",
+                timestamp=datetime.now(timezone.utc),
+            )
+            self.logger.info(
+                "Active backfill requested",
+                extra={
+                    "current": current_count,
+                    "required": required_history,
+                    "symbol": self.symbol,
+                },
+            )
+            
+            # Calculate time range
+            delta = self._interval_delta
+            now = datetime.now(timezone.utc)
+            missing = required_history - current_count
+            start_time = _floor_timestamp(now - (delta * missing), delta)
+            
+            request = DataSubscriptionRequest(
+                channel=self._resolve_bar_channel(),
+                symbol=self.symbol,
+                interval=self.interval,
+                options={
+                    "interval": self.interval,
+                    "start": start_time,
+                    "end": now,
+                },
+            )
+            
+            try:
+                records = self._load_history_records(
+                    request=request,
+                    start=start_time,
+                    end=now,
+                    interval=delta,
+                )
+
+                # Fallback to IB if empty or insufficient
+                if not records or len(records) < required_history:
+                    self.logger.info(
+                        "Primary backfill insufficient, trying IB fallback",
+                        extra={
+                            "symbol": self.symbol,
+                            "have": len(records) if records else 0,
+                            "need": required_history
+                        }
+                    )
+                    ib_records = self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                        force_ib=True,
+                    )
+                    if not records or (ib_records and len(ib_records) > len(records)):
+                        records = ib_records
+                
+                ingested_count = 0
+                if records:
+                    self._reset_unified_bucket()
+                    # Temporarily set replay flag to prevent duplicate signal processing during ingestion
+                    self._history_replay_in_progress = True
+                    try:
+                        for item in records:
+                            if not item:
+                                continue
+                            closed = self._ingest_bar_payload(item)
+                            if closed:
+                                with self._candles_lock:
+                                    target = self.get_candles(self.interval)
+                                    # Avoid duplicates based on end time
+                                    if not target or target[-1].get("end") != closed.get("end"):
+                                        target.append(closed)
+                                        ingested_count += 1
+                                # We can optionally call on_candle here if we want to update indicators state
+                                # But since we are just filling the buffer, we might skip logic execution
+                                # However, for indicators like EMA/RSI to be correct, we SHOULD update them.
+                                # Since on_candle handles indicator updates, let's call it.
+                                self.on_candle(closed)
+                    finally:
+                        self._history_replay_in_progress = False
+                    
+                    self.logger.info(
+                        "Backfill completed",
+                        extra={
+                            "ingested": ingested_count,
+                            "symbol": self.symbol
+                        }
+                    )
+            except Exception as e:
+                self.logger.exception(
+                    "Backfill failed",
+                    extra={"error": str(e)}
+                )
+
+        # Update status to monitoring
+        now = datetime.now(timezone.utc)
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring market data",
+            timestamp=now,
+        )
+        # Also update execution phase to avoid "awaiting_data"
+        self._telemetry_set_phase_status(
+            getattr(self, "_PHASE_EXECUTION", "execution"),
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring signals",
+            timestamp=now,
+        )
 
     # ------------------------------------------------------------------
     def _register_parameters(self) -> None:
@@ -197,6 +339,17 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        # Add immediate heartbeat to confirm data reception
+        ts = self._extract_candle_end(candle)
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="receiving_data",
+            status_reason="Received candle event",
+            status_details={"symbol": self.symbol},
+            timestamp=ts if isinstance(ts, datetime) else None,
+        )
+
         bar_end_dt = self._extract_candle_end(candle)
         bar_end = bar_end_dt.isoformat() if isinstance(bar_end_dt, datetime) else None
         bar_close = None
@@ -216,7 +369,79 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if bool(item.get("is_closed", True))
         ]
         minimum_history = max(self.ma_slow_period, self.cvd_window) + 5
+        
+        # Active history retrieval (Backfill)
         if len(candles) < minimum_history:
+            if getattr(self, "_use_unified_data", False) and not self._initial_backfill_requested:
+                try:
+                    have = len(candles)
+                    missing = max(minimum_history - have, 1)
+                    delta = self._interval_delta
+                    now = datetime.now(timezone.utc)
+                    start = _floor_timestamp(now - (delta * missing), delta)
+                    request = DataSubscriptionRequest(
+                        channel=self._resolve_bar_channel(),
+                        symbol=self.symbol,
+                        interval=self.interval,
+                        options={
+                            "interval": self.interval,
+                            "start": start,
+                            "end": now,
+                        },
+                    )
+                    # Use base class loader which handles backoff and data source fallback
+                    records = self._load_history_records(
+                        request=request,
+                        start=start,
+                        end=now,
+                        interval=delta,
+                        # Use default config
+                    )
+                    
+                    self._reset_unified_bucket()
+                    ingested_count = 0
+                    for item in records:
+                        if not item:
+                            continue
+                        # Ingest into base class logic
+                        closed = self._ingest_bar_payload(item)
+                        if closed:
+                             with self._candles_lock:
+                                 self._candles[self.interval].append(closed)
+                             ingested_count += 1
+                    
+                    self.logger.info(
+                        "BuyTheDip backfilled history",
+                        extra={
+                             "requested": missing,
+                             "ingested": ingested_count,
+                             "symbol": self.symbol
+                        }
+                    )
+                    
+                    # Refresh local candles list after backfill
+                    candles = [
+                        item
+                        for item in self.get_candles()
+                        if bool(item.get("is_closed", True))
+                    ]
+                except Exception:
+                    self.logger.exception("BuyTheDip history backfill failed")
+                finally:
+                    self._initial_backfill_requested = True
+
+        if len(candles) < minimum_history:
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="accumulating_history",
+                status_reason=f"Accumulating history ({len(candles)}/{minimum_history})",
+                status_details={
+                    "have_bars": len(candles),
+                    "need_bars": minimum_history,
+                    "symbol": self.symbol,
+                },
+            )
             self._telemetry_log_signal_waiting(
                 step="等待K线历史",
                 reason="等待足够的历史K线以计算指标",
@@ -250,6 +475,17 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 continue
             processed.append({"close": close, "open": open_, "volume": volume})
         if len(processed) < minimum_history:
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="accumulating_history",
+                status_reason=f"Accumulating valid history ({len(processed)}/{minimum_history})",
+                status_details={
+                    "valid_bars": len(processed),
+                    "need_bars": minimum_history,
+                    "symbol": self.symbol,
+                },
+            )
             self._telemetry_log_signal_waiting(
                 step="K线清洗",
                 reason="有效K线数量不足，继续等待",

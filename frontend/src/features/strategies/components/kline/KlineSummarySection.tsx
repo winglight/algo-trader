@@ -176,18 +176,19 @@ const KlineSummarySection = ({
   const renderEditableSelect = (
     props: {
       label: string;
-      value: string;
+      value: string | string[];
       options: Array<{ label: string; value: string }>;
       disabled: boolean;
       isEditing: boolean;
       canEdit: boolean;
       onStartEdit: () => void;
-      onChange: (value: string) => void;
+      onChange: (value: string | string[]) => void;
       onSave: () => void;
       onCancel: () => void;
       testId: string;
       displayValue: string | null | undefined;
       editorRef?: RefObject<HTMLSelectElement>;
+      multiple?: boolean;
     }
   ) => {
     const {
@@ -203,8 +204,16 @@ const KlineSummarySection = ({
       onCancel,
       testId,
       displayValue,
-      editorRef
+      editorRef,
+      multiple
     } = props;
+    
+    // Helper to handle multiple select change
+    const handleMultiChange = (event: ChangeEvent<HTMLSelectElement>) => {
+        const selected = Array.from(event.target.selectedOptions, option => option.value);
+        onChange(selected);
+    };
+
     return (
       <div className={styles.field}>
         <div className={panelStyles.detailLabel}>{label}</div>
@@ -222,7 +231,14 @@ const KlineSummarySection = ({
               ref={editorRef}
               className={panelStyles.detailInlineInput}
               value={value}
-              onChange={(event: ChangeEvent<HTMLSelectElement>) => onChange(event.target.value)}
+              multiple={multiple}
+              onChange={(event: ChangeEvent<HTMLSelectElement>) => {
+                  if (multiple) {
+                      handleMultiChange(event);
+                  } else {
+                      onChange(event.target.value);
+                  }
+              }}
               onKeyDown={(event: KeyboardEvent<HTMLSelectElement>) => {
                 if (event.key === 'Enter') {
                   event.preventDefault();
@@ -236,6 +252,7 @@ const KlineSummarySection = ({
               disabled={disabled}
               aria-label={label}
               data-testid={testId}
+              style={multiple ? { height: 'auto', minHeight: '100px' } : undefined}
             >
               {options.map((option) => (
                 <option key={option.value} value={option.value}>

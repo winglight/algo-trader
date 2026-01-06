@@ -1314,7 +1314,51 @@ class MarketDataSubscription:
 
     def bar_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.bar_channel or settings.redis_bar_channel
-        return self._channel_name(settings, base)
+        channel_name = self._channel_name(settings, base)
+        
+        # Append timeframe suffix if provided to differentiate channels
+        # Default behavior (no timeframe) maps to 1m/standard stream if not specified
+        # But we want distinct channels for bar_1h, bar_1d, etc.
+        timeframe = self.resolved_bar_timeframe(settings)
+        # We only append if it's NOT the default 1-minute to preserve backward compatibility?
+        # Or should we ALWAYS append?
+        # Current system: market.bar-AAPL
+        # New requirement: market.bar_1h-AAPL
+        
+        # If we just change the channel name logic, existing subscribers to market.bar-AAPL might break
+        # if they expect 1m data there.
+        # "market.bar-AAPL" implies 1m usually.
+        # Let's see if we can inject the timeframe into the base channel name.
+        
+        # Actually, the user requirement is "只是主题需要增加后缀" (just need to add suffix to topic).
+        # Example: bar_1h/MNQ/2026/01 -> this is storage path.
+        # Redis channel: market.bar_1h-AAPL?
+        
+        if timeframe and timeframe != "bar_1m":
+             # Inject timeframe into the channel name
+             # If channel is "market.bar-AAPL", we want "market.bar_1h-AAPL"
+             # The _channel_name method constructs "{prefix}{base}-{symbol}"
+             # We want "{prefix}{base}_{timeframe}-{symbol}"
+             
+             # Reconstruct logic locally since _channel_name is rigid
+             base_token = (base or "").strip()
+             resolved_base = settings.channel_name(base_token or "") # e.g. "market.bar"
+             
+             # Extract numeric suffix from timeframe e.g. "bar_1h" -> "_1h"
+             suffix_part = timeframe.replace("bar", "") # "_1h"
+             
+             new_base = f"{resolved_base}{suffix_part}"
+             
+             subscription_suffix = self.subscription_id.strip().upper()
+             if not subscription_suffix:
+                 return new_base
+             
+             suffix_token = f"-{subscription_suffix}"
+             if new_base.upper().endswith(suffix_token.upper()):
+                 return new_base
+             return f"{new_base}{suffix_token}"
+             
+        return channel_name
 
     def dom_throttle(self, settings: MarketDataServiceSettings) -> float:
         return self.dom_throttle_seconds if self.dom_throttle_seconds is not None else settings.dom_throttle_seconds
@@ -1408,7 +1452,7 @@ class MarketDataSubscription:
 
 
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
-_NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>[smhdw])$")
+_NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>s|m|h|d|w|mo|y)$", re.IGNORECASE)
 
 
 def _bar_size_from_timeframe(timeframe: str) -> str:
@@ -1419,7 +1463,7 @@ def _bar_size_from_timeframe(timeframe: str) -> str:
         raise ValueError(f"Unsupported timeframe token: {timeframe}")
 
     magnitude = int(match.group("value"))
-    unit = match.group("unit")
+    unit = match.group("unit").lower()
 
     suffix_map = {
         "s": ("sec", "secs"),
@@ -1427,6 +1471,8 @@ def _bar_size_from_timeframe(timeframe: str) -> str:
         "h": ("hour", "hours"),
         "d": ("day", "days"),
         "w": ("week", "weeks"),
+        "mo": ("month", "months"),
+        "y": ("year", "years"),
     }
 
     suffix_tuple = suffix_map.get(unit)
@@ -1452,6 +1498,10 @@ def _normalise_bar_timeframe(value: str | None) -> str:
         raise ValueError(f"Unsupported timeframe format: {value}")
 
     unit_alias = match.group("unit").lower()
+    
+    # Check for Month/Year in original case if needed, but since we lower() unit_alias...
+    # We rely on specific strings
+    
     unit_map = {
         "s": "s",
         "sec": "s",
@@ -1474,6 +1524,14 @@ def _normalise_bar_timeframe(value: str | None) -> str:
         "w": "w",
         "week": "w",
         "weeks": "w",
+        "mo": "mo",
+        "mon": "mo",
+        "month": "mo",
+        "months": "mo",
+        "y": "y",
+        "yr": "y",
+        "year": "y",
+        "years": "y",
     }
     unit = unit_map.get(unit_alias)
     if unit is None:

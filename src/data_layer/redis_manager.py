@@ -377,7 +377,8 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
                 if availability is None or getattr(availability, "status", "") != "ready" or getattr(
                     availability, "pending_backfill", False
                 ):
-                    raise DataSourceError("historical backfill pending or unavailable")
+                     # Allow strategies to proceed with live data even if history is incomplete
+                     return []
         except MarketDataServiceUnavailable as exc:
             attempt = (self._history_backoff.get(key, (0, 0.0))[0] + 1)
             delay = min(300.0, 5.0 * (2 ** (attempt - 1)))

@@ -153,6 +153,7 @@ class OrderSubmission:
     invoker_type: str | None = None
     invoker_price: float | None = None
     metrics_owner_id: str | None = None
+    outside_rth: bool | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -730,6 +731,7 @@ class OrderExecutionService:
                     tif=tif,
                     account=submission.account,
                     client_order_id=submission.client_order_id,
+                    outside_rth=submission.outside_rth,
                 )
                 result = await client.place_stock_order(request)
         except IBOrderError as exc:
@@ -1834,6 +1836,14 @@ class OrderExecutionService:
         else:
             symbol_filters.append(None)
 
+        include_inactive = False
+        if getattr(update, "rejection_reason", None):
+            include_inactive = True
+        else:
+            status_hint = self._coerce_status(update.status)
+            if status_hint in {OrderStatus.INACTIVE, OrderStatus.REJECTED}:
+                include_inactive = True
+
         for window in window_options:
             for symbol_filter in symbol_filters:
                 candidates = await self._repository.find_candidates_for_trade_match(
@@ -1843,6 +1853,7 @@ class OrderExecutionService:
                     event_time=context.event_time,
                     window=window,
                     limit=25,
+                    include_inactive=include_inactive,
                 )
                 best: tuple[OrderRecord, float] | None = None
                 for candidate in candidates:

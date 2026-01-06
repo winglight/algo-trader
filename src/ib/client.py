@@ -2325,6 +2325,20 @@ def _trade_to_update(
     if rejection:
         message["rejection"] = rejection
     if rejection_reasons:
+        status_value = update.status
+        status_text = str(status_value).strip().lower() if status_value is not None else ""
+        rejection_states = {
+            "rejected",
+            "inactive",
+            "cancelled",
+            "apicancelled",
+            "apicancel",
+            "pendingcancel",
+            "pendinginactive",
+        }
+        if status_text not in rejection_states:
+            rejection_reasons = []
+    if rejection_reasons:
         deduped = []
         seen = set()
         for reason in rejection_reasons:

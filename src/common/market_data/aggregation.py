@@ -295,7 +295,7 @@ def _coerce_optional_float(value: Any) -> float | None:
         return None
 
 
-_INTERVAL_ALIAS_PATTERN = re.compile(r"^(\d+)([smhd])$")
+_INTERVAL_ALIAS_PATTERN = re.compile(r"^(\d+)([smhd]|mo|y)$", re.IGNORECASE)
 
 
 def normalize_interval_token(value: str | None) -> str | None:
@@ -303,8 +303,8 @@ def normalize_interval_token(value: str | None) -> str | None:
 
     The helper understands strings such as ``"bar_1m"``, ``"1 minute"`` or
     ``"4 Hours"`` and converts them into the compact ``"<value><unit>`` form
-    where ``unit`` is one of ``s`` (seconds), ``m`` (minutes), ``h`` (hours) or
-    ``d`` (days).  Invalid inputs yield ``None``.
+    where ``unit`` is one of ``s`` (seconds), ``m`` (minutes), ``h`` (hours),
+    ``d`` (days), ``mo`` (months) or ``y`` (years). Invalid inputs yield ``None``.
     """
 
     if not value:
@@ -315,6 +315,22 @@ def normalize_interval_token(value: str | None) -> str | None:
     if text.startswith("bar_"):
         text = text[4:]
     text = text.replace(" ", "")
+    # Special handling for "1M" (month) if it was case-sensitive, but we lower() above.
+    # However, user input might be "1M" which usually means Month vs "1m" Minute.
+    # Since we lower(), "1m" and "1M" become "1m". We need to check original value for case sensitivity if we want to distinguish.
+    # BUT, IB API uses "1m" for minute and "1m" for month? No.
+    # Let's rely on explicit suffixes for month/year in alias replacement.
+    # If the user passed "1M", we might want to map it to month if we can.
+    # But usually "1m" is minute. Let's assume standard suffixes.
+    
+    # Handle explicit "M" for month if provided in the raw input before lower()
+    raw_value = value.strip()
+    if raw_value.endswith("M") and raw_value[:-1].isdigit():
+         # Map "1M" -> "1mo"
+         text = f"{raw_value[:-1]}mo"
+    elif raw_value.endswith("y") and raw_value[:-1].isdigit():
+         text = f"{raw_value[:-1]}y"
+
     replacements = (
         ("seconds", "s"),
         ("second", "s"),
@@ -330,11 +346,19 @@ def normalize_interval_token(value: str | None) -> str | None:
         ("hr", "h"),
         ("days", "d"),
         ("day", "d"),
+        ("months", "mo"),
+        ("month", "mo"),
+        ("mon", "mo"),
+        ("mo", "mo"),
+        ("years", "y"),
+        ("year", "y"),
+        ("yr", "y"),
     )
     for suffix, replacement in replacements:
         if text.endswith(suffix):
             text = f"{text[:-len(suffix)]}{replacement}"
             break
+    
     match = _INTERVAL_ALIAS_PATTERN.match(text)
     if not match:
         return None
@@ -345,13 +369,15 @@ def normalize_interval_token(value: str | None) -> str | None:
         return None
     if quantity <= 0:
         return None
-    return f"{quantity}{unit}"
+    return f"{quantity}{unit.lower()}"
 
 
 _SUPPORTED_INTERVAL_BASES: tuple[tuple[int, str], ...] = (
     (60, "m"),
     (3600, "h"),
     (86400, "d"),
+    (2592000, "mo"),  # Approx 30 days
+    (31536000, "y"),  # Approx 365 days
 )
 
 SUPPORTED_INTERVAL_TOKENS: frozenset[str] = frozenset(
@@ -359,6 +385,8 @@ SUPPORTED_INTERVAL_TOKENS: frozenset[str] = frozenset(
         *(f"{value}m" for value in (1, 2, 3, 4, 5, 10, 15, 20, 30, 45)),
         *(f"{value}h" for value in (1, 2, 4, 6, 8, 12)),
         "1d",
+        "1mo",
+        "1y",
     }
 )
 
@@ -406,8 +434,8 @@ def _resolve_interval_seconds(value: str | timedelta | int | float | IntervalSpe
     if not match:
         raise ValueError(f"Unsupported interval token: {value!r}")
     quantity = int(match.group(1))
-    unit = match.group(2)
-    unit_seconds = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    unit = match.group(2).lower()
+    unit_seconds = {"s": 1, "m": 60, "h": 3600, "d": 86400, "mo": 2592000, "y": 31536000}[unit]
     seconds = quantity * unit_seconds
     return seconds, normalized
 
