@@ -109,6 +109,8 @@ class StrategyServiceSettings:
     account_service_timeout: float = 30.0
     account_channel_prefix: str | None = None
     account_positions_channel: str | None = "account.positions"
+    exit_cooldown_seconds: float = 60.0
+    exit_position_epsilon: float = 1e-4
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy"
     service_registry_scheme: str = "http"
@@ -344,6 +346,8 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
         "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
         "STRATEGY_ACCOUNT_POSITIONS_CHANNEL": defaults.account_positions_channel,
+        "STRATEGY_EXIT_COOLDOWN_SECONDS": defaults.exit_cooldown_seconds,
+        "STRATEGY_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
         "STRATEGY_ACCOUNT_SERVICE_NAME": defaults.account_service_name,
@@ -657,6 +661,19 @@ def load_strategy_service_settings(
     )
     if not account_positions_channel:
         account_positions_channel = defaults.account_positions_channel
+
+    exit_cooldown_seconds = _coerce_optional_float(
+        env_map.get("STRATEGY_EXIT_COOLDOWN_SECONDS"),
+        default=defaults.exit_cooldown_seconds,
+    )
+    if exit_cooldown_seconds is None or exit_cooldown_seconds <= 0:
+        exit_cooldown_seconds = defaults.exit_cooldown_seconds
+    exit_position_epsilon = _coerce_optional_float(
+        env_map.get("STRATEGY_EXIT_POSITION_EPSILON"),
+        default=defaults.exit_position_epsilon,
+    )
+    if exit_position_epsilon is None or exit_position_epsilon <= 0:
+        exit_position_epsilon = defaults.exit_position_epsilon
     
     service_registry_enabled = _coerce_bool(
         env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
@@ -824,6 +841,8 @@ def load_strategy_service_settings(
         account_service_timeout=account_service_timeout,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
+        exit_cooldown_seconds=exit_cooldown_seconds,
+        exit_position_epsilon=exit_position_epsilon,
         service_registry_enabled=service_registry_enabled,
         service_registry_name=service_registry_name,
         service_registry_scheme=service_registry_scheme,

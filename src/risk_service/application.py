@@ -322,6 +322,7 @@ def create_app(
         repository=resources.repository,
         state_store=resources.state_store,
         orders_client=orders_client,
+        redis_manager=resources.redis_manager,
     )
 
     @asynccontextmanager
