@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Union
 
 __all__ = ["StrategyIdentifier", "normalize_strategy_identifier"]
 
-StrategyIdentifier = int | str
+StrategyIdentifier = Union[int, str]
 
 
 def normalize_strategy_identifier(value: Any) -> StrategyIdentifier | None:
