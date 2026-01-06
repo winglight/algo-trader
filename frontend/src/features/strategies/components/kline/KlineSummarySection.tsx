@@ -92,6 +92,12 @@ const toneClassNameMap: Record<string, string | undefined> = {
   error: panelStyles.statusError
 };
 
+const wrapSingleValueChange = (handler?: (value: string) => void) => (value: string | string[]) => {
+  if (typeof value === 'string' && handler) {
+    handler(value);
+  }
+};
+
 const KlineSummarySection = ({
   summarySymbol,
   resolvedSymbol,
@@ -322,7 +328,7 @@ const KlineSummarySection = ({
           isEditing: isIntervalEditing,
           canEdit: canEditInterval,
           onStartEdit: onIntervalStartEdit,
-          onChange: onIntervalChange,
+          onChange: wrapSingleValueChange(onIntervalChange),
           onSave: onIntervalSave,
           onCancel: onIntervalCancel,
           testId: 'kline-interval-select',
@@ -336,7 +342,7 @@ const KlineSummarySection = ({
           isEditing: isLookbackEditing,
           canEdit: canEditLookback,
           onStartEdit: onLookbackStartEdit,
-          onChange: onLookbackChange,
+          onChange: wrapSingleValueChange(onLookbackChange),
           onSave: onLookbackSave,
           onCancel: onLookbackCancel,
           testId: 'kline-lookback-select',
@@ -350,7 +356,7 @@ const KlineSummarySection = ({
           isEditing: isAggregationEditing,
           canEdit: canEditAggregation,
           onStartEdit: onAggregationStartEdit,
-          onChange: onAggregationChange,
+          onChange: wrapSingleValueChange(onAggregationChange),
           onSave: onAggregationSave,
           onCancel: onAggregationCancel,
           testId: 'kline-aggregation-select',
@@ -364,7 +370,7 @@ const KlineSummarySection = ({
           isEditing: isExitModeEditing,
           canEdit: canEditExitMode ?? true,
           onStartEdit: onExitModeStartEdit ?? (() => undefined),
-          onChange: onExitModeChange ?? (() => undefined),
+          onChange: wrapSingleValueChange(onExitModeChange),
           onSave: onExitModeSave ?? (() => undefined),
           onCancel: onExitModeCancel ?? (() => undefined),
           testId: 'kline-exit-mode-select',
@@ -388,7 +394,7 @@ const KlineSummarySection = ({
         isEditing: isTimezoneEditing,
         canEdit: canEditTimezone,
         onStartEdit: onTimezoneStartEdit,
-        onChange: onTimezoneChange,
+        onChange: wrapSingleValueChange(onTimezoneChange),
         onSave: onTimezoneSave,
         onCancel: onTimezoneCancel,
         testId: 'kline-timezone-select',
