@@ -6877,7 +6877,7 @@ function StrategyDetailPanel({
                     <th>Qty</th>
                     <th>Price</th>
                     <th>Status</th>
-                    <th>Created At</th>
+                    <th>Executed At</th>
                     <th>PnL</th>
                     <th>Commission</th>
                     <th>Notes</th>

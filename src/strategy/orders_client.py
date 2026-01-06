@@ -24,6 +24,7 @@ from ..risk.strategy_manager import (
     StrategyRiskManager,
 )
 from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
+from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from .base import BaseStrategy
 from .metrics import StrategyPerformanceService
@@ -38,6 +39,11 @@ __all__ = [
     "StrategyOrderExecutor",
     "OrdersEventBridge",
 ]
+
+EXIT_COOLDOWN_CODE = "exit_cooldown_active"
+EXIT_FLAT_POSITION_CODE = "exit_position_flat"
+EXIT_COOLDOWN_MESSAGE = "Exit order suppressed within cooldown window ({cooldown:.0f}s) for {symbol}"
+EXIT_FLAT_POSITION_MESSAGE = "Exit order ignored because account position is flat for {symbol}"
 
 
 LOGGER = logging.getLogger(__name__)
@@ -390,6 +396,9 @@ class StrategyOrderExecutor:
         position_snapshot_lookup: SnapshotPositionLookup | None = None,
         strategy_hierarchy: StrategyHierarchy | None = None,
         event_publisher: PubSubChannel | None = None,
+        redis_manager: RedisClientManager | None = None,
+        exit_cooldown_seconds: float = 60.0,
+        exit_position_epsilon: float = 1e-4,
     ) -> None:
         self._client = client
         self._risk_manager = risk_manager
@@ -400,6 +409,10 @@ class StrategyOrderExecutor:
         self._hierarchy = strategy_hierarchy
         self._logger = LOGGER.getChild("StrategyOrderExecutor")
         self._event_publisher = event_publisher
+        self._redis_manager = redis_manager
+        self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
+        self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
+        self._exit_cooldown_cache: dict[str, datetime] = {}
 
     @property
     def logger(self) -> logging.Logger:
@@ -539,6 +552,69 @@ class StrategyOrderExecutor:
                         telemetry=telemetry,
                         strategy_id=strategy_identifier,
                     )
+
+    def _is_exit_intent(
+        self,
+        order: Mapping[str, Any],
+        submission: OrderSubmissionRequest,
+        *,
+        current_position: float,
+        position_available: bool,
+    ) -> bool:
+        if order.get("close_position") is True:
+            return True
+        if _get_metadata_value(order, "close_position") is True:
+            return True
+        reason = order.get("reason") or _get_metadata_value(order, "reason")
+        if isinstance(reason, str) and "_exit_" in reason:
+            return True
+        notes = order.get("notes")
+        if isinstance(notes, str) and "strategy_exit" in notes:
+            return True
+        if position_available:
+            if current_position > self._exit_position_epsilon and submission.side == OrderSide.SELL:
+                return True
+            if current_position < -self._exit_position_epsilon and submission.side == OrderSide.BUY:
+                return True
+        return False
+
+    def _exit_cooldown_key(self, strategy_id: StrategyIdentifier | None, symbol: str) -> str:
+        identifier = normalize_strategy_identifier(strategy_id)
+        if identifier is None:
+            identifier = str(strategy_id or "unknown")
+        return f"strategy.exit.cooldown:{identifier}:{symbol}"
+
+    async def _acquire_exit_cooldown(
+        self,
+        *,
+        strategy_id: StrategyIdentifier | None,
+        symbol: str,
+    ) -> tuple[bool, str]:
+        cooldown = self._exit_cooldown_seconds
+        if cooldown <= 0:
+            return True, "disabled"
+        key = self._exit_cooldown_key(strategy_id, symbol)
+        now = datetime.now(timezone.utc)
+        redis_manager = self._redis_manager
+        if redis_manager is not None:
+            try:
+                client = await redis_manager.get_client()
+                acquired = await client.set(
+                    key,
+                    now.isoformat(),
+                    nx=True,
+                    ex=int(cooldown),
+                )
+                if acquired:
+                    return True, "redis"
+                return False, "redis"
+            except Exception:
+                pass
+        last = self._exit_cooldown_cache.get(key)
+        if last is not None and (now - last).total_seconds() < cooldown:
+            return False, "memory"
+        self._exit_cooldown_cache[key] = now
+        return True, "memory"
 
     async def _passes_risk(
         self,
@@ -706,7 +782,82 @@ class StrategyOrderExecutor:
             if fallback_position_source is not None:
                 unavailable_details["fallback_position_source"] = fallback_position_source
 
-        if risk_manager is not None:
+        exit_guard_blocked = False
+        exit_guard_metadata: dict[str, Any] | None = None
+        exit_intent = self._is_exit_intent(
+            order,
+            submission,
+            current_position=current_position,
+            position_available=position_available,
+        )
+        if exit_intent and position_available:
+            if abs(current_position) <= self._exit_position_epsilon:
+                permitted = False
+                reason = EXIT_FLAT_POSITION_MESSAGE.format(symbol=submission.symbol)
+                exit_guard_blocked = True
+                exit_guard_metadata = {
+                    "permitted": False,
+                    "reason": reason,
+                    "evaluations": [
+                        {
+                            "code": EXIT_FLAT_POSITION_CODE,
+                            "passed": False,
+                            "message": reason,
+                            "current_value": current_position,
+                            "threshold": self._exit_position_epsilon,
+                            "details": {
+                                "symbol": submission.symbol,
+                                "position_source": position_source,
+                            },
+                        }
+                    ],
+                    "violations": [
+                        {
+                            "code": EXIT_FLAT_POSITION_CODE,
+                            "message": reason,
+                        }
+                    ],
+                }
+            else:
+                allowed, dedup_source = await self._acquire_exit_cooldown(
+                    strategy_id=strategy_key,
+                    symbol=submission.symbol,
+                )
+                if not allowed:
+                    permitted = False
+                    reason = EXIT_COOLDOWN_MESSAGE.format(
+                        symbol=submission.symbol,
+                        cooldown=self._exit_cooldown_seconds,
+                    )
+                    exit_guard_blocked = True
+                    exit_guard_metadata = {
+                        "permitted": False,
+                        "reason": reason,
+                        "evaluations": [
+                            {
+                                "code": EXIT_COOLDOWN_CODE,
+                                "passed": False,
+                                "message": reason,
+                                "current_value": None,
+                                "threshold": self._exit_cooldown_seconds,
+                                "details": {
+                                    "symbol": submission.symbol,
+                                    "dedup": dedup_source,
+                                },
+                            }
+                        ],
+                        "violations": [
+                            {
+                                "code": EXIT_COOLDOWN_CODE,
+                                "message": reason,
+                            }
+                        ],
+                    }
+
+        if exit_guard_blocked:
+            strategy_risk_metadata = exit_guard_metadata
+
+        if not exit_guard_blocked and risk_manager is not None:
             request = StrategyOrderRequest(
                 symbol=submission.symbol,
                 side=submission.side,
@@ -724,7 +875,7 @@ class StrategyOrderExecutor:
             permitted = decision.permitted
             reason = decision.reason
             strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
-        elif position_unavailable:
+        elif not exit_guard_blocked and position_unavailable:
             reason = (
                 ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(symbol=submission.symbol)
             )
@@ -752,13 +903,13 @@ class StrategyOrderExecutor:
 
         evaluator = self._risk_evaluator
         unavailable_reason: str | None = None
-        if position_unavailable:
+        if not exit_guard_blocked and position_unavailable:
             unavailable_reason = ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(
                 symbol=submission.symbol
             )
             if reason is None:
                 reason = unavailable_reason
-        if position_unavailable and permitted:
+        if not exit_guard_blocked and position_unavailable and permitted:
             permitted = False
             if reason is None:
                 reason = unavailable_reason
@@ -784,7 +935,7 @@ class StrategyOrderExecutor:
                     ],
                 }
 
-        if permitted and evaluator is not None:
+        if not exit_guard_blocked and permitted and evaluator is not None:
             try:
                 decision = await evaluator(str(strategy_key), submission)
             except Exception:  # pragma: no cover - network/remote error path

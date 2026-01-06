@@ -86,6 +86,8 @@ class RiskServiceSettings:
     account_snapshots_channel: str = "account.snapshots"
     orders_poll_interval_seconds: float = 10.0
     market_timezone: str = "UTC"
+    exit_cooldown_seconds: float = 60.0
+    exit_position_epsilon: float = 1e-4
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -175,6 +177,8 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_MARKET_DATA_BAR_THROTTLE_SECONDS": defaults.market_data_bar_throttle_seconds,
         "RISK_MARKET_DATA_RETRY_INTERVAL": defaults.market_data_retry_interval_seconds,
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
+        "RISK_EXIT_COOLDOWN_SECONDS": defaults.exit_cooldown_seconds,
+        "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "RISK_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "RISK_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "RISK_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
@@ -445,6 +449,18 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         "STRATEGY_MARKET_TIMEZONE",
         env_map.get("RISK_MARKET_TIMEZONE", defaults.market_timezone),
     ) or defaults.market_timezone
+    exit_cooldown_seconds = _coerce_optional_float(
+        env_map.get("RISK_EXIT_COOLDOWN_SECONDS"),
+        default=defaults.exit_cooldown_seconds,
+    )
+    if exit_cooldown_seconds is None or exit_cooldown_seconds <= 0:
+        exit_cooldown_seconds = defaults.exit_cooldown_seconds
+    exit_position_epsilon = _coerce_optional_float(
+        env_map.get("RISK_EXIT_POSITION_EPSILON"),
+        default=defaults.exit_position_epsilon,
+    )
+    if exit_position_epsilon is None or exit_position_epsilon <= 0:
+        exit_position_epsilon = defaults.exit_position_epsilon
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -485,6 +501,8 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         account_snapshots_channel=account_snapshots_channel,
         orders_poll_interval_seconds=orders_poll_interval,
         market_timezone=market_timezone,
+        exit_cooldown_seconds=exit_cooldown_seconds,
+        exit_position_epsilon=exit_position_epsilon,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),

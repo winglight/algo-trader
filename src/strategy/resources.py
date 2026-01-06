@@ -56,7 +56,12 @@ from .repository import (
 )
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
-from .orders_client import AsyncOrdersClient, OrderSubmissionRequest, StrategyOrderExecutor
+from .orders_client import (
+    AsyncOrdersClient,
+    OrderSubmissionRequest,
+    PositionProvider,
+    StrategyOrderExecutor,
+)
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 from ..app_logging.config import LoggingConfig
@@ -472,6 +477,9 @@ class ProtectiveStopHandler:
         metadata_provider: Callable[[StrategyIdentifier], Mapping[str, Any]] | None = None,
         logger: logging.Logger | None = None,
         redis_manager: RedisClientManager | None = None,
+        position_provider: PositionProvider | None = None,
+        exit_cooldown_seconds: float = 60.0,
+        exit_position_epsilon: float = 1e-4,
     ) -> None:
         self._risk_manager = risk_manager
         self._orders_client = orders_client
@@ -479,6 +487,10 @@ class ProtectiveStopHandler:
         self._logger = logger or LOGGER.getChild("ProtectiveStopHandler")
         self._redis_manager = redis_manager
         self._recent_submissions: dict[str, datetime] = {}
+        self._position_provider = position_provider
+        self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
+        self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
+        self._exit_cooldown_cache: dict[str, datetime] = {}
 
     async def trigger_stop(
         self, strategy_id: StrategyIdentifier, symbol: str, reason: str
@@ -500,11 +512,46 @@ class ProtectiveStopHandler:
             )
             return
 
+        account_position = await self._resolve_account_position(strategy_id, symbol)
+        if account_position is None:
+            self._logger.warning(
+                "Protective stop for %s skipped; account position unavailable",
+                strategy_id,
+            )
+            return
+        if abs(account_position) <= self._exit_position_epsilon:
+            self._logger.info(
+                "Protective stop for %s ignored because account position is flat",
+                strategy_id,
+            )
+            return
+        net_position = account_position
+
         side = OrderSide.SELL if net_position > 0 else OrderSide.BUY
         quantity = abs(net_position)
         normalized_strategy_id = (
             normalize_strategy_identifier(strategy_id) or str(strategy_id)
         )
+        allowed, dedup_source = await self._acquire_exit_cooldown(
+            strategy_id=normalized_strategy_id,
+            symbol=symbol,
+        )
+        if not allowed:
+            self._logger.warning(
+                "Suppressing protective stop for %s on %s due to cooldown",
+                strategy_id,
+                symbol,
+                extra={
+                    "event": "strategy.protective_stop.suppressed",
+                    "payload": {
+                        "strategy_id": normalized_strategy_id,
+                        "symbol": symbol,
+                        "reason": reason,
+                        "dedup": dedup_source,
+                    },
+                },
+            )
+            return
         submission = OrderSubmissionRequest(
             symbol=symbol,
             side=side,
@@ -666,6 +713,78 @@ class ProtectiveStopHandler:
                     continue
                 metadata[str(key)] = str(value)
         return metadata
+
+    async def _resolve_account_position(
+        self,
+        strategy_id: StrategyIdentifier,
+        symbol: str,
+    ) -> float | None:
+        provider = self._position_provider
+        if provider is None:
+            return None
+
+        async def _resolve(*call_args: Any) -> float:
+            result = provider(*call_args)
+            if inspect.isawaitable(result):
+                result = await result
+            return float(result)
+
+        try:
+            return await _resolve(strategy_id, symbol)
+        except TypeError:
+            try:
+                return await _resolve(symbol)
+            except Exception:
+                self._logger.exception(
+                    "Failed to resolve account position for %s on %s",
+                    strategy_id,
+                    symbol,
+                )
+                return None
+        except Exception:
+            self._logger.exception(
+                "Failed to resolve account position for %s on %s",
+                strategy_id,
+                symbol,
+            )
+            return None
+
+    def _exit_cooldown_key(self, strategy_id: StrategyIdentifier | str, symbol: str) -> str:
+        normalized = normalize_strategy_identifier(strategy_id)
+        if normalized is None:
+            normalized = str(strategy_id or "unknown")
+        return f"strategy.exit.cooldown:{normalized}:{symbol}"
+
+    async def _acquire_exit_cooldown(
+        self,
+        *,
+        strategy_id: StrategyIdentifier | str,
+        symbol: str,
+    ) -> tuple[bool, str]:
+        cooldown = self._exit_cooldown_seconds
+        if cooldown <= 0:
+            return True, "disabled"
+        key = self._exit_cooldown_key(strategy_id, symbol)
+        now = datetime.now(timezone.utc)
+        if self._redis_manager is not None:
+            try:
+                client = await self._redis_manager.get_client()
+                acquired = await client.set(
+                    key,
+                    now.isoformat(),
+                    nx=True,
+                    ex=int(cooldown),
+                )
+                if acquired:
+                    return True, "redis"
+                return False, "redis"
+            except Exception:
+                pass
+        last = self._exit_cooldown_cache.get(key)
+        if last is not None and (now - last).total_seconds() < cooldown:
+            return False, "memory"
+        self._exit_cooldown_cache[key] = now
+        return True, "memory"
 
     def _build_stop_notes(
         self,
@@ -4419,6 +4538,9 @@ class StrategyServiceResources:
                 position_snapshot_lookup=self.snapshot_position,
                 strategy_hierarchy=self.strategy_hierarchy,
                 event_publisher=self.pubsub_channel,
+                redis_manager=self.redis_manager,
+                exit_cooldown_seconds=getattr(settings, "exit_cooldown_seconds", 60.0),
+                exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
             )
         if (
             self.stop_handler is None
@@ -4430,6 +4552,9 @@ class StrategyServiceResources:
                 self.orders_client,
                 metadata_provider=self._strategy_metadata_payload,
                 redis_manager=self.redis_manager,
+                position_provider=position_provider,
+                exit_cooldown_seconds=getattr(settings, "exit_cooldown_seconds", 60.0),
+                exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
             )
         if self.risk_manager is not None and self.stop_handler is not None:
             self.risk_manager.set_stop_handler(self.stop_handler)

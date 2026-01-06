@@ -7,7 +7,7 @@ import contextlib
 import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import (
     Any,
     Callable,
@@ -29,6 +29,7 @@ from ..common.market_data.bootstrap import (
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceUnavailable
 from ..orders.models import OrderSource
+from ..redis_client.manager import RedisClientManager
 from ..risk.engine import (
     OrderEvaluationContext,
     PositionRiskContext,
@@ -230,6 +231,7 @@ class RiskService:
         repository: RiskRuleRepository | None = None,
         state_store: "RiskStateStore" | None = None,
         orders_client: OrdersClient | None = None,
+        redis_manager: RedisClientManager | None = None,
     ) -> None:
         self.settings = settings or RiskServiceSettings()
         self.engine = engine or RiskEngine()
@@ -240,6 +242,7 @@ class RiskService:
             state_store = RiskStateStore(position_epsilon=epsilon)
         self._state_store = state_store
         self._orders_client = orders_client
+        self._redis_manager = redis_manager
         self._tracker = RiskPerformanceTracker(
             history_limit=self.settings.event_history_limit,
             tracked_metrics=self.settings.performance_metric_keys,
@@ -258,6 +261,13 @@ class RiskService:
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
         self._subscription_refresh_requested = False
+        self._exit_cooldown_seconds = max(
+            0.0, float(getattr(self.settings, "exit_cooldown_seconds", 0.0) or 0.0)
+        )
+        self._exit_position_epsilon = max(
+            0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
+        )
+        self._exit_cooldown_cache: dict[str, datetime] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -363,6 +373,37 @@ class RiskService:
         if cleaned[0].isdigit():
             return f"bar_{cleaned}"
         return cleaned
+
+    def _exit_cooldown_key(self, rule_id: str, symbol: str) -> str:
+        normalized_symbol = (symbol or "").strip().upper() or symbol
+        strategy_token = rule_id.split(":", 1)[0] if ":" in rule_id else rule_id
+        return f"strategy.exit.cooldown:{strategy_token}:{normalized_symbol}"
+
+    async def _acquire_exit_cooldown(self, *, rule_id: str, symbol: str) -> tuple[bool, str]:
+        cooldown = self._exit_cooldown_seconds
+        if cooldown <= 0:
+            return True, "disabled"
+        key = self._exit_cooldown_key(rule_id, symbol)
+        now = datetime.now(timezone.utc)
+        if self._redis_manager is not None:
+            try:
+                client = await self._redis_manager.get_client()
+                acquired = await client.set(
+                    key,
+                    now.isoformat(),
+                    nx=True,
+                    ex=int(cooldown),
+                )
+                if acquired:
+                    return True, "redis"
+                return False, "redis"
+            except Exception:
+                pass
+        last = self._exit_cooldown_cache.get(key)
+        if last is not None and (now - last).total_seconds() < cooldown:
+            return False, "memory"
+        self._exit_cooldown_cache[key] = now
+        return True, "memory"
 
     def _collect_rule_subscription_targets(self) -> dict[tuple[str, str | None], set[str]]:
         targets: dict[tuple[str, str | None], set[str]] = {}
@@ -1140,6 +1181,38 @@ class RiskService:
     async def _process_order_queue(self, client: OrdersClient) -> None:
         for _ in range(len(self._order_queue)):
             pending = self._order_queue.popleft()
+            if pending.action.action is RiskActionType.CLOSE_POSITION:
+                symbol = pending.submission.symbol
+                position = await self._state_store.get_position(symbol)
+                if position is None or abs(position.quantity) <= self._exit_position_epsilon:
+                    LOGGER.warning(
+                        "Skipping risk close for %s; account position is flat or unavailable",
+                        symbol,
+                        extra={
+                            "event": "risk.exit.blocked",
+                            "rule_id": pending.event.rule_id,
+                            "symbol": symbol,
+                            "reason": "position_flat_or_unavailable",
+                        },
+                    )
+                    continue
+                allowed, dedup_source = await self._acquire_exit_cooldown(
+                    rule_id=pending.event.rule_id,
+                    symbol=symbol,
+                )
+                if not allowed:
+                    LOGGER.warning(
+                        "Skipping risk close for %s; exit cooldown active",
+                        symbol,
+                        extra={
+                            "event": "risk.exit.blocked",
+                            "rule_id": pending.event.rule_id,
+                            "symbol": symbol,
+                            "reason": "cooldown",
+                            "dedup": dedup_source,
+                        },
+                    )
+                    continue
             try:
                 await client.submit_order(pending.submission)
             except OrdersClientUnavailable:
