@@ -1410,29 +1410,23 @@ class StrategyMarketDataCoordinator:
 
         
 
-        use_resubscribe = callable(getattr(client, "resubscribe_all", None))
-        request = None
-        if not use_resubscribe:
-            request = MarketDataSubscriptionBootstrapper._build_start_request(
-                subscription_id=subscription_id,
-                owner_id=self._owner_id,
-                source=source,
-                symbol=symbol,
-                streams=desired_streams,
-                throttles=self._throttles,
-                channels=channels,
-                metadata=metadata_payload,
-            )
+        request = MarketDataSubscriptionBootstrapper._build_start_request(
+            subscription_id=subscription_id,
+            owner_id=self._owner_id,
+            source=source,
+            symbol=symbol,
+            streams=desired_streams,
+            throttles=self._throttles,
+            channels=channels,
+            metadata=metadata_payload,
+        )
 
         policy = RetryPolicy()
         attempt = 0
-        action_label = "resubscribe" if use_resubscribe else "refresh"
+        action_label = "refresh"
         while attempt < policy.max_attempts:
             try:
-                if use_resubscribe:
-                    await client.resubscribe_all()
-                else:
-                    await client.start_subscription(request)
+                await client.start_subscription(request)
                 return True
             except MarketDataServiceUnavailable as exc:
                 retryable = getattr(exc, "retryable", True)
