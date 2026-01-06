@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import date, datetime, time as dtime, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from statistics import mean
 from typing import Any, Dict, Iterable, Mapping
 
@@ -13,9 +13,12 @@ try:  # pragma: no cover - Python 3.8 fallback
 except Exception:  # pragma: no cover - fallback for systems without zoneinfo
     from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
 
+from src.data_layer import DataSubscriptionRequest
+from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from .candle import CandleSubscriptionStrategy
 from src.common.market_data.aggregation import normalize_interval_token as _normalize_interval_token
 from .templates import StrategyTemplate
+from src.strategy.exit import ExitMode
 
 SESSION_PRESETS: Mapping[str, tuple[str, str]] = {
     "Auto-Detect": ("0930-1600", "America/New_York"),
@@ -558,10 +561,139 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
+        exit_config = getattr(self, "exit_config", None)
+        if exit_config is None:
+            return
+        if exit_config.mode == ExitMode.NONE:
+            exit_config.mode = ExitMode.ATR
+        exit_config.atr_length = max(1, int(self.atr_length))
+        exit_config.atr_multiplier = float(self.atr_multiplier)
+
+    def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
+        super().__post_init__()
+        self.intervals = [self.interval]
         self._base_interval_minutes = _interval_to_minutes(self.interval)
         self._configure_session()
         self._initialise_stage_cache()
         self._register_parameters()
+
+    async def on_start(self) -> None:
+        """Initialize strategy and perform active history backfill."""
+        await super().on_start()
+        if self._history_replay_in_progress:
+            return
+
+        # Active history retrieval (Backfill)
+        with self._candles_lock:
+            candles = self.get_candles(self.interval)
+            current_count = len(candles)
+
+        required_history = self.history_limit
+        if current_count < required_history:
+            self.logger.info(
+                "Active backfill requested",
+                extra={
+                    "current": current_count,
+                    "required": required_history,
+                    "symbol": self.symbol,
+                },
+            )
+            
+            # Calculate time range
+            delta = self._interval_delta
+            now = datetime.now(timezone.utc)
+            missing = required_history - current_count
+            start_time = _floor_timestamp(now - (delta * missing), delta)
+            
+            request = DataSubscriptionRequest(
+                channel=self._resolve_bar_channel(),
+                symbol=self.symbol,
+                interval=self.interval,
+                options={
+                    "interval": self.interval,
+                    "start": start_time,
+                    "end": now,
+                },
+            )
+            
+            try:
+                records = self._load_history_records(
+                    request=request,
+                    start=start_time,
+                    end=now,
+                    interval=delta,
+                )
+
+                # Fallback to IB if empty or insufficient
+                if not records or len(records) < required_history:
+                    self.logger.info(
+                        "Primary backfill insufficient, trying IB fallback",
+                        extra={
+                            "symbol": self.symbol,
+                            "have": len(records) if records else 0,
+                            "need": required_history
+                        }
+                    )
+                    ib_records = self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                        force_ib=True,
+                    )
+                    if not records or (ib_records and len(ib_records) > len(records)):
+                        records = ib_records
+                
+                ingested_count = 0
+                if records:
+                    self._reset_unified_bucket()
+                    self._history_replay_in_progress = True
+                    try:
+                        for item in records:
+                            if not item:
+                                continue
+                            closed = self._ingest_bar_payload(item)
+                            if closed:
+                                with self._candles_lock:
+                                    target = self.get_candles(self.interval)
+                                    # Avoid duplicates based on end time
+                                    if not target or target[-1].get("end") != closed.get("end"):
+                                        target.append(closed)
+                                        ingested_count += 1
+                                self.on_candle(closed)
+                    finally:
+                        self._history_replay_in_progress = False
+                    
+                    self.logger.info(
+                        "Backfill completed",
+                        extra={
+                            "ingested": ingested_count,
+                            "symbol": self.symbol
+                        }
+                    )
+            except Exception as e:
+                self.logger.exception(
+                    "Backfill failed",
+                    extra={"error": str(e)}
+                )
+
+        # Update status to monitoring
+        now = datetime.now(timezone.utc)
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring market data",
+            timestamp=now,
+        )
+        # Also update execution phase to avoid "awaiting_data"
+        self._telemetry_set_phase_status(
+            getattr(self, "_PHASE_EXECUTION", "execution"),
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring signals",
+            timestamp=now,
+        )
 
     # ------------------------------------------------------------------
     def _sync_required_market_streams(self) -> None:  # noqa: D401 - base override
@@ -765,6 +897,21 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         )
         if close_time is None:
             return
+
+        # Add regular status heartbeat to clear "awaiting_data"
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="processing_candles",
+            status_reason="Processing incoming candles for ORB breakout detection",
+            status_details={
+                "symbol": self.symbol,
+                "stage_count": len(self._stage_cache),
+                "active_stages": sum(1 for stage in self._stage_cache.values() if stage.enabled),
+            },
+            timestamp=close_time if isinstance(close_time, datetime) else None,
+        )
+
         high = _coerce_float(candle.get("high"), float("nan"))
         low = _coerce_float(candle.get("low"), float("nan"))
         close_price = _coerce_float(candle.get("close"), float("nan"))
@@ -810,11 +957,18 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         trend_ok_down=trend_ok_down,
                     )
             if stage_changed:
-                self._publish_stage_update(stage, close_time, position_open, close_price)
+                self._publish_stage_update(
+                    stage, close_time, position_open, close_price, candle
+                )
 
     # ------------------------------------------------------------------
     def _publish_stage_update(
-        self, stage: ORBStageState, close_time: datetime, position_open: bool, close_price: float
+        self,
+        stage: ORBStageState,
+        close_time: datetime,
+        position_open: bool,
+        close_price: float,
+        candle: Mapping[str, Any],
     ) -> None:
         payload = stage.log_payload()
         snapshot_for_log = dict(payload)
@@ -890,6 +1044,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 self._dispatch_event is not None
                 and not position_open
                 and status_code in {"breakout_up", "breakout_down"}
+                and not getattr(self, "_history_replay_in_progress", False)
             ):
                 if self._stage_ready_for_order(stage, close_time):
                     side = "BUY" if status_code == "breakout_up" else "SELL"
@@ -913,6 +1068,26 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "quantity": float(quantity),
                         },
                     }
+                    exit_mode = getattr(getattr(self, "exit_config", None), "mode", ExitMode.NONE)
+                    if exit_mode is not ExitMode.NONE:
+                        order_payload["metadata"]["exit_mode"] = exit_mode.value
+                        exit_targets = self.evaluate_exit_signal(
+                            position=float(quantity)
+                            * (1.0 if side == "BUY" else -1.0),
+                            entry_price=float(close_price),
+                            account_equity=getattr(self, "account_equity", None),
+                            bar=candle,
+                            is_dom=False,
+                        )
+                        if exit_targets is not None:
+                            if exit_targets.stop_loss is not None:
+                                order_payload["metadata"]["evaluated_stop_loss"] = float(
+                                    exit_targets.stop_loss
+                                )
+                            if exit_targets.take_profit is not None:
+                                order_payload["metadata"]["evaluated_take_profit"] = float(
+                                    exit_targets.take_profit
+                                )
                     risk_manager = getattr(self, "risk_manager", None)
                     if risk_manager is not None:
                         checker = getattr(

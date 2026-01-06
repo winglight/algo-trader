@@ -7,7 +7,7 @@ from typing import Any
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..models import OrderQuery, OrderSide, OrderSource, OrderStatus, OrderType, OrderRecord
 from ..repository import OrderRepository
@@ -54,8 +54,13 @@ class OrderSubmissionPayload(BaseModel):
     invoker_type: str | None = None
     invoker_price: float | None = None
     metrics_owner_id: str | None = None
+    outside_rth: bool | None = Field(default=None, alias="outsideRth")
 
-    model_config = ConfigDict(use_enum_values=False, extra="allow")
+    model_config = ConfigDict(
+        use_enum_values=False,
+        extra="allow",
+        populate_by_name=True,
+    )
 
     def to_submission(self) -> OrderSubmission:
         data = self.model_dump()

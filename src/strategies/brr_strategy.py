@@ -105,6 +105,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        # Explicitly set intervals for multi-subscription support in base class
+        # This strategy manually aggregates so we only need the base interval
+        self.intervals = [self.interval]
+        
         self.default_quantity = max(1, int(self.default_quantity))
         self.entry_timeframe = (self.entry_timeframe or "1m").lower()
         if self.entry_timeframe not in {"1m", "5m"}:
@@ -132,6 +136,142 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.file_path = "src/strategies/brr_strategy.py"
         self._setup_state()
         self._register_parameters()
+
+    async def on_start(self) -> None:
+        """Initialize strategy and perform active history backfill."""
+        await super().on_start()
+        if self._history_replay_in_progress:
+            return
+
+        # Active history retrieval (Backfill)
+        # BRR aggregates from 1m to 5m/15m/30m
+        # We need enough 1m history to fill the aggregators and history buffers
+        # Max history is history_limit (6000) or determined by needs
+        
+        required_history = self.history_limit
+        with self._candles_lock:
+            # We can check 1m history
+            current_count = len(self._history.get("1m", []))
+
+        if current_count < required_history:
+            self.logger.info(
+                "Active backfill requested",
+                extra={
+                    "current": current_count,
+                    "required": required_history,
+                    "symbol": self.symbol,
+                },
+            )
+            
+            # Calculate time range
+            delta = self._interval_delta # This is derived from self.interval which is "1m"
+            now = datetime.now(timezone.utc)
+            missing = required_history - current_count
+            start_time = _floor_timestamp(now - (delta * missing), delta)
+            
+            request = DataSubscriptionRequest(
+                channel=self._resolve_bar_channel(),
+                symbol=self.symbol,
+                interval=self.interval,
+                options={
+                    "interval": self.interval,
+                    "start": start_time,
+                    "end": now,
+                },
+            )
+            
+            try:
+                records = self._load_history_records(
+                    request=request,
+                    start=start_time,
+                    end=now,
+                    interval=delta,
+                )
+
+                # Fallback to IB if empty or insufficient
+                if not records or len(records) < missing:
+                    self.logger.info(
+                        "Primary backfill insufficient, trying IB fallback",
+                        extra={
+                            "symbol": self.symbol,
+                            "have": len(records) if records else 0,
+                            "need": missing
+                        }
+                    )
+                    ib_records = self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                        force_ib=True,
+                    )
+                    if not records or (ib_records and len(ib_records) > len(records)):
+                        records = ib_records
+                
+                ingested_count = 0
+                if records:
+                    self._reset_unified_bucket()
+                    for item in records:
+                        if not item:
+                            continue
+                        
+                        # Normalize and ingest
+                        # BRR uses _coerce_source_candle and _update_aggregations
+                        normalized = self._coerce_source_candle(item)
+                        if normalized is None:
+                            continue
+                            
+                        # Manually append to 1m history as on_candle does
+                        self._history["1m"].append(normalized)
+                        
+                        # Update aggregators
+                        closed = self._update_aggregations(normalized)
+                        
+                        # Update higher timeframe history and trends
+                        for token in ("5m", "15m", "30m"):
+                            for bucket in closed.get(token, []):
+                                self._history[token].append(bucket)
+                        for bucket in closed.get("15m", []):
+                            self._update_trend("15m", bucket)
+                        for bucket in closed.get("30m", []):
+                            self._update_trend("30m", bucket)
+                            
+                        # We do NOT trigger entry logic during backfill usually
+                        # unless we want to simulate signals. 
+                        # For initialization, we just want to fill state.
+                        
+                        ingested_count += 1
+                
+                self.logger.info(
+                        "Backfill completed",
+                        extra={
+                            "ingested": ingested_count,
+                            "symbol": self.symbol
+                        }
+                    )
+                
+                # Force status update to running
+                self._telemetry_set_phase_status(
+                    self._PHASE_SIGNALS,
+                    status="running",
+                    status_code="monitoring",
+                    status_reason="Initialized with historical data",
+                    timestamp=now,
+                )
+            except Exception as e:
+                self.logger.exception(
+                    "Backfill failed",
+                    extra={"error": str(e)}
+                )
+        
+        # Ensure status is set even if backfill didn't run or failed
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring market data",
+            timestamp=datetime.now(timezone.utc),
+        )
 
     @staticmethod
     def _format_rule(
@@ -319,6 +459,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.set_parameter_definitions(definitions)
 
     def on_candle(self, candle: Mapping[str, Any]) -> None:
+        # Add regular status heartbeat
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="processing",
+            status_reason="Processing candle data",
+            status_details={"symbol": self.symbol},
+            timestamp=datetime.now(timezone.utc),
+        )
+
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
             return
@@ -424,6 +574,22 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         history = self._history.get(timeframe)
         if not history:
             return
+
+        # Add regular heartbeat to ensure status is not "awaiting_data"
+        ts = candle.get("end")
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="running",
+            status_code="monitoring",
+            status_reason="Monitoring for breakouts",
+            status_details={
+                "symbol": self.symbol,
+                "timeframe": timeframe,
+                "history_len": len(history),
+            },
+            timestamp=ts if isinstance(ts, datetime) else None,
+        )
+
         bias_timeframe = "15m" if timeframe == "1m" else "30m"
         bias = self._trend_bias.get(bias_timeframe)
         bias_token = bias if bias in {"long", "short"} else None
@@ -436,6 +602,23 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             trackers = self._trend_trackers.get(bias_timeframe) or {}
             required = max(trackers.keys(), default=0)
             have_bars = len(self._history.get(bias_timeframe, []))
+            
+            # Fix: Update status to running even if trend is neutral, to clear "awaiting_data"
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="trend_neutral",
+                status_reason=f"Trend neutral on {bias_timeframe}",
+                status_details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "timeframe": timeframe,
+                    "bias_timeframe": bias_timeframe,
+                    "have_bars": have_bars,
+                    "need_bars": required,
+                },
+                timestamp=ts if isinstance(ts, datetime) else None,
+            )
+
             self._telemetry_log_signal_waiting(
                 step="趋势确认",
                 reason=f"等待{bias_timeframe}趋势确认",
@@ -454,7 +637,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             try:
                 tag = f"trend_bias_missing.{timeframe}"
                 if self._should_log_waiting(tag, candle):
-                    self.logger.debug(
+                    self.logger.warning(
                         "BRR waiting for higher timeframe trend confirmation",
                         extra={
                             "event": "strategy.signal.waiting",

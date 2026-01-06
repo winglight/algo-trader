@@ -302,7 +302,9 @@ const DEFAULT_KLINE_INTERVAL_OPTIONS: KlineOptionSource[] = [
   { label: '30 Minutes', value: '30m' },
   { label: '1 Hour', value: '1h' },
   { label: '4 Hours', value: '4h' },
-  { label: '1 Day', value: '1d' }
+  { label: '1 Day', value: '1d' },
+  { label: '1 Month', value: '1mo' },
+  { label: '1 Year', value: '1y' }
 ];
 
 const DEFAULT_KLINE_LOOKBACK_OPTIONS: KlineOptionSource[] = [

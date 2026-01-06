@@ -601,6 +601,7 @@ class OrderRepository(BaseRepository):
         event_time: datetime | None,
         window: timedelta,
         limit: int = 50,
+        include_inactive: bool = False,
     ) -> list[OrderRecord]:
         """Locate recently-updated orders that could match a broker execution."""
 
@@ -646,6 +647,13 @@ class OrderRepository(BaseRepository):
             OrderStatus.FILLED.value,
             OrderStatus.UNKNOWN.value,
         ]
+        if include_inactive:
+            statuses.extend(
+                [
+                    OrderStatus.INACTIVE.value,
+                    OrderStatus.REJECTED.value,
+                ]
+            )
         placeholders = ", ".join(["?"] * len(statuses))
         conditions.append(f"status IN ({placeholders})")
         params.extend(statuses)
