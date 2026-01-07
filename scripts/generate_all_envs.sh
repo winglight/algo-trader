@@ -46,7 +46,7 @@ GENERATOR_OUTPUTS: dict[str, str] = {
 
 def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Path | None = None) -> None:
     script_dir = pathlib.Path(__file__).resolve().parent
-    python_executable = os.environ.get("ENV_GEN_PYTHON", sys.executable)
+    python_executable = os.environ.get("ENV_GEN_PYTHON", "python")
     # Client IDs increase by 10 per service to avoid accidental reuse:
     # Account=10, Market Data=20, Optimizer=30, Orders=40, Risk=50, Strategy=60.
     client_id_mapping = {
