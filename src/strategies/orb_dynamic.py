@@ -580,6 +580,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     async def on_start(self) -> None:
         """Initialize strategy and perform active history backfill."""
         await super().on_start()
+        await self._await_market_data_ready_and_subscribe()
         if self._history_replay_in_progress:
             return
 

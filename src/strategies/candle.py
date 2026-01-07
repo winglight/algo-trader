@@ -119,6 +119,17 @@ def _interval_seconds(interval: str | None) -> int | None:
     return value * multiplier
 
 
+def _base_interval_token(interval: str | None) -> str:
+    token = _normalize_interval_token(interval) or "1m"
+    if token.endswith("mo"):
+        unit = "mo"
+    else:
+        unit = token[-1]
+    if unit not in {"s", "m", "h", "d", "mo", "y"}:
+        return "1m"
+    return f"1{unit}"
+
+
 @dataclass
 class CandleSubscriptionStrategy(BaseStrategy):
     """Base strategy that aggregates ticker updates into candles."""
@@ -133,6 +144,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _PHASE_SIGNALS: ClassVar[str] = "signal_generation"
     symbol: str = ""
     interval: str = "1m"
+    subscription_interval: str | None = None
     intervals: list[str] = field(default_factory=list)
     history_limit: int = 200
     history_chunk_max_bars: int = 100_000
@@ -335,6 +347,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         normalised_interval = _normalize_interval_token(interval_hint) or "1m"
         self.interval = normalised_interval
+        if self.subscription_interval:
+            normalized_subscription = _normalize_interval_token(
+                self.subscription_interval
+            )
+            self.subscription_interval = (
+                normalized_subscription if normalized_subscription else None
+            )
 
         # Ensure intervals list is populated
         if not self.intervals:
@@ -908,6 +927,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return f"{prefix}{name}"
 
     # ------------------------------------------------------------------
+    def _resolve_subscription_interval(self) -> str:
+        if self.subscription_interval:
+            return self.subscription_interval
+        return _base_interval_token(self.interval)
+
+    # ------------------------------------------------------------------
     def _sync_required_market_streams(self) -> None:
         desired = ("bar",) if self._use_unified_data else ("ticker",)
         if getattr(self, "required_market_data_streams", None) == desired:
@@ -916,6 +941,21 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _resolve_bar_channel(self) -> str:
+        def _strip_symbol_suffix(channel: str, symbol: str) -> str:
+            suffix = f"-{symbol.upper()}"
+            if channel.upper().endswith(suffix):
+                return channel[: -len(suffix)]
+            return channel
+
+        def _append_timeframe_suffix(channel: str) -> str:
+            interval = self._resolve_subscription_interval()
+            if interval == "1m":
+                return channel
+            suffix = f"_{interval}"
+            if channel.lower().endswith(suffix.lower()):
+                return channel
+            return f"{channel}{suffix}"
+
         base_channel = (getattr(self, "bar_channel", None) or "").strip()
         if base_channel:
             channel = self._resolve_channel(base_channel).rstrip(".")
@@ -925,6 +965,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if any(token in channel for token in ("*", "?")):
             return channel
         identifier = (self.symbol or "").strip().upper()
+        if identifier:
+            channel = _strip_symbol_suffix(channel, identifier)
+        channel = _append_timeframe_suffix(channel)
         if identifier:
             if channel.upper().endswith(f"-{identifier}"):
                 return channel
@@ -937,11 +980,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _resolve_unified_event_channel(self) -> str:
+        def _strip_symbol_suffix(channel: str, symbol: str) -> str:
+            suffix = f"-{symbol.upper()}"
+            if channel.upper().endswith(suffix):
+                return channel[: -len(suffix)]
+            return channel
+
+        def _append_timeframe_suffix(channel: str) -> str:
+            interval = self._resolve_subscription_interval()
+            if interval == "1m":
+                return channel
+            suffix = f"_{interval}"
+            if channel.lower().endswith(suffix.lower()):
+                return channel
+            return f"{channel}{suffix}"
+
         base_channel = (getattr(self, "bar_channel", None) or "").strip()
         if not base_channel:
             base_channel = (self.data_layer_channel or "").strip() or "market.bar"
         bare_base = base_channel.rstrip(".")
         symbol = (self.symbol or "").strip().upper()
+        if symbol:
+            bare_base = _strip_symbol_suffix(bare_base, symbol)
+        bare_base = _append_timeframe_suffix(bare_base)
         if symbol:
             return f"{bare_base}-{symbol}"
         return f"{bare_base}-*"
@@ -2379,6 +2440,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 else:
                     target_deque.append(normalised)
             self._last_event_ts = ts_ns
+            self._telemetry_set_phase_status(
+                self._PHASE_DISPATCH,
+                status="running",
+                status_code="receiving_data",
+                status_reason="Receiving live candle data",
+                timestamp=end_ts,
+            )
             self._invoke_candle_handlers(normalised)
 
     # ------------------------------------------------------------------
@@ -3814,7 +3882,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if isinstance(health, Mapping):
                 refresh_reason = health.get("last_failure_reason")
         try:
-            if callable(refresher) and refresh_reason != "strategy_not_registered":
+            # Allow refresh even if strategy_not_registered, to recover from seeding timeouts
+            if callable(refresher):
                 try:
                     self._bar_stream_refresh_inflight = True
                     refreshed = await refresher(self.name)
@@ -3858,18 +3927,36 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
                 finally:
                     self._bar_stream_refresh_inflight = False
-            elif refresh_reason == "strategy_not_registered":
-                detail_payload = dict(details)
-                detail_payload["refresh_reason"] = refresh_reason
-                self._telemetry_log(
-                    "Coordinator refresh skipped; strategy not registered",
-                    level="WARN",
-                    tone="warning",
-                    phase=self._PHASE_SUBSCRIPTION,
-                    deduplicate=False,
-                    details=detail_payload,
-                    timestamp=now,
-                )
+            
+            # If strategy is not registered, attempt to re-register
+            if refresh_reason == "strategy_not_registered":
+                registrar = getattr(facade, "ensure_bar_subscription", None)
+                if callable(registrar) and self.symbol:
+                    try:
+                        await registrar(
+                            self.name,
+                            symbol=self.symbol,
+                            timeframe=self.interval,
+                            channel=self._resolve_unified_event_channel(),
+                            metadata={
+                                "strategy": self.name,
+                                "symbol": self.symbol,
+                                "interval": self.interval,
+                            },
+                        )
+                        self._telemetry_log(
+                            "Strategy re-registered during inactivity recovery",
+                            level="INFO",
+                            tone="positive",
+                            phase=self._PHASE_SUBSCRIPTION,
+                            deduplicate=False,
+                            details=details,
+                            timestamp=now,
+                        )
+                    except Exception:
+                        self.logger.exception(
+                            "Failed to re-register strategy during inactivity recovery"
+                        )
 
             if self._use_unified_data:
                 if refreshed_ok and self._data_layer_subscription is not None:
