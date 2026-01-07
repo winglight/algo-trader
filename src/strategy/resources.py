@@ -5385,6 +5385,14 @@ class StrategyServiceResources:
 
         timeframe: str | None = None
         candidates: list[str] = []
+        resolver = getattr(strategy, "_resolve_subscription_interval", None)
+        if callable(resolver):
+            try:
+                resolved_interval = resolver()
+            except Exception:
+                resolved_interval = None
+            if resolved_interval:
+                candidates.append(resolved_interval)
         for attr in ("bar_timeframe", "timeframe", "interval"):
             value = getattr(strategy, attr, None)
             if value is None:
@@ -6339,11 +6347,17 @@ def _resolve_strategy_channels(
             raw_symbol = str(raw_symbol)
         identifier = _normalise_symbol(raw_symbol if isinstance(raw_symbol, str) else None)
 
-    def _apply_channel_rules(candidate: str) -> str:
+    def _apply_channel_rules(candidate: str, *, include_symbol: bool = True) -> str:
         text = candidate.strip()
         if not text:
             return text
         resolved = f"{prefix}{text}" if prefix else text
+        if not include_symbol:
+            if identifier:
+                suffix = f"-{identifier}".upper()
+                if resolved.upper().endswith(suffix):
+                    resolved = resolved[: -len(suffix)]
+            return resolved
         if any(token in resolved for token in ("*", "?")):
             return resolved
         if identifier:
@@ -6369,7 +6383,10 @@ def _resolve_strategy_channels(
         text = value.strip()
         if not text:
             continue
-        hints[stream] = _apply_channel_rules(text)
+        hints[stream] = _apply_channel_rules(
+            text,
+            include_symbol=(stream != "bar"),
+        )
 
     data_layer_channel = getattr(strategy, "data_layer_channel", None)
     if isinstance(data_layer_channel, str):
@@ -6382,7 +6399,13 @@ def _resolve_strategy_channels(
             if CandleSubscriptionStrategy is not None and isinstance(
                 strategy, CandleSubscriptionStrategy
             ):
-                hints.setdefault("bar", _apply_channel_rules(base_channel))
+                hints.setdefault(
+                    "bar",
+                    _apply_channel_rules(
+                        base_channel,
+                        include_symbol=False,
+                    ),
+                )
 
     filtered = {
         stream: channel
