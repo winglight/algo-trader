@@ -919,12 +919,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 deduplicate=False,
             )
 
-    # ------------------------------------------------------------------
-    def _resolve_channel(self, name: str) -> str:
-        prefix = (self.redis_channel_prefix or "").strip()
-        if not prefix:
-            return name
-        return f"{prefix}{name}"
 
     # ------------------------------------------------------------------
     def _resolve_subscription_interval(self) -> str:

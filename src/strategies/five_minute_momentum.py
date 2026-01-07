@@ -77,8 +77,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        # Explicitly set intervals to [interval] because this strategy handles its own aggregation from the base stream
-        self.intervals = [self.interval]
         
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
@@ -564,8 +562,15 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             now = datetime.now(timezone.utc)
             target_bars = max(int(min_bars), int(missing))
             start = _floor_timestamp(now - (delta * target_bars), delta)
+            
+            # Resolve the correct channel for the specific timeframe
+            # We must use _resolve_channel to ensure we target market.bar_1h for 1h data
+            # instead of the default 1m channel
+            base_channel = getattr(self, "data_layer_channel", "market.bar") or "market.bar"
+            channel = self._resolve_channel(base_channel, timeframe)
+            
             request = DataSubscriptionRequest(
-                channel=self._resolve_bar_channel(),
+                channel=channel,
                 symbol=self.symbol,
                 interval=timeframe,
                 options={"interval": timeframe, "start": start, "end": now},
