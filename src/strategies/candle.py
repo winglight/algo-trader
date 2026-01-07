@@ -3700,16 +3700,41 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._start_unified_subscription()
 
     def _start_unified_subscription(self) -> bool:
+        already_connected = (
+            self._data_layer_subscription is not None
+            and self._subscription_connected_at is not None
+        )
         try:
-            self._telemetry_set_phase_status(
-                self._PHASE_SUBSCRIPTION,
-                status="connecting",
-                status_code="initialising",
-            )
+            if not already_connected:
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connecting",
+                    status_code="initialising",
+                )
             if self._health_check_enabled:
                 self._schedule_coroutine(self._schedule_periodic_health_check())
             self._ensure_unified_subscription()
             self._cancel_retry_thread()
+            if already_connected:
+                connected_at = self._subscription_connected_at or datetime.now(timezone.utc)
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connected",
+                    status_code="subscribed",
+                    status_reason="Unified candle subscription already active",
+                    status_cause="Unified candle subscription already active",
+                    status_cause_code="subscription_connected",
+                    status_details={
+                        "connected_at": self._telemetry_format_value(connected_at),
+                    },
+                    timestamp=connected_at,
+                )
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    connected_since=connected_at,
+                    last_heartbeat=connected_at,
+                )
+                self._start_subscription_heartbeat()
             if self._history_backfill_failed:
                 warning_message = "Historical backfill unavailable; continuing with live subscription"
                 self._telemetry_set_phase_status(
@@ -4234,6 +4259,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
             last_bar_at=last_bar_value,
             stream_status="active" if not self._recovering_after_inactivity else "recovering_after_inactivity",
         )
+        if self._subscription_connected_at is None:
+            self._on_subscription_connected(
+                reason="Bar stream active",
+                cause="Received live bar data",
+                cause_code="bar_stream_active",
+                details={"last_bar_at": last_bar_value},
+                timestamp=seen_at,
+            )
         if self._recovering_after_inactivity:
             self._recovering_after_inactivity = False
             self._bar_stream_missing = False

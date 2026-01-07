@@ -562,7 +562,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             else:
                 delta = timedelta(minutes=max(1, minutes_per_bar))
             now = datetime.now(timezone.utc)
-            start = _floor_timestamp(now - (delta * missing), delta)
+            target_bars = max(int(min_bars), int(missing))
+            start = _floor_timestamp(now - (delta * target_bars), delta)
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
@@ -578,9 +579,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 config=config,
             )
             if not records:
-                extended_missing = min(
-                    int(self.history_limit),
-                    max(int(min_bars) * 5, int(min_bars) + 10),
+                extended_missing = max(
+                    int(min_bars) * 5,
+                    int(min_bars) + 10,
+                    int(missing) * 5,
                 )
                 extended_start = _floor_timestamp(now - (delta * extended_missing), delta)
                 if extended_start < start:
@@ -608,8 +610,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             ingested_before = len(self._history.get(timeframe, []))
             previous_replay_state = self._history_replay_in_progress
             self._history_replay_in_progress = True
+            ingest_limit = max(int(self.history_limit), int(min_bars))
             try:
-                for item in list(records or [])[-self.history_limit :]:
+                for item in list(records or [])[-ingest_limit:]:
                     if timeframe == self.interval:
                         normalized = self._coerce_source_candle(item)
                         if normalized is None:
