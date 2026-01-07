@@ -1448,7 +1448,7 @@ class MarketDataSubscription:
                 return _normalise_bar_timeframe(metadata_timeframe)
             except ValueError:
                 pass
-        return "bar_1s"
+        return "bar_1m"
 
 
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")

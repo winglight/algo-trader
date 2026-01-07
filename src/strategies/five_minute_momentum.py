@@ -258,6 +258,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     async def on_start(self) -> None:
         await super().on_start()
+        await self._await_market_data_ready_and_subscribe()
         if self._history_replay_in_progress:
             return
         backfill = getattr(self, "_backfill_history_with_fallback", None)
