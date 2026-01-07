@@ -890,6 +890,23 @@ def create_app(
         if risk_client is not None:
             app.state.risk_client = risk_client
 
+        async def _background_seed_retry(timeout_value: float) -> None:
+            backoff = 5.0
+            max_backoff = 60.0
+            while True:
+                await asyncio.sleep(backoff)
+                try:
+                    success = await asyncio.wait_for(
+                        resources.seed_market_data_subscriptions(),
+                        timeout=timeout_value,
+                    )
+                    if success:
+                        LOGGER.info("Successfully seeded strategy market data subscriptions in background")
+                        break
+                except Exception:
+                    pass
+                backoff = min(max_backoff, backoff * 1.5)
+
         async def _seed_market_data_subscriptions() -> bool:
             timeout = getattr(settings, "market_data_rest_timeout", None)
             try:
@@ -910,6 +927,7 @@ def create_app(
                         "timeout_seconds": timeout_value,
                     },
                 )
+                asyncio.create_task(_background_seed_retry(timeout_value))
                 return False
             except Exception:
                 LOGGER.exception(

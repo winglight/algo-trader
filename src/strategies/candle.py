@@ -3814,7 +3814,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if isinstance(health, Mapping):
                 refresh_reason = health.get("last_failure_reason")
         try:
-            if callable(refresher) and refresh_reason != "strategy_not_registered":
+            # Allow refresh even if strategy_not_registered, to recover from seeding timeouts
+            if callable(refresher):
                 try:
                     self._bar_stream_refresh_inflight = True
                     refreshed = await refresher(self.name)
@@ -3858,11 +3859,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
                 finally:
                     self._bar_stream_refresh_inflight = False
+            
+            # If we didn't refresh (because refresher wasn't callable) but we have a reason, log it
             elif refresh_reason == "strategy_not_registered":
+                # We used to block here, but now we allow proceeding to re-initialization 
+                # because the strategy might need to be re-registered or the subscription re-seeded.
+                # However, without a refresher, we can't do much about the registration itself here.
                 detail_payload = dict(details)
                 detail_payload["refresh_reason"] = refresh_reason
                 self._telemetry_log(
-                    "Coordinator refresh skipped; strategy not registered",
+                    "Coordinator refresh skipped; strategy not registered (no refresher available)",
                     level="WARN",
                     tone="warning",
                     phase=self._PHASE_SUBSCRIPTION,
