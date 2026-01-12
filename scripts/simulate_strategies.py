@@ -3,8 +3,9 @@ import asyncio
 import logging
 import os
 import sys
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 # Add project root to path
 sys.path.append(os.getcwd())
@@ -21,8 +22,16 @@ from scripts.run_backfill import (
     parse_timestamp,
     run_backfill,
 )
-from src.common.market_data.aggregation import normalize_interval_token
+from src.common.market_data.aggregation import (
+    aggregate_records,
+    ensure_utc_datetime,
+    floor_timestamp,
+    normalize_interval_token,
+    resolve_interval_spec,
+)
+from src.orders.models import OrderSide
 from src.server.market_data import MarketDataServiceClient
+from src.strategy.exit import ExitMode
 from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
 from src.strategies.brr_strategy import BRRStrategy
@@ -36,6 +45,7 @@ _DEFAULT_POOL_TIMEOUT = 5.0
 _DEFAULT_CHUNK_DELAY = 3.0
 _DEFAULT_RETRY_ATTEMPTS = 3
 _DEFAULT_RETRY_DELAY = 2.0
+_BASE_INTERVALS = {"1m", "1h", "1d", "1w", "1mo", "1y"}
 
 
 def _parse_intervals(raw: str) -> List[str]:
@@ -191,6 +201,266 @@ async def _ensure_market_data(
     finally:
         await client.aclose()
 
+
+def _interval_duration(interval: str) -> timedelta:
+    spec = resolve_interval_spec(interval)
+    return spec.duration
+
+
+def _convert_market_bar_to_candle(
+    bar: Mapping[str, Any],
+    *,
+    interval: str,
+    symbol: str | None = None,
+) -> Dict[str, Any]:
+    timestamp = bar.get("timestamp") or bar.get("start") or bar.get("end")
+    moment = ensure_utc_datetime(timestamp)
+    if moment is None:
+        raise ValueError("Market data bar missing timestamp")
+    duration = _interval_duration(interval)
+    start_time = floor_timestamp(moment, duration)
+    end_time = start_time + duration
+    candle = {
+        "start": start_time,
+        "end": end_time,
+        "open": float(bar.get("open") or 0.0),
+        "high": float(bar.get("high") or bar.get("open") or 0.0),
+        "low": float(bar.get("low") or bar.get("open") or 0.0),
+        "close": float(bar.get("close") or bar.get("open") or 0.0),
+        "volume": float(bar.get("volume") or 0.0),
+        "interval": interval,
+        "is_closed": True,
+    }
+    if symbol:
+        candle["symbol"] = symbol
+    return candle
+
+
+def _normalize_market_bars(
+    bars: Iterable[Mapping[str, Any]],
+    *,
+    interval: str,
+    symbol: str | None = None,
+) -> List[Dict[str, Any]]:
+    candles = [
+        _convert_market_bar_to_candle(bar, interval=interval, symbol=symbol) for bar in bars
+    ]
+    candles.sort(key=lambda item: item["start"])
+    return candles
+
+
+def _aggregate_market_bars(
+    bars: Iterable[Mapping[str, Any]],
+    *,
+    interval: str,
+    symbol: str | None = None,
+) -> List[Dict[str, Any]]:
+    duration = _interval_duration(interval)
+    records = [dict(bar) for bar in bars]
+    aggregated = aggregate_records(
+        records,
+        symbol=symbol,
+        interval=duration,
+        timestamp_getter=lambda record: record.get("timestamp"),
+    )
+    for bucket in aggregated:
+        bucket["interval"] = interval
+    return aggregated
+
+
+@dataclass(slots=True)
+class ReplayPositionState:
+    size: float = 0.0
+    entry_price: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+
+
+class CandleReplayEngine:
+    def __init__(
+        self,
+        strategy: Any,
+        candles_by_interval: Mapping[str, Sequence[Mapping[str, Any]]],
+        *,
+        rr_ratio: float | None = None,
+        risk_amount: float | None = None,
+    ) -> None:
+        self.strategy = strategy
+        self.candles_by_interval = {
+            interval: list(candles) for interval, candles in candles_by_interval.items()
+        }
+        self.rr_ratio = rr_ratio
+        self.risk_amount = risk_amount
+        self.position_state = ReplayPositionState()
+        self.orders: list[Mapping[str, Any]] = []
+        self.exit_events: list[Dict[str, Any]] = []
+        self.strategy.set_dependencies(position_provider=self._current_position)
+
+    def _current_position(self, _: str) -> float:
+        return float(self.position_state.size)
+
+    def _build_timeline(self) -> List[Mapping[str, Any]]:
+        timeline: list[tuple[datetime, int, Mapping[str, Any]]] = []
+        for interval, candles in self.candles_by_interval.items():
+            spec = resolve_interval_spec(interval)
+            for candle in candles:
+                start_time = ensure_utc_datetime(candle.get("start"))
+                if start_time is None:
+                    continue
+                normalized = dict(candle)
+                normalized["start"] = start_time
+                normalized["end"] = ensure_utc_datetime(normalized.get("end")) or (
+                    start_time + spec.duration
+                )
+                normalized["interval"] = interval
+                timeline.append((start_time, spec.seconds, normalized))
+        timeline.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in timeline]
+
+    def _is_explicit_exit(self, order: Mapping[str, Any]) -> bool:
+        metadata = order.get("metadata")
+        reason = str(order.get("reason") or "").lower()
+        if isinstance(metadata, Mapping) and metadata.get("close_position"):
+            return True
+        return "exit" in reason
+
+    def _evaluate_exit_targets(
+        self,
+        *,
+        position: float,
+        entry_price: float,
+        candle: Mapping[str, Any],
+    ) -> Any:
+        original_config = self.strategy.exit_config
+        override_config = replace(original_config)
+        override_config.mode = ExitMode.FIXED_RR
+        if self.rr_ratio is not None:
+            override_config.rr_ratio = float(self.rr_ratio)
+        if self.risk_amount is not None:
+            override_config.risk_amount = float(self.risk_amount)
+        self.strategy.exit_config = override_config
+        try:
+            return self.strategy.evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=getattr(self.strategy, "account_equity", None),
+                bar=candle,
+                is_dom=getattr(self.strategy, "_is_dom_strategy", False),
+            )
+        finally:
+            self.strategy.exit_config = original_config
+
+    def _apply_order(self, order: Mapping[str, Any], candle: Mapping[str, Any]) -> None:
+        self.orders.append(order)
+        side = str(order.get("side") or "").strip().upper()
+        quantity = float(order.get("quantity") or 0.0)
+        metadata = order.get("metadata")
+        if self._is_explicit_exit(order):
+            if abs(self.position_state.size) > 1e-9:
+                exit_price = float(candle.get("close") or 0.0)
+                self._record_exit(
+                    candle=candle,
+                    exit_price=exit_price,
+                    reason=str(order.get("reason") or "explicit_exit"),
+                )
+                self._reset_position()
+            return
+        if quantity <= 0 or side not in {OrderSide.BUY.value, OrderSide.SELL.value}:
+            return
+        direction = 1.0 if side == OrderSide.BUY.value else -1.0
+        entry_price = None
+        if isinstance(metadata, Mapping):
+            entry_price = metadata.get("entry_price_hint")
+        entry_price = float(entry_price) if entry_price is not None else float(candle.get("close") or 0.0)
+        self.position_state.size = quantity * direction
+        self.position_state.entry_price = entry_price
+        exit_targets = self._evaluate_exit_targets(
+            position=self.position_state.size,
+            entry_price=entry_price,
+            candle=candle,
+        )
+        if exit_targets is not None:
+            self.position_state.stop_loss = exit_targets.stop_loss
+            self.position_state.take_profit = exit_targets.take_profit
+
+    def _reset_position(self) -> None:
+        self.position_state = ReplayPositionState()
+
+    def _record_exit(self, *, candle: Mapping[str, Any], exit_price: float, reason: str) -> None:
+        self.exit_events.append(
+            {
+                "start": candle.get("start"),
+                "end": candle.get("end"),
+                "interval": candle.get("interval"),
+                "position": self.position_state.size,
+                "exit_price": exit_price,
+                "reason": reason,
+            }
+        )
+
+    def _check_exit(self, candle: Mapping[str, Any]) -> None:
+        if abs(self.position_state.size) <= 1e-9:
+            return
+        stop_loss = self.position_state.stop_loss
+        take_profit = self.position_state.take_profit
+        if stop_loss is None and take_profit is None:
+            return
+        high = float(candle.get("high") or 0.0)
+        low = float(candle.get("low") or 0.0)
+        if self.position_state.size > 0:
+            stop_hit = stop_loss is not None and low <= stop_loss
+            take_hit = take_profit is not None and high >= take_profit
+            if stop_hit:
+                self._record_exit(candle=candle, exit_price=float(stop_loss), reason="stop_loss")
+                self._reset_position()
+            elif take_hit:
+                self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
+                self._reset_position()
+        else:
+            stop_hit = stop_loss is not None and high >= stop_loss
+            take_hit = take_profit is not None and low <= take_profit
+            if stop_hit:
+                self._record_exit(candle=candle, exit_price=float(stop_loss), reason="stop_loss")
+                self._reset_position()
+            elif take_hit:
+                self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
+                self._reset_position()
+
+    async def replay(self) -> Dict[str, Any]:
+        timeline = self._build_timeline()
+        for candle in timeline:
+            self.strategy.on_candle(candle)
+            orders = await self.strategy.generate_orders()
+            for order in orders:
+                self._apply_order(order, candle)
+            self._check_exit(candle)
+        return {"orders": self.orders, "exits": self.exit_events}
+
+
+async def _fetch_interval_candles(
+    client: MarketDataServiceClient,
+    *,
+    symbol: str,
+    interval: str,
+    start: datetime,
+    end: datetime,
+) -> List[Dict[str, Any]]:
+    normalized = normalize_interval_token(interval) or interval
+    source_interval = normalized if normalized in _BASE_INTERVALS else "1m"
+    timeframe = _timeframe_for_interval(source_interval)
+    response = await client.fetch_historical(
+        symbol=symbol,
+        timeframe=timeframe,
+        start=start,
+        end=end,
+    )
+    items = [bar.model_dump() for bar in response.items]
+    if source_interval != normalized:
+        candles = _aggregate_market_bars(items, interval=normalized, symbol=symbol)
+    else:
+        candles = _normalize_market_bars(items, interval=normalized, symbol=symbol)
+    return candles
+
 def create_candle(
     start_time: datetime,
     open_p: float,
@@ -216,7 +486,8 @@ def create_candle(
         "low": low_p,
         "close": close_p,
         "volume": volume,
-        "is_closed": True
+        "interval": interval,
+        "is_closed": True,
     }
 
 def simulate_mean_reversion():
@@ -386,6 +657,29 @@ def main() -> None:
         action="store_true",
         help="Automatically run backfills for missing ranges.",
     )
+    parser.add_argument(
+        "--strategy",
+        default="mean_reversion",
+        choices=("mean_reversion", "orb_fvg", "brr", "momentum"),
+        help="Strategy to replay over historical candles.",
+    )
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Replay historical candles instead of running synthetic simulations.",
+    )
+    parser.add_argument(
+        "--rr-ratio",
+        type=float,
+        default=None,
+        help="Fixed RR ratio override when evaluating exits.",
+    )
+    parser.add_argument(
+        "--risk-amount",
+        type=float,
+        default=None,
+        help="Fixed RR risk amount override when evaluating exits.",
+    )
     args = parser.parse_args()
 
     start = parse_timestamp(args.start)
@@ -399,14 +693,65 @@ def main() -> None:
         parser.error(str(exc))
 
     try:
-        asyncio.run(_ensure_market_data(args, intervals, start, end))
-        simulate_mean_reversion()
-        print("-" * 50)
-        simulate_orb_fvg()
-        print("-" * 50)
-        simulate_brr()
-        print("-" * 50)
-        simulate_momentum()
+        async def _run() -> None:
+            await _ensure_market_data(args, intervals, start, end)
+            if args.replay:
+                strategy_map = {
+                    "mean_reversion": MeanReversionStrategy,
+                    "orb_fvg": OpeningRangeBreakoutStrategy,
+                    "brr": BRRStrategy,
+                    "momentum": FiveMinuteMomentumStrategy,
+                }
+                strategy_cls = strategy_map[args.strategy]
+                if args.strategy == "orb_fvg":
+                    strategy = strategy_cls(
+                        name=f"replay_{args.strategy}",
+                        session_open_time="09:30",
+                        opening_range_minutes=15,
+                        symbol=args.symbol,
+                        session_timezone="UTC",
+                    )
+                elif args.strategy == "brr":
+                    strategy = strategy_cls(name=f"replay_{args.strategy}")
+                    setattr(strategy, "symbol", args.symbol)
+                else:
+                    strategy = strategy_cls(name=f"replay_{args.strategy}")
+                    setattr(strategy, "symbol", args.symbol)
+                client = MarketDataServiceClient(args.market_data_url)
+                try:
+                    candles_by_interval: dict[str, List[Dict[str, Any]]] = {}
+                    for interval in intervals:
+                        candles_by_interval[interval] = await _fetch_interval_candles(
+                            client,
+                            symbol=args.symbol,
+                            interval=interval,
+                            start=start,
+                            end=end,
+                        )
+                    engine = CandleReplayEngine(
+                        strategy,
+                        candles_by_interval,
+                        rr_ratio=args.rr_ratio,
+                        risk_amount=args.risk_amount,
+                    )
+                    results = await engine.replay()
+                    logger.info(
+                        "Replay complete: %d orders, %d exits",
+                        len(results["orders"]),
+                        len(results["exits"]),
+                    )
+                finally:
+                    await client.aclose()
+            else:
+                simulate_mean_reversion()
+                print("-" * 50)
+                simulate_orb_fvg()
+                print("-" * 50)
+                simulate_brr()
+                print("-" * 50)
+                simulate_momentum()
+
+        asyncio.run(_run())
     except Exception:
         logger.exception("Simulation failed")
 
