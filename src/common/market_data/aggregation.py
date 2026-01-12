@@ -20,9 +20,16 @@ that case the returned payload marks the bucket as partial via the
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 import re
 from typing import Any, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+
+try:
+    from datetime import UTC
+except ImportError:  # Python < 3.11
+    from datetime import timezone
+
+    UTC = timezone.utc
 
 __all__ = [
     "ensure_utc_datetime",

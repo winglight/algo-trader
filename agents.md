@@ -82,6 +82,14 @@
 - 后端测试：在根目录执行 `pytest`（依赖 `pytest.ini` 与 `pyproject.toml`）。
 - 前端检查：`/scripts/frontend.sh check`（包含 `lint` 与构建）。
 
+## 市场数据与Candle约定
+
+- 市场数据服务只订阅并持久化以下K线周期：`1m`、`1h`、`1d`、`1w`、`1M`、`1y`。
+- K线 pub/sub 主题格式：`market.bar-<SYMBOL>-<INTERVAL>`（例如 `market.bar-MNQ-1m`、`market.bar-MNQ-1h`、`market.bar-MNQ-1d`）。
+- K线 payload 必须包含 `timeframe`/`interval` 字段；`bar` 或 `bars[]` 条目内也需要携带 `timeframe`/`interval`，确保策略端无需兜底即可判定周期。
+- Candle 策略只订阅上述基础周期；当策略需要 `5m` 等非基础周期时，Candle 基类用 `1m` 数据聚合生成目标周期并分发给策略。
+- 历史查询与回放/backfill 统一使用基础周期；若请求为 `5m` 等非基础周期，自动映射到 `1m` 源数据后再聚合。
+
 ## 容器化运行（可选）
 
 - 组合启动：`./scripts/run_local_compose.sh` 或使用 `docker/docker-compose.yml`。

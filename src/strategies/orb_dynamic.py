@@ -544,6 +544,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     enable_trend_filter: bool = False
     fixed_risk: float = 200.0
     risk_pct: float = 1.0
+    dispatch_history_candles: bool = True
 
     _session_tz: ZoneInfo = field(init=False, repr=False)
     _session_open_clock: dtime = field(init=False, repr=False)

@@ -146,6 +146,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     interval: str = "1m"
     subscription_interval: str | None = None
     intervals: list[str] = field(default_factory=list)
+    dispatch_history_candles: bool = False
+    future_bar_guard_seconds: float = 2.0
+    allow_subscription_snapshots: bool = False
     history_limit: int = 200
     history_chunk_max_bars: int = 100_000
     history_chunk_max_span: timedelta = field(
@@ -185,8 +188,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _data_layer_subscription: DataSubscriptionToken | None = field(
         default=None, init=False, repr=False
     )
+    _data_layer_subscriptions: list[DataSubscriptionToken] = field(
+        default_factory=list, init=False, repr=False
+    )
     _event_bus_token: BusSubscriptionToken | None = field(
         default=None, init=False, repr=False
+    )
+    _event_bus_tokens: list[BusSubscriptionToken] = field(
+        default_factory=list, init=False, repr=False
     )
     _last_event_ts: int | None = field(default=None, init=False, repr=False)
     _loop: asyncio.AbstractEventLoop | None = field(default=None, init=False, repr=False)
@@ -227,7 +236,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _last_processed_candle_end: datetime | None = field(
         default=None, init=False, repr=False
     )
+    _last_processed_candle_start_by_interval: dict[str, datetime | None] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _last_processed_candle_end_by_interval: dict[str, datetime | None] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _unified_event_channel: str | None = field(default=None, init=False, repr=False)
+    _unified_event_channels: list[str] = field(
+        default_factory=list, init=False, repr=False
+    )
     _minute_bar_aggregator: MinuteBarAggregator | None = field(
         default=None, init=False, repr=False
     )
@@ -262,6 +280,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     )
     _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
     _last_bar_received_at: datetime | None = field(default=None, init=False, repr=False)
+    _last_bar_skip_log_at: datetime | None = field(default=None, init=False, repr=False)
     _recovering_after_inactivity: bool = field(default=False, init=False, repr=False)
     _inactivity_recovery_inflight: bool = field(default=False, init=False, repr=False)
     _inactivity_recovery_next_attempt: float = field(default=0.0, init=False, repr=False)
@@ -367,7 +386,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             _normalize_interval_token(i) or "1m" for i in self.intervals
         ]
         # De-duplicate
-        self.intervals = list(set(self.intervals))
+        self.intervals = list(dict.fromkeys(self.intervals))
         
         try:
             self._interval_delta = _interval_to_delta(self.interval)
@@ -386,6 +405,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         for interval in self.intervals:
              self._candles[interval] = deque(maxlen=limit)
              self._current_candle[interval] = None
+             self._last_processed_candle_start_by_interval[interval] = None
+             self._last_processed_candle_end_by_interval[interval] = None
 
         self._use_unified_data = is_unified_mode(get_data_layer_mode())
         self._sync_required_market_streams()
@@ -433,17 +454,77 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._candles[target] = deque(maxlen=max(1, int(self.history_limit)))
         return self._candles[target]
 
+    def _channel_interval_token(self, interval: str) -> str:
+        token = _normalize_interval_token(interval) or interval
+        if token.endswith("mo") and token[:-2].isdigit():
+            return f"{token[:-2]}M"
+        return token
+
+    def _resolve_bar_source_interval(self, interval: str) -> str:
+        token = _normalize_interval_token(interval) or interval
+        if token.endswith("mo"):
+            return "1mo"
+        if token.endswith("y"):
+            return "1y"
+        if token.endswith("w"):
+            return "1w"
+        if token.endswith("d"):
+            return "1d"
+        if token.endswith("h"):
+            return "1h"
+        if token.endswith("s") or token.endswith("m"):
+            return "1m"
+        return "1m"
+
+    def _resolve_subscription_intervals(self) -> list[str]:
+        source_intervals: list[str] = []
+        for interval in self.intervals or [self.interval]:
+            source = self._resolve_bar_source_interval(interval)
+            if source not in source_intervals:
+                source_intervals.append(source)
+        return source_intervals
+
+    def _aggregate_history_records(
+        self,
+        records: Sequence[Mapping[str, Any]],
+        *,
+        target_interval: str,
+        source_interval: str,
+    ) -> list[Mapping[str, Any]]:
+        source_seconds = _interval_seconds(source_interval)
+        if source_seconds is None or source_seconds <= 0:
+            return []
+        aggregator = MinuteBarAggregator(
+            target_interval,
+            symbol=self.symbol or None,
+            interval_label=target_interval,
+            source_interval_seconds=source_seconds,
+        )
+        closed: list[Mapping[str, Any]] = []
+        for record in records:
+            buckets = aggregator.push(record, close_hint=True)
+            if not buckets:
+                continue
+            for bucket in buckets:
+                bucket["interval"] = target_interval
+                bucket["is_closed"] = True
+                if self.symbol:
+                    bucket["symbol"] = self.symbol
+                closed.append(dict(bucket))
+        return closed
+
     def _resolve_channel(self, base: str, interval: str | None = None) -> str:
         name = base
         if self.redis_channel_prefix:
             name = f"{self.redis_channel_prefix}{name}"
         
         # If this is a bar channel and we have a specific interval, append it
-        if interval and interval != "1m" and "market.bar" in name:
-             if name.endswith("market.bar"):
-                 name = f"{name}_{interval}"
-             elif "market.bar" in name:
-                 name = name.replace("market.bar", f"market.bar_{interval}")
+        if interval:
+            channel = name.rstrip(".")
+            interval_token = self._channel_interval_token(interval)
+            if self.symbol:
+                return f"{channel}-{self.symbol}-{interval_token}"
+            return f"{channel}-*-{interval_token}"
                  
         if self.symbol:
             name = f"{name}-{self.symbol}"
@@ -477,14 +558,31 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         if not updates:
             return {}
+        if "intervals" in updates:
+            updates = dict(updates)
+            updates.pop("intervals", None)
+        if not updates:
+            return {}
         previous_symbol = self.symbol
         previous_interval = self.interval
+        previous_interval_token = _normalize_interval_token(previous_interval) or previous_interval
         applied = super().apply_parameter_updates(updates)
         interval_changed = "interval" in applied and self.interval != previous_interval
         history_changed = "history_limit" in applied
         if interval_changed:
             normalised = _normalize_interval_token(self.interval) or "1m"
             self.interval = normalised
+            if (
+                len(self.intervals) == 1
+                and (_normalize_interval_token(self.intervals[0]) or self.intervals[0])
+                == previous_interval_token
+            ):
+                self.intervals = [self.interval]
+            self.intervals = list(
+                dict.fromkeys(
+                    [_normalize_interval_token(item) or item for item in self.intervals]
+                )
+            )
             try:
                 self._interval_delta = _interval_to_delta(self.interval)
             except ValueError:
@@ -493,6 +591,25 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._reset_unified_bucket()
             self._last_processed_candle_start = None
             self._last_processed_candle_end = None
+            self._last_processed_candle_start_by_interval = {
+                interval: None for interval in self.intervals
+            }
+            self._last_processed_candle_end_by_interval = {
+                interval: None for interval in self.intervals
+            }
+            with self._candles_lock:
+                limit = max(1, int(self.history_limit))
+                for interval in self.intervals:
+                    if interval not in self._candles:
+                        self._candles[interval] = deque(maxlen=limit)
+                    if interval not in self._current_candle:
+                        self._current_candle[interval] = None
+                for interval in list(self._candles.keys()):
+                    if interval not in self.intervals:
+                        self._candles.pop(interval, None)
+                        self._current_candle.pop(interval, None)
+                        self._last_processed_candle_start_by_interval.pop(interval, None)
+                        self._last_processed_candle_end_by_interval.pop(interval, None)
         if history_changed:
             try:
                 limit = max(1, int(self.history_limit))
@@ -574,11 +691,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 "default": self.interval,
                 "description": "Bar interval for aggregated candle data.",
             },
+            "intervals": {
+                "type": "list",
+                "default": list(self.intervals),
+                "description": "Subscribed bar intervals (read-only).",
+                "readonly": True,
+            },
             "history_limit": {
                 "type": "int",
                 "default": int(self.history_limit),
                 "min": 1,
                 "description": "Number of historical candles to retain.",
+            },
+            "dispatch_history_candles": {
+                "type": "bool",
+                "default": bool(self.dispatch_history_candles),
+                "description": "Whether to dispatch historical candles on startup replay.",
+            },
+            "allow_subscription_snapshots": {
+                "type": "bool",
+                "default": bool(self.allow_subscription_snapshots),
+                "description": "Whether to accept subscription snapshot payloads.",
             },
         }
         for name, metadata in self.COMMON_PARAMETER_DEFINITIONS.items():
@@ -647,6 +780,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._reset_order_guards()
         self._current_candle = None
         self._last_event_ts = None
+        self._last_processed_candle_start_by_interval = {
+            interval: None for interval in self.intervals
+        }
+        self._last_processed_candle_end_by_interval = {
+            interval: None for interval in self.intervals
+        }
         self._reset_runtime_counters()
         self._history_backfill_failed = False
         self._history_backfill_completed = False
@@ -840,20 +979,34 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if self._history_loader is not None:
             try:
                 self._history_replay_in_progress = True
-                # Load history for all subscribed intervals
-                for interval in self.intervals:
+                history_by_interval: dict[str, list[Mapping[str, Any]]] = {}
+                for interval in self._resolve_subscription_intervals():
                     history = await self._history_loader(
                         self.symbol, interval, self.history_limit
                     )
-                    for candle in history[-self.history_limit :]:
-                        normalised = self._normalise_candle(candle, is_closed=True, interval_label=interval)
+                    history_by_interval[interval] = list(history or [])
+
+                for interval in self.intervals:
+                    source_interval = self._resolve_bar_source_interval(interval)
+                    source_records = history_by_interval.get(source_interval, [])
+                    if not source_records:
+                        continue
+                    if source_interval == interval:
+                        candidates = source_records
+                    else:
+                        candidates = self._aggregate_history_records(
+                            source_records,
+                            target_interval=interval,
+                            source_interval=source_interval,
+                        )
+                    for candle in candidates[-self.history_limit :]:
+                        normalised = self._normalise_candle(
+                            candle, is_closed=True, interval_label=interval
+                        )
                         if normalised is not None:
                             with self._candles_lock:
                                 self._candles[interval].append(normalised)
-                            # Invoke handlers might need to know which interval update occurred
-                            # But _invoke_candle_handlers expects a candle dict
-                            # We ensure normalised candle has 'interval'
-                            self._invoke_candle_handlers(normalised)
+                            self._handle_history_snapshot(normalised)
             except Exception:  # pragma: no cover - defensive load failure
                 self.logger.exception("Failed to load candle history for %s", self.symbol)
             finally:
@@ -863,17 +1016,18 @@ class CandleSubscriptionStrategy(BaseStrategy):
         try:
             while self.active:
                 try:
-                    # Subscribe to multiple channels
-                    channels = []
-                    # Ticker channel (if needed)
+                    channels: list[str] = []
                     if self.ticker_channel:
-                         channels.append(self._resolve_channel(self.ticker_channel))
-                    
-                    # Bar channels for each interval
-                    for interval in self.intervals:
-                        channels.append(self._resolve_channel(self.data_layer_channel, interval))
+                        channels.append(self._resolve_channel(self.ticker_channel))
+                    for interval in self._resolve_subscription_intervals():
+                        channels.append(
+                            self._resolve_channel(self.data_layer_channel, interval)
+                        )
+                    if not channels:
+                        await asyncio.sleep(backoff)
+                        continue
 
-                    stream = await self._pubsub.listen(*channels)
+                    stream = await self._pubsub.listen(channels)
                     self._telemetry_set_phase_status(
                         self._PHASE_SUBSCRIPTION,
                         status="listening",
@@ -893,6 +1047,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             continue
                         event = await self._process_tick(message)
                         if event is None:
+                            continue
+                        if event.get("is_closed") is False:
                             continue
                         self._invoke_candle_handlers(event)
                     backoff = 1.0
@@ -924,7 +1080,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _resolve_subscription_interval(self) -> str:
         if self.subscription_interval:
             return self.subscription_interval
-        return _base_interval_token(self.interval)
+        return self._resolve_bar_source_interval(self.interval)
 
     # ------------------------------------------------------------------
     def _sync_required_market_streams(self) -> None:
@@ -935,71 +1091,50 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _resolve_bar_channel(self) -> str:
-        def _strip_symbol_suffix(channel: str, symbol: str) -> str:
-            suffix = f"-{symbol.upper()}"
-            if channel.upper().endswith(suffix):
-                return channel[: -len(suffix)]
-            return channel
+        interval = self._resolve_subscription_interval()
+        return self._resolve_bar_channel_for_interval(interval)
 
-        def _append_timeframe_suffix(channel: str) -> str:
-            interval = self._resolve_subscription_interval()
-            if interval == "1m":
-                return channel
-            suffix = f"_{interval}"
-            if channel.lower().endswith(suffix.lower()):
-                return channel
-            return f"{channel}{suffix}"
-
+    # ------------------------------------------------------------------
+    def _resolve_bar_channel_for_interval(self, interval: str) -> str:
         base_channel = (getattr(self, "bar_channel", None) or "").strip()
         if base_channel:
-            channel = self._resolve_channel(base_channel).rstrip(".")
-        else:
-            base_channel = (self.data_layer_channel or "").strip() or "market.bar"
-            channel = self._resolve_channel(base_channel).rstrip(".")
-        if any(token in channel for token in ("*", "?")):
-            return channel
-        identifier = (self.symbol or "").strip().upper()
-        if identifier:
-            channel = _strip_symbol_suffix(channel, identifier)
-        channel = _append_timeframe_suffix(channel)
-        if identifier:
-            if channel.upper().endswith(f"-{identifier}"):
-                return channel
-            if channel.endswith("-"):
-                return f"{channel}{identifier}"
-            return f"{channel}-{identifier}"
-        if channel.endswith("-"):
-            return f"{channel}*"
-        return f"{channel}-*"
+            return self._resolve_channel(base_channel, interval).rstrip(".")
+        base_channel = (self.data_layer_channel or "").strip() or "market.bar"
+        return self._resolve_channel(base_channel, interval).rstrip(".")
 
     # ------------------------------------------------------------------
     def _resolve_unified_event_channel(self) -> str:
-        def _strip_symbol_suffix(channel: str, symbol: str) -> str:
-            suffix = f"-{symbol.upper()}"
-            if channel.upper().endswith(suffix):
-                return channel[: -len(suffix)]
-            return channel
+        interval = self._resolve_subscription_interval()
+        return self._resolve_unified_event_channel_for_interval(interval)
 
-        def _append_timeframe_suffix(channel: str) -> str:
-            interval = self._resolve_subscription_interval()
-            if interval == "1m":
-                return channel
-            suffix = f"_{interval}"
-            if channel.lower().endswith(suffix.lower()):
-                return channel
-            return f"{channel}{suffix}"
-
+    # ------------------------------------------------------------------
+    def _resolve_unified_event_channel_for_interval(self, interval: str) -> str:
+        interval_token = _normalize_interval_token(interval) or interval
         base_channel = (getattr(self, "bar_channel", None) or "").strip()
         if not base_channel:
             base_channel = (self.data_layer_channel or "").strip() or "market.bar"
-        bare_base = base_channel.rstrip(".")
+        channel = base_channel.rstrip(".")
+        interval_suffix = self._channel_interval_token(interval_token)
         symbol = (self.symbol or "").strip().upper()
         if symbol:
-            bare_base = _strip_symbol_suffix(bare_base, symbol)
-        bare_base = _append_timeframe_suffix(bare_base)
-        if symbol:
-            return f"{bare_base}-{symbol}"
-        return f"{bare_base}-*"
+            return f"{channel}-{symbol}-{interval_suffix}"
+        return f"{channel}-*-{interval_suffix}"
+
+    def _infer_interval_from_topic(self, topic: str | None) -> str | None:
+        if not topic:
+            return None
+        lowered = topic.lower()
+        candidates: list[tuple[str, str]] = []
+        for interval in self._resolve_subscription_intervals():
+            token = self._channel_interval_token(interval)
+            candidates.append((token, interval))
+        for interval in self.intervals or [self.interval]:
+            token = self._channel_interval_token(interval)
+            candidates.append((token, interval))
+        for token, interval in candidates:
+            if lowered.endswith(f"-{token.lower()}"):
+                return _normalize_interval_token(interval) or interval
+        return None
 
     # ------------------------------------------------------------------
     def _accept_tick(self, tick: Mapping[str, Any]) -> bool:
@@ -1032,48 +1167,50 @@ class CandleSubscriptionStrategy(BaseStrategy):
         
         events = []
         for interval in self.intervals:
-             delta = _interval_to_delta(interval)
-             bucket = _floor_timestamp(timestamp, delta)
-             
-             current = self._current_candle.get(interval)
-             
-             if (
-                 current is not None
-                 and bucket > current["start"]
-             ):
-                 closed = self._finalise_current(interval)
-                 with self._candles_lock:
-                     self._candles[interval].append(closed)
-                 # We dispatch closed candles immediately
-                 # But _process_tick returns a single event?
-                 # This method signature suggests single return.
-                 # We'll need to dispatch via _dispatch_closed inside the loop
-                 # and return maybe the last one or None?
-                 await self._dispatch_closed(closed)
-                 self._current_candle[interval] = None
-                 current = None
-             
-             if current is None:
-                 current = self._create_new_candle(bucket, price_value, interval)
-                 self._current_candle[interval] = current
-             else:
-                 current["close"] = price_value
-                 current["high"] = max(current["high"], price_value)
-                 current["low"] = min(current["low"], price_value)
-                 
-             current["volume"] += size
-             current["last_timestamp"] = timestamp
-             
-             # We only record telemetry for primary interval to avoid spam/duplication?
-             if interval == self.interval:
-                 self._telemetry_record_data_event(timestamp, current.get("volume", 0.0))
-             
-             # We accumulate events but we can only return one.
-             # Legacy behavior expected one return value to dispatch.
-             # But we can dispatch directly.
-             # Let's return the event for the PRIMARY interval to maintain signature compatibility
-             if interval == self.interval:
-                  events.append(self._build_event(current, is_closed=False))
+            delta = _interval_to_delta(interval)
+            bucket = _floor_timestamp(timestamp, delta)
+            
+            current = self._current_candle.get(interval)
+            
+            if (
+                current is not None
+                and bucket > current["start"]
+            ):
+                closed = self._finalise_current(interval)
+                with self._candles_lock:
+                    self._candles[interval].append(closed)
+                # We dispatch closed candles immediately
+                # But _process_tick returns a single event?
+                # This method signature suggests single return.
+                # We'll need to dispatch via _dispatch_closed inside the loop
+                # and return maybe the last one or None?
+                await self._dispatch_closed(closed)
+                self._current_candle[interval] = None
+                current = None
+            
+            if current is None:
+                current = self._create_new_candle(bucket, price_value, interval)
+                self._current_candle[interval] = current
+            else:
+                current["close"] = price_value
+                current["high"] = max(current["high"], price_value)
+                current["low"] = min(current["low"], price_value)
+                
+            current["volume"] += size
+            current["last_timestamp"] = timestamp
+            
+            # We only record telemetry for primary interval to avoid spam/duplication?
+            if interval == self.interval:
+                self._telemetry_record_data_event(
+                    timestamp, current.get("volume", 0.0), interval=interval
+                )
+            
+            # We accumulate events but we can only return one.
+            # Legacy behavior expected one return value to dispatch.
+            # But we can dispatch directly.
+            # Let's return the event for the PRIMARY interval to maintain signature compatibility
+            if interval == self.interval:
+                events.append(self._build_event(current, is_closed=False))
 
         return events[0] if events else None
 
@@ -1180,33 +1317,39 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return payload
 
     # ------------------------------------------------------------------
-    def _extract_candle_end(self, candle: Mapping[str, Any]) -> datetime | None:
+    def _extract_candle_end(
+        self,
+        candle: Mapping[str, Any],
+        *,
+        interval_delta: timedelta | None = None,
+    ) -> datetime | None:
+        delta = interval_delta or self._interval_delta
         start = self._maybe_parse_timestamp(
             candle.get("start") or candle.get("open_time")
         )
         if start is not None:
-            aligned = _floor_timestamp(start, self._interval_delta)
-            return aligned + self._interval_delta
+            aligned = _floor_timestamp(start, delta)
+            return aligned + delta
         end = self._maybe_parse_timestamp(
             candle.get("end") or candle.get("close_time")
         )
         if end is not None:
-            aligned = _floor_timestamp(end, self._interval_delta)
+            aligned = _floor_timestamp(end, delta)
             if end == aligned:
                 return end
-            return aligned + self._interval_delta
+            return aligned + delta
         end = self._maybe_parse_timestamp(candle.get("timestamp"))
         if end is not None:
-            aligned = _floor_timestamp(end, self._interval_delta)
+            aligned = _floor_timestamp(end, delta)
             if end == aligned:
                 return end
-            return aligned + self._interval_delta
+            return aligned + delta
         start = self._maybe_parse_timestamp(
             candle.get("start") or candle.get("open_time")
         )
         if start is None:
             return None
-        return start + self._interval_delta
+        return start + delta
 
     # ------------------------------------------------------------------
     def _is_interval_boundary(
@@ -1228,12 +1371,42 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if interval_hint is None:
             interval_hint = _normalize_interval_token(record.get("timeframe"))
         bar_size_hint = _normalize_interval_token(record.get("bar_size"))
+        if interval_hint is None and bar_size_hint is not None:
+            interval_hint = bar_size_hint
         source_interval_hint = interval_hint or bar_size_hint
         source_seconds = _interval_seconds(source_interval_hint)
         close_hint = record.get("is_closed")
         if close_hint is None:
             close_hint = not bool(record.get("is_snapshot"))
         close_bool = bool(close_hint)
+
+        if interval_hint in self.intervals and close_bool:
+            try:
+                delta = _interval_to_delta(interval_hint)
+            except ValueError:
+                delta = self._interval_delta
+            normalized = MinuteBarAggregator._normalise_record(record)
+            if normalized is None:
+                return None
+            timestamp = normalized["timestamp"]
+            if _floor_timestamp(timestamp, delta) != timestamp:
+                return None
+            if interval_hint == self.interval:
+                self._reset_unified_bucket()
+            start = _floor_timestamp(timestamp, delta)
+            return {
+                "symbol": self.symbol,
+                "interval": interval_hint,
+                "start": start,
+                "end": start + delta,
+                "open": normalized["open"],
+                "high": normalized["high"],
+                "low": normalized["low"],
+                "close": normalized["close"],
+                "volume": normalized["volume"],
+                "is_closed": True,
+                "is_partial": False,
+            }
 
         target_interval = self._interval_delta
         target_seconds = int(target_interval.total_seconds())
@@ -1281,11 +1454,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     async def _dispatch_closed(self, candle: Mapping[str, Any]) -> None:
         payload = dict(candle)
+        interval = _normalize_interval_token(candle.get("interval")) or self.interval
         payload.update(
             {
                 "type": "candle",
                 "symbol": self.symbol,
-                "interval": self.interval,
+                "interval": interval,
             }
         )
         self._telemetry_record_closed_candle(
@@ -1394,6 +1568,43 @@ class CandleSubscriptionStrategy(BaseStrategy):
             "open_time": start.isoformat(),
             "close_time": (start + delta).isoformat(),
         }
+
+    # ------------------------------------------------------------------
+    def _record_last_processed(
+        self,
+        interval: str,
+        *,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> None:
+        interval_key = _normalize_interval_token(interval) or self.interval
+        self._last_processed_candle_start_by_interval[interval_key] = start
+        self._last_processed_candle_end_by_interval[interval_key] = end
+        if interval_key == self.interval:
+            self._last_processed_candle_start = start
+            self._last_processed_candle_end = end
+
+    def _should_dispatch_history(self) -> bool:
+        return bool(getattr(self, "dispatch_history_candles", False))
+
+    def _handle_history_snapshot(self, candle: Mapping[str, Any]) -> None:
+        if self._should_dispatch_history():
+            self._invoke_candle_handlers(candle)
+            return
+        interval = _normalize_interval_token(candle.get("interval")) or self.interval
+        start = self._maybe_parse_timestamp(
+            candle.get("start") or candle.get("open_time")
+        )
+        end = self._maybe_parse_timestamp(
+            candle.get("end") or candle.get("close_time")
+        )
+        if end is None and start is not None:
+            try:
+                delta = _interval_to_delta(interval)
+            except ValueError:
+                delta = self._interval_delta
+            end = start + delta
+        self._record_last_processed(interval, start=start, end=end)
 
     # ------------------------------------------------------------------
     # Deprecated or overloaded get_candles signature handling in subclass
@@ -2010,7 +2221,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _ensure_unified_subscription(self) -> None:
         if not self._use_unified_data:
             return
-        if self._data_layer_subscription is not None:
+        if self._data_layer_subscriptions or self._data_layer_subscription is not None:
             return
         manager = self._data_layer_manager
         if manager is None:
@@ -2035,142 +2246,201 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
                 return
         self._data_layer_manager = manager
-        channel = self._resolve_bar_channel()
         now = datetime.now(timezone.utc)
-        delta = self._interval_delta
-        # Compute a backfill window based on desired history_limit
-        try:
-            limit = max(1, int(self.history_limit))
-        except Exception:
-            limit = 1
-        start = _floor_timestamp(now - (delta * limit), delta)
-        request = DataSubscriptionRequest(
-            channel=channel,
-            symbol=self.symbol,
-            interval=self.interval,
-            options={
-                "interval": self.interval,
-                "start": start,
-                "end": now,
-            },
-        )
+        target_intervals: list[str] = []
+        for interval in self.intervals or [self.interval]:
+            token = _normalize_interval_token(interval) or self.interval
+            if token not in target_intervals:
+                target_intervals.append(token)
+        source_intervals = self._resolve_subscription_intervals()
+        history_intervals = list(dict.fromkeys(source_intervals))
         config = self._history_replay_config()
-        history_records: Sequence[Mapping[str, Any]] = []
+        history_by_interval: dict[str, list[Mapping[str, Any]]] = {}
+        total_replayed = 0
         if not self._history_backfill_completed:
+            history_failed = False
             try:
-                history_records = self._load_history_records(
-                    request=request,
-                    start=start,
-                    end=now,
-                    interval=delta,
-                    config=config,
-                    raise_on_failure=True,
-                )
-                self._history_backfill_completed = True
-                self._history_backfill_failed = False
-            except DataSourceError as exc:
-                self._history_backfill_failed = True
-                self.logger.warning(
-                    "Unified candle history unavailable for symbol=%s interval=%s: %s",
-                    self.symbol,
-                    self.interval,
-                    exc,
+                limit = max(1, int(self.history_limit))
+            except Exception:
+                limit = 1
+            for interval in history_intervals:
+                try:
+                    delta = _interval_to_delta(interval)
+                except ValueError:
+                    delta = self._interval_delta
+                start = _floor_timestamp(now - (delta * limit), delta)
+                request = DataSubscriptionRequest(
+                    channel=self._resolve_bar_channel_for_interval(interval),
+                    symbol=self.symbol,
+                    interval=interval,
+                    options={
+                        "interval": interval,
+                        "start": start,
+                        "end": now,
+                    },
                 )
                 try:
-                    retry_delay = float(getattr(config, "retry_delay", 0.0))
-                    retry_attempts = int(getattr(config, "retry_attempts", 1))
-                except Exception:
-                    retry_delay = 0.0
-                    retry_attempts = 1
-                if retry_delay <= 0.0 or retry_attempts <= 1:
-                    raise
-
-        history_list = list(history_records or [])
-        if history_list:
-            anchor = datetime.min.replace(tzinfo=timezone.utc)
-            history_list.sort(
-                key=lambda item: (
-                    self._maybe_parse_timestamp(
-                        item.get("end")
-                        or item.get("close_time")
-                        or item.get("start")
-                        or item.get("open_time")
-                        or item.get("timestamp")
+                    history_records = self._load_history_records(
+                        request=request,
+                        start=start,
+                        end=now,
+                        interval=delta,
+                        config=config,
+                        raise_on_failure=True,
                     )
-                    or anchor
-                )
+                    history_list = list(history_records or [])
+                    history_by_interval[interval] = history_list
+                    total_replayed += len(history_list)
+                except DataSourceError as exc:
+                    history_failed = True
+                    self.logger.warning(
+                        "Unified candle history unavailable for symbol=%s interval=%s: %s",
+                        self.symbol,
+                        interval,
+                        exc,
+                    )
+                    try:
+                        retry_delay = float(getattr(config, "retry_delay", 0.0))
+                        retry_attempts = int(getattr(config, "retry_attempts", 1))
+                    except Exception:
+                        retry_delay = 0.0
+                        retry_attempts = 1
+                    if retry_delay <= 0.0 or retry_attempts <= 1:
+                        raise
+            self._history_backfill_completed = True
+            self._history_backfill_failed = history_failed
+
+        if history_by_interval:
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                history_replay_count=total_replayed,
             )
-        total_replayed = len(history_list)
-        self._telemetry_update_phase_metrics(
-            self._PHASE_SUBSCRIPTION,
-            history_replay_count=total_replayed,
-        )
-        if total_replayed:
-            aggregated_history: list[Mapping[str, Any]] = []
             self._history_replay_in_progress = True
             try:
-                self._reset_unified_bucket()
-                for candle in history_list[-self.history_limit :]:
-                    if not candle:
+                self._last_processed_candle_start = None
+                self._last_processed_candle_end = None
+                self._last_processed_candle_start_by_interval = {
+                    interval: None for interval in target_intervals
+                }
+                self._last_processed_candle_end_by_interval = {
+                    interval: None for interval in target_intervals
+                }
+                with self._candles_lock:
+                    self._candles.clear()
+                aggregated_history_by_interval: dict[str, list[Mapping[str, Any]]] = {}
+                for interval in target_intervals:
+                    source_interval = self._resolve_bar_source_interval(interval)
+                    source_records = history_by_interval.get(source_interval, [])
+                    if not source_records:
                         continue
-                    symbol = str(candle.get("symbol") or "").upper()
-                    if symbol and symbol != self.symbol:
+                    if source_interval == interval:
+                        aggregated_history_by_interval[interval] = list(source_records)
                         continue
-                    closed = self._ingest_bar_payload(candle)
-                    if closed is not None:
-                        aggregated_history.append(closed)
-                leftovers = self._flush_unified_bucket(close_partial=True)
-                if leftovers:
-                    aggregated_history.extend(leftovers)
-                self._reset_unified_bucket()
-                if aggregated_history:
+                    aggregated_history_by_interval[interval] = self._aggregate_history_records(
+                        source_records,
+                        target_interval=interval,
+                        source_interval=source_interval,
+                    )
+
+                for interval, history_list in aggregated_history_by_interval.items():
+                    if not history_list:
+                        continue
                     anchor = datetime.min.replace(tzinfo=timezone.utc)
-                    aggregated_history.sort(
-                        key=lambda item: self._extract_candle_end(item) or anchor
+                    history_list.sort(
+                        key=lambda item: (
+                            self._maybe_parse_timestamp(
+                                item.get("end")
+                                or item.get("close_time")
+                                or item.get("start")
+                                or item.get("open_time")
+                                or item.get("timestamp")
+                            )
+                            or anchor
+                        )
                     )
                     dispatched: list[Mapping[str, Any]] = []
-                    self._last_processed_candle_start = None
-                    self._last_processed_candle_end = None
                     with self._candles_lock:
-                        self._candles.clear()
-                        target_deque = self.get_candles(self.interval)
-                        for candle in aggregated_history[-self.history_limit :]:
-                            normalised = self._normalise_candle(candle, is_closed=True)
+                        target_deque = self.get_candles(interval)
+                        for candle in history_list[-self.history_limit :]:
+                            if not candle:
+                                continue
+                            symbol = str(candle.get("symbol") or "").upper()
+                            if symbol and symbol != self.symbol:
+                                continue
+                            normalised = self._normalise_candle(
+                                candle, is_closed=True, interval_label=interval
+                            )
                             if normalised is not None:
                                 target_deque.append(normalised)
                                 dispatched.append(normalised)
-                    self.logger.info(
-                        "Replayed %d unified historical candle(s) for symbol=%s interval=%s",
-                        len(aggregated_history),
-                        self.symbol,
-                        self.interval,
-                    )
-                    self._telemetry_log(
-                        f"Replayed {len(aggregated_history)} historical candle(s) from unified feed",
-                        level="INFO",
-                        tone="positive",
-                        phase=self._PHASE_SUBSCRIPTION,
-                        deduplicate=False,
-                    )
-                    for snapshot in dispatched:
-                        self._invoke_candle_handlers(snapshot)
+                    if dispatched:
+                        self.logger.info(
+                            "Replayed %d unified historical candle(s) for symbol=%s interval=%s",
+                            len(dispatched),
+                            self.symbol,
+                            interval,
+                        )
+                        self._telemetry_log(
+                            f"Replayed {len(dispatched)} historical candle(s) from unified feed",
+                            level="INFO",
+                            tone="positive",
+                            phase=self._PHASE_SUBSCRIPTION,
+                            deduplicate=False,
+                            details={"interval": interval},
+                        )
+                        for snapshot in dispatched:
+                            self._handle_history_snapshot(snapshot)
             finally:
                 self._history_replay_in_progress = False
-        # preserve failure flag when historical backfill was unavailable; it will be cleared on first live candle
-        self._data_layer_subscription = self._run_coro(manager.subscribe(request))
-        pattern = self._resolve_unified_event_channel()
-        self._unified_event_channel = pattern
-        token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
-        self._event_bus_token = token
-        self.logger.info(
-            "Subscribed to unified candle stream symbol=%s interval=%s",
-            self.symbol,
-            self.interval,
-        )
-        self._telemetry_update_phase_metrics(
-            self._PHASE_SUBSCRIPTION,
-            subscription_channel=request.channel,
-            event_pattern=pattern,
+        elif total_replayed:
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                history_replay_count=total_replayed,
+            )
+
+        self._data_layer_subscriptions = []
+        self._event_bus_tokens = []
+        self._unified_event_channels = []
+        for interval in source_intervals:
+            channel = self._resolve_bar_channel_for_interval(interval)
+            request = DataSubscriptionRequest(
+                channel=channel,
+                symbol=self.symbol,
+                interval=interval,
+                options={"interval": interval},
+            )
+            subscription = self._run_coro(manager.subscribe(request))
+            self._data_layer_subscriptions.append(subscription)
+            pattern = self._resolve_unified_event_channel_for_interval(interval)
+            token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
+            self._event_bus_tokens.append(token)
+            self._unified_event_channels.append(pattern)
+            if self._data_layer_subscription is None:
+                self._data_layer_subscription = subscription
+            if self._event_bus_token is None:
+                self._event_bus_token = token
+            if self._unified_event_channel is None:
+                self._unified_event_channel = pattern
+            self.logger.info(
+                "Subscribed to unified candle stream symbol=%s interval=%s",
+                self.symbol,
+                interval,
+            )
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                subscription_channel=channel,
+                event_pattern=pattern,
+            )
+        self.logger.warning(
+            "Unified candle subscription configured",
+            extra={
+                "event": "strategy.candle.subscription_configured",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "target_intervals": target_intervals,
+                "source_intervals": source_intervals,
+                "channels": list(self._unified_event_channels),
+            },
         )
         self._run_coro(self._check_bar_stream_health())
         if self._health_check_enabled:
@@ -2193,20 +2463,38 @@ class CandleSubscriptionStrategy(BaseStrategy):
         manager = self._data_layer_manager
         if manager is None:
             self._data_layer_subscription = None
+            self._data_layer_subscriptions = []
             self._event_bus_token = None
+            self._event_bus_tokens = []
             return
-        if self._event_bus_token is not None:
+        if self._event_bus_tokens:
+            for token in list(self._event_bus_tokens):
+                try:
+                    manager.event_bus.unsubscribe(token)
+                except Exception:  # pragma: no cover - defensive logging
+                    self.logger.debug("Failed to unsubscribe candle event bus", exc_info=True)
+        elif self._event_bus_token is not None:
             try:
                 manager.event_bus.unsubscribe(self._event_bus_token)
             except Exception:  # pragma: no cover - defensive logging
                 self.logger.debug("Failed to unsubscribe candle event bus", exc_info=True)
-        if self._data_layer_subscription is not None:
+        if self._data_layer_subscriptions:
+            for subscription in list(self._data_layer_subscriptions):
+                try:
+                    self._run_coro(manager.unsubscribe(subscription))
+                except Exception:  # pragma: no cover - defensive logging
+                    self.logger.debug("Failed to cancel candle data subscription", exc_info=True)
+        elif self._data_layer_subscription is not None:
             try:
                 self._run_coro(manager.unsubscribe(self._data_layer_subscription))
             except Exception:  # pragma: no cover - defensive logging
                 self.logger.debug("Failed to cancel candle data subscription", exc_info=True)
         self._data_layer_subscription = None
+        self._data_layer_subscriptions = []
         self._event_bus_token = None
+        self._event_bus_tokens = []
+        self._unified_event_channel = None
+        self._unified_event_channels = []
         disconnected_at = datetime.now(timezone.utc)
         connected_since = self._subscription_connected_at
         self._subscription_connected_at = None
@@ -2243,7 +2531,26 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     def _handle_candle_event(self, envelope: EventEnvelope) -> None:
-        payload = envelope.payload or {}
+        payload = dict(envelope.payload or {})
+        payload.setdefault("stream_topic", envelope.topic)
+        if not (
+            payload.get("interval")
+            or payload.get("timeframe")
+            or payload.get("bar_size")
+        ):
+            try:
+                self.logger.warning(
+                    "Candle event missing interval metadata",
+                    extra={
+                        "event": "strategy.candle.missing_interval",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "topic": envelope.topic,
+                        "payload_keys": list(payload.keys()),
+                    },
+                )
+            except Exception:
+                pass
         ts_ns = envelope.ts_ns
         self._handle_runner_bar_payload(
             payload, ts_ns=ts_ns, symbol_hint=envelope.symbol
@@ -2290,6 +2597,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         candidates: list[Mapping[str, Any]] = []
         bar_payload = payload.get("bar")
         payload_is_snapshot = bool(payload.get("is_snapshot"))
+        if payload_is_snapshot and not self.allow_subscription_snapshots:
+            return
         if isinstance(bar_payload, Mapping):
             enriched_bar = dict(bar_payload)
             for key in (
@@ -2333,16 +2642,26 @@ class CandleSubscriptionStrategy(BaseStrategy):
             candidates.append(enriched_payload)
 
         target_token = _normalize_interval_token(self.interval)
-        dated_candidates: dict[datetime, Mapping[str, Any]] = {}
+        target_intervals = {
+            _normalize_interval_token(item) or item
+            for item in (self.intervals or [self.interval])
+        }
+        source_intervals = set(self._resolve_subscription_intervals())
+        dated_candidates: list[tuple[datetime, str, Mapping[str, Any]]] = []
         for candidate in candidates:
             interval_hint = _normalize_interval_token(
                 candidate.get("interval")
                 or candidate.get("timeframe")
                 or candidate.get("bar_size")
             )
+            if interval_hint is None:
+                interval_hint = self.interval
+            if interval_hint not in target_intervals and interval_hint not in source_intervals:
+                if target_token is None or interval_hint != target_token:
+                    continue
             source_seconds = _interval_seconds(interval_hint)
             if interval_hint is not None and target_token is not None:
-                if interval_hint != target_token:
+                if interval_hint != target_token and interval_hint not in target_intervals:
                     target_seconds = int(self._interval_delta.total_seconds())
                     if (
                         source_seconds is None
@@ -2376,18 +2695,63 @@ class CandleSubscriptionStrategy(BaseStrategy):
             ):
                 continue
 
-            end_ts = self._extract_candle_end(candidate)
+            try:
+                interval_delta = _interval_to_delta(interval_hint)
+            except ValueError:
+                interval_delta = self._interval_delta
+
+            end_ts = self._extract_candle_end(
+                candidate, interval_delta=interval_delta
+            )
             if end_ts is None:
                 continue
-            dated_candidates[end_ts] = candidate
+            now = datetime.now(timezone.utc)
+            guard_seconds = max(0.0, float(self.future_bar_guard_seconds))
+            if end_ts > now + timedelta(seconds=guard_seconds):
+                continue
+            dated_candidates.append((end_ts, interval_hint, candidate))
 
         if not dated_candidates:
+            try:
+                now = datetime.now(timezone.utc)
+                last_log = self._last_bar_skip_log_at
+                if last_log is None or (now - last_log).total_seconds() >= 60.0:
+                    self._last_bar_skip_log_at = now
+                    interval_hint = (
+                        (bar_payload or payload).get("interval")
+                        or (bar_payload or payload).get("timeframe")
+                        or (bar_payload or payload).get("bar_size")
+                    )
+                    self.logger.warning(
+                        "Skipped bar payload after validation",
+                        extra={
+                            "event": "strategy.candle.payload_skipped",
+                            "strategy": self.name,
+                            "symbol": self.symbol,
+                            "incoming_interval": str(interval_hint) if interval_hint is not None else None,
+                            "incoming_topic": (
+                                payload.get("stream_topic")
+                                if isinstance(payload, Mapping)
+                                else None
+                            )
+                            or (
+                                bar_payload.get("stream_topic")
+                                if isinstance(bar_payload, Mapping)
+                                else None
+                            ),
+                            "target_intervals": list(self.intervals or []),
+                            "source_intervals": self._resolve_subscription_intervals(),
+                        },
+                    )
+            except Exception:
+                pass
             return
 
-        ordered = sorted(dated_candidates.items(), key=lambda item: item[0])
-        for end_ts, candidate in ordered:
-            if end_ts is not None and self._last_processed_candle_end is not None:
-                if end_ts <= self._last_processed_candle_end:
+        ordered = sorted(dated_candidates, key=lambda item: item[0])
+        for end_ts, interval_hint, candidate in ordered:
+            last_end = self._last_processed_candle_end_by_interval.get(interval_hint)
+            if end_ts is not None and last_end is not None:
+                if end_ts <= last_end:
                     continue
 
             if self._history_backfill_failed:
@@ -2405,7 +2769,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     deduplicate=False,
                 )
 
-            normalised = self._normalise_candle(candidate, is_closed=True)
+            normalised = self._normalise_candle(
+                candidate, is_closed=True, interval_label=interval_hint
+            )
             if normalised is None:
                 continue
             self._telemetry_record_unified_candle(normalised)
@@ -2424,7 +2790,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     details=log_details,
                 )
             with self._candles_lock:
-                target_deque = self.get_candles(self.interval)
+                target_deque = self.get_candles(interval_hint)
                 if target_deque:
                     last = target_deque[-1]
                     if last.get("end") == normalised.get("end"):
@@ -2454,9 +2820,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
             or (bar_payload or event).get("bar_size")
         )
         target_interval = _normalize_interval_token(self.interval)
+        allowed_intervals: set[str] = set()
+        for item in self.intervals:
+            token = _normalize_interval_token(item) or item
+            if token:
+                allowed_intervals.add(token)
         if interval_hint is not None and target_interval is not None:
             hint_token = _normalize_interval_token(str(interval_hint))
-            if hint_token is not None and hint_token != target_interval:
+            if hint_token is not None and hint_token not in allowed_intervals:
                 source_seconds = _interval_seconds(hint_token)
                 target_seconds = int(self._interval_delta.total_seconds())
                 if (
@@ -2514,6 +2885,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
         snapshot = dict(candle)
+        interval = _normalize_interval_token(snapshot.get("interval")) or self.interval
         start = self._maybe_parse_timestamp(
             snapshot.get("start") or snapshot.get("open_time")
         )
@@ -2521,12 +2893,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
             snapshot.get("end") or snapshot.get("close_time")
         )
         if end is None and start is not None:
-            end = start + self._interval_delta
-        if end is not None and self._last_processed_candle_end is not None:
-            if end <= self._last_processed_candle_end:
+            try:
+                delta = _interval_to_delta(interval)
+            except ValueError:
+                delta = self._interval_delta
+            end = start + delta
+        last_end = self._last_processed_candle_end_by_interval.get(interval)
+        if end is not None and last_end is not None:
+            if end <= last_end:
                 return
-        self._last_processed_candle_start = start
-        self._last_processed_candle_end = end
+        self._record_last_processed(interval, start=start, end=end)
         try:
             self.on_candle(dict(snapshot))
         except Exception:  # pragma: no cover - defensive logging
@@ -2764,7 +3140,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 if normalised is not None:
                     dispatched.append(normalised)
         for snapshot in dispatched:
-            self._invoke_candle_handlers(snapshot)
+            self._handle_history_snapshot(snapshot)
         self._history_backfill_failed = False
         if dispatched:
             self._telemetry_log(
@@ -3643,17 +4019,26 @@ class CandleSubscriptionStrategy(BaseStrategy):
             registered = True
             if callable(registrar) and self.symbol:
                 try:
-                    registered = await registrar(
-                        self.name,
-                        symbol=self.symbol,
-                        timeframe=self.interval,
-                        channel=self._resolve_unified_event_channel(),
-                        metadata={
-                            "strategy": self.name,
-                            "symbol": self.symbol,
-                            "interval": self.interval,
-                        },
-                    )
+                    intervals = list(dict.fromkeys(self.intervals or [self.interval]))
+                    source_intervals = self._resolve_subscription_intervals()
+                    for interval in source_intervals:
+                        channel = self._resolve_unified_event_channel_for_interval(interval)
+                        ok = await registrar(
+                            self.name,
+                            symbol=self.symbol,
+                            timeframe=interval,
+                            channel=channel,
+                            metadata={
+                                "strategy": self.name,
+                                "symbol": self.symbol,
+                                "interval": interval,
+                                "intervals": intervals,
+                                "source_intervals": source_intervals,
+                            },
+                        )
+                        if not ok:
+                            registered = False
+                            break
                 except Exception:
                     registered = False
             if not registered and callable(registration_checker):
@@ -3952,17 +4337,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 registrar = getattr(facade, "ensure_bar_subscription", None)
                 if callable(registrar) and self.symbol:
                     try:
-                        await registrar(
-                            self.name,
-                            symbol=self.symbol,
-                            timeframe=self.interval,
-                            channel=self._resolve_unified_event_channel(),
-                            metadata={
-                                "strategy": self.name,
-                                "symbol": self.symbol,
-                                "interval": self.interval,
-                            },
-                        )
+                        intervals = list(dict.fromkeys(self.intervals or [self.interval]))
+                        source_intervals = self._resolve_subscription_intervals()
+                        for interval in source_intervals:
+                            await registrar(
+                                self.name,
+                                symbol=self.symbol,
+                                timeframe=interval,
+                                channel=self._resolve_unified_event_channel_for_interval(interval),
+                                metadata={
+                                    "strategy": self.name,
+                                    "symbol": self.symbol,
+                                    "interval": interval,
+                                    "intervals": intervals,
+                                    "source_intervals": source_intervals,
+                                },
+                            )
                         self._telemetry_log(
                             "Strategy re-registered during inactivity recovery",
                             level="INFO",
@@ -4216,19 +4606,47 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 details={"refresh_reason": refresh_reason},
                 timestamp=now,
             )
+            registrar = getattr(facade, "ensure_bar_subscription", None) if facade else None
+            if callable(registrar) and self.symbol:
+                try:
+                    intervals = list(dict.fromkeys(self.intervals or [self.interval]))
+                    source_intervals = self._resolve_subscription_intervals()
+                    for interval in source_intervals:
+                        await registrar(
+                            self.name,
+                            symbol=self.symbol,
+                            timeframe=interval,
+                            channel=self._resolve_unified_event_channel_for_interval(interval),
+                            metadata={
+                                "strategy": self.name,
+                                "symbol": self.symbol,
+                                "interval": interval,
+                                "intervals": intervals,
+                                "source_intervals": source_intervals,
+                            },
+                        )
+                except Exception:
+                    self.logger.exception(
+                        "Failed to re-register strategy during bar stream health check"
+                    )
 
     def _telemetry_record_data_event(
-        self, timestamp: datetime | None, volume: float | int | None
+        self,
+        timestamp: datetime | None,
+        volume: float | int | None,
+        *,
+        interval: str | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
         event_ts = self._maybe_parse_timestamp(timestamp)
+        subscription_id = interval or self.interval
         try:
             normalised = telemetry.record_data_event(
                 self._telemetry_strategy_id(),
                 timestamp=event_ts,
-                subscription_id=self.interval,
+                subscription_id=subscription_id,
                 symbol=self.symbol or None,
             )
         except KeyError:
@@ -4332,7 +4750,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
         timestamp = self._maybe_parse_timestamp(
             candle.get("end") or candle.get("close_time") or candle.get("start")
         )
-        self._telemetry_record_data_event(timestamp, candle.get("volume"))
+        interval = _normalize_interval_token(candle.get("interval")) or self.interval
+        self._telemetry_record_data_event(
+            timestamp, candle.get("volume"), interval=interval
+        )
         self._telemetry_record_closed_candle(candle, timestamp=timestamp)
 
     @staticmethod

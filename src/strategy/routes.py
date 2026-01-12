@@ -3407,19 +3407,18 @@ async def get_strategy_runtime(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Performance service unavailable; cannot refresh runtime metrics",
             )
-        try:
-            runtime_snapshot = await performance.get_runtime_snapshot(record.id)
-        except Exception:
-            runtime_snapshot = None
+        runtime_snapshot = await _await_with_timeout(
+            "runtime_snapshot",
+            performance.get_runtime_snapshot(record.id),
+            _RUNTIME_FETCH_TIMEOUT_SECONDS,
+        )
         asyncio.create_task(performance.refresh_runtime_snapshot(record.id))
     elif performance is not None:
-        try:
-            runtime_snapshot = await performance.get_runtime_snapshot(record.id)
-        except Exception:
-            LOGGER.exception(
-                "Failed to load cached runtime metrics snapshot for strategy '%s'",
-                runtime_name,
-            )
+        runtime_snapshot = await _await_with_timeout(
+            "runtime_snapshot",
+            performance.get_runtime_snapshot(record.id),
+            _RUNTIME_FETCH_TIMEOUT_SECONDS,
+        )
 
     if refresh and strategy is not None:
         config_model = record.to_config()

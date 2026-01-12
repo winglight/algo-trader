@@ -1837,14 +1837,31 @@ def create_app(
         except Exception:
             pass
         if not normalized_strategy_url:
-            if isinstance(strategy_client, StrategyServiceClient):
-                _close_async_client(strategy_client)
-            strategy_client = None
-            resources.strategy_client = None
-            try:
-                LOGGER.warning("strategy.client.init.disabled reason=no_url")
-            except Exception:
-                pass
+            if settings.service_discovery_enabled and resources.service_discovery is not None:
+                try:
+                    LOGGER.info(
+                        "strategy.client.init.deferred discovery_enabled=%s",
+                        settings.service_discovery_enabled,
+                    )
+                except Exception:
+                    pass
+                strategy_client = StrategyServiceClient(
+                    "",
+                    timeout=settings.strategy_request_timeout,
+                    long_request_timeout=settings.strategy_long_request_timeout,
+                )
+                if hasattr(strategy_client, "set_base_url_resolver"):
+                    strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                resources.strategy_client = strategy_client
+            else:
+                if isinstance(strategy_client, StrategyServiceClient):
+                    _close_async_client(strategy_client)
+                strategy_client = None
+                resources.strategy_client = None
+                try:
+                    LOGGER.warning("strategy.client.init.disabled reason=no_url")
+                except Exception:
+                    pass
         else:
             if strategy_client is None:
                 try:

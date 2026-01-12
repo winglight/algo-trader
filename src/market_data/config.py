@@ -1283,10 +1283,20 @@ class MarketDataSubscription:
             self.exchange = self.exchange.upper()
         if self.currency:
             self.currency = self.currency.upper()
+        if self.bar_timeframe:
+            self.bar_timeframe = _coerce_supported_bar_timeframe(self.bar_timeframe)
 
     @property
     def subscription_id(self) -> str:
-        return self.symbol.upper()
+        base = self.symbol.upper()
+        if self.enable_bars and self.bar_timeframe:
+            try:
+                timeframe = _normalise_bar_timeframe(self.bar_timeframe)
+            except Exception:
+                timeframe = None
+            if timeframe and timeframe != "bar_1m":
+                return f"{base}|{timeframe}"
+        return base
 
     def _channel_name(
         self, settings: MarketDataServiceSettings, base: str | None
@@ -1294,7 +1304,7 @@ class MarketDataSubscription:
         base_token = (base or "").strip()
         resolved = settings.channel_name(base_token or "")
         channel = resolved.strip()
-        subscription_suffix = self.subscription_id.strip().upper()
+        subscription_suffix = (self.symbol or self.subscription_id).strip().upper()
         if not subscription_suffix:
             return channel
         suffix_token = f"-{subscription_suffix}"
@@ -1314,51 +1324,34 @@ class MarketDataSubscription:
 
     def bar_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.bar_channel or settings.redis_bar_channel
-        channel_name = self._channel_name(settings, base)
-        
-        # Append timeframe suffix if provided to differentiate channels
-        # Default behavior (no timeframe) maps to 1m/standard stream if not specified
-        # But we want distinct channels for bar_1h, bar_1d, etc.
+        base_token = (base or "").strip()
+        resolved_base = settings.channel_name(base_token or "").strip()
+        if not resolved_base:
+            resolved_base = base_token
+        resolved_base = resolved_base.rstrip(".")
+
+        symbol = (self.symbol or "").strip().upper()
+        if not symbol:
+            subscription = (self.subscription_id or "").strip()
+            if "|" in subscription:
+                subscription = subscription.split("|", 1)[0]
+            symbol = subscription.strip().upper()
+
         timeframe = self.resolved_bar_timeframe(settings)
-        # We only append if it's NOT the default 1-minute to preserve backward compatibility?
-        # Or should we ALWAYS append?
-        # Current system: market.bar-AAPL
-        # New requirement: market.bar_1h-AAPL
-        
-        # If we just change the channel name logic, existing subscribers to market.bar-AAPL might break
-        # if they expect 1m data there.
-        # "market.bar-AAPL" implies 1m usually.
-        # Let's see if we can inject the timeframe into the base channel name.
-        
-        # Actually, the user requirement is "只是主题需要增加后缀" (just need to add suffix to topic).
-        # Example: bar_1h/MNQ/2026/01 -> this is storage path.
-        # Redis channel: market.bar_1h-AAPL?
-        
-        if timeframe and timeframe != "bar_1m":
-             # Inject timeframe into the channel name
-             # If channel is "market.bar-AAPL", we want "market.bar_1h-AAPL"
-             # The _channel_name method constructs "{prefix}{base}-{symbol}"
-             # We want "{prefix}{base}_{timeframe}-{symbol}"
-             
-             # Reconstruct logic locally since _channel_name is rigid
-             base_token = (base or "").strip()
-             resolved_base = settings.channel_name(base_token or "") # e.g. "market.bar"
-             
-             # Extract numeric suffix from timeframe e.g. "bar_1h" -> "_1h"
-             suffix_part = timeframe.replace("bar", "") # "_1h"
-             
-             new_base = f"{resolved_base}{suffix_part}"
-             
-             subscription_suffix = self.subscription_id.strip().upper()
-             if not subscription_suffix:
-                 return new_base
-             
-             suffix_token = f"-{subscription_suffix}"
-             if new_base.upper().endswith(suffix_token.upper()):
-                 return new_base
-             return f"{new_base}{suffix_token}"
-             
-        return channel_name
+        interval_token = _bar_channel_interval_token(timeframe)
+
+        if symbol:
+            suffix = f"-{symbol}".upper()
+            if resolved_base.upper().endswith(suffix):
+                resolved_base = resolved_base[: -len(suffix)]
+                resolved_base = resolved_base.rstrip("-")
+            suffix = f"-{symbol}-{interval_token}"
+            if resolved_base.upper().endswith(suffix.upper()):
+                return resolved_base
+            return f"{resolved_base}{suffix}"
+        if resolved_base.endswith("-*") or resolved_base.endswith("-"):
+            return f"{resolved_base}{interval_token}"
+        return f"{resolved_base}-*-{interval_token}"
 
     def dom_throttle(self, settings: MarketDataServiceSettings) -> float:
         return self.dom_throttle_seconds if self.dom_throttle_seconds is not None else settings.dom_throttle_seconds
@@ -1388,9 +1381,6 @@ class MarketDataSubscription:
         return self.auto_restart if self.auto_restart is not None else settings.auto_restart
 
     def resolved_bar_size(self, settings: MarketDataServiceSettings) -> str:
-        if self.bar_size:
-            return self.bar_size
-
         timeframe_hint: str | None = self.bar_timeframe
         if not timeframe_hint:
             metadata = self.metadata or {}
@@ -1408,6 +1398,9 @@ class MarketDataSubscription:
                     return _bar_size_from_timeframe(normalized)
                 except ValueError:
                     pass
+
+        if self.bar_size:
+            return self.bar_size
 
         return settings.default_bar_size
 
@@ -1438,14 +1431,14 @@ class MarketDataSubscription:
     def resolved_bar_timeframe(self, settings: MarketDataServiceSettings) -> str:
         timeframe = self.bar_timeframe
         if timeframe:
-            normalised = _normalise_bar_timeframe(timeframe)
+            normalised = _coerce_supported_bar_timeframe(timeframe)
             if normalised:
                 return normalised
         metadata = self.metadata or {}
         metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
         if isinstance(metadata_timeframe, str):
             try:
-                return _normalise_bar_timeframe(metadata_timeframe)
+                return _coerce_supported_bar_timeframe(metadata_timeframe) or "bar_1m"
             except ValueError:
                 pass
         return "bar_1m"
@@ -1453,6 +1446,51 @@ class MarketDataSubscription:
 
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
 _NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>s|m|h|d|w|mo|y)$", re.IGNORECASE)
+_SUPPORTED_BAR_TIMEFRAMES = {
+    "bar_1m",
+    "bar_1h",
+    "bar_1d",
+    "bar_1w",
+    "bar_1mo",
+    "bar_1y",
+}
+
+
+def _coerce_supported_bar_timeframe(value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        normalized = _normalise_bar_timeframe(value)
+    except ValueError:
+        return "bar_1m"
+    if normalized in _SUPPORTED_BAR_TIMEFRAMES:
+        return normalized
+    match = _NORMALISED_TIMEFRAME_PATTERN.match(normalized)
+    if not match:
+        return "bar_1m"
+    unit = match.group("unit").lower()
+    if unit in {"s", "m"}:
+        return "bar_1m"
+    if unit == "h":
+        return "bar_1h"
+    if unit == "d":
+        return "bar_1d"
+    if unit == "w":
+        return "bar_1w"
+    if unit == "mo":
+        return "bar_1mo"
+    if unit == "y":
+        return "bar_1y"
+    return "bar_1m"
+
+
+def _bar_channel_interval_token(timeframe: str | None) -> str:
+    if not timeframe:
+        return "1m"
+    token = timeframe.replace("bar_", "")
+    if token.endswith("mo") and token[:-2].isdigit():
+        return f"{token[:-2]}M"
+    return token
 
 
 def _bar_size_from_timeframe(timeframe: str) -> str:

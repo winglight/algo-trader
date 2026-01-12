@@ -58,6 +58,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     risk_threshold_points: float = 30.0
     cooldown_seconds: float = 180.0
     fvg_tolerance_points: float = 0.5
+    dispatch_history_candles: bool = True
 
     _recent_candles: Deque[Dict[str, float]] = field(
         default_factory=lambda: deque(maxlen=6), init=False, repr=False
