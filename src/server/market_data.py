@@ -1987,6 +1987,9 @@ class MarketDataSubscriptionSubscriber(BaseModel):
     )
     owner_id: str = Field(..., description="Subscriber owner identifier")
     source: str = Field(..., description="Resolved subscriber source identifier")
+    timeframe: str | None = Field(
+        None, description="Subscribed timeframe (bars stream only)"
+    )
     reference_count: int | None = Field(
         None,
         ge=0,
@@ -3117,6 +3120,7 @@ class MarketDataServiceClient:
                         "stream",
                         "owner_id",
                         "source",
+                        "timeframe",
                         "name",
                         "subscribed_at",
                         "pushed_at",

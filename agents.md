@@ -88,6 +88,7 @@
 - K线 pub/sub 主题格式：`market.bar-<SYMBOL>-<INTERVAL>`（例如 `market.bar-MNQ-1m`、`market.bar-MNQ-1h`、`market.bar-MNQ-1d`）。
 - K线 payload 必须包含 `timeframe`/`interval` 字段；`bar` 或 `bars[]` 条目内也需要携带 `timeframe`/`interval`，确保策略端无需兜底即可判定周期。
 - Candle 策略只订阅上述基础周期；当策略需要 `5m` 等非基础周期时，Candle 基类用 `1m` 数据聚合生成目标周期并分发给策略。
+- Candle 策略允许订阅多个目标周期（不超过 10 个），通过 `intervals` 参数声明；基类负责计算源周期订阅并按周期聚合推送。
 - 历史查询与回放/backfill 统一使用基础周期；若请求为 `5m` 等非基础周期，自动映射到 `1m` 源数据后再聚合。
 
 ## 容器化运行（可选）

@@ -78,6 +78,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def __post_init__(self) -> None:
         super().__post_init__()
         
+        self.intervals = ["1m", "5m", "1h"]
+        self._refresh_interval_state()
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.rsi_period = max(2, int(self.rsi_period))
@@ -116,12 +118,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "5m",
                 symbol=symbol,
                 interval_label="5m",
-                source_interval_seconds=source_seconds,
-            ),
-            "1h": MinuteBarAggregator(
-                "1h",
-                symbol=symbol,
-                interval_label="1h",
                 source_interval_seconds=source_seconds,
             ),
         }
@@ -434,6 +430,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
             return
+        interval = normalize_interval_token(candle.get("interval")) or "1m"
         
         # Send execution heartbeat
         self._telemetry_set_phase_status(
@@ -446,7 +443,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         backfill = getattr(self, "_backfill_history_with_fallback", None)
         required_hourly = self._required_hourly_bars()
-        if not self._history_replay_in_progress and len(self._history.get("1h", [])) < required_hourly:
+        if (
+            interval == "1m"
+            and not self._history_replay_in_progress
+            and len(self._history.get("1h", [])) < required_hourly
+        ):
             now_monotonic = self._monotonic_now()
             if now_monotonic >= self._hourly_backfill_next_attempt and not self._hourly_backfill_requested:
                 self._hourly_backfill_requested = True
@@ -484,9 +485,15 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
                     delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
                     self._hourly_backfill_next_attempt = now_monotonic + delay
+        if interval == "1h":
+            self._history["1h"].append(normalized)
+            self._process_hourly(normalized)
+            return
+        if interval == "5m":
+            self._history["5m"].append(normalized)
+            self._process_five_minute(normalized)
+            return
         closed = self._update_aggregations(normalized)
-        for hourly in closed.get("1h", []):
-            self._process_hourly(hourly)
         for five in closed.get("5m", []):
             self._process_five_minute(five)
 

@@ -146,9 +146,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     interval: str = "1m"
     subscription_interval: str | None = None
     intervals: list[str] = field(default_factory=list)
-    dispatch_history_candles: bool = False
+    dispatch_history_candles: bool = True
     future_bar_guard_seconds: float = 2.0
-    allow_subscription_snapshots: bool = False
+    allow_subscription_snapshots: bool = True
     history_limit: int = 200
     history_chunk_max_bars: int = 100_000
     history_chunk_max_span: timedelta = field(
@@ -626,6 +626,32 @@ class CandleSubscriptionStrategy(BaseStrategy):
             except Exception as exc:  # pragma: no cover - defensive logging
                 self.logger.error("Failed to resubscribe after parameter change: %s", exc)
         return applied
+
+    def _refresh_interval_state(self) -> None:
+        self.intervals = list(
+            dict.fromkeys(
+                [_normalize_interval_token(item) or item for item in self.intervals]
+            )
+        )
+        self._last_processed_candle_start_by_interval = {
+            interval: None for interval in self.intervals
+        }
+        self._last_processed_candle_end_by_interval = {
+            interval: None for interval in self.intervals
+        }
+        with self._candles_lock:
+            limit = max(1, int(self.history_limit))
+            for interval in self.intervals:
+                if interval not in self._candles:
+                    self._candles[interval] = deque(maxlen=limit)
+                if interval not in self._current_candle:
+                    self._current_candle[interval] = None
+            for interval in list(self._candles.keys()):
+                if interval not in self.intervals:
+                    self._candles.pop(interval, None)
+                    self._current_candle.pop(interval, None)
+                    self._last_processed_candle_start_by_interval.pop(interval, None)
+                    self._last_processed_candle_end_by_interval.pop(interval, None)
 
     # ------------------------------------------------------------------
     def set_dependencies(

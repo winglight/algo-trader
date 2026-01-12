@@ -95,6 +95,21 @@
   border: 1px solid rgba(59, 130, 246, 0.25);
 }
 
+.intervalBadgeGroup {
+  display: inline-flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.intervalBadge {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #e0f2fe, #c7d2fe);
+  color: #1d4ed8;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  white-space: nowrap;
+}
+
 .statusBadge {
   display: inline-flex;
   align-items: center;
