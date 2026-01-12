@@ -1,6 +1,8 @@
 import argparse
 import asyncio
+import json
 import logging
+import math
 import os
 import sys
 from dataclasses import dataclass, replace
@@ -272,8 +274,37 @@ def _aggregate_market_bars(
 class ReplayPositionState:
     size: float = 0.0
     entry_price: float | None = None
+    entry_time: datetime | None = None
     stop_loss: float | None = None
     take_profit: float | None = None
+
+
+@dataclass(slots=True)
+class Trade:
+    entry_time: datetime
+    exit_time: datetime
+    entry_price: float
+    exit_price: float
+    side: str
+    quantity: float
+    pnl: float
+    exit_reason: str
+    stop_loss: float | None = None
+    take_profit: float | None = None
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "entry_time": self.entry_time.isoformat(),
+            "exit_time": self.exit_time.isoformat(),
+            "entry_price": self.entry_price,
+            "exit_price": self.exit_price,
+            "side": self.side,
+            "quantity": self.quantity,
+            "pnl": self.pnl,
+            "exit_reason": self.exit_reason,
+            "stop_loss": self.stop_loss,
+            "take_profit": self.take_profit,
+        }
 
 
 class CandleReplayEngine:
@@ -294,6 +325,7 @@ class CandleReplayEngine:
         self.position_state = ReplayPositionState()
         self.orders: list[Mapping[str, Any]] = []
         self.exit_events: list[Dict[str, Any]] = []
+        self.trades: list[Trade] = []
         self.strategy.set_dependencies(position_provider=self._current_position)
 
     def _current_position(self, _: str) -> float:
@@ -374,6 +406,9 @@ class CandleReplayEngine:
         entry_price = float(entry_price) if entry_price is not None else float(candle.get("close") or 0.0)
         self.position_state.size = quantity * direction
         self.position_state.entry_price = entry_price
+        self.position_state.entry_time = ensure_utc_datetime(
+            candle.get("end") or candle.get("start")
+        )
         exit_targets = self._evaluate_exit_targets(
             position=self.position_state.size,
             entry_price=entry_price,
@@ -387,6 +422,7 @@ class CandleReplayEngine:
         self.position_state = ReplayPositionState()
 
     def _record_exit(self, *, candle: Mapping[str, Any], exit_price: float, reason: str) -> None:
+        self._record_trade(candle=candle, exit_price=exit_price, reason=reason)
         self.exit_events.append(
             {
                 "start": candle.get("start"),
@@ -396,6 +432,36 @@ class CandleReplayEngine:
                 "exit_price": exit_price,
                 "reason": reason,
             }
+        )
+
+    def _record_trade(self, *, candle: Mapping[str, Any], exit_price: float, reason: str) -> None:
+        entry_price = self.position_state.entry_price
+        entry_time = self.position_state.entry_time
+        if entry_price is None or entry_time is None:
+            return
+        exit_time = ensure_utc_datetime(candle.get("end") or candle.get("start")) or entry_time
+        quantity = abs(self.position_state.size)
+        if quantity <= 0:
+            return
+        side = "LONG" if self.position_state.size > 0 else "SHORT"
+        pnl = (
+            (exit_price - entry_price) * quantity
+            if self.position_state.size > 0
+            else (entry_price - exit_price) * quantity
+        )
+        self.trades.append(
+            Trade(
+                entry_time=entry_time,
+                exit_time=exit_time,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                side=side,
+                quantity=quantity,
+                pnl=pnl,
+                exit_reason=reason,
+                stop_loss=self.position_state.stop_loss,
+                take_profit=self.position_state.take_profit,
+            )
         )
 
     def _check_exit(self, candle: Mapping[str, Any]) -> None:
@@ -434,7 +500,109 @@ class CandleReplayEngine:
             for order in orders:
                 self._apply_order(order, candle)
             self._check_exit(candle)
-        return {"orders": self.orders, "exits": self.exit_events}
+        return {
+            "orders": self.orders,
+            "exits": self.exit_events,
+            "trades": self.trades,
+        }
+
+
+def _build_equity_curve(trades: Sequence[Trade]) -> List[Dict[str, Any]]:
+    curve: list[dict[str, Any]] = []
+    total = 0.0
+    for trade in trades:
+        total += trade.pnl
+        curve.append({"timestamp": trade.exit_time.isoformat(), "value": total})
+    return curve
+
+
+def _calculate_max_drawdown(curve: Sequence[Mapping[str, Any]]) -> float:
+    if not curve:
+        return 0.0
+    peak = float(curve[0].get("value", 0.0))
+    max_drawdown = 0.0
+    for point in curve:
+        value = float(point.get("value", 0.0))
+        peak = max(peak, value)
+        drawdown = peak - value
+        if drawdown > max_drawdown:
+            max_drawdown = drawdown
+    return max_drawdown
+
+
+def _calculate_sharpe_ratio(pnls: Sequence[float]) -> float:
+    if len(pnls) < 2:
+        return 0.0
+    mean = sum(pnls) / len(pnls)
+    variance = sum((value - mean) ** 2 for value in pnls) / (len(pnls) - 1)
+    std_dev = math.sqrt(variance)
+    if math.isclose(std_dev, 0.0):
+        return 0.0
+    return (mean / std_dev) * math.sqrt(len(pnls))
+
+
+def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
+    if not trades:
+        return {
+            "trade_count": 0,
+            "total_pnl": 0.0,
+            "gross_profit": 0.0,
+            "gross_loss": 0.0,
+            "win_rate": 0.0,
+            "avg_pnl": 0.0,
+            "profit_factor": 0.0,
+            "max_drawdown": 0.0,
+            "sharpe_ratio": 0.0,
+            "equity_curve": [],
+        }
+
+    total_pnl = sum(trade.pnl for trade in trades)
+    wins = [trade for trade in trades if trade.pnl > 0]
+    losses = [trade for trade in trades if trade.pnl < 0]
+    gross_profit = sum(trade.pnl for trade in wins)
+    gross_loss = -sum(trade.pnl for trade in losses)
+    trade_count = len(trades)
+    win_rate = len(wins) / trade_count if trade_count else 0.0
+    avg_pnl = total_pnl / trade_count if trade_count else 0.0
+    profit_factor = (
+        (gross_profit / gross_loss)
+        if gross_loss
+        else (float("inf") if gross_profit else 0.0)
+    )
+
+    equity_curve = _build_equity_curve(trades)
+    max_drawdown = _calculate_max_drawdown(equity_curve)
+    sharpe_ratio = _calculate_sharpe_ratio([trade.pnl for trade in trades])
+
+    return {
+        "trade_count": trade_count,
+        "total_pnl": total_pnl,
+        "gross_profit": gross_profit,
+        "gross_loss": gross_loss,
+        "win_rate": win_rate,
+        "avg_pnl": avg_pnl,
+        "profit_factor": profit_factor,
+        "max_drawdown": max_drawdown,
+        "sharpe_ratio": sharpe_ratio,
+        "equity_curve": equity_curve,
+    }
+
+
+def _log_metrics_table(metrics: Mapping[str, Any]) -> None:
+    rows = [
+        ("Trades", metrics.get("trade_count", 0)),
+        ("Total PnL", f"{metrics.get('total_pnl', 0.0):.2f}"),
+        ("Gross Profit", f"{metrics.get('gross_profit', 0.0):.2f}"),
+        ("Gross Loss", f"{metrics.get('gross_loss', 0.0):.2f}"),
+        ("Win Rate", f"{metrics.get('win_rate', 0.0) * 100:.2f}%"),
+        ("Avg PnL", f"{metrics.get('avg_pnl', 0.0):.2f}"),
+        ("Profit Factor", f"{metrics.get('profit_factor', 0.0):.2f}"),
+        ("Max Drawdown", f"{metrics.get('max_drawdown', 0.0):.2f}"),
+        ("Sharpe", f"{metrics.get('sharpe_ratio', 0.0):.2f}"),
+    ]
+    logger.info("Performance Summary")
+    for label, value in rows:
+        logger.info("  %-14s %s", label, value)
 
 
 async def _fetch_interval_candles(
@@ -735,6 +903,20 @@ def main() -> None:
                         risk_amount=args.risk_amount,
                     )
                     results = await engine.replay()
+                    trades = results["trades"]
+                    summary = _compute_trade_metrics(trades)
+                    _log_metrics_table(summary)
+                    report = {
+                        "strategy": args.strategy,
+                        "symbol": args.symbol,
+                        "intervals": intervals,
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "summary": {k: v for k, v in summary.items() if k != "equity_curve"},
+                        "equity_curve": summary.get("equity_curve", []),
+                        "trades": [trade.as_dict() for trade in trades],
+                    }
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
                     logger.info(
                         "Replay complete: %d orders, %d exits",
                         len(results["orders"]),
