@@ -22,6 +22,7 @@ from .market_data import (
     MarketDataSubscriptionSubscriber,
     MarketDataSymbolState,
 )
+from ..market_data.config import _coerce_supported_bar_timeframe
 
 LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +42,12 @@ _TOPIC_FEATURE = {
     "market.ticker": "ticker",
     "market.bar": "bars",
 }
+
+
+def _coerce_bar_timeframe(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _coerce_supported_bar_timeframe(value)
 
 _DOM_THROTTLE_SECONDS = 0.1
 _TICKER_THROTTLE_SECONDS = 0.25
@@ -611,6 +618,7 @@ class MarketSubscriptionCoordinator:
 
         await self.ensure_symbol_supported(symbol)
 
+        timeframe = _coerce_bar_timeframe(timeframe)
         key = SubscriptionKey(symbol=symbol, timeframe=timeframe)
         requested_features = {
             feature

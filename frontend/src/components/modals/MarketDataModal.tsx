@@ -535,7 +535,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         ];
         const byType = new Map<string, MarketSubscriptionStreamPayload>();
         for (const st of collectStreams) {
-          const typeKey = st.streamType;
+          const typeKey = `${st.streamType}:${st.requestId ?? ''}`;
           const prev = byType.get(typeKey);
           if (!prev) {
             byType.set(typeKey, { ...st, subscribers: [...(st.subscribers ?? [])] });
@@ -720,7 +720,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
           ? String(stream.requestId)
           : '';
     if (requestToken) {
-      return `${baseLabel} · ${requestToken}`;
+      return `${baseLabel}_${requestToken}`;
     }
     return baseLabel;
   }, []);

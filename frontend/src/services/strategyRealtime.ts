@@ -671,7 +671,7 @@ export class StrategyRealtimeClient {
         ];
         const byType = new Map<string, MarketSubscriptionStreamPayload>();
         for (const st of collectStreams) {
-          const typeKey = st.streamType;
+          const typeKey = `${st.streamType}:${st.requestId ?? ''}`;
           const prev = byType.get(typeKey);
           if (!prev) {
             byType.set(typeKey, { ...st, subscribers: [...st.subscribers] });
@@ -1072,8 +1072,14 @@ export class StrategyRealtimeClient {
       return 'dom';
     }
     const token = value.trim().toLowerCase();
-    if (token === 'ticker' || token === 'bars') {
+    if (token.startsWith('bars_') || token === 'bars') {
+      return 'bars';
+    }
+    if (token === 'ticker') {
       return token;
+    }
+    if (token === 'dom' || token === 'depth' || token === 'orderbook') {
+      return 'dom';
     }
     return 'dom';
   }
@@ -1208,25 +1214,90 @@ export class StrategyRealtimeClient {
         .filter((subscriber) => subscriber.stream === streamType);
     };
 
-    const fromStreamEntries = (
-      streamType: 'dom' | 'ticker' | 'bars'
-    ): MarketSubscriptionStreamSubscriberPayload[] => {
+    const parseBarsStreamToken = (value: unknown): string | null => {
+      if (typeof value !== 'string') {
+        return null;
+      }
+      const token = value.trim();
+      if (!token.toLowerCase().startsWith('bars_')) {
+        return null;
+      }
+      const suffix = token.slice(5);
+      return suffix ? suffix : null;
+    };
+
+    const formatBarsRequestId = (value: unknown): string | null => {
+      if (typeof value === 'string' && value.trim()) {
+        return value.trim();
+      }
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        return String(value);
+      }
+      return null;
+    };
+
+    const toBarsRequestId = (timeframe: unknown): string | null => {
+      if (typeof timeframe !== 'string' || !timeframe.trim()) {
+        return null;
+      }
+      let token = timeframe.trim().toLowerCase().replace('bar_', '');
+      if (token.endsWith('mo') && token.length > 2) {
+        const prefix = token.slice(0, -2);
+        if (/^\d+$/.test(prefix)) {
+          return `${prefix}M`;
+        }
+      }
+      return token;
+    };
+
+    const resolveStreamsFromEntries = (): MarketSubscriptionStreamPayload[] => {
       const streamsRaw = record['streams'];
       if (!Array.isArray(streamsRaw)) {
         return [];
       }
+      const result: MarketSubscriptionStreamPayload[] = [];
       for (const entry of streamsRaw) {
         if (!entry || typeof entry !== 'object') {
           continue;
         }
         const streamRecord = entry as Record<string, unknown>;
         const typeToken = this.pickText(streamRecord, 'stream', 'streamType', 'stream_type');
-        if (this.normalizeStreamType(typeToken ?? undefined) !== streamType) {
+        const streamType = this.normalizeStreamType(typeToken ?? undefined);
+        const subscribers = parseCollection(streamRecord['subscribers'], streamType);
+        let requestId = formatBarsRequestId(streamRecord['request_id']);
+        if (!requestId) {
+          requestId = parseBarsStreamToken(typeToken ?? '');
+        }
+        if (!requestId && streamType === 'bars') {
+          requestId = toBarsRequestId(record['timeframe']);
+        }
+        const ownerIds = new Set(subscribers.map((subscriber) => subscriber.ownerId));
+        const totalReferences = streamType === 'dom'
+          ? null
+          : subscribers.reduce<number | null>((sum, subscriber) => {
+              if (subscriber.referenceCount == null) {
+                return sum;
+              }
+              return (sum ?? 0) + subscriber.referenceCount;
+            }, null);
+        const enabledToken = streamRecord['enabled'];
+        const enabled =
+          typeof enabledToken === 'boolean' ? enabledToken : subscribers.length > 0 ? true : null;
+        if (!enabled && ownerIds.size === 0 && subscribers.length === 0) {
           continue;
         }
-        return parseCollection(streamRecord['subscribers'], streamType);
+        result.push({
+          subscriptionId: fallbackSubscriptionId,
+          streamType,
+          enabled,
+          ownerCount: ownerIds.size,
+          totalReferences,
+          metadata: undefined,
+          subscribers,
+          requestId: requestId ?? undefined
+        });
       }
-      return [];
+      return result;
     };
 
     const resolveSubscribersKey = (
@@ -1258,7 +1329,7 @@ export class StrategyRealtimeClient {
               if (fallback.length > 0) {
                 return fallback;
               }
-              return fromStreamEntries(streamType);
+              return [];
             })();
       const ownerIds = new Set(subscribers.map((subscriber) => subscriber.ownerId));
       const totalReferences = streamType === 'dom'
@@ -1281,6 +1352,11 @@ export class StrategyRealtimeClient {
         subscribers
       };
     };
+
+    const fromEntries = resolveStreamsFromEntries();
+    if (fromEntries.length > 0) {
+      return fromEntries;
+    }
 
     return (['dom', 'ticker', 'bars'] as const)
       .map((stream) => buildStream(stream))

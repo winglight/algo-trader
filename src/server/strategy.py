@@ -1445,6 +1445,10 @@ class StrategyServiceClient:
         timeout: float | httpx.Timeout | None = None,
     ) -> Any:
         await self._maybe_refresh_base_url()
+        if not self._base_url:
+            raise StrategyServiceUnavailable(
+                "Strategy service base URL is not configured"
+            )
         client = await self._ensure_client()
         try:
             request_kwargs: dict[str, Any] = {}

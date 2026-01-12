@@ -88,6 +88,7 @@ from ..server.market_data import (
     MarketDataServiceUnavailable,
     MarketDataServiceResponseError,
 )
+from ..market_data.config import _coerce_supported_bar_timeframe
 from ..server.account import AccountServiceClient
 from ..server.risk import RiskServiceClient, RiskRuleCreatePayload, RiskRulePayload
 from ..server.pricing import PriceNormalizer
@@ -2162,6 +2163,39 @@ class StrategyMarketDataCoordinator:
                 message=str(exc),
             )
 
+        if "bar" in desired_streams:
+            bar_timeframes: list[str | None] = []
+            missing_timeframes = 0
+            for entry in result.bar_subscribers:
+                if not isinstance(entry, Mapping):
+                    continue
+                candidate = entry.get("timeframe")
+                if not candidate:
+                    metadata_candidate = None
+                    metadata_value = entry.get("metadata")
+                    if isinstance(metadata_value, Mapping):
+                        metadata_candidate = metadata_value.get("timeframe") or metadata_value.get(
+                            "bar_timeframe"
+                        )
+                    candidate = metadata_candidate
+                if candidate:
+                    bar_timeframes.append(str(candidate))
+                else:
+                    missing_timeframes += 1
+            LOGGER.warning(
+                "Bar subscriber timeframes resolved",
+                extra={
+                    "event": "strategy.market_data.bar_subscribers.timeframe",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "subscription_id": result.subscription_id,
+                    "subscriber_count": len(result.bar_subscribers),
+                    "missing_timeframes": missing_timeframes,
+                    "sample_timeframes": bar_timeframes[:5],
+                },
+            )
+
         if not result.success:
             state.total = previous_total
             state.stream_counts.clear()
@@ -2225,6 +2259,20 @@ class StrategyMarketDataCoordinator:
             or previous_subscription_id != state.subscription_id
         ):
             state.started_at = datetime.now(timezone.utc)
+            LOGGER.warning(
+                "Ensured strategy market data subscription %s for %s (%s)",
+                state.subscription_id,
+                symbol,
+                timeframe or "",
+                extra={
+                    "event": "strategy.market_data.subscription_ensured",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "streams": sorted(state.active_streams),
+                    "channels": dict(state.channels),
+                },
+            )
         self._strategy_targets[strategy_id] = demand
         timestamp = datetime.now(timezone.utc)
         self._record_success_locked(strategy_id, timestamp)
@@ -5198,7 +5246,11 @@ class StrategyServiceResources:
             all_identifiers.add(normalised)
             if getattr(strategy, "active", False):
                 active_identifiers.add(normalised)
-        records = await self.risk_repository.list()
+        try:
+            records = await self.risk_repository.list()
+        except Exception:
+            LOGGER.exception("Failed to refresh risk settings from repository")
+            return
         configs: list[StrategyRiskConfig] = []
         configured_ids: set[StrategyIdentifier] = set()
         for record in records:
@@ -6432,8 +6484,12 @@ def _normalise_subscription_demand(
         )
     # 默认修复：当订阅包含 bar 流但未指定 timeframe 时，默认订阅 1 分钟
     # 说明：用户期望日志形如 "SYMBOL (bar_1m)"，避免出现 "(None)"
-    if timeframe is None and "bar" in streams:
-        timeframe = _normalise_timeframe("1m")
+    if "bar" in streams:
+        if timeframe is None:
+            timeframe = _normalise_timeframe("1m")
+        else:
+            coerced = _coerce_supported_bar_timeframe(timeframe)
+            timeframe = coerced or timeframe
     return StrategySubscriptionDemand(
         symbol=symbol,
         timeframe=timeframe,

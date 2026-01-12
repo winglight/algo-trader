@@ -146,6 +146,9 @@ class SubscriptionSubscriber(BaseModel):
     owner_id: str = Field(..., description="Logical owner identifier")
     source: str | None = Field(None, description="Resolved subscriber source identifier")
     name: str | None = Field(None, description="Subscriber display name")
+    timeframe: str | None = Field(
+        None, description="Subscribed timeframe (bars stream only)"
+    )
     subscribed_at: str | None = Field(None, description="Initial subscription timestamp (UTC)")
     pushed_at: str | None = Field(None, description="Last downstream push timestamp (UTC)")
 
@@ -363,6 +366,12 @@ def _extract_snapshot_subscribers(
                 subscriber.subscribed_at = _to_iso_timestamp(entry.get("subscribed_at"))
             if not subscriber.pushed_at:
                 subscriber.pushed_at = _to_iso_timestamp(entry.get("pushed_at"))
+            if stream_key == "bars" and not subscriber.timeframe:
+                subscriber.timeframe = _normalise_string(entry.get("timeframe"))
+                if not subscriber.timeframe and isinstance(metadata, Mapping):
+                    subscriber.timeframe = _normalise_string(
+                        metadata.get("timeframe") or metadata.get("bar_timeframe")
+                    )
             result[stream_key].append(subscriber)
             if key not in aggregated_seen:
                 aggregated_seen.add(key)

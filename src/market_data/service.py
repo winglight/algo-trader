@@ -38,6 +38,7 @@ from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
 from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
+from ..common.market_data.aggregation import floor_timestamp, normalize_interval_token
 from .persistence import ParquetPersistenceWorker
 
 LOGGER = logging.getLogger(__name__)
@@ -141,6 +142,7 @@ def _aggregate_feature_flags(
 def _collect_stream_subscribers(
     owners: Mapping[str, SubscriptionFeatureState],
     feature_attr: str,
+    stream_key: str,
 ) -> tuple[list[dict[str, Any]], int]:
     subscribers: list[dict[str, Any]] = []
     total_references = 0
@@ -196,6 +198,27 @@ def _collect_stream_subscribers(
             metadata_union.setdefault("source", resolved_source)
         if metadata_union:
             subscriber_entry["metadata"] = metadata_union
+        if stream_key == "bars":
+            timeframe_value = _normalise_string(
+                metadata_union.get("timeframe")
+                if isinstance(metadata_union, Mapping)
+                else None
+            ) or _normalise_string(
+                metadata_union.get("bar_timeframe")
+                if isinstance(metadata_union, Mapping)
+                else None
+            )
+            if timeframe_value:
+                subscriber_entry["timeframe"] = timeframe_value
+            LOGGER.warning(
+                "Bars subscriber timeframe resolved",
+                extra={
+                    "event": "market.subscription.bar_subscriber.timeframe",
+                    "owner_id": owner_id,
+                    "source": subscriber_entry.get("source"),
+                    "timeframe": timeframe_value,
+                },
+            )
         subscribers.append(subscriber_entry)
     return subscribers, total_references
 
@@ -212,7 +235,9 @@ def _aggregate_owner_metadata(
     )
     config = getattr(handle, "config", None) if handle else None
     for stream_key, request_attr, feature_attr in stream_specs:
-        subscribers, total_references = _collect_stream_subscribers(owners, feature_attr)
+        subscribers, total_references = _collect_stream_subscribers(
+            owners, feature_attr, stream_key
+        )
         request_id = getattr(handle, request_attr, None) if handle else None
         enabled: bool | None = None
         if config is not None:
@@ -1595,6 +1620,7 @@ class MarketDataService:
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
+        self._bar_publish_logged: set[str] = set()
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._passive_marks: dict[str, datetime] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
@@ -2899,6 +2925,21 @@ class MarketDataService:
         await self._append_bars_to_redis(handle, [bar_dict], timeframe=timeframe)
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "bars")
+        if is_new_bar:
+            log_key = f"{handle.config.subscription_id}:{timeframe}"
+            if log_key not in self._bar_publish_logged:
+                self._bar_publish_logged.add(log_key)
+                LOGGER.warning(
+                    "Published bar update to redis",
+                    extra={
+                        "event": "market_data.bar.publish",
+                        "subscription_id": handle.config.subscription_id,
+                        "symbol": handle.config.symbol,
+                        "timeframe": timeframe,
+                        "channel": handle.config.bar_channel_name(self.settings),
+                        "timestamp": bar_dict.get("timestamp"),
+                    },
+                )
 
     async def _handle_dom_snapshot(self, handle: _SubscriptionHandle, snapshot: DOMSnapshot) -> None:
         throttle = handle.config.dom_throttle(self.settings)
@@ -4388,13 +4429,56 @@ class MarketDataService:
         context = self._normalization_context(handle.config, metadata)
         bar_payload = [self._export_bar(record) for record in bars]
         self._attach_price_annotations(metadata, context)
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        interval_token = normalize_interval_token(timeframe) or normalize_interval_token(
+            handle.config.resolved_bar_size(self.settings)
+        )
+        if interval_token:
+            interval_seconds_map = {
+                "1m": 60,
+                "1h": 3600,
+                "1d": 86400,
+                "1w": 604800,
+                "1mo": 2592000,
+                "1y": 31536000,
+            }
+            interval_seconds = interval_seconds_map.get(interval_token)
+            for record in bar_payload:
+                if "interval" not in record:
+                    record["interval"] = interval_token
+                if "timeframe" not in record:
+                    record["timeframe"] = timeframe
+                if interval_seconds is not None:
+                    timestamp = _parse_iso_timestamp(record.get("timestamp"))
+                    if timestamp is not None:
+                        bucket_start = floor_timestamp(timestamp, interval_seconds)
+                        if timestamp == bucket_start:
+                            start_ts = bucket_start - timedelta(seconds=interval_seconds)
+                            end_ts = bucket_start
+                        else:
+                            start_ts = bucket_start
+                            end_ts = bucket_start + timedelta(seconds=interval_seconds)
+                        record.setdefault("start", start_ts)
+                        record.setdefault("end", end_ts)
+        if interval_token is None:
+            LOGGER.warning(
+                "Bar snapshot missing interval metadata",
+                extra={
+                    "event": "market_data.bar.interval_missing",
+                    "subscription_id": handle.config.subscription_id,
+                    "symbol": handle.config.symbol,
+                    "timeframe": timeframe,
+                    "bar_size": handle.config.resolved_bar_size(self.settings),
+                },
+            )
         return {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
-            "timeframe": handle.config.resolved_bar_timeframe(self.settings),
+            "timeframe": timeframe,
+            "interval": interval_token,
             "bar_size": handle.config.resolved_bar_size(self.settings),
             "duration": handle.config.resolved_bar_duration(self.settings),
             "bars": bar_payload,
@@ -4414,13 +4498,53 @@ class MarketDataService:
         ctx = context or self._normalization_context(handle.config, metadata)
         bar_payload = self._export_bar(bar)
         self._attach_price_annotations(metadata, ctx)
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        interval_token = normalize_interval_token(timeframe) or normalize_interval_token(
+            handle.config.resolved_bar_size(self.settings)
+        )
+        if interval_token:
+            interval_seconds_map = {
+                "1m": 60,
+                "1h": 3600,
+                "1d": 86400,
+                "1w": 604800,
+                "1mo": 2592000,
+                "1y": 31536000,
+            }
+            interval_seconds = interval_seconds_map.get(interval_token)
+            bar_payload.setdefault("interval", interval_token)
+            bar_payload.setdefault("timeframe", timeframe)
+            if interval_seconds is not None:
+                timestamp = _parse_iso_timestamp(bar_payload.get("timestamp"))
+                if timestamp is not None:
+                    bucket_start = floor_timestamp(timestamp, interval_seconds)
+                    if timestamp == bucket_start:
+                        start_ts = bucket_start - timedelta(seconds=interval_seconds)
+                        end_ts = bucket_start
+                    else:
+                        start_ts = bucket_start
+                        end_ts = bucket_start + timedelta(seconds=interval_seconds)
+                    bar_payload.setdefault("start", start_ts)
+                    bar_payload.setdefault("end", end_ts)
+        if interval_token is None:
+            LOGGER.warning(
+                "Bar update missing interval metadata",
+                extra={
+                    "event": "market_data.bar.interval_missing",
+                    "subscription_id": handle.config.subscription_id,
+                    "symbol": handle.config.symbol,
+                    "timeframe": timeframe,
+                    "bar_size": handle.config.resolved_bar_size(self.settings),
+                },
+            )
         payload = {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
-            "timeframe": handle.config.resolved_bar_timeframe(self.settings),
+            "timeframe": timeframe,
+            "interval": interval_token,
             "bar_size": handle.config.resolved_bar_size(self.settings),
             "duration": handle.config.resolved_bar_duration(self.settings),
             "bar": bar_payload,

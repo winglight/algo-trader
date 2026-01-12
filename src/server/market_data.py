@@ -1825,6 +1825,9 @@ class MarketDataSubscriptionStatusSubscriber(BaseModel):
 
     owner_id: str = Field(..., description="Subscriber owner identifier")
     source: str = Field(..., description="Resolved subscriber source identifier")
+    timeframe: str | None = Field(
+        None, description="Subscribed timeframe (bars stream only)"
+    )
 
 
 class MarketDataSubscriptionStatus(BaseModel):
@@ -2100,7 +2103,7 @@ class MarketDataSubscriptionSubscriber(BaseModel):
                 else:
                     data.pop("pushed_at", None)
 
-            for key in ("stream", "owner_id", "source", "name"):
+            for key in ("stream", "owner_id", "source", "name", "timeframe"):
                 value_obj = data.get(key)
                 if isinstance(value_obj, str):
                     stripped = value_obj.strip()

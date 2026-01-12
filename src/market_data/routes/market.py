@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from src.common.market_data import aggregate_records, ensure_utc_datetime
+from ..config import _coerce_supported_bar_timeframe
 from ..query import MarketDataQueryError, MarketDataQueryService
 from ..service import (
     MarketDataService,
@@ -41,6 +42,12 @@ def _get_historical_provider(request: Request):
 def _get_default_timeframe(request: Request) -> str:
     settings = getattr(request.app.state, "settings", None)
     return getattr(settings, "default_timeframe", "bar_1s")
+
+
+def _coerce_query_timeframe(value: str | None, default: str) -> str:
+    raw = value or default
+    coerced = _coerce_supported_bar_timeframe(raw)
+    return coerced or "bar_1m"
 
 
 _FALLBACK_REASONS = {
@@ -368,7 +375,7 @@ async def get_historical(
             detail="end must be greater than or equal to start",
         )
 
-    timeframe_value = timeframe or default_timeframe
+    timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     source_value = (source or "").strip().lower() or None
     if source_value == "ib":
         items = await _fetch_ib_bars(
@@ -448,7 +455,7 @@ async def get_kline(
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> dict[str, object]:
-    timeframe_value = timeframe or default_timeframe
+    timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     interval = timedelta(seconds=interval_seconds)
     duration = timedelta(seconds=duration_seconds)
     try:
@@ -510,9 +517,10 @@ async def get_availability(
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> dict[str, object]:
+    timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     availability = await service.availability(
         symbol,
-        timeframe=timeframe or default_timeframe,
+        timeframe=timeframe_value,
         refresh=refresh,
     )
 
