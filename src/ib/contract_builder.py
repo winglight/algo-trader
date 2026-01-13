@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Mapping
 
 from ib_async import (
@@ -205,7 +205,17 @@ class IBContractFactory:
         expiry = str(expiry_value) if expiry_value is not None else ""
 
         if sec_type == "FUT" and not expiry:
-            expiry = _infer_future_expiry(symbol, metadata, local_symbol=local_symbol)
+            # Check for explicit reference date in metadata to support historical inference
+            ref_date_val = metadata.get("reference_date") or metadata.get("today")
+            ref_date: date | None = None
+            if isinstance(ref_date_val, (date, datetime)):
+                ref_date = ref_date_val if isinstance(ref_date_val, date) else ref_date_val.date()
+            elif isinstance(ref_date_val, str):
+                try:
+                    ref_date = datetime.fromisoformat(ref_date_val).date()
+                except ValueError:
+                    pass
+            expiry = _infer_future_expiry(symbol, metadata, local_symbol=local_symbol, today=ref_date)
 
         strike_value = params.strike
         if strike_value is None:

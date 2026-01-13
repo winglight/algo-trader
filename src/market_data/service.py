@@ -3231,9 +3231,61 @@ class MarketDataService:
                 require_active=False,
             )
         except SymbolSubscriptionError as exc:
-            raise MarketDataServiceError(str(exc)) from exc
+            metadata: dict[str, Any] = {}
+            if local_symbol:
+                metadata["local_symbol"] = local_symbol
+            inferred_sec_type = _infer_security_type(symbol, sec_type, metadata)
+            inferred_exchange = exchange
+            if inferred_sec_type == "FUT":
+                inferred_exchange = _normalise_index_future_exchange(symbol, exchange)
+            config = MarketDataSubscription(
+                symbol=symbol,
+                sec_type=inferred_sec_type,
+                exchange=inferred_exchange,
+                currency=currency,
+                local_symbol=local_symbol,
+                enable_bars=False,
+                enable_dom=False,
+                enable_ticker=False,
+                keep_up_to_date=False,
+            )
+            LOGGER.info(
+                "Historical fetch using inferred subscription config",
+                extra={
+                    "symbol": symbol,
+                    "sec_type": config.sec_type,
+                    "exchange": config.exchange,
+                    "currency": config.currency,
+                    "local_symbol": config.local_symbol,
+                    "reason": str(exc),
+                },
+            )
 
-        contract = await self._resolve_contract(config)
+        # Clone config to avoid polluting shared state and to force contract resolution
+        # context-sensitive to the requested time range (e.g. for historical futures).
+        req_config = replace(config)
+        if req_config.metadata:
+             req_config.metadata = req_config.metadata.copy()
+        else:
+             req_config.metadata = {}
+
+        # If fetching historical futures, inject reference date to help infer correct expiry
+        if req_config.sec_type == "FUT" and (start_utc or end_utc):
+            # Use the midpoint or end of the requested range to infer the contract.
+            # Using end_utc is generally safer for "historical" lookups to find the contract valid at that time.
+            # However, for a long range (e.g. Jan-Mar), if we are at Jan, we want the Mar contract.
+            # If we are at Mar 20, we want Jun contract.
+            # Our run_backfill script splits by expiry, so the end_utc should be the expiry date (or close to it).
+            ref_dt = end_utc
+            if ref_dt:
+                req_config.metadata["reference_date"] = ref_dt.date().isoformat()
+                req_config.metadata["include_expired"] = True
+                LOGGER.warning(f"Injecting reference_date={req_config.metadata['reference_date']} and include_expired=True for symbol={symbol}")
+                # Clear existing contract to force re-resolution with new metadata
+                req_config.contract = None
+
+        contract = await self._resolve_contract(req_config)
+        LOGGER.warning(f"Resolved contract for historical fetch: {contract}")
         client = await self._ensure_ib_client()
         
         if client is None:
@@ -3266,6 +3318,21 @@ class MarketDataService:
             )
         except Exception as exc:  # pragma: no cover - network failures
             raise MarketDataServiceError("Failed to fetch historical bars from IB") from exc
+
+        if not bars:
+            LOGGER.warning(
+                "IB historical request returned no bars",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe_token,
+                    "start": start_utc,
+                    "end": end_utc,
+                    "duration": duration,
+                    "bar_size": bar_size,
+                    "use_rth": use_regular_trading_hours,
+                    "contract": _contract_debug_snapshot(contract),
+                },
+            )
 
         filtered: list[dict[str, Any]] = []
         for bar in bars:

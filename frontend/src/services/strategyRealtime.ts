@@ -160,8 +160,6 @@ export class StrategyRealtimeClient {
   private prefetchPromise: Promise<void> | null = null;
   private didPrefetchPerformance = false;
   private started = false;
-  private metricsRefreshPromises = new Map<string, Promise<void>>();
-  private detailRefreshPromises = new Map<string, Promise<void>>();
   private subscriptionsAccumulator = new Map<string, ActiveSubscriptionSummaryPayload>();
   private subscriptionsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
   private subscriptionsEmptyClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -201,7 +199,7 @@ export class StrategyRealtimeClient {
     this.started = true;
     if (this.forceHttpPolling) {
       this.dispatch(setStrategyFallbackMode('http-polling'));
-      this.startPolling();
+      // this.startPolling();
     } else {
       this.openSocket();
     }
@@ -213,15 +211,13 @@ export class StrategyRealtimeClient {
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
-    this.metricsRefreshPromises.clear();
-    this.detailRefreshPromises.clear();
   }
 
   private openSocket() {
     const token = this.tokenProvider();
     if (!token) {
       this.dispatch(setStrategyFallbackMode('http-polling'));
-      this.startPolling();
+      // this.startPolling();
       return;
     }
     this.socketHandle?.dispose();
@@ -255,7 +251,7 @@ export class StrategyRealtimeClient {
         }
         this.dispatch(setStrategyFallbackMode('http-polling'));
         if (this.started) {
-          this.startPolling();
+          // this.startPolling();
         }
       }
     });
@@ -538,13 +534,6 @@ export class StrategyRealtimeClient {
     }
     const token = this.tokenProvider();
     if (token) {
-      const metricsUpdatedAt = incomingMetricsUpdatedAtRaw
-        ? normalizeTimestampToUtc(incomingMetricsUpdatedAtRaw) ?? incomingMetricsUpdatedAtRaw
-        : null;
-      const existingMetricsUpdatedAt = mapped.metricsSnapshot?.updatedAt ?? existing?.metricsSnapshot?.updatedAt ?? null;
-      if (metricsUpdatedAt && (!existingMetricsUpdatedAt || existingMetricsUpdatedAt !== metricsUpdatedAt)) {
-        this.queueMetricsRefresh(targetId, 'day');
-      }
       const refreshedState = this.stateProvider();
       const selectedId = refreshedState.strategies.selectedId;
       if (selectedId && selectedId === targetId) {
@@ -572,7 +561,6 @@ export class StrategyRealtimeClient {
           })();
         }
       }
-      this.queueDetailRefresh(targetId);
     }
   }
 
@@ -1501,180 +1489,11 @@ export class StrategyRealtimeClient {
     }
   }
 
-  private queueMetricsRefresh(id: string, period: string = 'day') {
-    if (!this.started || this.metricsRefreshPromises.has(id)) {
-      return;
-    }
-    const refreshPromise = this.refreshMetrics(id, period).finally(() => {
-      if (this.metricsRefreshPromises.get(id) === refreshPromise) {
-        this.metricsRefreshPromises.delete(id);
-      }
-    });
-    this.metricsRefreshPromises.set(id, refreshPromise);
-  }
-
-  private async refreshMetrics(id: string, period: string) {
-    const token = this.tokenProvider();
-    if (!token) {
-      return;
-    }
-    try {
-      const metrics = await this.dependencies.getStrategyMetricsSnapshot(token, {
-        strategyId: id,
-        period
-      });
-      if (metrics) {
-        this.dispatch(setStrategyMetrics({ id, metrics }));
-      }
-    } catch (error) {
-      console.warn('刷新策略指标失败：', id, error);
-    }
-  }
-
-  private nextPollTimer: ReturnType<typeof setTimeout> | null = null;
-  private pollAttempt = 0;
-  private startPolling() {
-    if ((this.pollTimer || this.nextPollTimer) || !this.started) {
-      return;
-    }
-    this.dispatch(setStrategyFallbackMode('http-polling'));
-    const run = async () => {
-      await this.pollOnce();
-    };
-    void run();
-  }
-
   private stopPolling() {
     if (this.pollTimer) {
       timerHost.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    if (this.nextPollTimer) {
-      timerHost.clearTimeout(this.nextPollTimer);
-      this.nextPollTimer = null;
-    }
-  }
-
-  private async pollOnce(): Promise<boolean> {
-    const token = this.tokenProvider();
-    if (!token) {
-      return true;
-    }
-    try {
-      const strategies = await this.dependencies.listStrategiesMapped(token);
-      this.dispatch(setStrategies(strategies));
-      const ids = strategies.map((strategy) => strategy.id);
-      for (const id of ids) {
-        this.queueMetricsRefresh(id, 'day');
-      }
-      const state = this.stateProvider();
-      const selectedId = state.strategies.selectedId;
-      if (selectedId) {
-        const refreshedState = this.stateProvider();
-        const candlesRequest = refreshedState.strategies.candlesRequest[selectedId];
-        if (candlesRequest) {
-          try {
-            const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
-              strategyId: selectedId,
-              interval: candlesRequest.interval
-            });
-            this.dispatch(
-              setStrategyCandles({
-                id: selectedId,
-                candles,
-                request: {
-                  interval: candlesRequest.interval,
-                  intervalSeconds: candles.intervalSeconds ?? candlesRequest.intervalSeconds ?? null
-                }
-              })
-            );
-          } catch (error) {
-            console.warn('获取策略蜡烛失败：', selectedId, error);
-          }
-        }
-        this.queueDetailRefresh(selectedId);
-      }
-      return true;
-    } catch (error) {
-      console.warn('轮询策略列表失败：', error);
-      return false;
-    }
-  }
-
-  private scheduleNextPoll(success: boolean) {
-    if (!this.started) {
-      return;
-    }
-    if (this.nextPollTimer) {
-      return;
-    }
-    if (success) {
-      this.pollAttempt = 0;
-    } else {
-      this.pollAttempt = Math.max(1, this.pollAttempt + 1);
-    }
-    const base = this.pollIntervalMs;
-    const backoffBase = 2000;
-    const maxDelay = Math.max(base, 60000);
-    let delay = success ? base : Math.min(maxDelay, backoffBase * Math.pow(2, this.pollAttempt - 1));
-    const jitter = delay * (0.1 + Math.random() * 0.1);
-    delay = Math.floor(delay + jitter);
-    this.nextPollTimer = timerHost.setTimeout(async () => {
-      this.nextPollTimer = null;
-      const ok = await this.pollOnce();
-      this.scheduleNextPoll(ok);
-    }, delay);
-  }
-
-  private queueDetailRefresh(id: string) {
-    if (!this.started) {
-      return;
-    }
-    if (this.detailRefreshPromises.has(id)) {
-      return;
-    }
-    const refreshPromise = this.refreshDetailStreams(id).finally(() => {
-      this.detailRefreshPromises.delete(id);
-    });
-    this.detailRefreshPromises.set(id, refreshPromise);
-  }
-
-  private async refreshDetailStreams(id: string) {
-    if (!this.started) {
-      return;
-    }
-    const token = this.tokenProvider();
-    if (!token) {
-      return;
-    }
-    const state = this.stateProvider();
-    const selectedId = state.strategies.selectedId;
-    const hasPerformanceEntry = Object.prototype.hasOwnProperty.call(
-      state.strategies.performance,
-      id
-    );
-    const hasDetailEntry = Object.prototype.hasOwnProperty.call(state.strategies.details, id);
-    if (selectedId !== id && !hasPerformanceEntry && !hasDetailEntry) {
-      return;
-    }
-
-    // 获取性能摘要（如果依赖项存在）
-    if (this.dependencies.getStrategyPerformanceSummary) {
-      try {
-        const performance = await this.dependencies.getStrategyPerformanceSummary(token, {
-          strategyId: id,
-          period: 'day'
-        });
-        if (performance) {
-          this.dispatch(setStrategyPerformance({ id, performance }));
-        }
-      } catch (error) {
-        console.warn('刷新策略性能摘要失败：', id, error);
-      }
-    }
-
-    // 注意：getStrategyDetailSnapshot 不存在于依赖项中
-    // 详情数据应该通过其他方式获取，比如通过 thunk 或已存在的数据
   }
 
   private send(message: Record<string, unknown>) {
