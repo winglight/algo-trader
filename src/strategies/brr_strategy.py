@@ -158,6 +158,31 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     self.logger.error("Failed to resubscribe after mode change: %s", exc)
         return applied
 
+    def evaluate_exit_signal(
+        self,
+        *,
+        position: float,
+        entry_price: float,
+        account_equity: float | None = None,
+        bar: Mapping[str, Any] | None = None,
+        is_dom: bool = False,
+    ) -> Any:
+        """Evaluate exit signals based on BRR pattern invalidation."""
+        # For BRR, invalidation usually happens before entry (during retest).
+        # Once entered, we currently rely on Fixed RR (SL/TP) managed by the engine/broker
+        # or initialized by _execute_entry.
+        
+        # We can implement pattern invalidation here if we want to exit early
+        # e.g. if price falls back below breakout level for long
+        
+        return super().evaluate_exit_signal(
+            position=position,
+            entry_price=entry_price,
+            account_equity=account_equity,
+            bar=bar,
+            is_dom=is_dom,
+        )
+
     def _resolve_mode_intervals(self) -> tuple[str, str]:
         entry_interval = self.entry_timeframe if self.entry_timeframe in {"1m", "5m"} else "1m"
         trend_interval = "15m" if entry_interval == "1m" else "30m"
@@ -748,6 +773,32 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 continue
             self._update_pattern(state, timeframe, candle)
 
+    def evaluate_exit_signal(
+        self,
+        *,
+        position: float,
+        entry_price: float,
+        account_equity: float | None = None,
+        bar: Mapping[str, Any] | None = None,
+        is_dom: bool = False,
+    ) -> Any:
+        """Evaluate exit signals based on BRR pattern invalidation."""
+        from src.strategy.base import ExitTarget  # Avoid circular import
+
+        if abs(position) < 1e-9:
+            return None
+
+        # If we have a pattern state tracking this trade, we could check for invalidation.
+        # For BRR, invalidation usually happens before entry (during retest).
+        # Once entered, we rely on Fixed RR (SL/TP) managed by the engine/broker.
+        # However, if we wanted to implement early exit:
+        
+        # Example: If price moves against us significantly but hasn't hit SL, 
+        # and we see a reversal signal, we could exit.
+        
+        # For now, return None to use the default Fixed RR logic (managed by engine via exit_config).
+        return None
+
     def _update_pattern(
         self,
         state: BRRPatternState,
@@ -755,6 +806,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         candle: Mapping[str, Any],
     ) -> None:
         history = self._history.get(timeframe)
+
         if history is None:
             return
         required = self._required_history_bars(timeframe)
@@ -1443,6 +1495,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return result
 
     def _execute_entry(
+
         self,
         state: BRRPatternState,
         timeframe: str,
@@ -1612,9 +1665,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             return
+        ts = candle.get("end")
         self._last_signal_bar = ts
+        direction = (extra_tags or {}).get("direction", side)
         if ts is not None:
-            self._last_signal_key = (ts, state.direction)
+            self._last_signal_key = (ts, direction)
         log_extra = {
             "event": "strategy.order.signal",
             "strategy": self.name,
@@ -1660,3 +1715,26 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if base.startswith(key):
                 return details.get("exchange", "CME"), details.get("sec_type", "FUT")
         return "SMART", "STK"
+
+    def evaluate_exit_signal(
+        self,
+        *,
+        position: float,
+        entry_price: float,
+        account_equity: float | None = None,
+        bar: Mapping[str, Any] | None = None,
+        is_dom: bool = False,
+    ) -> Any:
+        """Evaluate exit signals based on BRR pattern invalidation."""
+        # If we have a pattern state tracking this trade, we could check for invalidation.
+        # For BRR, invalidation usually happens before entry (during retest).
+        # Once entered, we rely on Fixed RR (SL/TP) managed by the engine/broker.
+        
+        # Call super to allow standard exit logic (Fixed RR, ATR, etc.) to run
+        return super().evaluate_exit_signal(
+            position=position,
+            entry_price=entry_price,
+            account_equity=account_equity,
+            bar=bar,
+            is_dom=is_dom,
+        )

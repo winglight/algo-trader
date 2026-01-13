@@ -10,20 +10,49 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 # Add project root to path
-sys.path.append(os.getcwd())
+sys.path.insert(0, os.getcwd())
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("Simulation")
 
 from scripts.run_backfill import (
-    MAX_BARS_PER_REQUEST,
-    ONE_MONTH,
     _parse_timeframe_interval,
-    iter_chunk_ranges,
     parse_timestamp,
     run_backfill,
 )
+from src.market_data.history_chunks import (
+    DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
+    iter_chunk_ranges,
+    iter_future_chunk_ranges,
+)
+
+MAX_BARS_PER_REQUEST = DEFAULT_HISTORY_MAX_BARS_PER_REQUEST
+ONE_MONTH = timedelta(days=30)
+ONE_YEAR = timedelta(days=365)
+
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
+    "ES",
+    "MES",
+    "NQ",
+    "MNQ",
+    "YM",
+    "MYM",
+    "RTY",
+    "M2K",
+)
+
+def _is_index_future_symbol(symbol: str) -> bool:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return False
+    if token.startswith("FUT:"):
+        token = token[4:]
+    # Naive check: does it start with any known root?
+    # Better: regex remove digits and check.
+    import re
+    root = re.sub(r"\d+.*", "", token)
+    return root in _INDEX_FUTURE_ROOTS
 from src.common.market_data.aggregation import (
     aggregate_records,
     ensure_utc_datetime,
@@ -38,6 +67,7 @@ from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
 from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
+from src.market_data.storage import HistoricalDataProvider, DataUnavailableError
 
 _DEFAULT_TIMEOUT = 20.0
 _DEFAULT_CONNECT_TIMEOUT = 10.0
@@ -72,6 +102,12 @@ def _timeframe_for_interval(interval: str) -> str:
 
 
 def _build_backfill_args(args: argparse.Namespace, timeframe: str) -> argparse.Namespace:
+    max_span_days = ONE_MONTH.days
+    if _is_index_future_symbol(args.symbol):
+        interval = _parse_timeframe_interval(timeframe)
+        if interval > timedelta(minutes=1):
+            max_span_days = ONE_YEAR.days  # Larger spans ok for higher intervals
+
     return argparse.Namespace(
         service_url=args.market_data_url,
         symbol=args.symbol,
@@ -84,7 +120,7 @@ def _build_backfill_args(args: argparse.Namespace, timeframe: str) -> argparse.N
         pool_timeout=_DEFAULT_POOL_TIMEOUT,
         chunk_delay=_DEFAULT_CHUNK_DELAY,
         max_bars_per_request=MAX_BARS_PER_REQUEST,
-        max_span_days=ONE_MONTH.days,
+        max_span_days=max_span_days,
         retry_attempts=_DEFAULT_RETRY_ATTEMPTS,
         retry_delay=_DEFAULT_RETRY_DELAY,
     )
@@ -133,19 +169,33 @@ def _log_missing_ranges(
 ) -> None:
     interval = _parse_timeframe_interval(timeframe)
     logger.warning("Missing %s data for %s.", timeframe, symbol)
+    
+    is_index_fut = _is_index_future_symbol(symbol)
+    
     for missing_start, missing_end in missing_ranges:
         logger.warning(
             "Missing range: %s -> %s", missing_start.isoformat(), missing_end.isoformat()
         )
-        chunk_ranges = list(
-            iter_chunk_ranges(
-                missing_start,
-                missing_end,
-                interval,
-                max_bars=MAX_BARS_PER_REQUEST,
-                max_span=ONE_MONTH,
+        if is_index_fut:
+             chunk_ranges = list(
+                iter_future_chunk_ranges(
+                    missing_start,
+                    missing_end,
+                    interval,
+                    max_bars=MAX_BARS_PER_REQUEST,
+                    max_span=ONE_YEAR,
+                )
             )
-        )
+        else:
+            chunk_ranges = list(
+                iter_chunk_ranges(
+                    missing_start,
+                    missing_end,
+                    interval,
+                    max_bars=MAX_BARS_PER_REQUEST,
+                    max_span=ONE_MONTH,
+                )
+            )
         if chunk_ranges:
             logger.info("Backfill chunks for %s (%d):", timeframe, len(chunk_ranges))
             for chunk_start, chunk_end in chunk_ranges:
@@ -158,6 +208,63 @@ async def _ensure_market_data(
     start: datetime,
     end: datetime,
 ) -> None:
+    # First, check local storage to avoid unnecessary service calls/backfills
+    # if the user has already downloaded the data.
+    try:
+        provider = HistoricalDataProvider(base_path=args.data_root)
+        all_present = True
+        for interval_token in intervals:
+            timeframe = _timeframe_for_interval(interval_token)
+            try:
+                # Attempt to fetch data from local storage
+                # We fetch the full range to ensure coverage. 
+                # For very large datasets, this might be slow, but it guarantees correctness.
+                bars = await provider.fetch_bars(
+                    symbol=args.symbol,
+                    timeframe=timeframe,
+                    start=start,
+                    end=end,
+                )
+                if not bars:
+                    logger.info(f"Local storage has no bars for {timeframe} in requested range.")
+                    all_present = False
+                    break
+                
+                # Check coverage
+                # Allow 24h buffer at start/end to account for weekends/holidays
+                buffer = timedelta(hours=24)
+                first_bar_time = bars[0]['timestamp']
+                last_bar_time = bars[-1]['timestamp']
+                
+                # Ensure timezone awareness for comparison
+                if first_bar_time.tzinfo is None:
+                    first_bar_time = first_bar_time.replace(tzinfo=timezone.utc)
+                if last_bar_time.tzinfo is None:
+                    last_bar_time = last_bar_time.replace(tzinfo=timezone.utc)
+                
+                if first_bar_time > start + buffer:
+                    logger.info(f"Local data for {timeframe} starts too late: {first_bar_time} > {start}")
+                    all_present = False
+                    break
+                
+                if last_bar_time < end - buffer:
+                    logger.info(f"Local data for {timeframe} ends too early: {last_bar_time} < {end}")
+                    all_present = False
+                    break
+
+                logger.info(f"Found {len(bars)} bars in local storage for {timeframe} (covering {first_bar_time} to {last_bar_time}).")
+            except (DataUnavailableError, Exception) as e:
+                logger.info(f"Local data missing or incomplete for {timeframe}: {e}")
+                all_present = False
+                break
+        
+        if all_present:
+            logger.info("All required market data found in local storage. Skipping service checks.")
+            return
+
+    except Exception as e:
+        logger.warning(f"Failed to check local storage: {e}. Falling back to service.")
+
     client = MarketDataServiceClient(args.market_data_url)
     try:
         for interval_token in intervals:
@@ -192,14 +299,53 @@ async def _ensure_market_data(
 
             _log_missing_ranges(args.symbol, timeframe, missing_ranges)
             backfill_hint = _describe_backfill_command(args, timeframe, start, end)
-            logger.warning("Run backfill to fill gaps: %s", backfill_hint)
-
+            
             if args.auto_backfill:
                 logger.info("Auto-backfill enabled; scheduling backfill for %s.", timeframe)
                 backfill_args = _build_backfill_args(args, timeframe)
                 interval_delta = _parse_timeframe_interval(timeframe)
                 for missing_start, missing_end in missing_ranges:
-                    await run_backfill(backfill_args, missing_start, missing_end, interval_delta)
+                    try:
+                        await run_backfill(backfill_args, missing_start, missing_end, interval_delta)
+                    except Exception as exc:
+                        logger.error("Auto-backfill failed for %s: %s", timeframe, exc)
+                        logger.error(
+                            "Simulation will stop. Fix the backfill source/range and rerun this script."
+                        )
+                        sys.exit(1)
+                
+                # Re-verify local storage after backfill
+                logger.info("Backfill completed. Verifying data...")
+                provider = HistoricalDataProvider(base_path=args.data_root)
+                bars = await provider.fetch_bars(
+                    symbol=args.symbol,
+                    timeframe=timeframe,
+                    start=start,
+                    end=end,
+                )
+                if not bars:
+                    logger.error(f"Backfill finished but no data found for {timeframe}. The service might be returning empty results or the range is invalid.")
+                    logger.error("Please check the logs above for 'Backfill job ... returned 0 records'.")
+                    logger.error("Terminate this run and rerun the simulation after backfill succeeds.")
+                    sys.exit(1)
+                
+                # Check coverage again
+                first_bar_time = bars[0]['timestamp']
+                last_bar_time = bars[-1]['timestamp']
+                if first_bar_time.tzinfo is None: first_bar_time = first_bar_time.replace(tzinfo=timezone.utc)
+                if last_bar_time.tzinfo is None: last_bar_time = last_bar_time.replace(tzinfo=timezone.utc)
+                
+                # Allow some buffer for start time (e.g. holidays)
+                buffer = timedelta(hours=48)
+                if first_bar_time > start + buffer:
+                     logger.error(f"Data still incomplete after backfill: starts at {first_bar_time}, needed {start}")
+                     logger.error("This suggests the backfill only retrieved partial data.")
+                     logger.error("Terminate this run and rerun the simulation after backfill succeeds.")
+                     sys.exit(1)
+                
+                logger.info("Data verification successful.")
+            else:
+                logger.warning("Run backfill to fill gaps: %s", backfill_hint)
     finally:
         await client.aclose()
 
@@ -363,6 +509,16 @@ class CandleReplayEngine:
         entry_price: float,
         candle: Mapping[str, Any],
     ) -> Any:
+        # If no CLI overrides are provided, respect the strategy's own exit configuration
+        if self.rr_ratio is None and self.risk_amount is None:
+            return self.strategy.evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=getattr(self.strategy, "account_equity", None),
+                bar=candle,
+                is_dom=getattr(self.strategy, "_is_dom_strategy", False),
+            )
+
         original_config = self.strategy.exit_config
         override_config = replace(original_config)
         override_config.mode = ExitMode.FIXED_RR
@@ -409,14 +565,31 @@ class CandleReplayEngine:
         self.position_state.entry_time = ensure_utc_datetime(
             candle.get("end") or candle.get("start")
         )
-        exit_targets = self._evaluate_exit_targets(
-            position=self.position_state.size,
-            entry_price=entry_price,
-            candle=candle,
-        )
-        if exit_targets is not None:
-            self.position_state.stop_loss = exit_targets.stop_loss
-            self.position_state.take_profit = exit_targets.take_profit
+
+        # Check for explicit SL/TP in order metadata
+        meta_sl = metadata.get("stop_loss") if isinstance(metadata, Mapping) else None
+        meta_tp = metadata.get("take_profit") if isinstance(metadata, Mapping) else None
+        
+        explicit_exit_set = False
+        if meta_sl is not None or meta_tp is not None:
+            if meta_sl is not None:
+                self.position_state.stop_loss = float(meta_sl)
+            if meta_tp is not None:
+                self.position_state.take_profit = float(meta_tp)
+            explicit_exit_set = True
+
+        # If no explicit levels provided, or partial, evaluate strategy exit logic
+        # Note: If strategy provided explicit levels, we skip the default evaluation 
+        # to avoid overwriting them with generic Fixed RR calculations.
+        if not explicit_exit_set:
+            exit_targets = self._evaluate_exit_targets(
+                position=self.position_state.size,
+                entry_price=entry_price,
+                candle=candle,
+            )
+            if exit_targets is not None:
+                self.position_state.stop_loss = exit_targets.stop_loss
+                self.position_state.take_profit = exit_targets.take_profit
 
     def _reset_position(self) -> None:
         self.position_state = ReplayPositionState()
@@ -612,17 +785,33 @@ async def _fetch_interval_candles(
     interval: str,
     start: datetime,
     end: datetime,
+    data_root: str = "data/market-data",
 ) -> List[Dict[str, Any]]:
     normalized = normalize_interval_token(interval) or interval
     source_interval = normalized if normalized in _BASE_INTERVALS else "1m"
     timeframe = _timeframe_for_interval(source_interval)
-    response = await client.fetch_historical(
-        symbol=symbol,
-        timeframe=timeframe,
-        start=start,
-        end=end,
-    )
-    items = [bar.model_dump() for bar in response.items]
+
+    items: List[Dict[str, Any]] = []
+    # Try loading from local disk first to avoid HTTP overhead
+    try:
+        provider = HistoricalDataProvider(base_path=data_root)
+        items = await provider.fetch_bars(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+        logger.info(f"Loaded {len(items)} bars from local storage for {timeframe}")
+    except (DataUnavailableError, ImportError, Exception) as exc:
+        logger.info(f"Local storage load failed ({exc}); falling back to service.")
+        response = await client.fetch_historical(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+        items = [bar.model_dump() for bar in response.items]
+
     if source_interval != normalized:
         candles = _aggregate_market_bars(items, interval=normalized, symbol=symbol)
     else:
@@ -895,6 +1084,7 @@ def main() -> None:
                             interval=interval,
                             start=start,
                             end=end,
+                            data_root=args.data_root,
                         )
                     engine = CandleReplayEngine(
                         strategy,

@@ -652,7 +652,7 @@ run_service() {
     uvicorn_cmd+=(--env-file "$env_file")
   fi
   if [ "$RELOAD_ENABLED" -eq 1 ]; then
-    uvicorn_cmd+=(--reload)
+    uvicorn_cmd+=(--reload --reload-dir src)
   fi
   if [ "$#" -gt 0 ]; then
     uvicorn_cmd+=("$@")

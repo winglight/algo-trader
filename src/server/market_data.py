@@ -667,7 +667,9 @@ class BackfillManager:
                 ) from exc
 
         async def _runner(job: BackfillJob) -> dict[str, Any]:
-            key = f"{job.symbol}::{job.data_type}"
+            # Use a key specific to the job range to avoid throttling subsequent chunks
+            # when previous chunks return empty (e.g. during a sparse backfill).
+            key = f"{job.symbol}::{job.data_type}::{job.start.isoformat()}::{job.end.isoformat()}"
             now = datetime.now(timezone.utc)
             state = self._retry_backoff.get(key)
             if state is not None:

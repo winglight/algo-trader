@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterator, Mapping, MutableMapping
 
 from src.data_layer import DataSourceError, DataSourceManagerProtocol, DataSubscriptionRequest
+from src.ib.contract_builder import QUARTERLY_CONTRACT_MONTHS, _third_friday
 
 __all__ = [
     "DEFAULT_HISTORY_MAX_BARS_PER_REQUEST",
@@ -17,6 +18,7 @@ __all__ = [
     "DEFAULT_HISTORY_BACKOFF_MULTIPLIER",
     "HistoryReplayConfig",
     "iter_chunk_ranges",
+    "iter_future_chunk_ranges",
     "load_history_with_backoff",
 ]
 
@@ -59,15 +61,14 @@ def iter_chunk_ranges(
         raise ValueError("max_span must be greater than zero")
 
     # Chunking is driven by max_bars to keep request size predictable.
-    total_bars = int((end - start) // interval) + 1
-    if total_bars <= max_bars:
-        yield start, end
-        return
-
+    # Also respect max_span if provided.
+    
     current_start = start
     while current_start <= end:
         limit_by_bars = current_start + interval * (max_bars - 1)
-        chunk_end = min(end, limit_by_bars)
+        limit_by_span = current_start + max_span
+        
+        chunk_end = min(end, limit_by_bars, limit_by_span)
         if chunk_end < current_start:
             chunk_end = current_start
 
@@ -75,7 +76,55 @@ def iter_chunk_ranges(
 
         if chunk_end >= end:
             break
+        # For next chunk, start at chunk_end + interval?
+        # IB is inclusive start/end.
+        # If we query [T1, T2] and then [T2+interval, T3].
+        # We assume no gap.
+        # Original code: current_start = chunk_end + interval
         current_start = chunk_end + interval
+
+
+def _get_expiry_dates(start_dt: datetime, end_dt: datetime) -> list[datetime]:
+    """Return all quarterly expiry dates within (start_dt, end_dt)."""
+    expiries = []
+    current_year = start_dt.year
+    while current_year <= end_dt.year:
+        for month in QUARTERLY_CONTRACT_MONTHS:
+            expiry_date = _third_friday(current_year, month)
+            dt = datetime(current_year, month, expiry_date.day, tzinfo=timezone.utc)
+            if start_dt < dt < end_dt:
+                expiries.append(dt)
+        current_year += 1
+    expiries.sort()
+    return expiries
+
+
+def iter_future_chunk_ranges(
+    start: datetime,
+    end: datetime,
+    interval: timedelta,
+    *,
+    max_bars: int = DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
+    max_span: timedelta = DEFAULT_HISTORY_MAX_SPAN,
+) -> Iterator[tuple[datetime, datetime]]:
+    """
+    Yield inclusive chunk ranges covering ``[start, end]``, split by quarterly expiries.
+    
+    This ensures that each chunk falls within a single futures contract validity period,
+    preventing issues where a single request spans across an expiry boundary (which
+    IBKR or other providers might handle poorly for continuous futures).
+    """
+    expiries = _get_expiry_dates(start, end)
+    boundaries = sorted(list(set([start] + expiries + [end])))
+
+    for i in range(len(boundaries) - 1):
+        seg_start = boundaries[i]
+        seg_end = boundaries[i+1]
+        if seg_end <= seg_start:
+            continue
+        yield from iter_chunk_ranges(
+            seg_start, seg_end, interval, max_bars=max_bars, max_span=max_span
+        )
 
 
 async def load_history_with_backoff(
@@ -118,7 +167,6 @@ async def load_history_with_backoff(
     if not chunk_ranges:
         return aggregated
 
-    options_template: MutableMapping[str, Any]
     base_options = base_request.options or {}
     if isinstance(base_options, Mapping):
         options_template = dict(base_options)

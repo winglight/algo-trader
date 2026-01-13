@@ -69,10 +69,10 @@ def _get_market_service(request: Request) -> MarketDataService | None:
 
 
 def _resolve_ib_timeout(market_service: MarketDataService) -> float:
-    timeout = float(
-        getattr(getattr(market_service, "settings", None), "ib_connection_timeout", 0.0)
-        or 0.0
-    )
+    settings = getattr(market_service, "settings", None)
+    timeout = float(getattr(settings, "ib_historical_timeout_seconds", 0.0) or 0.0)
+    if timeout <= 0:
+        timeout = float(getattr(settings, "ib_connection_timeout", 0.0) or 0.0)
     if timeout <= 0:
         timeout = _IB_HISTORICAL_TIMEOUT_SECONDS
     return max(1.0, timeout)
@@ -90,6 +90,16 @@ async def _fetch_ib_bars(
     global _IB_BACKOFF_DELAY_SECONDS, _IB_BACKOFF_NEXT_ALLOWED
     now_mono = time.monotonic()
     if now_mono < _IB_BACKOFF_NEXT_ALLOWED:
+        LOGGER.info(
+            "IB historical backoff active; skipping request",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+            },
+        )
         return []
     market_service = _get_market_service(request)
     if market_service is None:
@@ -98,6 +108,17 @@ async def _fetch_ib_bars(
             detail="Market data service unavailable",
         )
     timeout_seconds = _resolve_ib_timeout(market_service)
+    start_mono = time.monotonic()
+    LOGGER.info(
+        "IB historical request starting",
+        extra={
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "start": start,
+            "end": end,
+            "timeout_seconds": timeout_seconds,
+        },
+    )
     try:
         items = await asyncio.wait_for(
             market_service.fetch_direct_bars(
@@ -112,6 +133,17 @@ async def _fetch_ib_bars(
         )
         _IB_BACKOFF_DELAY_SECONDS = 5.0
         _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        LOGGER.info(
+            "IB historical request completed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "elapsed_seconds": round(time.monotonic() - start_mono, 3),
+                "items": len(items),
+            },
+        )
         return items
     except TypeError:
         items = await asyncio.wait_for(
@@ -126,6 +158,17 @@ async def _fetch_ib_bars(
         )
         _IB_BACKOFF_DELAY_SECONDS = 5.0
         _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        LOGGER.info(
+            "IB historical request completed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "elapsed_seconds": round(time.monotonic() - start_mono, 3),
+                "items": len(items),
+            },
+        )
         return items
     except asyncio.TimeoutError:
         _IB_BACKOFF_DELAY_SECONDS = min(
@@ -146,11 +189,32 @@ async def _fetch_ib_bars(
     except MarketDataServiceError as exc:
         cause = exc.__cause__
         if isinstance(cause, SymbolSubscriptionError):
+            LOGGER.warning(
+                "IB historical request failed due to missing subscription config",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start,
+                    "end": end,
+                    "error": str(exc),
+                },
+            )
             return []
         _IB_BACKOFF_DELAY_SECONDS = min(
             _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
         )
         _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        LOGGER.warning(
+            "IB historical request failed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "error": str(exc),
+                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+            },
+        )
         # Falling back to Interactive Brokers is a best-effort attempt. When the
         # upstream request fails we should not surface a 503 response to the
         # client because the cached data pipeline can still return an empty
