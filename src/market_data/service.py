@@ -210,7 +210,7 @@ def _collect_stream_subscribers(
             )
             if timeframe_value:
                 subscriber_entry["timeframe"] = timeframe_value
-            LOGGER.warning(
+            LOGGER.debug(
                 "Bars subscriber timeframe resolved",
                 extra={
                     "event": "market.subscription.bar_subscriber.timeframe",

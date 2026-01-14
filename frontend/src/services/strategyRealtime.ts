@@ -199,6 +199,7 @@ export class StrategyRealtimeClient {
     this.started = true;
     if (this.forceHttpPolling) {
       this.dispatch(setStrategyFallbackMode('http-polling'));
+      // // Polling disabled
       // this.startPolling();
     } else {
       this.openSocket();

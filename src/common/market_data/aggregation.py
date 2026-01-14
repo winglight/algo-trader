@@ -571,6 +571,8 @@ class MinuteBarAggregator:
             return []
         timestamp = normalized["timestamp"]
         bucket_start = floor_timestamp(timestamp, self.interval)
+        if timestamp == bucket_start:
+            bucket_start = bucket_start - self.interval
         if self._bucket_start is not None and bucket_start < self._bucket_start:
             return []
 
@@ -656,6 +658,8 @@ class MinuteBarAggregator:
         timestamp_value = (
             record.get("start")
             or record.get("open_time")
+            or record.get("end")
+            or record.get("close_time")
             or record.get("timestamp")
             or record.get("time")
         )

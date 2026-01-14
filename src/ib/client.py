@@ -119,6 +119,7 @@ CLIENT_ID_CONFLICT_CODES = {326}
 _AUTO_CLIENT_ID_RETRY_LIMIT = 4
 
 _MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089, 10092, 309}
+_ORDER_REJECTION_ERROR_CODES = {201}
 
 
 class IBAsyncClient:
@@ -149,6 +150,7 @@ class IBAsyncClient:
         self._client_id = settings.client_id
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
         self._order_status_listener: Callable[..., None] | None = None
+        self._order_error_listener: Callable[..., None] | None = None
         self._exec_details_listener: Callable[..., None] | None = None
         self._commission_report_listener: Callable[..., None] | None = None
         self._pnl_listener: Callable[[Any], None] | None = None
@@ -1643,6 +1645,49 @@ class IBAsyncClient:
                     LOGGER.exception("Failed to attach orderStatusEvent handler")
                 else:
                     self._order_status_listener = _handle_order_status
+        if self._order_error_listener is None:
+            error_event = getattr(ib, "errorEvent", None)
+            if error_event is not None:
+
+                def _handle_order_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                    try:
+                        code_int = int(code) if code is not None else None
+                    except Exception:
+                        code_int = None
+                    if code_int not in _ORDER_REJECTION_ERROR_CODES:
+                        return
+                    try:
+                        order_id = int(req_id) if req_id is not None else None
+                    except Exception:
+                        order_id = None
+                    if order_id in (None, 0, -1):
+                        return
+
+                    reason = str(message).strip()
+                    if misc not in (None, "", {}):
+                        reason = f"{reason} ({misc})" if reason else str(misc).strip()
+                    update = TradeUpdate(
+                        ib_order_id=order_id,
+                        status="Rejected",
+                        rejection_reason=reason or None,
+                        event_time=datetime.now(timezone.utc),
+                        message={
+                            "source": "errorEvent",
+                            "error": {
+                                "code": code_int,
+                                "message": str(message),
+                                "misc": misc,
+                            },
+                        },
+                    )
+                    self._dispatch_trade_update(update)
+
+                try:
+                    error_event += _handle_order_error  # type: ignore[operator]
+                except Exception:  # pragma: no cover - event binding failures
+                    LOGGER.exception("Failed to attach errorEvent handler for order errors")
+                else:
+                    self._order_error_listener = _handle_order_error
 
         if self._exec_details_listener is None:
             exec_details_event = getattr(ib, "execDetailsEvent", None)
@@ -1679,6 +1724,12 @@ class IBAsyncClient:
                 with suppress(Exception):
                     order_status_event -= self._order_status_listener  # type: ignore[operator]
             self._order_status_listener = None
+        if self._order_error_listener is not None:
+            error_event = getattr(ib, "errorEvent", None)
+            if error_event is not None:
+                with suppress(Exception):
+                    error_event -= self._order_error_listener  # type: ignore[operator]
+            self._order_error_listener = None
 
         if self._exec_details_listener is not None:
             exec_details_event = getattr(ib, "execDetailsEvent", None)

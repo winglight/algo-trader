@@ -10,6 +10,7 @@ from datetime import datetime, timezone, timedelta
 from importlib.util import find_spec
 import logging
 import math
+import time
 from pathlib import Path
 import re
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
@@ -173,6 +174,46 @@ class MarketDataCatalog:
             self._index = index
             self._loaded = True
             self._last_refreshed = refreshed_at
+    
+    async def refresh_catalog_for(
+        self,
+        symbol: str | None = None,
+        data_type: str | None = None,
+        *,
+        read_counts: bool = True,
+    ) -> None:
+        """Refresh catalog entries for a single symbol/data_type pair."""
+        start_time = time.perf_counter()
+        index, refreshed_at = await asyncio.to_thread(
+            self._scan_filesystem,
+            data_type=data_type,
+            symbol=symbol,
+            read_counts=read_counts,
+        )
+        async with self._lock:
+            if data_type is None:
+                self._index = index
+            else:
+                symbol_map = index.get(data_type, {})
+                if self._index.get(data_type) is None:
+                    self._index[data_type] = {}
+                if symbol is None:
+                    self._index[data_type] = symbol_map
+                else:
+                    normalized_symbol = _normalise_symbol_directory(symbol)
+                    self._index[data_type][normalized_symbol] = symbol_map.get(
+                        normalized_symbol, []
+                    )
+            self._loaded = True
+            self._last_refreshed = refreshed_at
+        duration_ms = (time.perf_counter() - start_time) * 1000.0
+        LOGGER.info(
+            "Catalog refresh completed in %.1fms (data_type=%s symbol=%s read_counts=%s)",
+            duration_ms,
+            data_type,
+            symbol,
+            read_counts,
+        )
 
     async def list_entries(
         self,
@@ -218,7 +259,13 @@ class MarketDataCatalog:
             refresh=refresh,
         )
 
-    def _scan_filesystem(self) -> tuple[dict[str, dict[str, list[CatalogEntry]]], datetime]:
+    def _scan_filesystem(
+        self,
+        *,
+        data_type: str | None = None,
+        symbol: str | None = None,
+        read_counts: bool = True,
+    ) -> tuple[dict[str, dict[str, list[CatalogEntry]]], datetime]:
         """Traverse the market data directory and build an index."""
 
         refreshed_at = datetime.now(timezone.utc)
@@ -226,16 +273,23 @@ class MarketDataCatalog:
         base_path = self._base_path
         if not base_path.exists():
             return index, refreshed_at
+        data_type_filter = data_type.strip() if isinstance(data_type, str) else None
+        symbol_filter = _normalise_symbol_directory(symbol) if symbol else None
+        data_type_dirs = [base_path / data_type_filter] if data_type_filter else base_path.iterdir()
 
-        for data_type_dir in base_path.iterdir():
+        for data_type_dir in data_type_dirs:
             if not data_type_dir.is_dir():
                 continue
             data_type = data_type_dir.name
+            if data_type_filter and data_type.casefold() != data_type_filter.casefold():
+                continue
 
             for symbol_dir in data_type_dir.iterdir():
                 if not symbol_dir.is_dir():
                     continue
                 symbol = _normalise_symbol_directory(symbol_dir.name)
+                if symbol_filter and symbol.casefold() != symbol_filter.casefold():
+                    continue
                 entries: list[CatalogEntry] = []
 
                 for file_path in symbol_dir.rglob("*.parquet"):
@@ -243,7 +297,9 @@ class MarketDataCatalog:
                         continue
                     start, end = _infer_time_range(file_path, base_path)
                     stat = file_path.stat()
-                    record_count = _read_parquet_record_count(file_path)
+                    record_count = (
+                        _read_parquet_record_count(file_path) if read_counts else None
+                    )
                     entries.append(
                         CatalogEntry(
                             symbol=symbol,
@@ -636,7 +692,11 @@ class BackfillManager:
         await self._update_job(job, status="completed", error=None, metadata=result)
 
         if self._catalog is not None:
-            await self._catalog.refresh_catalog()
+            await self._catalog.refresh_catalog_for(
+                job.symbol,
+                job.data_type,
+                read_counts=False,
+            )
 
         return job
 
