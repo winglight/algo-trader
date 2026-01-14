@@ -1063,10 +1063,27 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         }
 
         # Check for opposite position to trigger full close
-        current_position = self._current_position()
+        current_position = await self.current_position()
+
         is_opposite = (side == "SELL" and current_position > 1e-9) or (
             side == "BUY" and current_position < -1e-9
         )
+        
+        # Prevent stacking positions if already in the same direction
+        is_same_side = (side == "SELL" and current_position < -1e-9) or (
+            side == "BUY" and current_position > 1e-9
+        )
+        if is_same_side:
+            self._log_skip_reason(
+                "DOM momentum skip: already in position",
+                tone="neutral",
+                details={
+                    "current_position": float(current_position),
+                    "signal_side": side,
+                },
+            )
+            return
+
         if self.exit_config.mode != ExitMode.NONE and is_opposite:
             self._telemetry_log(
                 "Signal suppressed by managed exit mode",
@@ -1206,7 +1223,8 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             
             if payload["metadata"].get("close_position"):
                 # Construct a direct close position order
-                current_position = self._current_position()
+                current_position = await self.current_position()
+                
                 if abs(current_position) <= 1e-9:
                     continue
                 

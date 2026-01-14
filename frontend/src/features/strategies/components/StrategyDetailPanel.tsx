@@ -28,7 +28,6 @@ import {
   loadStrategyPerformanceOrders,
   loadStrategyPerformanceCharts,
   loadStrategyPerformanceCalendar,
-  loadStrategyMetrics,
   loadStrategyDetail,
   loadStrategyRuntime,
   updateStrategySummarySettings,
@@ -2729,20 +2728,7 @@ function StrategyDetailPanel({
     });
   }, [performance, selectedPeriod]);
 
-  useEffect(() => {
-    if (!strategy?.id) {
-      return;
-    }
-    if (metrics?.period === selectedPeriod) {
-      return;
-    }
-    void dispatch(
-      loadStrategyMetrics({
-        strategyId: strategy.id,
-        period: selectedPeriod
-      })
-    );
-  }, [dispatch, strategy?.id, selectedPeriod, metrics?.period]);
+
 
   useEffect(() => {
     if (!strategy?.id || loadedSections.summary || summaryLoading) {
@@ -3254,19 +3240,13 @@ function StrategyDetailPanel({
     baselineResubscribeConId
   ]);
 
-  const metricsSummary: Record<string, number | string | null> | null =
-    metrics?.metrics ?? null;
+
   const metricsUpdatedAt = metrics?.updatedAt ?? null;
   const metricsLastUpdatedAt = metrics?.lastUpdatedAt ?? null;
 
   const performanceSummary = useMemo<Record<string, number | string | null>>(() => {
-    const base: Record<string, number | string | null> =
-      (performance?.summary as Record<string, number | string | null> | undefined) ?? {};
-    if (metricsSummary) {
-      return { ...base, ...metricsSummary };
-    }
-    return base;
-  }, [performance?.summary, metricsSummary]);
+    return (performance?.summary as Record<string, number | string | null> | undefined) ?? {};
+  }, [performance?.summary]);
   const performanceCharts = performance?.charts ?? null;
   const calendarData = performance?.calendar ?? null;
   const chartsError = sectionErrors.charts ?? null;

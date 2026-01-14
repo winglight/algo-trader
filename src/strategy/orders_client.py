@@ -496,6 +496,19 @@ class StrategyOrderExecutor:
                         "error": str(exc),
                     },
                 )
+                record_block = getattr(strategy, "_record_order_block", None)
+                if callable(record_block):
+                    try:
+                        record_block(
+                            "submit_failed",
+                            message=str(exc),
+                            details={"order": submission.as_payload()},
+                        )
+                    except Exception:
+                        strategy.logger.debug(
+                            "Failed to record submit failure for strategy %s",
+                            strategy.name,
+                        )
                 if telemetry is not None:
                     submission_payload = submission.as_payload()
                     failure_details: dict[str, Any] = {
@@ -515,6 +528,40 @@ class StrategyOrderExecutor:
                         telemetry=telemetry,
                         strategy_id=strategy_identifier,
                     )
+                publisher = getattr(self, "_event_publisher", None)
+                if publisher is not None:
+                    try:
+                        payload = {
+                            "event": "strategy.order.submit_failed",
+                            "strategy": strategy.name,
+                            "strategy_id": strategy_identifier,
+                            "symbol": submission.symbol,
+                            "side": submission.side.value,
+                            "quantity": submission.quantity,
+                            "order_type": submission.order_type.value,
+                            "rule_id": submission.rule_id,
+                            "error": str(exc),
+                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "order": submission.as_payload(),
+                        }
+                        loop = None
+                        try:
+                            loop = asyncio.get_running_loop()
+                        except RuntimeError:
+                            loop = None
+                        if loop is not None:
+                            loop.create_task(publisher.publish("strategy.status", payload))
+                        else:
+                            try:
+                                asyncio.run(publisher.publish("strategy.status", payload))
+                            except Exception:
+                                pass
+                    except Exception:
+                        strategy.logger.debug(
+                            "Failed to publish submit failure for strategy %s",
+                            strategy.name,
+                            exc_info=True,
+                        )
             else:
                 response_extra = {
                     "event": "strategy.order.submitted",
@@ -1015,7 +1062,7 @@ class StrategyOrderExecutor:
                 LOGGER.exception("Failed to record telemetry violation for %s", strategy.name)
 
         publisher = getattr(self, "_event_publisher", None)
-        if publisher is not None:
+        if publisher is not None and "Projected position" not in message:
             try:
                 symbol = str(order.get("symbol")) if order.get("symbol") is not None else strategy.name
                 side = order.get("side")
@@ -1703,6 +1750,32 @@ class OrdersEventBridge:
         ib_id = _normalise_key(payload.get("ib_order_id"))
         if ib_id:
             self._orders_by_ib[ib_id] = info
+
+        status_token = str(payload.get("status") or "").strip().lower()
+        rejection_reason = payload.get("rejection_reason")
+        if rejection_reason or status_token in {"rejected", "inactive", "cancelled"}:
+            try:
+                strategy_ref = (
+                    record_identifier
+                    or identifier
+                    or normalized_name
+                    or strategy_name
+                )
+                failure_payload = {
+                    "event": "strategy.order.status",
+                    "strategy": strategy_name,
+                    "strategy_id": strategy_ref,
+                    "symbol": payload.get("symbol"),
+                    "side": payload.get("side"),
+                    "order_id": payload.get("id"),
+                    "ib_order_id": payload.get("ib_order_id"),
+                    "status": payload.get("status"),
+                    "rejection_reason": rejection_reason,
+                    "timestamp": payload.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+                }
+                await self._pubsub.publish(self._channel("strategy.status"), failure_payload)
+            except Exception:
+                LOGGER.debug("Failed to publish order status update", exc_info=True)
 
     async def _handle_fill(self, message: Any) -> None:
         payload = _ensure_mapping(message)

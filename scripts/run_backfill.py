@@ -16,6 +16,7 @@ import copy
 import asyncio
 import logging
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -312,6 +313,173 @@ def _duration_for_async(range_start: datetime, range_end: datetime, override: st
     return duration
 
 
+def _expected_bar_count(start: datetime, end: datetime, interval: timedelta) -> int:
+    if end <= start:
+        return 0
+    interval_seconds = max(interval.total_seconds(), 1.0)
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    if interval_seconds >= 86400:
+        total_seconds = (end_utc - start_utc).total_seconds()
+        return int(total_seconds // interval_seconds) + 1
+
+    total = 0
+    current = datetime(
+        start_utc.year,
+        start_utc.month,
+        start_utc.day,
+        tzinfo=timezone.utc,
+    )
+    while current <= end_utc:
+        next_day = current + timedelta(days=1)
+        if current.weekday() < 5:
+            day_start = max(start_utc, current)
+            day_end = min(end_utc, next_day)
+            if day_end > day_start:
+                seconds = (day_end - day_start).total_seconds()
+                total += int(seconds // interval_seconds) + 1
+        current = next_day
+    return total
+
+
+def _format_iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _build_retry_command(
+    args: argparse.Namespace,
+    start: datetime,
+    end: datetime,
+) -> str:
+    parts = [
+        "python",
+        "scripts/run_backfill.py",
+        "--service-url",
+        args.service_url,
+        "--symbol",
+        args.symbol,
+        "--timeframe",
+        args.timeframe,
+        "--start",
+        _format_iso(start),
+        "--end",
+        _format_iso(end),
+    ]
+    if args.direct_ib:
+        parts.append("--direct-ib")
+        if args.ib_host:
+            parts.extend(["--ib-host", args.ib_host])
+        if args.ib_port:
+            parts.extend(["--ib-port", str(args.ib_port)])
+        if args.ib_client_id:
+            parts.extend(["--ib-client-id", str(args.ib_client_id)])
+        if args.ib_client_id_fallbacks:
+            parts.extend(["--ib-client-id-fallbacks", args.ib_client_id_fallbacks])
+        if args.ib_connect_timeout is not None:
+            parts.extend(["--ib-connect-timeout", str(args.ib_connect_timeout)])
+        if args.ib_historical_timeout is not None:
+            parts.extend(["--ib-historical-timeout", str(args.ib_historical_timeout)])
+        if args.ib_read_only:
+            parts.append("--ib-read-only")
+        if args.ib_account:
+            parts.extend(["--ib-account", args.ib_account])
+        if args.ib_sec_type:
+            parts.extend(["--ib-sec-type", args.ib_sec_type])
+        if args.ib_exchange:
+            parts.extend(["--ib-exchange", args.ib_exchange])
+        if args.ib_primary_exchange:
+            parts.extend(["--ib-primary-exchange", args.ib_primary_exchange])
+        if args.ib_currency:
+            parts.extend(["--ib-currency", args.ib_currency])
+        if args.ib_local_symbol:
+            parts.extend(["--ib-local-symbol", args.ib_local_symbol])
+        if args.ib_trading_class:
+            parts.extend(["--ib-trading-class", args.ib_trading_class])
+        if args.ib_expiry:
+            parts.extend(["--ib-expiry", args.ib_expiry])
+        if args.ib_duration:
+            parts.extend(["--ib-duration", args.ib_duration])
+        if args.ib_retry_exchange:
+            parts.extend(["--ib-retry-exchange", args.ib_retry_exchange])
+        if args.ib_retry_primary_exchange:
+            parts.extend(["--ib-retry-primary-exchange", args.ib_retry_primary_exchange])
+        if args.ib_retry_local_symbol:
+            parts.extend(["--ib-retry-local-symbol", args.ib_retry_local_symbol])
+        if args.ib_retry_trading_class:
+            parts.extend(["--ib-retry-trading-class", args.ib_retry_trading_class])
+        if args.ib_retry_expiry:
+            parts.extend(["--ib-retry-expiry", args.ib_retry_expiry])
+        if args.ib_what_to_show:
+            parts.extend(["--ib-what-to-show", args.ib_what_to_show])
+        if args.ib_retry_attempts:
+            parts.extend(["--ib-retry-attempts", str(args.ib_retry_attempts)])
+        if args.ib_retry_delay is not None:
+            parts.extend(["--ib-retry-delay", str(args.ib_retry_delay)])
+        if args.ib_retry_backoff is not None:
+            parts.extend(["--ib-retry-backoff", str(args.ib_retry_backoff)])
+        if args.ib_request_pause is not None:
+            parts.extend(["--ib-request-pause", str(args.ib_request_pause)])
+        if args.ib_sub_span_days is not None:
+            parts.extend(["--ib-sub-span-days", str(args.ib_sub_span_days)])
+    if args.skip_catalog_refresh:
+        parts.append("--skip-catalog-refresh")
+    return " ".join(shlex.quote(part) for part in parts)
+
+
+def _normalise_symbol_component(symbol: str) -> str:
+    text = symbol.strip()
+    if not text:
+        return text
+    return text.replace("/", "_")
+
+
+def _parse_cached_range(stem: str) -> tuple[datetime | None, datetime | None]:
+    parts = stem.split("-")
+    if len(parts) < 2:
+        return None, None
+    try:
+        start = datetime.strptime(parts[0], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        end = datetime.strptime(parts[1], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None, None
+    return start, end
+
+
+def _cached_bar_count(
+    base_path: Path,
+    timeframe: str,
+    symbol: str,
+    start: datetime,
+    end: datetime,
+) -> int | None:
+    dataset_dir = base_path / timeframe / _normalise_symbol_component(symbol)
+    legacy_dir = base_path / timeframe / f"symbol={_normalise_symbol_component(symbol)}"
+    if not dataset_dir.exists() and legacy_dir.exists():
+        dataset_dir = legacy_dir
+    if not dataset_dir.exists():
+        return 0
+    try:
+        import pyarrow.parquet as pq  # type: ignore
+    except Exception:
+        return None
+
+    total = 0
+    for file_path in dataset_dir.rglob("*.parquet"):
+        if not file_path.is_file():
+            continue
+        file_start, file_end = _parse_cached_range(file_path.stem)
+        if file_start is None or file_end is None:
+            continue
+        if file_end < start or file_start > end:
+            continue
+        try:
+            metadata = pq.ParquetFile(file_path).metadata
+            total += int(metadata.num_rows) if metadata is not None else 0
+        except Exception:
+            continue
+    return total
+
+
 def _mutate_contract_for_retry(
     contract: Any,
     *,
@@ -343,7 +511,8 @@ async def run_backfill(
 ) -> bool:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    catalog = MarketDataCatalog(base_path=args.output_dir)
+    skip_catalog_refresh = bool(args.skip_catalog_refresh)
+    catalog = None if skip_catalog_refresh else MarketDataCatalog(base_path=args.output_dir)
     provider = HistoricalDataProvider(base_path=args.output_dir)
     hub = ConsoleHub()
     manager = BackfillManager(catalog=catalog, websocket_hub=hub)
@@ -361,6 +530,7 @@ async def run_backfill(
     client = MarketDataServiceClient(args.service_url, timeout=timeout)
     ib_client: IBAsyncClient | None = None
     qualified_contract: Any | None = None
+    qualified_contract_key: tuple[Any, ...] | None = None
     contract_factory: IBContractFactory | None = None
     normalizer: PriceNormalizer | None = None
     bar_what_to_show = "TRADES"
@@ -405,12 +575,44 @@ async def run_backfill(
     total_chunks = len(chunk_ranges)
 
     had_empty_result = False
+    chunk_summaries: list[dict[str, object]] = []
+    missing_recommendations: list[str] = []
     try:
         for index, (chunk_start, chunk_end) in enumerate(chunk_ranges, start=1):
             print(
                 "Processing chunk"
                 f" {index}/{total_chunks}: {chunk_start.isoformat()} -> {chunk_end.isoformat()}"
             )
+
+            target_bars = _expected_bar_count(chunk_start, chunk_end, interval)
+            cached_bars = _cached_bar_count(
+                Path(args.output_dir),
+                args.timeframe,
+                args.symbol,
+                chunk_start,
+                chunk_end,
+            )
+            if (
+                args.skip_if_cached
+                and cached_bars is not None
+                and cached_bars >= int(target_bars * args.skip_cache_min_ratio)
+            ):
+                chunk_summaries.append(
+                    {
+                        "index": index,
+                        "start": chunk_start,
+                        "end": chunk_end,
+                        "target_bars": target_bars,
+                        "actual_bars": 0,
+                        "cached_bars": cached_bars,
+                        "status": "SKIPPED",
+                    }
+                )
+                print(
+                    "Skipping chunk due to cached coverage:"
+                    f" cached_bars={cached_bars} target_bars={target_bars}"
+                )
+                continue
 
             job = await manager.enqueue_backfill(
                 args.symbol,
@@ -432,6 +634,7 @@ async def run_backfill(
 
                         async def _runner(target: Any) -> dict[str, Any]:
                             nonlocal qualified_contract
+                            nonlocal qualified_contract_key
                             end_utc = target.end.astimezone(timezone.utc)
                             contract, sec_type = _build_contract(
                                 contract_factory,
@@ -450,7 +653,17 @@ async def run_backfill(
                                 f"Resolved IB contract: {_contract_debug_snapshot(contract)}",
                             )
 
-                            if qualified_contract is None:
+                            contract_key = (
+                                getattr(contract, "symbol", None),
+                                getattr(contract, "secType", None),
+                                getattr(contract, "exchange", None),
+                                getattr(contract, "primaryExchange", None),
+                                getattr(contract, "currency", None),
+                                getattr(contract, "localSymbol", None),
+                                getattr(contract, "tradingClass", None),
+                                getattr(contract, "lastTradeDateOrContractMonth", None),
+                            )
+                            if qualified_contract is None or qualified_contract_key != contract_key:
                                 details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
                                     lambda ib: ib.reqContractDetailsAsync(contract)
                                 )
@@ -459,6 +672,7 @@ async def run_backfill(
                                         "No contract details returned for historical request"
                                     )
                                 qualified_contract = details[0].contract
+                                qualified_contract_key = contract_key
                                 await manager.append_log(
                                     target.id,
                                     f"Qualified IB contract: {_contract_debug_snapshot(qualified_contract)}",
@@ -474,61 +688,96 @@ async def run_backfill(
                                 duration = _duration_for_async(
                                     range_start, range_end, args.ib_duration
                                 )
-                                try:
-                                    bars = await ib_client.get_historical_data(
-                                        qualified_contract,
-                                        end_datetime=range_end,
-                                        duration=duration,
-                                        bar_size=bar_size,
-                                        what_to_show=bar_what_to_show,
-                                        use_rth=bar_use_rth,
-                                    )
-                                    if not bars and args.ib_retry_exchange:
-                                        retry_contract = _mutate_contract_for_retry(
+                                retry_attempts = max(1, args.ib_retry_attempts)
+                                retry_delay = max(0.0, args.ib_retry_delay)
+                                retry_backoff = max(1.0, args.ib_retry_backoff)
+                                request_pause = max(0.0, args.ib_request_pause)
+                                for attempt in range(1, retry_attempts + 1):
+                                    try:
+                                        bars = await ib_client.get_historical_data(
                                             qualified_contract,
-                                            exchange=args.ib_retry_exchange,
-                                            primary_exchange=args.ib_retry_primary_exchange,
-                                            local_symbol=args.ib_retry_local_symbol,
-                                            trading_class=args.ib_retry_trading_class,
-                                            expiry=args.ib_retry_expiry,
+                                            end_datetime=range_end,
+                                            duration=duration,
+                                            bar_size=bar_size,
+                                            what_to_show=bar_what_to_show,
+                                            use_rth=bar_use_rth,
                                         )
-                                        retry_details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
-                                            lambda ib: ib.reqContractDetailsAsync(retry_contract)
+                                        if not bars and args.ib_retry_exchange:
+                                            retry_local_symbol = args.ib_retry_local_symbol
+                                            retry_trading_class = args.ib_retry_trading_class
+                                            if retry_local_symbol is None:
+                                                retry_local_symbol = ""
+                                            if retry_trading_class is None:
+                                                retry_trading_class = ""
+                                            retry_contract = _mutate_contract_for_retry(
+                                                qualified_contract,
+                                                exchange=args.ib_retry_exchange,
+                                                primary_exchange=args.ib_retry_primary_exchange,
+                                                local_symbol=retry_local_symbol,
+                                                trading_class=retry_trading_class,
+                                                expiry=args.ib_retry_expiry,
+                                            )
+                                            retry_details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
+                                                lambda ib: ib.reqContractDetailsAsync(
+                                                    retry_contract
+                                                )
+                                            )
+                                            if retry_details:
+                                                retry_contract = retry_details[0].contract
+                                                await manager.append_log(
+                                                    target.id,
+                                                    "Retrying IB historical request with fallback contract "
+                                                    f"{_contract_debug_snapshot(retry_contract)}",
+                                                )
+                                                bars = await ib_client.get_historical_data(
+                                                    retry_contract,
+                                                    end_datetime=range_end,
+                                                    duration=duration,
+                                                    bar_size=bar_size,
+                                                    what_to_show=bar_what_to_show,
+                                                    use_rth=bar_use_rth,
+                                                )
+                                        if bars:
+                                            if request_pause > 0:
+                                                await asyncio.sleep(request_pause)
+                                            return _normalize_bar_records(
+                                                bars,
+                                                symbol=target.symbol,
+                                                sec_type=sec_type,
+                                                start_utc=range_start,
+                                                end_utc=range_end,
+                                                normalizer=normalizer,
+                                            )
+                                        await manager.append_log(
+                                            target.id,
+                                            "Direct IB request returned no bars on "
+                                            f"attempt {attempt}/{retry_attempts}",
                                         )
-                                        if retry_details:
-                                            retry_contract = retry_details[0].contract
-                                            await manager.append_log(
-                                                target.id,
-                                                "Retrying IB historical request with fallback contract "
-                                                f"{_contract_debug_snapshot(retry_contract)}",
-                                            )
-                                            bars = await ib_client.get_historical_data(
-                                                retry_contract,
-                                                end_datetime=range_end,
-                                                duration=duration,
-                                                bar_size=bar_size,
-                                                what_to_show=bar_what_to_show,
-                                                use_rth=bar_use_rth,
-                                            )
-                                except Exception as exc:
-                                    await manager.append_log(
-                                        target.id,
-                                        f"Direct IB request failed: {exc}",
-                                    )
-                                    return []
-                                return _normalize_bar_records(
-                                    bars,
-                                    symbol=target.symbol,
-                                    sec_type=sec_type,
-                                    start_utc=range_start,
-                                    end_utc=range_end,
-                                    normalizer=normalizer,
-                                )
+                                    except Exception as exc:
+                                        await manager.append_log(
+                                            target.id,
+                                            "Direct IB request failed on "
+                                            f"attempt {attempt}/{retry_attempts}: {exc}",
+                                        )
+                                    if request_pause > 0:
+                                        await asyncio.sleep(request_pause)
+                                    if attempt < retry_attempts and retry_delay > 0:
+                                        delay = retry_delay * (retry_backoff ** (attempt - 1))
+                                        await manager.append_log(
+                                            target.id,
+                                            "Retrying direct IB request in "
+                                            f"{delay:.1f}s (attempt {attempt + 1}/{retry_attempts})",
+                                        )
+                                        await asyncio.sleep(delay)
+                                return []
 
                             records = await _fetch_range(start_utc, end_utc)
                             if not records:
                                 # IB can time out or cancel large 1m requests. Retry with smaller windows.
-                                sub_span_days = 7 if interval <= timedelta(minutes=1) else 30
+                                if interval <= timedelta(minutes=1):
+                                    sub_span_days = args.ib_sub_span_days
+                                else:
+                                    sub_span_days = max(args.ib_sub_span_days, 30)
                                 sub_ranges = list(
                                     iter_chunk_ranges(
                                         start_utc,
@@ -547,10 +796,21 @@ async def run_backfill(
                                     if sub_start >= sub_end:
                                         continue
                                     sub_records = await _fetch_range(sub_start, sub_end)
+                                    await manager.append_log(
+                                        target.id,
+                                        f"Subrange {sub_start.isoformat()} -> {sub_end.isoformat()} "
+                                        f"returned {len(sub_records)} bars",
+                                    )
                                     records.extend(sub_records)
                                     if args.chunk_delay > 0:
                                         await asyncio.sleep(args.chunk_delay)
                             records.sort(key=lambda item: item["timestamp"])
+                            await manager.append_log(
+                                target.id,
+                                f"Direct IB request produced {len(records)} bars for "
+                                f"{target.symbol} {target.data_type} "
+                                f"{start_utc.isoformat()} -> {end_utc.isoformat()}",
+                            )
                             if not records:
                                 await manager.append_log(
                                     target.id,
@@ -600,19 +860,66 @@ async def run_backfill(
                 print("Result metadata:")
                 for key, value in job.metadata.items():
                     print(f"  {key}: {value}")
-                
-                # Check for empty results which indicate backfill failure (suppression or no data)
-                record_count = job.metadata.get("record_count", 0)
+
+                # Summarize chunk outcome
+                record_count = int(job.metadata.get("record_count", 0) or 0)
+                source_start = job.metadata.get("source_start")
+                source_end = job.metadata.get("source_end")
+                status_label = "SUCCESS"
+                missing_ranges: list[tuple[datetime, datetime]] = []
                 if record_count == 0:
-                     had_empty_result = True
-                     print(
-                         f"ERROR: Backfill job {job.id} returned 0 records. "
-                         "This usually means the data source returned no bars for the requested range."
-                     )
-                     print(
-                         "Aborting remaining chunks so you can adjust the range, contract, or data source."
-                     )
-                     break
+                    status_label = "FAILED"
+                    missing_ranges.append((chunk_start, chunk_end))
+                else:
+                    if isinstance(source_start, str):
+                        try:
+                            source_start_dt = parse_timestamp(source_start)
+                        except Exception:
+                            source_start_dt = None
+                    else:
+                        source_start_dt = None
+                    if isinstance(source_end, str):
+                        try:
+                            source_end_dt = parse_timestamp(source_end)
+                        except Exception:
+                            source_end_dt = None
+                    else:
+                        source_end_dt = None
+                    if source_start_dt is not None and source_start_dt > chunk_start:
+                        status_label = "PARTIAL"
+                        missing_ranges.append((chunk_start, source_start_dt))
+                    if source_end_dt is not None and source_end_dt < chunk_end:
+                        status_label = "PARTIAL"
+                        missing_ranges.append((source_end_dt, chunk_end))
+
+                if missing_ranges:
+                    for missing_start, missing_end in missing_ranges:
+                        missing_recommendations.append(
+                            _build_retry_command(args, missing_start, missing_end)
+                        )
+                chunk_summaries.append(
+                    {
+                        "index": index,
+                        "start": chunk_start,
+                        "end": chunk_end,
+                        "target_bars": target_bars,
+                        "actual_bars": record_count,
+                        "cached_bars": cached_bars,
+                        "status": status_label,
+                    }
+                )
+
+                # Check for empty results which indicate backfill failure (suppression or no data)
+                if record_count == 0:
+                    had_empty_result = True
+                    print(
+                        f"ERROR: Backfill job {job.id} returned 0 records. "
+                        "This usually means the data source returned no bars for the requested range."
+                    )
+                    print(
+                        "Aborting remaining chunks so you can adjust the range, contract, or data source."
+                    )
+                    break
 
             if job.logs:
                 print("Job logs:")
@@ -626,6 +933,31 @@ async def run_backfill(
         await client.aclose()
         if ib_client is not None:
             await ib_client.disconnect(reason="backfill_complete")
+
+    if chunk_summaries:
+        print("\nBackfill summary:")
+        for summary in chunk_summaries:
+            print(
+                "  "
+                f"chunk {summary['index']}/{total_chunks}: "
+                f"{summary['start'].isoformat()} -> {summary['end'].isoformat()} "
+                f"target_bars={summary['target_bars']} "
+                f"actual_bars={summary['actual_bars']} "
+                f"cached_bars={summary['cached_bars']} "
+                f"status={summary['status']}"
+            )
+        failed = sum(1 for summary in chunk_summaries if summary["status"] == "FAILED")
+        partial = sum(1 for summary in chunk_summaries if summary["status"] == "PARTIAL")
+        status_line = "SUCCESS"
+        if failed:
+            status_line = "FAILED"
+        elif partial:
+            status_line = "PARTIAL"
+        print(f"Backfill result: {status_line} (failed={failed}, partial={partial})")
+    if missing_recommendations:
+        print("\nRecommended retry commands:")
+        for command in dict.fromkeys(missing_recommendations):
+            print(f"  {command}")
 
     if had_empty_result:
         raise RuntimeError("Backfill returned 0 records for at least one chunk")
@@ -705,6 +1037,22 @@ def main() -> None:
         help="Initial retry delay in seconds; doubles on each subsequent attempt.",
     )
     parser.add_argument(
+        "--skip-if-cached",
+        action="store_true",
+        help="Skip a chunk when cached bars already cover the target range.",
+    )
+    parser.add_argument(
+        "--skip-cache-min-ratio",
+        type=float,
+        default=0.98,
+        help="Minimum cached/target ratio required to skip a chunk.",
+    )
+    parser.add_argument(
+        "--skip-catalog-refresh",
+        action="store_true",
+        help="Skip catalog refresh after each chunk (avoids long filesystem scans).",
+    )
+    parser.add_argument(
         "--direct-ib",
         action="store_true",
         help="Fetch historical bars directly from IB using a dedicated client id.",
@@ -725,6 +1073,36 @@ def main() -> None:
         "--ib-historical-timeout",
         type=float,
         help="IB historical request timeout in seconds for direct IB backfill.",
+    )
+    parser.add_argument(
+        "--ib-retry-attempts",
+        type=int,
+        default=3,
+        help="Number of retry attempts for direct IB historical requests.",
+    )
+    parser.add_argument(
+        "--ib-retry-delay",
+        type=float,
+        default=10.0,
+        help="Initial retry delay in seconds for direct IB historical requests.",
+    )
+    parser.add_argument(
+        "--ib-retry-backoff",
+        type=float,
+        default=2.0,
+        help="Backoff multiplier for direct IB retry delays.",
+    )
+    parser.add_argument(
+        "--ib-request-pause",
+        type=float,
+        default=10.0,
+        help="Pause in seconds after each direct IB historical request.",
+    )
+    parser.add_argument(
+        "--ib-sub-span-days",
+        type=int,
+        default=7,
+        help="Max days per sub-range when splitting large direct IB requests.",
     )
     parser.add_argument(
         "--ib-read-only",
@@ -783,6 +1161,18 @@ def main() -> None:
         parser.error("--end must be greater than --start")
     if args.chunk_delay < 0:
         parser.error("--chunk-delay must be non-negative")
+    if args.ib_retry_attempts <= 0:
+        parser.error("--ib-retry-attempts must be positive")
+    if args.ib_retry_delay < 0:
+        parser.error("--ib-retry-delay must be non-negative")
+    if args.ib_retry_backoff < 1:
+        parser.error("--ib-retry-backoff must be at least 1")
+    if args.ib_request_pause < 0:
+        parser.error("--ib-request-pause must be non-negative")
+    if args.ib_sub_span_days <= 0:
+        parser.error("--ib-sub-span-days must be positive")
+    if args.skip_cache_min_ratio <= 0:
+        parser.error("--skip-cache-min-ratio must be positive")
 
     timeframes = [t.strip() for t in args.timeframe.split(",") if t.strip()]
     if not timeframes:

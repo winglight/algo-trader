@@ -281,6 +281,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
     _last_bar_received_at: datetime | None = field(default=None, init=False, repr=False)
     _last_bar_skip_log_at: datetime | None = field(default=None, init=False, repr=False)
+    _last_closed_candle_log_at: datetime | None = field(default=None, init=False, repr=False)
+    _closed_candle_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _recovering_after_inactivity: bool = field(default=False, init=False, repr=False)
     _inactivity_recovery_inflight: bool = field(default=False, init=False, repr=False)
     _inactivity_recovery_next_attempt: float = field(default=0.0, init=False, repr=False)
@@ -1350,25 +1352,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
         interval_delta: timedelta | None = None,
     ) -> datetime | None:
         delta = interval_delta or self._interval_delta
+        end = self._maybe_parse_timestamp(
+            candle.get("end") or candle.get("close_time")
+        )
+        if end is not None:
+            return end
+        end = self._maybe_parse_timestamp(candle.get("timestamp"))
+        if end is not None:
+            return end
         start = self._maybe_parse_timestamp(
             candle.get("start") or candle.get("open_time")
         )
         if start is not None:
             aligned = _floor_timestamp(start, delta)
-            return aligned + delta
-        end = self._maybe_parse_timestamp(
-            candle.get("end") or candle.get("close_time")
-        )
-        if end is not None:
-            aligned = _floor_timestamp(end, delta)
-            if end == aligned:
-                return end
-            return aligned + delta
-        end = self._maybe_parse_timestamp(candle.get("timestamp"))
-        if end is not None:
-            aligned = _floor_timestamp(end, delta)
-            if end == aligned:
-                return end
             return aligned + delta
         start = self._maybe_parse_timestamp(
             candle.get("start") or candle.get("open_time")
@@ -1405,6 +1401,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if close_hint is None:
             close_hint = not bool(record.get("is_snapshot"))
         close_bool = bool(close_hint)
+        if not close_bool:
+            start_ts = record.get("start") or record.get("open_time")
+            if start_ts is not None:
+                record["timestamp"] = start_ts
+                record.pop("end", None)
+                record.pop("close_time", None)
 
         if interval_hint in self.intervals and close_bool:
             try:
@@ -2640,12 +2642,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if "is_snapshot" not in enriched_bar and "is_snapshot" in payload:
                 enriched_bar["is_snapshot"] = payload.get("is_snapshot")
             if "is_closed" not in enriched_bar:
-                enriched_bar["is_closed"] = True if payload_is_snapshot else not bool(
-                    enriched_bar.get("is_snapshot")
-                )
+                if payload_is_snapshot:
+                    enriched_bar["is_closed"] = True
+                else:
+                    end_candidate = self._maybe_parse_timestamp(
+                        enriched_bar.get("end")
+                        or enriched_bar.get("close_time")
+                        or enriched_bar.get("timestamp")
+                    )
+                    if end_candidate is None:
+                        enriched_bar["is_closed"] = False
+                    else:
+                        now = datetime.now(timezone.utc)
+                        guard_seconds = max(0.0, float(self.future_bar_guard_seconds))
+                        enriched_bar["is_closed"] = end_candidate <= now + timedelta(
+                            seconds=guard_seconds
+                        )
             closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
             if closed_bar is not None:
                 candidates.append(closed_bar)
+            elif enriched_bar.get("is_closed") is False:
+                candidates.append(enriched_bar)
         elif isinstance(payload.get("bars"), Sequence):
             for bar in payload["bars"]:  # type: ignore[index]
                 if not isinstance(bar, Mapping):
@@ -2661,6 +2678,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
                 if closed_bar is not None:
                     candidates.append(closed_bar)
+                elif enriched_bar.get("is_closed") is False:
+                    candidates.append(enriched_bar)
         else:
             enriched_payload = dict(payload)
             if symbol:
@@ -2674,6 +2693,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         }
         source_intervals = set(self._resolve_subscription_intervals())
         dated_candidates: list[tuple[datetime, str, Mapping[str, Any]]] = []
+        saw_open_candidate = False
+        skip_reason: str | None = None
+        skip_details: dict[str, Any] = {}
         for candidate in candidates:
             interval_hint = _normalize_interval_token(
                 candidate.get("interval")
@@ -2684,6 +2706,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 interval_hint = self.interval
             if interval_hint not in target_intervals and interval_hint not in source_intervals:
                 if target_token is None or interval_hint != target_token:
+                    skip_reason = "interval_mismatch"
+                    skip_details = {
+                        "interval_hint": interval_hint,
+                        "target_intervals": list(target_intervals),
+                        "source_intervals": list(source_intervals),
+                    }
                     continue
             source_seconds = _interval_seconds(interval_hint)
             if interval_hint is not None and target_token is not None:
@@ -2694,15 +2722,45 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         or source_seconds > target_seconds
                         or target_seconds % source_seconds != 0
                     ):
+                        skip_reason = "interval_divisor_mismatch"
+                        skip_details = {
+                            "interval_hint": interval_hint,
+                            "target_interval": target_token,
+                            "source_seconds": source_seconds,
+                            "target_seconds": target_seconds,
+                        }
                         continue
 
             is_closed = bool(candidate.get("is_closed"))
             if not is_closed:
+                saw_open_candidate = True
+                skip_reason = "bar_not_closed"
+                skip_details = {
+                    "interval_hint": interval_hint,
+                    "is_closed": candidate.get("is_closed"),
+                }
                 continue
 
             alignment_delta = self._interval_delta
             if source_seconds is not None and source_seconds > 0:
                 alignment_delta = timedelta(seconds=source_seconds)
+            interval_seconds = source_seconds or int(self._interval_delta.total_seconds())
+            tolerance_seconds = max(
+                0.0,
+                float(self.future_bar_guard_seconds),
+                min(10.0, float(interval_seconds) * 0.2),
+            )
+
+            def _within_boundary(ts: datetime, delta: timedelta) -> bool:
+                aligned = _floor_timestamp(ts, delta)
+                if aligned == ts:
+                    return True
+                if tolerance_seconds <= 0:
+                    return False
+                return (
+                    abs((ts - aligned).total_seconds()) <= tolerance_seconds
+                    or abs((ts - (aligned + delta)).total_seconds()) <= tolerance_seconds
+                )
 
             raw_end = self._maybe_parse_timestamp(
                 candidate.get("end")
@@ -2712,13 +2770,23 @@ class CandleSubscriptionStrategy(BaseStrategy):
             raw_start = self._maybe_parse_timestamp(
                 candidate.get("start") or candidate.get("open_time")
             )
-            if raw_end is not None and not self._is_interval_boundary(
-                raw_end, alignment_delta
-            ):
+            if raw_end is not None and not _within_boundary(raw_end, alignment_delta):
+                skip_reason = "end_not_on_boundary"
+                skip_details = {
+                    "interval_hint": interval_hint,
+                    "raw_end": raw_end.isoformat(),
+                    "alignment_seconds": int(alignment_delta.total_seconds()),
+                }
                 continue
-            if raw_end is None and raw_start is not None and not self._is_interval_boundary(
+            if raw_end is None and raw_start is not None and not _within_boundary(
                 raw_start, alignment_delta
             ):
+                skip_reason = "start_not_on_boundary"
+                skip_details = {
+                    "interval_hint": interval_hint,
+                    "raw_start": raw_start.isoformat(),
+                    "alignment_seconds": int(alignment_delta.total_seconds()),
+                }
                 continue
 
             try:
@@ -2730,19 +2798,59 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 candidate, interval_delta=interval_delta
             )
             if end_ts is None:
+                skip_reason = "end_ts_missing"
+                skip_details = {
+                    "interval_hint": interval_hint,
+                    "raw_end": raw_end.isoformat() if raw_end else None,
+                    "raw_start": raw_start.isoformat() if raw_start else None,
+                }
                 continue
             now = datetime.now(timezone.utc)
-            guard_seconds = max(0.0, float(self.future_bar_guard_seconds))
+            guard_seconds = max(0.0, float(self.future_bar_guard_seconds), tolerance_seconds)
             if end_ts > now + timedelta(seconds=guard_seconds):
+                skip_reason = "bar_in_future"
+                skip_details = {
+                    "interval_hint": interval_hint,
+                    "end_ts": end_ts.isoformat(),
+                    "now": now.isoformat(),
+                    "guard_seconds": guard_seconds,
+                }
                 continue
             dated_candidates.append((end_ts, interval_hint, candidate))
 
         if not dated_candidates:
+            if saw_open_candidate:
+                return
             try:
                 now = datetime.now(timezone.utc)
                 last_log = self._last_bar_skip_log_at
                 if last_log is None or (now - last_log).total_seconds() >= 60.0:
                     self._last_bar_skip_log_at = now
+                    if skip_reason is None and not skip_details:
+                        try:
+                            self.logger.debug(
+                                "Bar payload pending aggregation",
+                                extra={
+                                    "event": "strategy.candle.payload_pending",
+                                    "strategy": self.name,
+                                    "symbol": self.symbol,
+                                    "incoming_topic": (
+                                        payload.get("stream_topic")
+                                        if isinstance(payload, Mapping)
+                                        else None
+                                    )
+                                    or (
+                                        bar_payload.get("stream_topic")
+                                        if isinstance(bar_payload, Mapping)
+                                        else None
+                                    ),
+                                    "target_intervals": list(self.intervals or []),
+                                    "source_intervals": self._resolve_subscription_intervals(),
+                                },
+                            )
+                        except Exception:
+                            pass
+                        return
                     interval_hint = (
                         (bar_payload or payload).get("interval")
                         or (bar_payload or payload).get("timeframe")
@@ -2767,6 +2875,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             ),
                             "target_intervals": list(self.intervals or []),
                             "source_intervals": self._resolve_subscription_intervals(),
+                            "skip_reason": skip_reason,
+                            "skip_details": skip_details or None,
                         },
                     )
             except Exception:
@@ -2833,6 +2943,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 status_reason="Receiving live candle data",
                 timestamp=end_ts,
             )
+            self._record_closed_candle_summary(interval_hint, end_ts)
             self._invoke_candle_handlers(normalised)
 
     # ------------------------------------------------------------------
@@ -2971,6 +3082,35 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     },
                 )
             self._schedule_coroutine(coroutine)
+
+    def _record_closed_candle_summary(
+        self, interval: str, end_ts: datetime | None
+    ) -> None:
+        counts = self._closed_candle_counts
+        counts[interval] = counts.get(interval, 0) + 1
+        now = datetime.now(timezone.utc)
+        last_log = self._last_closed_candle_log_at
+        if last_log is not None and (now - last_log).total_seconds() < 300.0:
+            return
+        if not counts:
+            return
+        self._last_closed_candle_log_at = now
+        summary = dict(sorted(counts.items(), key=lambda item: item[0]))
+        self._closed_candle_counts = {}
+        try:
+            self.logger.warning(
+                "Closed candle summary",
+                extra={
+                    "event": "strategy.candle.closed_summary",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "window_seconds": 300,
+                    "counts": summary,
+                    "last_end": end_ts.isoformat() if end_ts else None,
+                },
+            )
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     def _schedule_coroutine(self, coro: Awaitable[Any]) -> None:
