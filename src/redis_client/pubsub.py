@@ -283,11 +283,15 @@ class PubSubChannel:
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:  # pragma: no cover - heartbeat is best-effort
-                            LOGGER.debug(
-                                "Redis pubsub heartbeat failed on %s: %s",
+                            LOGGER.warning(
+                                "Redis pubsub heartbeat failed on %s: %s - closing connection to force reconnect",
                                 channels,
                                 exc,
                             )
+                            # Force close the pubsub connection to unblock the main listener loop
+                            # Use a task to avoid blocking the heartbeat loop (though it is exiting)
+                            # or simply await it if possible. _safe_close_pubsub is robust.
+                            await self._safe_close_pubsub(current_pubsub, loop)
                             return
                 except asyncio.CancelledError:
                     raise

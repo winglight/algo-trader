@@ -1931,7 +1931,6 @@ function StrategyDetailPanel({
     strategy?.id ? state.strategies.performance[strategy.id]?.[selectedPeriod] ?? null : null
   );
   const performance = performanceFromStore ?? performanceProp;
-  const performancePage = performance?.page ?? null;
 
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
@@ -2611,6 +2610,7 @@ function StrategyDetailPanel({
           | typeof loadStrategyPerformanceOrders
           | typeof loadStrategyPerformanceCharts
           | typeof loadStrategyPerformanceCalendar;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         let payload: any;
         
         switch (section) {
@@ -2618,7 +2618,7 @@ function StrategyDetailPanel({
             thunk = loadStrategyPerformanceSummary;
             payload = { strategyId: strategy.id, period: selectedPeriod };
             break;
-          case 'orders':
+          case 'orders': {
             thunk = loadStrategyPerformanceOrders;
             // Use calendar dates from store if available, otherwise use period-based filtering
             const calendarData = performanceFromStore?.calendar;
@@ -2654,6 +2654,7 @@ function StrategyDetailPanel({
               ...(endDate && { endDate })
             };
             break;
+          }
           case 'charts':
             thunk = loadStrategyPerformanceCharts;
             payload = { strategyId: strategy.id, period: selectedPeriod };
@@ -2668,6 +2669,7 @@ function StrategyDetailPanel({
         }
 
         // Use type assertion to handle union type issue
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         await (dispatch(thunk(payload) as any)).unwrap();
 
         setLoadedSections((prev) => ({ ...prev, [section]: true }));
@@ -2702,6 +2704,10 @@ function StrategyDetailPanel({
   }, [dispatch, strategy?.id]);
 
   useEffect(() => {
+    setLoadedSections({});
+  }, [strategy?.id]);
+
+  useEffect(() => {
     if (!performance || performance.period !== selectedPeriod) {
       return;
     }
@@ -2731,11 +2737,11 @@ function StrategyDetailPanel({
 
 
   useEffect(() => {
-    if (!strategy?.id || loadedSections.summary || summaryLoading) {
+    if (!strategy?.id || activeTab !== 'summary' || loadedSections.summary || summaryLoading) {
       return;
     }
     void requestPerformanceSection('summary');
-  }, [strategy?.id, loadedSections.summary, summaryLoading, requestPerformanceSection]);
+  }, [strategy?.id, activeTab, loadedSections.summary, summaryLoading, requestPerformanceSection]);
 
   useEffect(() => {
     if (!strategy?.id || activeTab !== 'orders') {
@@ -3722,7 +3728,7 @@ function StrategyDetailPanel({
   );
 
   const handleRetryChildSubscription = useCallback(
-    async (_symbol: string | null) => {
+    async () => {
       if (!strategyKey) {
         throw new Error('缺少策略 ID，无法重试订阅');
       }
@@ -4472,22 +4478,6 @@ function StrategyDetailPanel({
     ],
     []
   );
-  const POSITION_SIZE_KEYS = useMemo(
-    () => [
-      'position_size',
-      'positionSize',
-      'position_qty',
-      'positionQty',
-      'position_quantity',
-      'positionQuantity',
-      'size',
-      'quantity',
-      'qty',
-      'position',
-      'contracts'
-    ],
-    []
-  );
   const POSITION_SIDE_KEYS = useMemo(
     () => [
       'position_side',
@@ -4572,16 +4562,6 @@ function StrategyDetailPanel({
     latestOrder,
     resolveRuntimePositionNumber
   ]);
-  const latestOrderQty = useMemo(() => {
-    if (latestOrder) {
-      const q = latestOrder.filledQuantity ?? latestOrder.quantity ?? null;
-      if (typeof q === 'number' && Number.isFinite(q)) {
-        return Math.abs(q);
-      }
-    }
-    const runtimeQty = resolveRuntimePositionNumber(POSITION_SIZE_KEYS);
-    return typeof runtimeQty === 'number' && Number.isFinite(runtimeQty) ? Math.abs(runtimeQty) : null;
-  }, [POSITION_SIZE_KEYS, latestOrder, resolveRuntimePositionNumber]);
   const latestSide = useMemo<'BUY' | 'SELL' | null>(() => {
     if (latestOrder) {
       const s = latestOrder.side?.toString().toUpperCase();

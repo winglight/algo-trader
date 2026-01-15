@@ -3730,63 +3730,6 @@ async def get_performance(
     }
 
 
-@router.get("/{strategy_id:int}/performance/summary", summary="Fetch strategy performance summary")
-async def get_performance_summary(
-    strategy_id: int,
-    request: Request,
-    period: str = Query("day", description="Period filter"),
-) -> dict[str, Any]:
-    """Retrieve strategy performance summary data."""
-    repository = _get_repository(request)
-    performance = _get_performance(request)
-
-    record: StrategyRecord | None = None
-    try:
-        record = await _require_strategy_record(repository, strategy_id)
-        snapshot = await performance.get_cached_period_snapshot(record.id, period)
-        if snapshot is None:
-            realtime = await performance.get_realtime_metrics(record.id)
-            if realtime:
-                summary = dict(realtime)
-            else:
-                summary = StrategyPerformanceService._compute_summary([])
-            asyncio.create_task(
-                performance.refresh_from_database(
-                    record.id,
-                    periods=[period],
-                    include_visual=False,
-                )
-            )
-        else:
-            summary = dict(snapshot.get("summary", {}))
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        record_id = getattr(record, "id", strategy_id)
-        LOGGER.exception(
-            "Strategy performance summary failed",
-            extra={
-                "event": "strategy.routes.performance.summary_failed",
-                "strategy_id": strategy_id,
-                "resolved_id": record_id,
-                "period": period,
-            },
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to compute performance summary: {exc}",
-        ) from exc
-
-    return {
-        "strategy_id": strategy_id,
-        "id": record.id,
-        "name": record.name,
-        "summary": summary,
-        "period": period,
-        "market_timezone": performance.market_timezone_name(),
-    }
-
-
 @router.get("/{strategy_id:int}/performance/orders", summary="Fetch strategy orders")
 async def get_performance_orders(
     strategy_id: int,
@@ -3971,8 +3914,10 @@ async def get_realtime_metrics(
         "id": record.id,
         "name": record.name,
         "metrics": metrics,
+        "summary": metrics,  # Alias for backward compatibility
         "period": resolved_period,
         "updated_at": updated_at,
+        "market_timezone": performance.market_timezone_name(),
     }
     last_updated_at = (
         cached_snapshot.get("last_updated_at") if cached_snapshot is not None else None

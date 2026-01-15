@@ -3006,7 +3006,8 @@ export const fetchStrategyPerformanceSummary = async (
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   const query = searchParams.toString();
-  const endpoint = `/strategies/${strategyKey}/performance/summary${query ? `?${query}` : ''}`;
+  // Merged endpoint: metrics now includes summary and market_timezone
+  const endpoint = `/strategies/${strategyKey}/metrics${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
