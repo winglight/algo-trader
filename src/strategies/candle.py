@@ -806,7 +806,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         with self._pending_orders_lock:
             self._pending_orders.clear()
         self._reset_order_guards()
-        self._current_candle = None
+        self._current_candle = {}
         self._last_event_ts = None
         self._last_processed_candle_start_by_interval = {
             interval: None for interval in self.intervals

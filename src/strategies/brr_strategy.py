@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator, normalize_interval_token
+from src.strategy.base import StrategyError
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 
@@ -148,8 +149,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 self.entry_timeframe = "1m"
             self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
             self.intervals = [self._entry_interval, self._trend_interval]
-            self._refresh_interval_state()
-            self._setup_state()
+            try:
+                self._refresh_interval_state()
+                self._setup_state()
+            except Exception as exc:
+                self.logger.exception("Failed to re-initialize state after parameter update")
+                raise StrategyError(f"Invalid parameters: {exc}") from exc
+
             if self.active and self._use_unified_data:
                 try:
                     self._teardown_unified_subscription()
