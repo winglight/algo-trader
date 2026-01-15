@@ -5722,26 +5722,11 @@ class StrategyServiceResources:
                 return
             requires_bar = "bar" in (getattr(demand, "streams", frozenset()) or frozenset())
             metadata = self._strategy_metadata_payload(strategy.name)
-            if requires_bar:
-                await coordinator.ensure(
-                    strategy.name,
-                    demand,
-                    metadata=metadata,
-                )
-            else:
-                position = self.snapshot_position(strategy.name, symbol)
-                try:
-                    pos_value = float(position) if position is not None else 0.0
-                except Exception:
-                    pos_value = 0.0
-                if abs(pos_value) < 1e-9:
-                    await coordinator.release(strategy.name)
-                    return
-                await coordinator.ensure(
-                    strategy.name,
-                    demand,
-                    metadata=metadata,
-                )
+            await coordinator.ensure(
+                strategy.name,
+                demand,
+                metadata=metadata,
+            )
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
             await coordinator.release(strategy.name)
