@@ -1441,6 +1441,7 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     async def on_start(self) -> None:  # pragma: no cover - logging hook
+        await super().on_start()
         self.logger.info("DOM structure strategy initialised")
 
     # ------------------------------------------------------------------

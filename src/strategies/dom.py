@@ -1114,6 +1114,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             self._run_dom_stream_health_checks(),
             name=f"{self.name}-dom-health-check",
         )
+        self.logger.info("DOM stream health check task started")
 
     # ------------------------------------------------------------------
     def _cancel_dom_stream_health_check(self) -> None:

@@ -613,6 +613,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         return probability
 
     async def on_start(self) -> None:  # pragma: no cover - logging hook
+        await super().on_start()
         self.logger.info("DOM momentum strategy initialised")
 
     async def on_stop(self) -> None:  # pragma: no cover - logging hook
