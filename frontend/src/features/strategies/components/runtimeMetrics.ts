@@ -2108,9 +2108,13 @@ export const buildDomRuntimeMetrics = (
   runtime: StrategyRuntimeDetail | null
 ): DomRuntimeMetricsViewModel => {
   const snapshot = runtime?.snapshot ?? null;
-  const summary = snapshot?.summary ?? null;
+  const summary =
+    snapshot?.summary ?? (snapshot?.dom_runtime as Record<string, unknown> | undefined) ?? null;
   const getSummaryValue = (key: string): unknown => (summary ? summary[key] : undefined);
-  const dataPush = snapshot?.data_push ?? null;
+  const dataPush =
+    snapshot?.data_push ??
+    (snapshot?.market_data_subscription as Record<string, unknown> | undefined) ??
+    null;
   const getDataPushValue = (key: string): unknown => (dataPush ? dataPush[key] : undefined);
   const stopLevels = snapshot?.stop_levels ?? null;
   const getStopLevelValue = (key: string): unknown => (stopLevels ? stopLevels[key] : undefined);
@@ -2120,11 +2124,17 @@ export const buildDomRuntimeMetrics = (
   const batchPhaseRecord = findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS.batch_aggregation);
   const batchPhaseLogs = collectPhaseLogs(batchPhaseRecord, { phaseKey: 'batch_aggregation' });
 
+  const isDataFeedConnected =
+    String(getSummaryValue('data_feed_status') ?? '').toLowerCase() === 'connected';
+  const isSubscriptionConnected =
+    String(getDataPushValue('status') ?? '').toLowerCase() === 'connected';
+
   const isReceivingData = pickBoolean(
     getSummaryValue('is_receiving_data'),
     snapshot?.is_receiving_data,
     getDataPushValue('is_receiving_data'),
-    getSummaryValue('isReceivingData')
+    getSummaryValue('isReceivingData'),
+    isDataFeedConnected || isSubscriptionConnected ? true : null
   );
 
   let effectiveIsReceivingData = isReceivingData;
