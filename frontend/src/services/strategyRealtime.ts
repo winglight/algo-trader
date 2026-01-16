@@ -18,7 +18,8 @@ import type {
   StrategyParameterConfig,
   StrategyParameterOption,
   StrategyPerformanceSnapshot,
-  StrategyScheduleWindow
+  StrategyScheduleWindow,
+  StrategyRuntimeSnapshotData
 } from '@features/dashboard/types';
 import {
   getStrategyMetricsSnapshot,
@@ -1445,6 +1446,25 @@ export class StrategyRealtimeClient {
       this.dispatch(setStrategyMetrics({ id, metrics }));
     }
 
+    const realtimeCandidate =
+      payload.realtime && typeof payload.realtime === 'object'
+        ? (payload.realtime as Record<string, unknown>)
+        : null;
+
+    if (realtimeCandidate) {
+      // 尝试更新运行时快照中的实时推送数据
+      // 注意：这里利用 reducer 的合并逻辑，仅更新 data_push 字段，保留 summary 等其他字段
+      // 由于类型定义要求 summary 必填，此处进行类型断言绕过检查
+      this.dispatch(
+        setStrategyRuntimeSnapshot({
+          id,
+          snapshot: {
+            data_push: realtimeCandidate
+          } as unknown as StrategyRuntimeSnapshotData
+        })
+      );
+    }
+
     const performancePayloadRaw =
       payload.performance && typeof payload.performance === 'object'
         ? (payload.performance as Record<string, unknown>)
@@ -1453,10 +1473,7 @@ export class StrategyRealtimeClient {
       payload.summary && typeof payload.summary === 'object'
         ? (payload.summary as Record<string, unknown>)
         : null;
-    const realtimeCandidate =
-      payload.realtime && typeof payload.realtime === 'object'
-        ? (payload.realtime as Record<string, unknown>)
-        : null;
+
     let summary: Record<string, unknown> | null = null;
     let period: string | null = null;
     if (performancePayloadRaw) {

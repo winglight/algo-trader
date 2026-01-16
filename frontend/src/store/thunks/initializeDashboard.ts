@@ -36,6 +36,7 @@ import {
   mapRiskRules
 } from '@services/riskApi';
 import { listStrategiesMapped } from '@services/strategyApi';
+import { loadStrategyRuntime } from '@store/thunks/strategies';
 import { setAccountServiceWarning, setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
@@ -265,6 +266,12 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     let strategies: DashboardData['strategies'] = [];
     try {
       strategies = await listStrategiesMapped(token);
+      // 加载策略运行时数据，确保页面加载时能获取到订阅状态等实时信息
+      for (const strategy of strategies) {
+        if (strategy.status === 'running' || strategy.status === 'starting') {
+          thunkAPI.dispatch(loadStrategyRuntime({ strategyId: strategy.id, refresh: true }));
+        }
+      }
     } catch (error) {
       console.warn('加载策略数据失败，将展示空列表：', error);
     }

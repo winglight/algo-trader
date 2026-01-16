@@ -48,7 +48,10 @@ import {
 import { ORDERS_DEFAULT_PAGE_SIZE } from '@utils/constants';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
-import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
+import {
+  saveRiskRule,
+  type SaveRiskRuleArgs
+} from '@store/thunks/riskRules';
 import {
   loadStrategies,
   loadStrategyMetrics,
@@ -260,6 +263,7 @@ function DashboardPage() {
   const riskRealtimeRef = useRef<RiskRealtimeClient | null>(null);
   const notificationsRealtimeRef = useRef<NotificationsRealtimeClient | null>(null);
   const strategyRealtimeRef = useRef<StrategyRealtimeClient | null>(null);
+  const initialRuntimeLoadRef = useRef<Set<string>>(new Set());
 
   const [selectedOrder, setSelectedOrder] = useState<typeof orders[number] | null>(null);
   const [selectedRiskRule, setSelectedRiskRule] = useState<typeof riskRules[number] | null>(null);
@@ -523,6 +527,22 @@ function DashboardPage() {
       }
     };
   }, [dispatch, store, strategiesStatus, token]);
+
+  useEffect(() => {
+    if (strategiesStatus === 'succeeded' && strategies.length > 0 && token) {
+      strategies.forEach((strategy) => {
+        const shouldLoad = strategy.status === 'running' || strategy.status === 'starting';
+        if (shouldLoad && !initialRuntimeLoadRef.current.has(strategy.id)) {
+          initialRuntimeLoadRef.current.add(strategy.id);
+          void dispatch(
+            loadStrategyRuntime({
+              strategyId: strategy.id
+            })
+          );
+        }
+      });
+    }
+  }, [dispatch, strategies, strategiesStatus, token]);
 
   useEffect(() => {
     if (!monitorActive || !selectedSymbol || !chartTimeframe || !token) {
