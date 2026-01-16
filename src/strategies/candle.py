@@ -4156,7 +4156,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if callable(health_checker):
                 try:
                     ready, health_reason = await health_checker(self.name)
-                except Exception:
+                except Exception as exc:
+                    self.logger.exception("Health check failed with exception: %s", exc)
                     ready = False
                     health_reason = "market_data_health_check_failed"
             if not ready:

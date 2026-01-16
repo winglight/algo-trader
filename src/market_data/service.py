@@ -1502,9 +1502,25 @@ class _SubscriptionHandle:
                 else:
                     if not self.config.should_auto_restart(self.service.settings):
                         break
-                    await asyncio.sleep(
-                        max(0.1, self.config.restart_delay(self.service.settings))
-                    )
+                    
+                    # If the stream closed without yielding any data, it might indicate
+                    # a contract issue or temporary exchange disconnection.
+                    # Force re-qualification to potentially pick up a fallback exchange.
+                    if not had_data:
+                        LOGGER.warning(
+                            "Depth stream closed without data for %s; forcing contract re-qualification",
+                            self.config.subscription_id
+                        )
+                        self.contract = None
+                        self.config.contract = None
+                        # Backoff slightly more to avoid tight loops on connection errors
+                        await asyncio.sleep(
+                            max(1.0, self.config.restart_delay(self.service.settings))
+                        )
+                    else:
+                        await asyncio.sleep(
+                            max(0.1, self.config.restart_delay(self.service.settings))
+                        )
         finally:
             with suppress(Exception):
                 gate.release()
@@ -1555,6 +1571,20 @@ class _SubscriptionHandle:
             except Exception as exc:
                 LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
                 error_text = str(exc).lower()
+                
+                if "10182" in error_text or "disconnected" in error_text:
+                    LOGGER.warning(
+                        "Price stream disconnected for %s: %s; forcing contract re-qualification",
+                        self.config.subscription_id,
+                        error_text,
+                    )
+                    self.contract = None
+                    self.config.contract = None
+                    await asyncio.sleep(
+                        max(1.0, self.config.restart_delay(self.service.settings))
+                    )
+                    continue
+
                 if (
                     not self.config.should_auto_restart(self.service.settings)
                     or "qualify" in error_text or "conid" in error_text
@@ -1567,7 +1597,19 @@ class _SubscriptionHandle:
             else:
                 if not self.config.should_auto_restart(self.service.settings):
                     break
-                await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+                
+                if not had_data:
+                    LOGGER.warning(
+                        "Price stream closed without data for %s; forcing contract re-qualification",
+                        self.config.subscription_id
+                    )
+                    self.contract = None
+                    self.config.contract = None
+                    await asyncio.sleep(
+                        max(1.0, self.config.restart_delay(self.service.settings))
+                    )
+                else:
+                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
 
 
 class MarketDataService:
