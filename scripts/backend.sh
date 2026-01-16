@@ -80,24 +80,26 @@ SERVICE_ORDER=(
 
 PID_FILE="${project_root}/logs/backend.pids"
 
-append_unique_pid() {
-  local -n _arr=$1
-  local -n _seen=$2
-  local pid="$3"
+add_pid() {
+  local pid="$1"
   if [ -z "$pid" ]; then
     return 0
   fi
   if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
     return 0
   fi
-  if [ -n "${_seen[$pid]:-}" ]; then
-    return 0
-  fi
+  
+  # Check if pid is already in running_pids (dynamic scoping)
+  for existing in "${running_pids[@]:-}"; do
+    if [ "$existing" = "$pid" ]; then
+      return 0
+    fi
+  done
+
   if ! kill -0 "$pid" >/dev/null 2>&1; then
     return 0
   fi
-  _seen["$pid"]=1
-  _arr+=("$pid")
+  running_pids+=("$pid")
 }
 
 ensure_pid_dir() {
@@ -491,7 +493,6 @@ service_status() {
   port="$(get_service_port "$key" 2>/dev/null || true)"
 
   local -a running_pids=()
-  local -A seen_pids=()
 
   if [ -f "$PID_FILE" ]; then
     while IFS= read -r entry; do
@@ -499,7 +500,7 @@ service_status() {
       local pid="${entry%%:*}"
       local name="${entry#*:}"
       if [ "$name" = "$display" ]; then
-        append_unique_pid running_pids seen_pids "$pid"
+        add_pid "$pid"
       fi
     done <"$PID_FILE"
   fi
@@ -509,7 +510,7 @@ service_status() {
     if command -v lsof >/dev/null 2>&1; then
       port_checked=1
       while IFS= read -r pid; do
-        append_unique_pid running_pids seen_pids "$pid"
+        add_pid "$pid"
       done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
     elif command -v ss >/dev/null 2>&1; then
       port_checked=1
@@ -517,7 +518,7 @@ service_status() {
         case "$line" in
           *":${port} "*)
             if [[ "$line" =~ pid=([0-9]+) ]]; then
-              append_unique_pid running_pids seen_pids "${BASH_REMATCH[1]}"
+              add_pid "${BASH_REMATCH[1]}"
             fi
             ;;
         esac

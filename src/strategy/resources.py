@@ -1298,8 +1298,10 @@ class StrategyMarketDataCoordinator:
         channel: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> bool:
+        LOGGER.warning(f"DEBUG: ensure_bar_subscription called for {strategy_id}, {symbol}, {timeframe}")
         symbol_value = _normalise_symbol(symbol)
         if not symbol_value:
+            LOGGER.warning(f"DEBUG: ensure_bar_subscription failed - empty symbol for {strategy_id}")
             return False
         resolved_timeframe = _normalise_timeframe(timeframe)
         channels: Mapping[str, str] = {}
@@ -1312,15 +1314,22 @@ class StrategyMarketDataCoordinator:
             channels=channels,
         )
         outcome = await self.ensure(strategy_id, demand, metadata=metadata)
+        LOGGER.warning(f"DEBUG: ensure_bar_subscription outcome for {strategy_id}: {outcome}")
         return bool(getattr(outcome, "success", False))
 
     async def market_data_ready(self, strategy_id: str | None = None) -> tuple[bool, str | None]:
         now = time.monotonic()
+        LOGGER.warning(f"DEBUG: market_data_ready called for {strategy_id}")
+        
         if (
             self._market_data_health_checked_at is not None
             and now - self._market_data_health_checked_at < 5.0
             and self._market_data_health_ready is not None
         ):
+            if not self._market_data_health_ready:
+                LOGGER.warning(f"Market data health check cached failure for {strategy_id}: {self._market_data_health_reason}")
+            else:
+                LOGGER.warning(f"DEBUG: Market data health check cached success for {strategy_id}")
             return self._market_data_health_ready, self._market_data_health_reason
 
         client = self._reconciliation_client
@@ -1328,31 +1337,55 @@ class StrategyMarketDataCoordinator:
             bootstrap_client = getattr(self._bootstrapper, "_client", None)
             if isinstance(bootstrap_client, MarketDataServiceClient):
                 client = bootstrap_client
+            else:
+                 LOGGER.warning(f"DEBUG: bootstrap_client is not MarketDataServiceClient: {type(bootstrap_client)}")
+
         if client is None:
             self._market_data_health_checked_at = now
             self._market_data_health_ready = False
             self._market_data_health_reason = "market_data_client_unavailable"
+            LOGGER.warning(f"Market data client unavailable for {strategy_id}. Reconciliation client: {self._reconciliation_client}, Bootstrapper client: {getattr(self._bootstrapper, '_client', 'missing')}")
             return False, self._market_data_health_reason
 
         try:
+            LOGGER.warning(f"DEBUG: calling client.healthz() for {strategy_id}")
             payload = await client.healthz()
+            LOGGER.warning(f"DEBUG: client.healthz() returned {payload} for {strategy_id}")
             status = None
             if isinstance(payload, Mapping):
                 status = payload.get("status")
             ready = (status == "ok")
             reason = None if ready else f"market_data_{status or 'unknown'}"
-        except Exception:
+            if not ready:
+                LOGGER.warning(f"Market data health check failed for {strategy_id}: {status}, payload: {payload}")
+        except Exception as e:
+            LOGGER.warning(f"Market data health check exception for {strategy_id}: {e}")
             ready = False
             reason = "market_data_health_request_failed"
 
         self._market_data_health_checked_at = now
         self._market_data_health_ready = ready
         self._market_data_health_reason = reason
+        LOGGER.warning(f"DEBUG: market_data_ready result for {strategy_id}: {ready}, {reason}")
         return ready, reason
 
-    async def refresh_subscription(self, strategy_id: str) -> bool:
+    async def refresh_subscription(
+        self,
+        strategy_id: str,
+        *,
+        lock_timeout: float | None = None,
+    ) -> bool:
         self._capture_event_loop()
-        async with self._lock:
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
+            else:
+                await self._lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning("Failed to acquire lock for refresh_subscription within %ss", lock_timeout)
+            return False
+
+        try:
             demand = self._strategy_targets.get(strategy_id)
             key = None
             state = None
@@ -1414,15 +1447,29 @@ class StrategyMarketDataCoordinator:
                     if state.channels.get(stream)
                 }
                 subscription_id = state.subscription_id
+        finally:
+            self._lock.release()
+
         refreshed = await self._refresh_subscription(
             key,
             subscription_id,
             desired_streams,
             channels,
             strategy_id,
+            lock_timeout=lock_timeout,
         )
         self._capture_event_loop()
-        async with self._lock:
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
+            else:
+                await self._lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning("Failed to acquire lock for refresh_subscription (update) within %ss", lock_timeout)
+            # If we can't acquire lock to update state, we just return the result but state might be inconsistent
+            return refreshed
+
+        try:
             timestamp = datetime.now(timezone.utc)
             if refreshed:
                 state = self._subscription_counts.get(key)
@@ -1435,6 +1482,8 @@ class StrategyMarketDataCoordinator:
                     strategy_id, timestamp, "market_data_refresh_failed"
                 )
                 self._last_failure_at = timestamp
+        finally:
+            self._lock.release()
         return refreshed
 
     async def ensure_stream_active(self, strategy_id: str, stream: str) -> bool:
@@ -1480,6 +1529,8 @@ class StrategyMarketDataCoordinator:
         desired_streams: FrozenSet[str],
         channels: Mapping[str, str],
         strategy_id: str | None = None,
+        *,
+        lock_timeout: float | None = None,
     ) -> bool:
         client = self._reconciliation_client
         if client is None:
@@ -1496,31 +1547,44 @@ class StrategyMarketDataCoordinator:
         source: str = self._owner_id
         try:
             self._capture_event_loop()
-            async with self._lock:
-                state = self._subscription_counts.get(key)
-                subscriber_entries: list[dict[str, Any]] = []
-                if state is not None and state.subscribers:
-                    for sid, info in state.subscribers.items():
-                        entry: dict[str, Any] = {"strategy_id": str(sid)}
-                        if info.streams:
-                            entry["streams"] = list(info.streams)
-                        if info.metadata:
-                            entry["metadata"] = dict(info.metadata)
-                            if strategy_id is not None and sid == strategy_id:
-                                subscriber_metadata = dict(info.metadata)
-                        subscriber_entries.append(entry)
-                source = self._resolve_strategy_source(
-                    strategy_id, subscriber_metadata, self._owner_id
-                )
-                _extra: Mapping[str, Any] | None = (
-                    {"subscribers": subscriber_entries} if subscriber_entries else None
-                )
-                metadata_payload = _compose_metadata_payload(
-                    self._owner_id,
-                    timeframe,
-                    desired_streams,
-                    _extra,
-                )
+            try:
+                if lock_timeout is not None:
+                    await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
+                else:
+                    await self._lock.acquire()
+            except asyncio.TimeoutError:
+                LOGGER.warning("Failed to acquire lock for _refresh_subscription (metadata) within %ss", lock_timeout)
+                # Fallback to default source if lock cannot be acquired
+                source = self._owner_id
+                # Note: We continue without lock-protected metadata
+            else:
+                try:
+                    state = self._subscription_counts.get(key)
+                    subscriber_entries: list[dict[str, Any]] = []
+                    if state is not None and state.subscribers:
+                        for sid, info in state.subscribers.items():
+                            entry: dict[str, Any] = {"strategy_id": str(sid)}
+                            if info.streams:
+                                entry["streams"] = list(info.streams)
+                            if info.metadata:
+                                entry["metadata"] = dict(info.metadata)
+                                if strategy_id is not None and sid == strategy_id:
+                                    subscriber_metadata = dict(info.metadata)
+                            subscriber_entries.append(entry)
+                    source = self._resolve_strategy_source(
+                        strategy_id, subscriber_metadata, self._owner_id
+                    )
+                    _extra: Mapping[str, Any] | None = (
+                        {"subscribers": subscriber_entries} if subscriber_entries else None
+                    )
+                    metadata_payload = _compose_metadata_payload(
+                        self._owner_id,
+                        timeframe,
+                        desired_streams,
+                        _extra,
+                    )
+                finally:
+                    self._lock.release()
         except Exception:
             # Defensive: if composing payload fails, continue without metadata
             metadata_payload = None
@@ -1840,6 +1904,7 @@ class StrategyMarketDataCoordinator:
         demand: StrategySubscriptionDemand | None,
         *,
         metadata: Mapping[str, Any] | None = None,
+        lock_timeout: float | None = None,
     ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         normalised = _normalise_subscription_demand(demand)
 
@@ -1847,7 +1912,20 @@ class StrategyMarketDataCoordinator:
         state_changed = False
         outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
         self._capture_event_loop()
-        async with self._lock:
+        lock = self._lock
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+            else:
+                await lock.acquire()
+        except asyncio.TimeoutError:
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=False,
+                cause_code="market_data/lock_timeout",
+                message=f"Failed to acquire lock within {lock_timeout}s",
+            )
+
+        try:
             current = self._strategy_targets.get(strategy_id)
             if current == normalised:
                 outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
@@ -1873,16 +1951,37 @@ class StrategyMarketDataCoordinator:
                     outcome = ensured
                     if ensured.success:
                         state_changed = True
+        finally:
+            lock.release()
         if state_changed:
             await self._notify_state_change_async()
         return outcome
 
-    async def release(self, strategy_id: str) -> None:
+    async def release(
+        self,
+        strategy_id: str,
+        *,
+        lock_timeout: float | None = None,
+    ) -> None:
         self._maybe_start_reconciliation_task()
         state_changed = False
         missing = False
         self._capture_event_loop()
-        async with self._lock:
+        lock = self._lock
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+            else:
+                await lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning(
+                "Failed to acquire lock for release of %s within %ss",
+                strategy_id,
+                lock_timeout,
+            )
+            return
+
+        try:
             current = self._strategy_targets.get(strategy_id)
             if current is None:
                 missing = True
@@ -1896,19 +1995,32 @@ class StrategyMarketDataCoordinator:
                         state_changed = True
                 if self._strategy_health.pop(strategy_id, None) is not None:
                     state_changed = True
+        finally:
+            lock.release()
         if missing:
             return
         if state_changed:
             await self._notify_state_change_async()
 
-    async def list_symbols(self) -> set[str]:
+    async def list_symbols(self, *, lock_timeout: float | None = None) -> set[str]:
         self._capture_event_loop()
-        async with self._lock:
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
+            else:
+                await self._lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning("Failed to acquire lock for list_symbols within %ss", lock_timeout)
+            return set()
+        
+        try:
             return {
                 demand.symbol
                 for demand in self._strategy_targets.values()
                 if demand is not None and demand.symbol
             }
+        finally:
+            self._lock.release()
 
     def set_throttles(self, throttles: Mapping[str, float | None]) -> None:
         """Update subscription throttles used for future requests."""
@@ -1920,6 +2032,7 @@ class StrategyMarketDataCoordinator:
         desired: Mapping[str, StrategySubscriptionDemand | None],
         *,
         metadata_provider: Callable[[str], Mapping[str, str]] | None = None,
+        lock_timeout: float | None = None,
     ) -> bool:
         self._capture_event_loop()
         current_ids = set(self._strategy_targets.keys())
@@ -1927,7 +2040,7 @@ class StrategyMarketDataCoordinator:
         desired_ids = set(desired_order)
 
         for strategy_id in current_ids - desired_ids:
-            await self.release(strategy_id)
+            await self.release(strategy_id, lock_timeout=lock_timeout)
 
         success = True
         for strategy_id in desired_order:
@@ -1937,11 +2050,22 @@ class StrategyMarketDataCoordinator:
                 strategy_id,
                 demand,
                 metadata=metadata,
+                lock_timeout=lock_timeout,
             )
             if not ensured.success:
                 success = False
 
-        async with self._lock:
+        lock = self._lock
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+            else:
+                await lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning("Failed to acquire lock for sync verification within %ss", lock_timeout)
+            return False
+
+        try:
             for strategy_id in desired_order:
                 expected = _normalise_subscription_demand(desired[strategy_id])
                 if expected is not None and not expected.is_active():
@@ -1949,12 +2073,24 @@ class StrategyMarketDataCoordinator:
                 if self._strategy_targets.get(strategy_id) != expected:
                     success = False
                     break
+        finally:
+            lock.release()
         return success
 
-    async def release_all(self) -> None:
+    async def release_all(self, *, lock_timeout: float | None = None) -> None:
         state_changed = False
         self._capture_event_loop()
-        async with self._lock:
+        lock = self._lock
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+            else:
+                await lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning("Failed to acquire lock for release_all within %ss", lock_timeout)
+            return
+
+        try:
             pending = list(self._strategy_targets.items())
             for strategy_id, demand in pending:
                 if demand is not None and demand.is_active():
@@ -1969,6 +2105,8 @@ class StrategyMarketDataCoordinator:
             if self._strategy_health:
                 self._strategy_health.clear()
                 state_changed = True
+        finally:
+            lock.release()
         if state_changed:
             await self._notify_state_change_async()
 
@@ -1980,7 +2118,7 @@ class StrategyMarketDataCoordinator:
     ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         if not self._throttles:
             self._strategy_targets[strategy_id] = demand
-            return True
+            return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
 
         symbol = demand.symbol or ""
         timeframe = demand.timeframe
@@ -5484,7 +5622,11 @@ class StrategyServiceResources:
         return self._dom_refresh_attempts.get(strategy_id)
 
     async def refresh_dom_stream(
-        self, strategy: BaseStrategy, *, reason: str | None = None
+        self,
+        strategy: BaseStrategy,
+        *,
+        reason: str | None = None,
+        lock_timeout: float | None = None,
     ) -> bool:
         dom_service = self.dom_service
         coordinator = self.subscription_coordinator
@@ -5557,13 +5699,7 @@ class StrategyServiceResources:
             pos_value = float(pos_snapshot) if pos_snapshot is not None else 0.0
         except Exception:
             pos_value = 0.0
-        if abs(pos_value) < 1e-9:
-            if coordinator is not None:
-                try:
-                    await coordinator.release(strategy.name)
-                except Exception:
-                    pass
-            return False
+        
         if coordinator is None:
             LOGGER.warning(
                 "Skipping DOM refresh for strategy %s (%s); market data helper unavailable",
@@ -5579,6 +5715,13 @@ class StrategyServiceResources:
             )
             return False
 
+        # Force release if stale to ensure fresh subscription recovery
+        if reason and "stale" in str(reason):
+            try:
+                await coordinator.release(strategy.name, lock_timeout=lock_timeout)
+            except Exception:
+                pass
+
         success = True
         coordinator_outcome: StrategyMarketDataCoordinator.EnsureOutcome | None = None
         try:
@@ -5586,6 +5729,7 @@ class StrategyServiceResources:
                 strategy.name,
                 demand,
                 metadata=metadata,
+                lock_timeout=lock_timeout,
             )
         except Exception as exc:
             LOGGER.exception(
@@ -5718,7 +5862,7 @@ class StrategyServiceResources:
             demand = self.derive_subscription_target(strategy)
             symbol = getattr(demand, "symbol", None)
             if not symbol:
-                await coordinator.release(strategy.name)
+                await coordinator.release(strategy.name, lock_timeout=5.0)
                 return
             requires_bar = "bar" in (getattr(demand, "streams", frozenset()) or frozenset())
             metadata = self._strategy_metadata_payload(strategy.name)
@@ -5726,10 +5870,11 @@ class StrategyServiceResources:
                 strategy.name,
                 demand,
                 metadata=metadata,
+                lock_timeout=10.0,
             )
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
-            await coordinator.release(strategy.name)
+            await coordinator.release(strategy.name, lock_timeout=5.0)
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._market_data_handlers_attached = True
@@ -6036,19 +6181,7 @@ class StrategyServiceResources:
             if not symbol:
                 desired[strategy.name] = None
                 continue
-            requires_bar = "bar" in (getattr(demand, "streams", frozenset()) or frozenset())
-            if requires_bar:
-                desired[strategy.name] = demand
-            else:
-                position = self.snapshot_position(strategy.name, symbol)
-                try:
-                    pos_value = float(position) if position is not None else 0.0
-                except Exception:
-                    pos_value = 0.0
-                if abs(pos_value) < 1e-9:
-                    desired[strategy.name] = None
-                else:
-                    desired[strategy.name] = demand
+            desired[strategy.name] = demand
         try:
             current_loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -6059,6 +6192,7 @@ class StrategyServiceResources:
                 coordinator.sync(
                     desired,
                     metadata_provider=self._strategy_metadata_payload,
+                    lock_timeout=5.0,
                 ),
                 target_loop,
             )
@@ -6066,6 +6200,7 @@ class StrategyServiceResources:
         return await coordinator.sync(
             desired,
             metadata_provider=self._strategy_metadata_payload,
+            lock_timeout=5.0,
         )
 
     def subscription_health_metrics(self) -> Mapping[str, int]:

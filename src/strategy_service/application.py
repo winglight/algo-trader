@@ -152,6 +152,7 @@ async def _refresh_dom_strategies(
             await resources.refresh_dom_stream(
                 strategy,
                 reason=reason,
+                lock_timeout=5.0,
             )
         except Exception:
             LOGGER.exception(

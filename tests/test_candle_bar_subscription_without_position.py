@@ -38,14 +38,14 @@ class _StubCoordinator:
     def get_event_loop(self):
         return None
 
-    async def ensure(self, strategy_id, demand, *, metadata=None):
+    async def ensure(self, strategy_id, demand, *, metadata=None, lock_timeout=None):
         self.ensure_calls.append((strategy_id, demand, metadata))
         return types.SimpleNamespace(success=True, subscription_id="sub-1")
 
-    async def release(self, strategy_id):
+    async def release(self, strategy_id, *, lock_timeout=None):
         self.release_calls.append(strategy_id)
 
-    async def sync(self, desired, *, metadata_provider=None):
+    async def sync(self, desired, *, metadata_provider=None, lock_timeout=None):
         self.sync_desired = desired
         return True
 
