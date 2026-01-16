@@ -162,7 +162,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     data_layer_channel: str = "market.bar"
     cooldown_seconds: float = 15.0
     signal_frequency_seconds: float = 120.0
-    max_loss_streak: int = 3
+    max_loss_streak: int = 10
     health_check_interval: float = 30.0
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
@@ -2322,19 +2322,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 except DataSourceError as exc:
                     history_failed = True
                     self.logger.warning(
-                        "Unified candle history unavailable for symbol=%s interval=%s: %s",
+                        "Unified candle history unavailable for symbol=%s interval=%s (continuing with live stream): %s",
                         self.symbol,
                         interval,
                         exc,
                     )
-                    try:
-                        retry_delay = float(getattr(config, "retry_delay", 0.0))
-                        retry_attempts = int(getattr(config, "retry_attempts", 1))
-                    except Exception:
-                        retry_delay = 0.0
-                        retry_attempts = 1
-                    if retry_delay <= 0.0 or retry_attempts <= 1:
-                        raise
+                    # We intentionally suppress the exception here to allow the strategy
+                    # to proceed with live data subscription even if backfill fails.
+                    # The _history_backfill_failed flag will trigger a background retry.
+                    pass
             self._history_backfill_completed = True
             self._history_backfill_failed = history_failed
 
@@ -3107,6 +3103,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     "window_seconds": 300,
                     "counts": summary,
                     "last_end": end_ts.isoformat() if end_ts else None,
+                    "breaker_tripped": self.breaker_tripped,
+                    "loss_streak": self.loss_streak,
+                    "max_loss_streak": int(self.max_loss_streak),
                 },
             )
         except Exception:
