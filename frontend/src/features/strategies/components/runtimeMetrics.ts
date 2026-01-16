@@ -548,7 +548,8 @@ const KLINE_PHASE_SEARCH_KEYS = [
   'pipeline',
   'stages',
   'kline_runtime',
-  'workflow'
+  'workflow',
+  'data_push'
 ];
 
 const humanizeRuntimeMetricLabel = (key: string): string => {
