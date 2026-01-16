@@ -271,7 +271,8 @@ const FAILURE_KEYWORDS = [
   'broken',
   '断开',
   '停用',
-  '异常'
+  '异常',
+  'stale'
 ] as const;
 
 const AWAITING_KEYWORDS = [
@@ -812,13 +813,16 @@ const determinePhaseTone = (status: string | null, descriptor: string | null): R
   if (!context.trim()) {
     return 'info';
   }
-  if (/(error|fail|fatal|halt|stop|broken|disconnect|rejected|timeout)/.test(context)) {
+  if (/(recovered)/.test(context)) {
+    return 'success';
+  }
+  if (/(error|fail|fatal|halt|stop|broken|disconnect|rejected|timeout|inactive)/.test(context)) {
     return 'error';
   }
-  if (/(warn|delay|pending|retry|recover|waiting|lag|degrad|backoff|reconnect|pause|paused)/.test(context)) {
+  if (/(warn|delay|pending|retry|recovery|recovering|waiting|lag|degrad|backoff|reconnect|pause|paused|stale)/.test(context)) {
     return 'warning';
   }
-  if (/(success|ok|ready|active|running|healthy|synced|completed|connected|up to date)/.test(context)) {
+  if (/(success|ok|ready|\bactive\b|running|healthy|synced|completed|connected|up to date|recovered)/.test(context)) {
     return 'success';
   }
   if (/(debug|trace|verbose)/.test(context)) {
@@ -2164,6 +2168,13 @@ export const buildDomRuntimeMetrics = (
     ) ?? false;
 
   let awaitingData = awaitingDataRaw && isReceivingData !== true;
+  if (!awaitingData && snapshot?.data_push) {
+    const dataPush = snapshot.data_push as Record<string, unknown>;
+    const causeCode = dataPush.status_cause_code;
+    if (typeof causeCode === 'string' && causeCode === 'awaiting_data') {
+      awaitingData = true;
+    }
+  }
 
   const dataPushSubscription = pickString(
     getDataPushValue('subscription'),
