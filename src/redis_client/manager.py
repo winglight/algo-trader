@@ -102,26 +102,40 @@ class RedisClientManager:
         """Close the Redis client and reset the cache."""
 
         current_loop = loop or asyncio.get_running_loop()
+
+        # Close and remove the standard client
+        client_state = None
         with self._client_states_lock:
-            state = self._client_states.get(current_loop)
-            if state is None:
-                return
+            client_state = self._client_states.pop(current_loop, None)
 
-        async with state.lock:
-            client = state.client
-            state.client = None
+        if client_state is not None:
+            async with client_state.lock:
+                client = client_state.client
+                client_state.client = None
 
-        with self._client_states_lock:
-            self._client_states.pop(current_loop, None)
+            if client is not None:
+                try:
+                    LOGGER.debug("Closing Redis client for loop %s", id(current_loop))
+                    await client.close()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to close Redis client")
 
-        if client is None:
-            return
+        # Close and remove the pubsub client
+        pubsub_state = None
+        with self._pubsub_state_lock:
+            pubsub_state = self._pubsub_states.pop(current_loop, None)
 
-        try:
-            LOGGER.debug("Closing Redis client for loop %s", id(current_loop))
-            await client.close()
-        except Exception:  # pragma: no cover - defensive cleanup
-            LOGGER.exception("Failed to close Redis client")
+        if pubsub_state is not None:
+            async with pubsub_state.lock:
+                client = pubsub_state.client
+                pubsub_state.client = None
+
+            if client is not None:
+                try:
+                    LOGGER.debug("Closing Redis pubsub client for loop %s", id(current_loop))
+                    await client.close()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to close Redis pubsub client")
 
     async def get_pubsub_client(self) -> Any:
         """Return a Redis client instance scoped to the current event loop."""
