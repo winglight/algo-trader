@@ -112,6 +112,7 @@ from .websocket import (
     RedisForwarderStatus,
     MARKET_DATA_BACKFILL_TOPIC_PREFIX,
 )
+from .telemetry import track_server_start
 from .routes import include_routes
 
 
@@ -1103,6 +1104,9 @@ def create_app(
                 )
                 await orders_snapshot_broadcaster.start()
                 app.state.orders_snapshot_broadcaster = orders_snapshot_broadcaster
+
+        # Start analytics telemetry
+        asyncio.create_task(track_server_start())
 
         try:
             yield
