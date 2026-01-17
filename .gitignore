@@ -237,6 +237,7 @@ logs/*
 data/optimizer/
 data/market-data/
 data/cache/
+data/analytics_id
 docker/tmp/
 *.tmp
 .trae
