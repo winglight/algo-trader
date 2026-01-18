@@ -97,5 +97,5 @@ await manager.apply_migrations()
 - 统一复用同一套仓储接口与测试用例。
 
 ## 5. 手动 MariaDB 连接性检查
-- 需要验证实际 MariaDB 实例连通性时，可运行 `scripts/check_mariadb_connection.py`。
+- 需要验证实际 MariaDB 实例连通性时，可运行 `scripts/data/check_mariadb_connection.py`。
 - 脚本会加载 `.env` 中的 `MARIADB_URL` 并执行一次 `SELECT 1`，将结果打印到控制台，适合在部署前或排障时手动执行。

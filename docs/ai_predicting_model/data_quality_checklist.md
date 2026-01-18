@@ -10,10 +10,10 @@
 
 ## 使用脚本
 
-仓库提供 `scripts/validate_trend_datasets.py` 脚本用于对比基线与候选数据集，可在任何虚拟环境中直接运行：
+仓库提供 `scripts/ai/validate_trend_datasets.py` 脚本用于对比基线与候选数据集，可在任何虚拟环境中直接运行：
 
 ```bash
-python scripts/validate_trend_datasets.py \
+python scripts/ai/validate_trend_datasets.py \
   --baseline artifacts/baseline_job/datasets \
   --candidate artifacts/new_job/datasets \
   --splits train validation test

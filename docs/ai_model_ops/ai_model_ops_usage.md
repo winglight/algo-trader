@@ -10,20 +10,20 @@ The Trend monitoring workspace lives under the `/trend` route in the dedicated M
   ```bash
   poetry run uvicorn src.ai_model_ops.main:app --port 8106
   poetry run uvicorn src.server.main:app --reload
-  scripts/frontend_model_ops.sh dev
+  scripts/run/frontend_model_ops.sh dev
   ```
-  The helper script installs dependencies and forwards commands into `frontend-model-ops/` so the dev server picks up the same routes the production bundle exposes.【F:scripts/frontend_model_ops.sh†L6-L86】
+  The helper script installs dependencies and forwards commands into `frontend-model-ops/` so the dev server picks up the same routes the production bundle exposes.【F:scripts/run/frontend_model_ops.sh†L6-L86】
 
 ## Launching workers
 
 Jobs created from the UI enqueue work onto the queues defined in the scheduler section of `ai_model_ops.yml` (defaults: `ai_model_ops.train` and `ai_model_ops.optimize`). Start at least one worker per queue before launching experiments so submitted jobs have consumers:
 
 ```bash
-python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2
-python scripts/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1
+python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2
+python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1
 ```
 
-The worker CLI falls back to the queue list declared in the scheduler settings when `--queues` is omitted, so you can omit the arguments once your configuration matches the defaults.【F:scripts/ai_model_ops_worker.py†L1-L35】【F:config/ai_model_ops.yml†L21-L28】 Structured progress emitted by workers is published onto the `ai_model_ops.progress` and `ai_model_ops.result` channels defined in the shared settings, which the API replays to the UI.【F:src/ai_model_ops/dependencies.py†L91-L105】
+The worker CLI falls back to the queue list declared in the scheduler settings when `--queues` is omitted, so you can omit the arguments once your configuration matches the defaults.【F:scripts/ai/ai_model_ops_worker.py†L1-L35】【F:config/ai_model_ops.yml†L21-L28】 Structured progress emitted by workers is published onto the `ai_model_ops.progress` and `ai_model_ops.result` channels defined in the shared settings, which the API replays to the UI.【F:src/ai_model_ops/dependencies.py†L91-L105】
 
 ## Navigating the Trend workspace
 

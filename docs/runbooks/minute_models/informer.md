@@ -4,12 +4,12 @@
 
 ## 环境准备
 - Python 3.10+；建议使用虚拟环境并安装基础依赖：`pip install -r requirements.txt`。
-- 执行 `python scripts/generate_ai_model_ops_env.py --check` 收集 GPU、驱动、服务依赖状态，为可能的性能调优提供参考。
+- 执行 `python scripts/env/generate_ai_model_ops_env.py --check` 收集 GPU、驱动、服务依赖状态，为可能的性能调优提供参考。
 - 确保 `data/`, `logs/`, `artifacts/`, `training_summaries/` 目录可写。
 
 ## 依赖下载
 ```bash
-./scripts/bootstrap_models.sh --models informer --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models informer --report config/env_check_report.json
 ```
 脚本会安装 `torch`, `pytorch-lightning`, `pandas`, `numpy`, `scikit-learn` 等 Informer 所需依赖。若需额外的已知协变量处理，可在安装完成后根据报告补充自定义库。
 
@@ -33,11 +33,11 @@ confidence: 0.82
   }
   ```
 - 默认从 `data.informer` 或 `data.<dataset_key>` 读取，如未提供将触发 `KeyError`。
-- 可使用 `scripts/validate_trend_datasets.py` 对分钟级表格进行一致性校验，并基于校验后的数据构造所需矩阵。
+- 可使用 `scripts/ai/validate_trend_datasets.py` 对分钟级表格进行一致性校验，并基于校验后的数据构造所需矩阵。
 
 ## 训练命令
 ```bash
-python scripts/train_trend_model.py train \
+python scripts/ai/train_trend_model.py train \
   --model informer \
   --config config/models/informer.yaml \
   --rows 720 \
@@ -60,7 +60,7 @@ python scripts/train_trend_model.py train \
 1. 在 `artifacts/registry` 中确认生成的新版本号（例如 `informer-v4.json`）。
 2. 部署：
    ```bash
-   python scripts/deploy_registry_version.py --version informer-v4 --target-env staging --notes "promote informer-local"
+   python scripts/deploy/deploy_registry_version.py --version informer-v4 --target-env staging --notes "promote informer-local"
    ```
 3. 回滚：重新部署旧版本号，并在 `--notes` 标注回滚原因，方便审计追踪。
 

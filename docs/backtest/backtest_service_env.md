@@ -6,12 +6,12 @@
 - 仓库提供 `config/backtest_service.env.example` 模板与自动化脚本，便于生成独立的 `.env.backtest-service` 文件后再结合部署环境调整。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_backtest_env.py`，默认同时写出 `config/backtest_service.env` 与 `config/backtest_strategy.env`，两份文件分别对应回测服务与策略服务的隔离配置。
+- 执行 `python scripts/env/generate_backtest_env.py`，默认同时写出 `config/backtest_service.env` 与 `config/backtest_strategy.env`，两份文件分别对应回测服务与策略服务的隔离配置。
 - 常用参数：
   - `--output PATH`：自定义回测服务 `.env` 输出路径（默认 `config/backtest_service.env`）。
   - `--strategy-output PATH`：自定义策略服务 `.env` 输出路径（默认 `config/backtest_strategy.env`）。
   - `--overwrite`：目标文件存在时显式允许覆盖，保护人工调优后的配置。
-- 生成流程会分别读取 `config/backtest_service.env.example` 与 `config/backtest_strategy.env.example` 模板，合并根目录 `.env`、当前进程环境变量，再根据 `BacktestAppSettings.from_env()` 计算出的数据库、Redis 等参数同步写入两份配置；`MARIADB_URL`、`MARIADB_POOL_*`、`REDIS_URL` 等字段统一通过 `_env_shared.load_shared_env_values()` 保留引号格式，最终以原模板顺序渲染输出。【F:scripts/generate_backtest_env.py†L1-L230】
+- 生成流程会分别读取 `config/backtest_service.env.example` 与 `config/backtest_strategy.env.example` 模板，合并根目录 `.env`、当前进程环境变量，再根据 `BacktestAppSettings.from_env()` 计算出的数据库、Redis 等参数同步写入两份配置；`MARIADB_URL`、`MARIADB_POOL_*`、`REDIS_URL` 等字段统一通过 `_env_shared.load_shared_env_values()` 保留引号格式，最终以原模板顺序渲染输出。【F:scripts/env/generate_backtest_env.py†L1-L230】
 - `config/backtest_strategy.env.example` 以 `strategy_service.env.example` 为基础保留关键字段，并预填回测专用的数据库/Redis 占位值，生成的 `.env` 可直接供策略服务在回测模式加载，再按部署需求补充下游服务地址。【F:config/backtest_strategy.env.example†L1-L36】
 
 ## 3. 模板字段说明
@@ -23,7 +23,7 @@
 ## 4. 启动前导入环境
 - 生成 `.env` 后建议采用 `set -a` 方式导入所有变量，再启动 `uvicorn`：
   ```bash
-  python scripts/generate_backtest_env.py --overwrite
+  python scripts/env/generate_backtest_env.py --overwrite
   set -a
   source config/backtest_service.env
   set +a

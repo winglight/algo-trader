@@ -46,7 +46,7 @@
    ```
 3. Execute the integration load with news-focused parameters:
    ```bash
-   poetry run python scripts/loadtest_integration.py \
+   poetry run python scripts/debug/loadtest_integration.py \
      --ai-base-url "${AI_BASE_URL:-http://localhost:8000/ai-model-ops}" \
      --news-base-url "${NEWS_BASE_URL:-http://localhost:8102/news-service}" \
      --train-jobs 0 \

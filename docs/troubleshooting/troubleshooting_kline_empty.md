@@ -6,7 +6,7 @@
 
 在排查任何前端症状之前，先确认后台的 Market Data 服务已经成功启动，并且正在写入配置的本地目录：
 
-- 通过 `docker compose ps market-data-service` 或 `scripts/backend.sh market-data status` 查看进程是否在运行，并关注日志里是否包含
+- 通过 `docker compose ps market-data-service` 或 `scripts/run/backend.sh market-data status` 查看进程是否在运行，并关注日志里是否包含
   `Started Market Data Service` 或订阅成功的提示。
 - 核对 `.env.market_data`（或部署所用的环境文件）中的 `MARKET_DATA_PATH`，默认值为 `data/market-data`。如果目录不存在，说明服务
   尚未落盘任何行情；可检查 IB 连接、Redis 推送或启动参数是否正确。

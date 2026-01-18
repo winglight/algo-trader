@@ -12,7 +12,7 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
 
-    command: ["./scripts/backend.sh", "--no-reload", "api"]
+    command: ["./scripts/run/backend.sh", "--no-reload", "api"]
     networks:
       default:
         ipv4_address: 172.21.0.10
@@ -29,7 +29,7 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-    command: ["./scripts/backend.sh", "--no-reload", "account"]
+    command: ["./scripts/run/backend.sh", "--no-reload", "account"]
     networks:
       default:
         ipv4_address: 172.21.0.11
@@ -46,7 +46,7 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-    command: ["./scripts/backend.sh", "--no-reload", "orders"]
+    command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
     networks:
       default:
         ipv4_address: 172.21.0.12
@@ -63,7 +63,7 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-    command: ["./scripts/backend.sh", "--no-reload", "market-data"]
+    command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     networks:
       default:
         ipv4_address: 172.21.0.13
@@ -80,7 +80,7 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-    command: ["./scripts/backend.sh", "--no-reload", "risk"]
+    command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     networks:
       default:
         ipv4_address: 172.21.0.14
@@ -97,7 +97,7 @@ services:
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-    command: ["./scripts/backend.sh", "--no-reload", "strategy"]
+    command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
     depends_on:
       orders-service:
         condition: service_started

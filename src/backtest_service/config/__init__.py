@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Mapping
 
-from scripts._env_shared import _parse_env_file
+from scripts.env._env_shared import _parse_env_file
 
 __all__ = [
     "BacktestSettings",

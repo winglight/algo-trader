@@ -16,7 +16,7 @@ This guide describes how the current AI Model Ops implementation wires together 
 
 ## Scheduler and workers
 
-- **Queues:** Training and optimisation jobs are routed to the `ai_model_ops.train` and `ai_model_ops.optimize` queues respectively. These names originate from [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml) and are shared with the worker CLI (`scripts/ai_model_ops_worker.py`).
+- **Queues:** Training and optimisation jobs are routed to the `ai_model_ops.train` and `ai_model_ops.optimize` queues respectively. These names originate from [`config/ai_model_ops.yml`](../../config/ai_model_ops.yml) and are shared with the worker CLI (`scripts/ai/ai_model_ops_worker.py`).
 - **Execution:** Workers execute the orchestration defined in [`TrainingRunner`](../../src/ai_model_ops/runtime/training_runner.py) and [`HyperparameterPipeline`](../../src/ai_model_ops/pipelines/hyperparam_pipeline.py). During execution, workers persist checkpoints and publish structured progress records that the proxy fans out over websockets.
 - **Result handling:** Completion events include metrics and artifact references that are ingested by the frontend monitor and persisted inside [`InMemoryModelRegistry`](../../src/ai_model_ops/dependencies.py) for immediate activation.
 

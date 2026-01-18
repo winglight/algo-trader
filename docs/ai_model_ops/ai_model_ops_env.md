@@ -112,7 +112,7 @@ Redis broker and result backend URLs.
 Generate or refresh the environment file with:
 
 ```bash
-python scripts/generate_ai_model_ops_env.py
+python scripts/env/generate_ai_model_ops_env.py
 ```
 
 The command writes `config/ai_model_ops_service.env` next to the template. Use
@@ -126,10 +126,10 @@ verifies Python imports for each model family and writes a structured report to
 `config/env_check_report.json` (override with `--output-report`):
 
 ```bash
-python scripts/generate_ai_model_ops_env.py --check --overwrite --models tft patchtst
+python scripts/env/generate_ai_model_ops_env.py --check --overwrite --models tft patchtst
 ```
 
-The JSON report feeds into `scripts/bootstrap_models.sh`, which highlights
+The JSON report feeds into `scripts/ai/bootstrap_models.sh`, which highlights
 missing drivers or Python packages after installing the per-model requirement
 files in `requirements/models/`.
 
@@ -138,7 +138,7 @@ export them in the shell before running the script:
 
 ```bash
 export AI_MODEL_OPS_ARTIFACT_BASE_PATH=/mnt/shared/artifacts
-python scripts/generate_ai_model_ops_env.py --overwrite
+python scripts/env/generate_ai_model_ops_env.py --overwrite
 ```
 
 Alternatively, edit the resulting file manually after generation. Because the

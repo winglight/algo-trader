@@ -7,17 +7,17 @@ This playbook explains how to bring up the News Sentiment Service on a developer
 The News service derives most runtime settings from `config/news_service.yml`, but expects a rendered `.env` for convenience. Use the helper script to create it:
 
 ```bash
-python scripts/generate_news_service_env.py --output config/news_service.env
+python scripts/env/generate_news_service_env.py --output config/news_service.env
 ```
 
-The generator resolves the YAML configuration into environment variables including namespaces, cache tuning, registry paths, and Redis hooks, mirroring the values defined in `config/news_service.yml` and the `NewsServiceSettings` dataclass.【F:scripts/generate_news_service_env.py†L26-L103】【F:src/news_service/config.py†L26-L94】【F:config/news_service.yml†L1-L20】
+The generator resolves the YAML configuration into environment variables including namespaces, cache tuning, registry paths, and Redis hooks, mirroring the values defined in `config/news_service.yml` and the `NewsServiceSettings` dataclass.【F:scripts/env/generate_news_service_env.py†L26-L103】【F:src/news_service/config.py†L26-L94】【F:config/news_service.yml†L1-L20】
 
 ## 2. Launch the News service
 
-For a standalone run you can rely on the backend launcher, which wires the service into Uvicorn with sensible defaults and exposes it on port `8107` under the `/news-service` prefix.【F:scripts/backend.sh†L7-L143】
+For a standalone run you can rely on the backend launcher, which wires the service into Uvicorn with sensible defaults and exposes it on port `8107` under the `/news-service` prefix.【F:scripts/run/backend.sh†L7-L143】
 
 ```bash
-scripts/backend.sh news --reload
+scripts/run/backend.sh news --reload
 ```
 
 Keep this terminal open; subsequent steps assume the API is reachable at `http://localhost:8107/news-service`.
@@ -79,10 +79,10 @@ cat <<'JSON' > tmp/news_training_demo.json
 JSON
 ```
 
-Then launch the trainer, targeting the same model registry directory that the service reads by default (`data/models/news`).【F:scripts/train_news_model.py†L47-L96】【F:config/news_service.yml†L1-L20】
+Then launch the trainer, targeting the same model registry directory that the service reads by default (`data/models/news`).【F:scripts/ai/train_news_model.py†L47-L96】【F:config/news_service.yml†L1-L20】
 
 ```bash
-python scripts/train_news_model.py \
+python scripts/ai/train_news_model.py \
   --input tmp/news_training_demo.json \
   --output-dir data/models/news \
   --epochs 10 \
@@ -90,11 +90,11 @@ python scripts/train_news_model.py \
   --batch-size 4
 ```
 
-The CLI builds a dataset, fits the simple gradient-descent sentiment model, and writes the `model.json`, `tokenizer.json`, `metrics.json`, and `metadata.json` artefacts into a new versioned folder before printing the registered version identifier.【F:scripts/train_news_model.py†L70-L83】【F:src/news_service/training/trainer.py†L61-L118】【F:src/news_service/training/registry.py†L20-L41】
+The CLI builds a dataset, fits the simple gradient-descent sentiment model, and writes the `model.json`, `tokenizer.json`, `metrics.json`, and `metadata.json` artefacts into a new versioned folder before printing the registered version identifier.【F:scripts/ai/train_news_model.py†L70-L83】【F:src/news_service/training/trainer.py†L61-L118】【F:src/news_service/training/registry.py†L20-L41】
 
 ### Optional: register with AI Model Ops
 
-If the AI Model Ops service is also running, append `--submit-to-ai-model-ops` to push the same metadata to its `/news-models/register` endpoint via `httpx`.【F:scripts/train_news_model.py†L84-L94】
+If the AI Model Ops service is also running, append `--submit-to-ai-model-ops` to push the same metadata to its `/news-models/register` endpoint via `httpx`.【F:scripts/ai/train_news_model.py†L84-L94】
 
 ## 5. Register the new model inside the News service
 
@@ -174,7 +174,7 @@ The route validates the requested version, flips the active pointer, clears the 
 For continuous sentiment upkeep:
 
 1. Schedule the ingestion script (or a proper connector) to push batches through `NewsIngestor.ingest_batch`, respecting the enabled sources defined in the settings.【F:src/news_service/background/ingestor.py†L25-L59】【F:src/news_service/config.py†L26-L37】
-2. Automate the training CLI with cron or your orchestrator, writing artefacts into `data/models/news` and optionally submitting them to AI Model Ops for central tracking.【F:scripts/train_news_model.py†L47-L96】
+2. Automate the training CLI with cron or your orchestrator, writing artefacts into `data/models/news` and optionally submitting them to AI Model Ops for central tracking.【F:scripts/ai/train_news_model.py†L47-L96】
 3. After each successful training run, call `register_model_version` to expose the version to the service, then `POST /news/models/<VERSION>/activate` to rotate traffic. Tie these steps into the same workflow so cache clears and activation signals are emitted immediately.【F:src/news_service/dependencies.py†L68-L105】【F:src/news_service/inference/router.py†L94-L110】
 4. Use `/news/signals` and `/news/overview` to monitor live outputs; wire alerts that trigger the training job submission route when coverage or accuracy falls below thresholds.【F:src/news_service/api.py†L83-L160】【F:src/news_service/inference/router.py†L77-L91】
 

@@ -29,7 +29,7 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 - Python 3.10+
 - 可选：Redis（用于实际运行消息总线）、MariaDB（生产环境持久化），开发阶段默认可使用内建内存实现或 SQLite。
 - 若使用 Parquet 读写功能需额外安装 `pyarrow`。
-- GPU/深度学习环境建议运行 `python scripts/generate_ai_model_ops_env.py --check` 收集硬件、服务与依赖状态，并根据报告补齐缺失模块或驱动。
+- GPU/深度学习环境建议运行 `python scripts/env/generate_ai_model_ops_env.py --check` 收集硬件、服务与依赖状态，并根据报告补齐缺失模块或驱动。
 
 ## OKX 配置
 
@@ -61,8 +61,8 @@ OKX 子项目在 `algo-okx/config/settings.py` 中提供了集中式的 `Setting
    ```
 4. （可选）安装模型依赖与环境检查：
    ```bash
-   ./scripts/bootstrap_models.sh --models tft,patchtst
-   python scripts/generate_ai_model_ops_env.py --check --overwrite
+   ./scripts/ai/bootstrap_models.sh --models tft,patchtst
+   python scripts/env/generate_ai_model_ops_env.py --check --overwrite
    ```
    `bootstrap_models.sh` 会按模型读取 `requirements/models/*.txt` 执行安装，并结合 `config/env_check_report.json` 提示缺失组件；`--check` 会在生成 `.env` 的同时输出 `env_check_report.json`。
 5. 初始化配置：复制 `.env.example` 为 `.env`，按需修改管理员账号、JWT 密钥、Redis/MariaDB 等连接参数。
@@ -75,7 +75,7 @@ Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂�
 
 1. 仓库已随附 `config/.env.account.example` 作为默认模板，可直接复制为 `.env.account` 后按需修改；如需重新生成或覆盖配置，可执行：
    ```bash
-   python scripts/generate_account_env.py
+   python scripts/env/generate_account_env.py
    ```
    脚本会在 `config/.env.account`（或通过 `--output` 指定的路径）写入一份可编辑的模板，并自动读取主程序 `.env` 中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 配置，确保各服务使用一致的连接参数，可按部署环境微调后
    导入到进程环境（或合并到主 `.env`）。
@@ -87,7 +87,7 @@ Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂�
 Orders 服务与账户服务类似，会在启动时依据环境变量构建 Redis 发布通道、默认交易参数以及 IB 客户端。仓库新增 `config/orders_service.env.example` 模板，可通过以下命令重新生成：
 
 ```bash
-python scripts/generate_orders_env.py
+python scripts/env/generate_orders_env.py
 ```
 
 脚本默认写入 `config/orders_service.env`（可通过 `--output` 调整路径），模板涵盖 `ORDERS_*`、`IB_*` 与 `ORDERS_DATABASE_DSN`、`REDIS_URL` 等字段。部署时请根据实际的 IB 网关客户端 ID、Redis/MariaDB 地址与事件通道前缀进行修改；若需要禁用自动注入，可将 `ORDERS_AUTO_CONFIGURE_IB` 设为 `0` 并在应用工厂中显式注入 `OrdersServiceResources.ib_client_factory`。
@@ -97,7 +97,7 @@ python scripts/generate_orders_env.py
 Market Data 服务需要共享主程序的 Redis/文件目录以及 IB 行情连接参数。仓库提供 `config/market_data_service.env.example` 模板，并支持通过脚本重新生成：
 
 ```bash
-python scripts/generate_market_data_env.py
+python scripts/env/generate_market_data_env.py
 ```
 
 脚本默认写入 `config/market_data_service.env`（可通过 `--output` 自定义路径），会读取当前环境中的 `REDIS_URL`、`MARKET_DATA_PATH` 与 `IB_*` 变量生成一份可编辑模板。部署时可根据目标环境补充频道前缀、节流参数或独立的 IB 客户端 ID，随后将 `.env.market_data` 注入服务进程即可。
@@ -119,7 +119,7 @@ python scripts/generate_market_data_env.py
 
 ### 使用本地脚本实时执行补录
 
-若希望在不启动 FastAPI 后端的情况下直接触发补录，可使用 `scripts/run_backfill.py`：
+若希望在不启动 FastAPI 后端的情况下直接触发补录，可使用 `scripts/data/run_backfill.py`：
 
 1. 安装依赖（确保包含 `pyarrow`、`httpx` 等库）：
    ```bash
@@ -127,7 +127,7 @@ python scripts/generate_market_data_env.py
    ```
 2. 执行脚本并指定行情服务地址、标的、时间范围等参数：
    ```bash
-   python scripts/run_backfill.py \
+   python scripts/data/run_backfill.py \
      --service-url http://127.0.0.1:8102 \
      --symbol MNQ \
      --timeframe bar_1m \
@@ -215,7 +215,7 @@ npm run dev
 也可以使用仓库根目录的自动化脚本（会在缺少依赖时自动执行 `npm install` 并绑定 `0.0.0.0`）：
 
 ```bash
-./scripts/frontend.sh dev
+./scripts/run/frontend.sh dev
 ```
 
 开发服务器默认运行在 http://localhost:5173 。前端会在启动时请求以下核心接口：
@@ -248,15 +248,15 @@ npm run dev
 
 ### 后端服务启动脚本
 
-仓库同样提供 `scripts/backend.sh` 用于统一管理 API 网关及多个微服务。常用方式如下：
+仓库同样提供 `scripts/run/backend.sh` 用于统一管理 API 网关及多个微服务。常用方式如下：
 
 ```bash
 # 启动所有后端服务，按 Ctrl+C 可统一退出
-./scripts/backend.sh start
+./scripts/run/backend.sh start
 
 # 单独运行 API 网关或指定微服务
-./scripts/backend.sh api --reload
-./scripts/backend.sh market-data
+./scripts/run/backend.sh api --reload
+./scripts/run/backend.sh market-data
 ```
 
 脚本默认会读取仓库根目录 `.env` 以及各服务在 `config/` 目录下的环境文件（若不存在则自动回落到 `.example` 模板），也支持通过环境变量覆盖行为：
@@ -266,7 +266,7 @@ npm run dev
 - `BACKEND_<SERVICE>_HOST` / `BACKEND_<SERVICE>_PORT`：覆盖服务监听地址与端口，例如 `BACKEND_ACCOUNT_PORT=8200`。
 - `BACKEND_<SERVICE>_ENV`：覆盖单个服务的专属配置文件。
 
-如需仅调整传递给 Uvicorn 的参数，可以在命令后追加，例如 `./scripts/backend.sh start --reload` 会为所有服务启用热重载。
+如需仅调整传递给 Uvicorn 的参数，可以在命令后追加，例如 `./scripts/run/backend.sh start --reload` 会为所有服务启用热重载。
 
 ## 后续规划
 下一阶段将补充账户、订单、风控等微服务，以及前端界面与实时可视化能力，逐步构建完整的自动化交易闭环。

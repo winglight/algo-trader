@@ -4,12 +4,12 @@
 
 ## 环境准备
 - Python 3.10+，建议在虚拟环境中运行：`python -m venv .venv && source .venv/bin/activate`。
-- 执行 `python scripts/generate_ai_model_ops_env.py --check` 校验 GPU、CUDA、Redis 等依赖状态，结果写入 `config/env_check_report.json`。
+- 执行 `python scripts/env/generate_ai_model_ops_env.py --check` 校验 GPU、CUDA、Redis 等依赖状态，结果写入 `config/env_check_report.json`。
 - DeepLOB 阶段会在 `logs/`, `training_summaries/`, `artifacts/` 中写入产物，需提前确保可写权限及磁盘空间。
 
 ## 依赖下载
 ```bash
-./scripts/bootstrap_models.sh --models deeplob --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models deeplob --report config/env_check_report.json
 ```
 脚本将安装 `requirements/models/deeplob.txt` 中的 `torch`, `pandas`, `numpy`, `scikit-learn` 等依赖。若需 GPU 加速，可确保 CUDA 对应的 PyTorch 版本已安装；脚本会在结束时提示缺失模块。
 
@@ -39,7 +39,7 @@ dataset_key: lob
 
 ## 训练命令
 ```bash
-python scripts/train_trend_model.py train \
+python scripts/ai/train_trend_model.py train \
   --model deeplob \
   --config config/models/deeplob.yaml \
   --rows 256 \
@@ -62,7 +62,7 @@ python scripts/train_trend_model.py train \
 1. 确认 `artifacts/registry` 下生成新的 DeepLOB 版本（如 `deeplob-v1.json`）。
 2. 部署：
    ```bash
-   python scripts/deploy_registry_version.py --version deeplob-v1 --target-env staging --notes "promote deeplob-local"
+   python scripts/deploy/deploy_registry_version.py --version deeplob-v1 --target-env staging --notes "promote deeplob-local"
    ```
 3. 回滚：选择上一版本重新执行部署命令，在 `--notes` 中记录回滚原因，日志将附加至 `logs/deployments.log`。
 

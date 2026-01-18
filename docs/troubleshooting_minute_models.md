@@ -4,15 +4,15 @@
 
 ## 1. 环境自检失败
 
-- **现象**：`python scripts/generate_ai_model_ops_env.py --check` 返回错误，`config/env_check_report.json` 中包含 `status: failed`。
+- **现象**：`python scripts/env/generate_ai_model_ops_env.py --check` 返回错误，`config/env_check_report.json` 中包含 `status: failed`。
 - **排查**：
   - 确认 GPU / CUDA 依赖是否已安装；若无需 GPU，可在 `.env` 中禁用相关模型。
-  - 查看 `report["dependencies"]` 的 `missing_modules` 字段，按提示执行 `pip install` 或运行 `./scripts/bootstrap_models.sh`。
+  - 查看 `report["dependencies"]` 的 `missing_modules` 字段，按提示执行 `pip install` 或运行 `./scripts/ai/bootstrap_models.sh`。
   - 若端口不可达，检查 `report["services"]` 中的 `connectivity` 报告，确认 Redis/MariaDB 地址及防火墙配置。
 
 ## 2. 数据验证差异超限
 
-- **现象**：`scripts/validate_trend_datasets.py` 抛出差异阈值异常，或 `validation_report.json` 中 `status: failed`。
+- **现象**：`scripts/ai/validate_trend_datasets.py` 抛出差异阈值异常，或 `validation_report.json` 中 `status: failed`。
 - **排查**：
   - 确保 `data/trend/baseline` 与 `data/trend/candidate` 下的拆分名称一致（如 `train.json`、`validation.json`）。
   - 使用 `--relative-threshold`、`--absolute-threshold` 临时放宽标准，并根据报告中的 `field_differences` 定位异常字段。

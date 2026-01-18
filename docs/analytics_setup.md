@@ -57,7 +57,7 @@ GA_API_SECRET=your_api_secret_value
 
 ## 5. Verification
 
-1.  Start the application (`./scripts/backend.sh main` and `./scripts/frontend.sh dev`).
+1.  Start the application (`./scripts/run/backend.sh main` and `./scripts/run/frontend.sh dev`).
 2.  Open the Google Analytics **Realtime** report.
 3.  **Frontend**: Navigate through the UI (Dashboard -> Strategies -> Orders). You should see page view events in Realtime.
 4.  **Backend**: Restart the backend server. You should see a `server_start` event appear in the Event Count card in Realtime.

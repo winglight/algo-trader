@@ -4,13 +4,13 @@
 
 ## 环境准备
 - Python 3.10 及以上版本，推荐使用 `python -m venv .venv && source .venv/bin/activate` 创建隔离环境。
-- GPU 并非必需，但建议在具备 CUDA 驱动的主机上运行 `python scripts/generate_ai_model_ops_env.py --check` 收集硬件与服务可达性，报告将写入 `config/env_check_report.json`。
+- GPU 并非必需，但建议在具备 CUDA 驱动的主机上运行 `python scripts/env/generate_ai_model_ops_env.py --check` 收集硬件与服务可达性，报告将写入 `config/env_check_report.json`。
 - 确保具备对 `data/`, `logs/`, `artifacts/` 目录的读写权限，训练脚本会在这些路径下写入日志与制品。
 
 ## 依赖下载
 使用仓库提供的引导脚本安装模型依赖：
 ```bash
-./scripts/bootstrap_models.sh --models tft --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models tft --report config/env_check_report.json
 ```
 脚本会读取 `requirements/models/tft.txt` 并安装 `torch`, `pytorch-lightning`, `pytorch-forecasting`, `torchmetrics`, `pandas`, `numpy` 等库。若报告中提示缺失 GPU 驱动或三方服务，可在命令后追加 `--conda-env <env>` 或 `--pip-extra-index-url <mirror>` 重试。
 
@@ -36,16 +36,16 @@ risk:
     max_drawdown: 0.15
     sharpe_target: 1.2
 ```
-- `synthetic_rows` 控制回放生成的分钟 K 线数量（`scripts/train_trend_model.py` 默认 256 行）。
+- `synthetic_rows` 控制回放生成的分钟 K 线数量（`scripts/ai/train_trend_model.py` 默认 256 行）。
 - `fusion` 段配置新闻特征融合模式；`news_weight` 与 `confidence_threshold` 会传递给组合阶段。
 - `rl` 指定策略强化学习算法与迭代次数，对 APEX Worker 资源有直接影响。
 - `ensemble.config` 关联 `config/ensembles/minute_triple.yaml`，用于组合多个模型输出。
 - `risk.metrics` 中的 `max_drawdown`、`sharpe_target` 会写入训练总结，用于部署前的风控校验。
 
 ## 数据准备
-- 推荐使用 `scripts/validate_trend_datasets.py` 校验 `data/trend/baseline` 与 `data/trend/candidate` 目录的一致性：
+- 推荐使用 `scripts/ai/validate_trend_datasets.py` 校验 `data/trend/baseline` 与 `data/trend/candidate` 目录的一致性：
   ```bash
-  python scripts/validate_trend_datasets.py \
+  python scripts/ai/validate_trend_datasets.py \
     --baseline data/trend/baseline \
     --candidate data/trend/candidate \
     --mode table --interval 1m
@@ -55,7 +55,7 @@ risk:
 ## 训练命令
 - 本地调试：
   ```bash
-  python scripts/train_trend_model.py train \
+  python scripts/ai/train_trend_model.py train \
     --model tft \
     --config config/models/minute_tft.yaml \
     --rows 512 \
@@ -78,7 +78,7 @@ risk:
 1. 确认 `artifacts/registry/` 下生成的新版本（例如 `minute_tft-v1.json`）。
 2. 执行部署：
    ```bash
-   python scripts/deploy_registry_version.py \
+   python scripts/deploy/deploy_registry_version.py \
      --version minute_tft-v1 \
      --target-env staging \
      --notes "promote tft-local job"

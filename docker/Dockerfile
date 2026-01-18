@@ -37,12 +37,12 @@ COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 # Copy backend runner script used by compose command
-COPY scripts/backend.sh ./scripts/backend.sh
-RUN chmod +x ./scripts/backend.sh
+COPY scripts/run/backend.sh ./scripts/run/backend.sh
+RUN chmod +x ./scripts/run/backend.sh
 
 # Copy shared env helpers used by config modules
-COPY scripts/_env_shared.py ./scripts/_env_shared.py
-COPY scripts/pubsub_channels.py ./scripts/pubsub_channels.py
+COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
+COPY scripts/debug/pubsub_channels.py ./scripts/debug/pubsub_channels.py
 
 # Set environment variables
 ENV PYTHONPATH=/app/src \

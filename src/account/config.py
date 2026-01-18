@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Mapping, Tuple
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
-from scripts._env_shared import _parse_env_file
+from scripts.env._env_shared import _parse_env_file
 
 __all__ = [
     "AccountServiceSettings",

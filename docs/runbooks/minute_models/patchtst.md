@@ -4,12 +4,12 @@
 
 ## 环境准备
 - Python 3.10+，推荐启用虚拟环境并执行 `pip install -r requirements.txt` 作为基础依赖。
-- 执行 `python scripts/generate_ai_model_ops_env.py --check --overwrite` 生成最新的硬件与服务诊断结果，确认 GPU / CUDA 状态与 Redis、消息队列等服务可达。
+- 执行 `python scripts/env/generate_ai_model_ops_env.py --check --overwrite` 生成最新的硬件与服务诊断结果，确认 GPU / CUDA 状态与 Redis、消息队列等服务可达。
 - 训练脚本会在 `logs/`、`training_summaries/`、`artifacts/` 下创建文件，运行前请确保具备写入权限。
 
 ## 依赖下载
 ```bash
-./scripts/bootstrap_models.sh --models patchtst --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models patchtst --report config/env_check_report.json
 ```
 脚本会安装 `requirements/models/patchtst.txt` 中声明的 `torch`, `pytorch-lightning`, `einops`, `pandas`, `numpy`, `scikit-learn` 等库。若需要指定专用镜像源，可追加 `--pip-extra-index-url`，或通过 `--conda-env` 指定 Conda 环境执行安装。
 
@@ -27,13 +27,13 @@ confidence: 0.85
 - 建议复用 TFT Runbook 中的数据生成脚本或导入真实分钟级收盘价列表，确保序列长度至少满足 `encoder_length + prediction_length`（默认 40）。
 - 在训练前执行数据校验：
   ```bash
-  python scripts/validate_trend_datasets.py --baseline data/trend/baseline --candidate data/trend/candidate --mode table --interval 1m
+  python scripts/ai/validate_trend_datasets.py --baseline data/trend/baseline --candidate data/trend/candidate --mode table --interval 1m
   ```
   通过后再触发训练，避免因字段缺失导致阶段报错。
 
 ## 训练命令
 ```bash
-python scripts/train_trend_model.py train \
+python scripts/ai/train_trend_model.py train \
   --model patchtst \
   --config config/models/patchtst.yaml \
   --rows 640 \
@@ -56,7 +56,7 @@ python scripts/train_trend_model.py train \
 1. 确认 `artifacts/registry` 下生成新的 PatchTST 版本（例如 `patchtst-v3.json`）。
 2. 部署：
    ```bash
-   python scripts/deploy_registry_version.py --version patchtst-v3 --target-env staging --notes "promote patchtst-local"
+   python scripts/deploy/deploy_registry_version.py --version patchtst-v3 --target-env staging --notes "promote patchtst-local"
    ```
 3. 回滚：指定旧版本号重新执行部署脚本，并在 `--notes` 标注原因（如 `--notes "rollback patchtst-v2 stability"`）。
 

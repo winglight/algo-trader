@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping
 
-from scripts._env_shared import _parse_env_file
+from scripts.env._env_shared import _parse_env_file
 
 __all__ = [
     "MarketDataApiSettings",

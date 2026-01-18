@@ -4,13 +4,13 @@
 
 ## 环境准备
 - 建议在 Python 3.10+ 环境中运行，优先启用虚拟环境：`python -m venv .venv && source .venv/bin/activate`。
-- 运行 `python scripts/generate_ai_model_ops_env.py --check` 收集硬件、驱动及三方服务状态，便于定位潜在瓶颈。
+- 运行 `python scripts/env/generate_ai_model_ops_env.py --check` 收集硬件、驱动及三方服务状态，便于定位潜在瓶颈。
 - 训练脚本会在 `logs/`, `training_summaries/`, `artifacts/` 目录写入产物，需提前确认写权限。
 
 ## 依赖下载
 Autoformer 与 Informer 共用一套依赖（Torch、Lightning、Numpy 等）。执行：
 ```bash
-./scripts/bootstrap_models.sh --models informer --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models informer --report config/env_check_report.json
 ```
 当前仓库尚未提供 `requirements/models/autoformer.txt`，脚本会跳过 Autoformer 条目。若需额外安装季节分解或统计库，可在上述命令后手动执行 `pip install statsmodels` 等扩展依赖。
 
@@ -34,11 +34,11 @@ confidence: 0.78
   ```
 - 默认读取 `data.autoformer` 或配置指定的 `dataset_key`；若均不存在会抛出 `KeyError`。
 - 确保时间序列长度 ≥ `lookback + forecast_horizon`，并满足 `seasonal_window` 要求，否则 `_decompose_series` 会报错。
-- 在准备数据前运行 `scripts/validate_trend_datasets.py --mode table --interval 1m` 确认字段完整。
+- 在准备数据前运行 `scripts/ai/validate_trend_datasets.py --mode table --interval 1m` 确认字段完整。
 
 ## 训练命令
 ```bash
-python scripts/train_trend_model.py train \
+python scripts/ai/train_trend_model.py train \
   --model autoformer \
   --config config/models/autoformer.yaml \
   --rows 720 \
@@ -61,7 +61,7 @@ python scripts/train_trend_model.py train \
 1. 确认 `artifacts/registry` 目录存在新的 Autoformer 版本（如 `autoformer-v2.json`）。
 2. 部署：
    ```bash
-   python scripts/deploy_registry_version.py --version autoformer-v2 --target-env staging --notes "promote autoformer-local"
+   python scripts/deploy/deploy_registry_version.py --version autoformer-v2 --target-env staging --notes "promote autoformer-local"
    ```
 3. 回滚：将 `--version` 替换为历史版本号并重新执行命令，在 `--notes` 中记录回滚原因，便于后续审计。
 

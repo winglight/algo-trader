@@ -36,7 +36,7 @@ npm run dev
 也可以使用仓库根目录提供的辅助脚本：
 
 ```bash
-./scripts/frontend.sh dev
+./scripts/run/frontend.sh dev
 ```
 
 脚本会在缺少依赖时自动执行 `npm install`，并将 Vite 以 `0.0.0.0` 绑定运行，方便与 Docker Compose 联调。
@@ -49,14 +49,14 @@ npm run dev
 - `npm run lint`：使用 ESLint 校验 `src/` 目录下的 TypeScript/JSX 代码。
 - `npm run check`：串行执行 `lint` 与 `build`，常用于 CI 校验。
 
-在仓库根目录可以通过 `./scripts/frontend.sh` 调用上述命令：
+在仓库根目录可以通过 `./scripts/run/frontend.sh` 调用上述命令：
 
 ```bash
-./scripts/frontend.sh lint
-./scripts/frontend.sh check
+./scripts/run/frontend.sh lint
+./scripts/run/frontend.sh check
 ```
 
-支持的子命令包括 `install`、`dev`、`build`、`preview`、`lint` 与 `check`，可通过 `./scripts/frontend.sh --help` 查看说明。
+支持的子命令包括 `install`、`dev`、`build`、`preview`、`lint` 与 `check`，可通过 `./scripts/run/frontend.sh --help` 查看说明。
 
 ## 目录结构
 

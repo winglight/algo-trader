@@ -5,21 +5,21 @@
   - 推荐执行：`cd public && bash ./setup_and_run.sh`
   - 或仅启动中间件：`cd public/middle && docker compose up -d`
 - 启动服务并在容器内修补配置（无需挂载额外文件）：
-  - `./scripts/run_local_compose.sh`
+  - `./scripts/run/run_local_compose.sh`
   - 脚本流程：先 `docker compose -f docker/docker-compose.yml up -d` 创建容器 → 生成容器专用 `.env` 与各服务 `config/*.env` → 通过 `docker cp` 注入到容器 → 自动重启容器应用新配置
 - 查看日志或停止：
   - `docker compose -f docker/docker-compose.yml logs -f`
   - `docker compose -f docker/docker-compose.yml down`
 - 开发模式（直接运行 Python 服务）：
-  - `./scripts/backend.sh start --no-reload`
-  - 单服务运行示例：`./scripts/backend.sh account --no-reload`
+  - `./scripts/run/backend.sh start --no-reload`
+  - 单服务运行示例：`./scripts/run/backend.sh account --no-reload`
 
 ## 推送基础镜像（支持版本号）
 - 先用 GitHub CLI 登录并确保具有 `write:packages` 权限：
   - `gh auth login`
 - 构建并推送基础镜像到 GHCR：
-  - 指定下一个版本：`./scripts/build_and_push_base.sh --version 0.0.1`
-  - 根据当前最新版本自动递增补丁位：`./scripts/build_and_push_base.sh --current-version 0.0.1`
+  - 指定下一个版本：`./scripts/deploy/build_and_push_base.sh --version 0.0.1`
+  - 根据当前最新版本自动递增补丁位：`./scripts/deploy/build_and_push_base.sh --current-version 0.0.1`
 - 说明：
   - 不传参默认版本为 `0.0.1`
   - 脚本会同时推送 `:<version>` 与 `:latest` 两个标签
@@ -28,8 +28,8 @@
 - 登录 GHCR（可复用 `gh auth token`）：
   - `gh auth login`
 - 构建并推送各服务镜像到 GHCR：
-  - 指定版本：`./scripts/build_and_push_services.sh --username <你的GitHub用户名> --version 0.0.1`
-  - 递增补丁位：`./scripts/build_and_push_services.sh --username <你的GitHub用户名> --current-version 0.0.1`
+  - 指定版本：`./scripts/deploy/build_and_push_services.sh --username <你的GitHub用户名> --version 0.0.1`
+  - 递增补丁位：`./scripts/deploy/build_and_push_services.sh --username <你的GitHub用户名> --current-version 0.0.1`
 - 说明：
   - 不传参默认版本为 `0.0.1`
   - 每个服务都会推送两种标签：`:<version>` 与 `:latest`

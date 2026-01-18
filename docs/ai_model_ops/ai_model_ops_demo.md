@@ -7,7 +7,7 @@ This guide demonstrates how to exercise the AI Model Ops stack locally, from boo
 Use the helper generator to materialise a `.env` file that both the API and Celery workers will read:
 
 ```bash
-poetry run python scripts/generate_ai_model_ops_env.py --output config/ai_model_ops_service.env
+poetry run python scripts/env/generate_ai_model_ops_env.py --output config/ai_model_ops_service.env
 ```
 
 The script mirrors the defaults defined by `AiModelOpsSettings` in [`src/ai_model_ops/dependencies.py`](../../src/ai_model_ops/dependencies.py). Re-run it whenever you tweak Redis, database, or artifact settings so every process consumes the same configuration.
@@ -23,10 +23,10 @@ Launch the FastAPI surface and at least two workers — one dedicated to trainin
 poetry run uvicorn src.ai_model_ops.main:app --port 8106
 
 # Terminal 2 – training queue
-poetry run python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2
+poetry run python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 2
 
 # Terminal 3 – optimisation queue
-poetry run python scripts/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1
+poetry run python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1
 ```
 
 Both workers load the same `.env` file so checkpoint directories, Redis channels, and model registry settings stay consistent with the API.
@@ -92,10 +92,10 @@ When jobs complete, checkpoints and metrics are also written to `artifacts/<job_
 
 ## 6. Validate end-to-end behaviour with automation
 
-The repository ships with [`scripts/loadtest_integration.py`](../../scripts/loadtest_integration.py), which orchestrates batches of training and news-ingestion jobs. Run it after starting the API/workers to simulate continuous traffic:
+The repository ships with [`scripts/debug/loadtest_integration.py`](../../scripts/debug/loadtest_integration.py), which orchestrates batches of training and news-ingestion jobs. Run it after starting the API/workers to simulate continuous traffic:
 
 ```bash
-poetry run python scripts/loadtest_integration.py --train-jobs 4 --news-batches 6 --batch-size 20
+poetry run python scripts/debug/loadtest_integration.py --train-jobs 4 --news-batches 6 --batch-size 20
 ```
 
 The script prints job identifiers and aggregates result events, making it a quick regression check for local changes. Tweak the flags to stress specific queues or to validate bug fixes.

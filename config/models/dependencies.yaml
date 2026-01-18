@@ -1,5 +1,5 @@
 # Mapping of AI model families to their Python dependencies and service requirements.
-# Used by scripts/generate_ai_model_ops_env.py and scripts/bootstrap_models.sh.
+# Used by scripts/env/generate_ai_model_ops_env.py and scripts/ai/bootstrap_models.sh.
 common:
   python_modules:
     numpy: numpy

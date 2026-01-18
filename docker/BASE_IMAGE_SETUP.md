@@ -17,19 +17,19 @@
 1. **设置 GitHub CLI**：
    ```bash
    # 运行自动设置脚本
-   ./scripts/setup_github_cli.sh
+   ./scripts/deploy/setup_github_cli.sh
    ```
 
 2. **构建并推送基础镜像**：
    ```bash
    # 自动获取用户名并推送
-   ./scripts/build_and_push_base.sh
+   ./scripts/deploy/build_and_push_base.sh
    ```
 
 3. **更新 Dockerfiles**：
    ```bash
    # 更新所有服务的 Dockerfile
-   python scripts/update_dockerfiles.py
+   python scripts/deploy/update_dockerfiles.py
    ```
 
 4. **构建服务镜像**：
@@ -67,7 +67,7 @@ sudo apt install gh
 
 ```bash
 # 运行 GitHub CLI 设置向导
-./scripts/setup_github_cli.sh
+./scripts/deploy/setup_github_cli.sh
 ```
 
 这个脚本会：
@@ -108,13 +108,13 @@ gh api user --jq '.login'
 
 ```bash
 # 构建并推送基础镜像（自动获取用户名）
-./scripts/build_and_push_base.sh [tag]
+./scripts/deploy/build_and_push_base.sh [tag]
 
 # 示例：推送 latest 标签
-./scripts/build_and_push_base.sh latest
+./scripts/deploy/build_and_push_base.sh latest
 
 # 示例：推送特定版本标签
-./scripts/build_and_push_base.sh v1.0.0
+./scripts/deploy/build_and_push_base.sh v1.0.0
 ```
 
 这个脚本会：
@@ -129,7 +129,7 @@ gh api user --jq '.login'
 
 ```bash
 # 运行脚本更新所有 Dockerfile
-python scripts/update_dockerfiles.py
+python scripts/deploy/update_dockerfiles.py
 ```
 
 这个脚本会：

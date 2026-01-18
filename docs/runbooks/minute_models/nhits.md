@@ -4,12 +4,12 @@
 
 ## 环境准备
 - 使用 Python 3.10+，推荐在仓库根目录执行 `python -m venv .venv && source .venv/bin/activate` 创建虚拟环境。
-- 通过 `python scripts/generate_ai_model_ops_env.py --check` 检查 GPU、驱动及 Redis/消息队列等依赖服务，结果保存在 `config/env_check_report.json`。
+- 通过 `python scripts/env/generate_ai_model_ops_env.py --check` 检查 GPU、驱动及 Redis/消息队列等依赖服务，结果保存在 `config/env_check_report.json`。
 - 确认 `data/`, `logs/`, `training_summaries/`, `artifacts/` 路径可写，以便阶段写入数据与日志。
 
 ## 依赖下载
 ```bash
-./scripts/bootstrap_models.sh --models nhits --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models nhits --report config/env_check_report.json
 ```
 `requirements/models/nhits.txt` 包含 `torch`, `pytorch-lightning`, `statsmodels`, `pandas`, `numpy` 等依赖。若脚本提示缺失模块，可根据报告补齐系统包或在命令后附加内部镜像参数。
 
@@ -25,15 +25,15 @@ confidence: 0.8
 
 ## 数据准备
 - 默认从 payload 的 `data.common` 读取分钟级收盘价序列，也可显式提供 `data.nhits`。
-- 序列长度需 ≥ `encoder_length + prediction_length`（默认 30），不足时可通过 `scripts/train_trend_model.py --rows` 生成更长的合成数据。
+- 序列长度需 ≥ `encoder_length + prediction_length`（默认 30），不足时可通过 `scripts/ai/train_trend_model.py --rows` 生成更长的合成数据。
 - 使用数据校验脚本确认基准与候选数据的一致性：
   ```bash
-  python scripts/validate_trend_datasets.py --baseline data/trend/baseline --candidate data/trend/candidate --mode table --interval 1m
+  python scripts/ai/validate_trend_datasets.py --baseline data/trend/baseline --candidate data/trend/candidate --mode table --interval 1m
   ```
 
 ## 训练命令
 ```bash
-python scripts/train_trend_model.py train \
+python scripts/ai/train_trend_model.py train \
   --model nhits \
   --config config/models/nhits.yaml \
   --rows 512 \
@@ -55,7 +55,7 @@ python scripts/train_trend_model.py train \
 1. 确认 `artifacts/registry` 目录下生成新的 N-HiTS 版本（例如 `nhits-v1.json`）。
 2. 部署：
    ```bash
-   python scripts/deploy_registry_version.py --version nhits-v1 --target-env staging --notes "promote nhits-local"
+   python scripts/deploy/deploy_registry_version.py --version nhits-v1 --target-env staging --notes "promote nhits-local"
    ```
 3. 回滚：选择历史版本号重新执行上述命令，并记录 `--notes "rollback nhits-v0"` 等说明，日志将写入 `logs/deployments.log`。
 

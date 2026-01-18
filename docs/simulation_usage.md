@@ -13,9 +13,9 @@ The `simulate_strategies.py` script provides a framework for:
 
 1.  **Backend Services**: The **Market Data Service** must be running to serve historical data or metadata.
     ```bash
-    ./scripts/backend.sh start market_data
+    ./scripts/run/backend.sh start market_data
     ```
-2.  **Market Data**: You need historical data for the symbol and timeframes you intend to test. You can use the `--auto-backfill` flag to download missing data automatically, or run `scripts/run_backfill.py` beforehand.
+2.  **Market Data**: You need historical data for the symbol and timeframes you intend to test. You can use the `--auto-backfill` flag to download missing data automatically, or run `scripts/data/run_backfill.py` beforehand.
 
 ## Usage
 

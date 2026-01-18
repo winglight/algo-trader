@@ -2,13 +2,13 @@ name: minute_models
 summary: Example minute-level trend model pipeline
 steps:
   - name: install-dependencies
-    command: "./scripts/bootstrap_models.sh"
+    command: "./scripts/ai/bootstrap_models.sh"
   - name: environment-check
-    script: scripts/generate_ai_model_ops_env.py
+    script: scripts/env/generate_ai_model_ops_env.py
     args:
       - "--check"
   - name: data-validation
-    script: scripts/validate_trend_datasets.py
+    script: scripts/ai/validate_trend_datasets.py
     args:
       - "--baseline"
       - "data/trend/baseline"
@@ -19,7 +19,7 @@ steps:
       - "--interval"
       - "1m"
   - name: train-model
-    script: scripts/train_trend_model.py
+    script: scripts/ai/train_trend_model.py
     args:
       - "train"
       - "--model"
@@ -29,7 +29,7 @@ steps:
       - "--rows"
       - "512"
   - name: deploy
-    script: scripts/deploy_registry_version.py
+    script: scripts/deploy/deploy_registry_version.py
     args:
       - "--version"
       - "minute_tft-v1"

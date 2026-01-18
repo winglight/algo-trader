@@ -71,10 +71,10 @@
 
 ## 2. 通用基础设施设计
 1. **环境自检**
-   - 在 `scripts/generate_ai_model_ops_env.py` 中新增 `--check` 选项，检测 Python、CUDA、GPU 显存、磁盘容量、Redis/Kafka 服务连通性，并验证模型依赖。
+   - 在 `scripts/env/generate_ai_model_ops_env.py` 中新增 `--check` 选项，检测 Python、CUDA、GPU 显存、磁盘容量、Redis/Kafka 服务连通性，并验证模型依赖。
    - 输出 `env_check_report.json`（包含结果与建议），失败时自动生成安装命令。
 2. **依赖安装模板**
-   - 新增 `scripts/bootstrap_models.sh` 根据 YAML 清单安装各模型依赖（含系统库、pip 包）。支持 `--models tft,patchtst` 参数组合安装。
+   - 新增 `scripts/ai/bootstrap_models.sh` 根据 YAML 清单安装各模型依赖（含系统库、pip 包）。支持 `--models tft,patchtst` 参数组合安装。
 3. **分钟级数据扩展**
    - `FeatureExtractor` 新增：`transform_static_features()`、`transform_patch_tensor()`、`transform_lob_tensor()`、`generate_calendar_features()`。
    - `DatasetManager` 增强：缓存 npz/Parquet、多模式导出（表格、补丁、LOB 张量），并在 `prepare_split` 中提供 `output_mode` 参数。
@@ -85,9 +85,9 @@
    - `Evaluator` 新增 `evaluate_timeseries()`、`evaluate_classification()`、`evaluate_rl()`，汇总指标并映射到统一 schema。
    - `TrendModelRegistry` 记录 `model_family`、`dependency_versions`、`reward_config`、`ensemble_weights` 等 metadata。
 6. **自动化脚本**
-   - `scripts/train_trend_model.py` 增加 `--model`、`--config`、`--self-check`、`--ensemble-config`。执行顺序：环境自检→数据校验→训练→评估→输出报告。
-   - `scripts/run_model_pipeline.py`：读取 YAML（安装→数据转换→训练→评估→注册→上线模拟），支持批量执行。
-   - `scripts/deploy_registry_version.py`：推送选定版本到线上推理/回测服务，支持回滚。
+   - `scripts/ai/train_trend_model.py` 增加 `--model`、`--config`、`--self-check`、`--ensemble-config`。执行顺序：环境自检→数据校验→训练→评估→输出报告。
+   - `scripts/ai/run_model_pipeline.py`：读取 YAML（安装→数据转换→训练→评估→注册→上线模拟），支持批量执行。
+   - `scripts/deploy/deploy_registry_version.py`：推送选定版本到线上推理/回测服务，支持回滚。
 
 ## 3. 模块设计概览
 | 模块 | 新增/修改内容 | 目标模型 |
@@ -108,7 +108,7 @@
 ### 4.1 Temporal Fusion Transformer (TFT)
 - **总体特点**：结合 LSTM、注意力与静态/动态特征选择，适合分钟级多变量序列，具备可解释性。
 - **安装流程**：
-  1. 执行 `scripts/bootstrap_models.sh --models tft`。
+  1. 执行 `scripts/ai/bootstrap_models.sh --models tft`。
   2. 若 GPU 可用，验证 CUDA ≥11.8，安装 `torch==2.1.*` 与 `pytorch-lightning>=2.1`。
   3. 安装 `pytorch-forecasting`, `optuna`（超参搜索可选）。
 - **配置文件**：在 `config/models/tft.yaml` 定义 `hidden_size`, `lstm_layers`, `attention_head_size`, `dropout`, `static_categoricals` 等。

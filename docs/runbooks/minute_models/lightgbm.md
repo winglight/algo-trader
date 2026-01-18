@@ -4,12 +4,12 @@
 
 ## 环境准备
 - Python 3.10+，建议使用虚拟环境隔离依赖：`python -m venv .venv && source .venv/bin/activate`。
-- 运行 `python scripts/generate_ai_model_ops_env.py --check` 确认基础环境与三方服务可用性，结果存储于 `config/env_check_report.json`。
+- 运行 `python scripts/env/generate_ai_model_ops_env.py --check` 确认基础环境与三方服务可用性，结果存储于 `config/env_check_report.json`。
 - 确保 `data/`, `logs/`, `training_summaries/`, `artifacts/` 目录可写。
 
 ## 依赖下载
 ```bash
-./scripts/bootstrap_models.sh --models lightgbm --report config/env_check_report.json
+./scripts/ai/bootstrap_models.sh --models lightgbm --report config/env_check_report.json
 ```
 脚本将安装 `requirements/models/lightgbm.txt` 中的 `lightgbm`, `pandas`, `numpy`, `scikit-learn` 等依赖。若在无 GPU 环境下运行，仍可使用 CPU 版本 LightGBM。
 
@@ -32,11 +32,11 @@ confidence: 0.88
   }
   ```
 - 默认从 `data.lightgbm` 或配置的 `dataset_key` 读取，若缺失将抛出 `KeyError`。
-- 建议在生成特征后执行 `scripts/validate_trend_datasets.py --mode table --interval 1m` 以核对基础行情数据，确保特征源正确。
+- 建议在生成特征后执行 `scripts/ai/validate_trend_datasets.py --mode table --interval 1m` 以核对基础行情数据，确保特征源正确。
 
 ## 训练命令
 ```bash
-python scripts/train_trend_model.py train \
+python scripts/ai/train_trend_model.py train \
   --model lightgbm \
   --config config/models/lightgbm.yaml \
   --rows 512 \
@@ -59,7 +59,7 @@ python scripts/train_trend_model.py train \
 1. 确认 `artifacts/registry` 生成的新版本（如 `lightgbm-v2.json`）。
 2. 部署：
    ```bash
-   python scripts/deploy_registry_version.py --version lightgbm-v2 --target-env staging --notes "promote lightgbm-local"
+   python scripts/deploy/deploy_registry_version.py --version lightgbm-v2 --target-env staging --notes "promote lightgbm-local"
    ```
 3. 回滚：重新部署旧版本号，`--notes` 标明原因，记录会追加至 `logs/deployments.log`。
 

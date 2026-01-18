@@ -5,7 +5,7 @@
 ## [Unreleased]
 ### Added
 - 验收交付模板，覆盖验收报告、发布说明、变更记录与演示脚本指南。
-- `scripts/run_backtest_demo.py`，自动执行代表性策略并生成验收数据包。
+- `scripts/run/run_backtest_demo.py`，自动执行代表性策略并生成验收数据包。
 
 ### Changed
 - 调整发布流程文档，明确验收产物与会议安排。

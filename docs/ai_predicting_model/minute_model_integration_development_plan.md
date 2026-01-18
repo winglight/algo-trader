@@ -18,7 +18,7 @@
 > 负责人、日期与状态将在项目启动会后填充；所有任务需在每个迭代结束时更新。
 
 ## 阶段 0：环境与治理准备
-### 0.1 脚本：`scripts/generate_ai_model_ops_env.py`
+### 0.1 脚本：`scripts/env/generate_ai_model_ops_env.py`
 - 新增 CLI 参数：`--check`、`--output-report`。
 - 实现函数：
   - `collect_system_info()`：检测 Python 版本、CPU 核心、内存、磁盘、GPU、CUDA 驱动。
@@ -29,16 +29,16 @@
   - `env_check_report.json`（硬件、依赖、建议命令）。
 #### 验收目标与验证
 - 验收目标：在支持的硬件与依赖环境中自动生成 `.env` 文件并输出完整的 `env_check_report.json`，覆盖所有配置键值且无缺失字段。
-- 验证方法：执行 `python scripts/generate_ai_model_ops_env.py --check --output-report`，通过脚本日志与生成文件校验；在 CI 中审阅报告字段。
+- 验证方法：执行 `python scripts/env/generate_ai_model_ops_env.py --check --output-report`，通过脚本日志与生成文件校验；在 CI 中审阅报告字段。
 - 责任角色与成功判据：平台运维（SRE）确认脚本运行一次生成文件完整且无错误退出码即视为通过。
 
-### 0.2 脚本：`scripts/bootstrap_models.sh`
+### 0.2 脚本：`scripts/ai/bootstrap_models.sh`
 - 接收 `--models`、`--conda-env`、`--pip-extra-index-url` 参数。
 - 调用 `python -m pip install -r requirements/<model>.txt`；requirements 按模型拆分。
 - 根据 `env_check_report.json` 输出缺失 GPU 驱动或库的提示。
 #### 验收目标与验证
 - 验收目标：脚本可针对任意模型子集完成依赖安装并根据 `env_check_report.json` 输出针对性的缺失提示。
-- 验证方法：在测试环境执行 `./scripts/bootstrap_models.sh --models tft,lightgbm --conda-env test`，检查日志与安装结果；通过回放脚本输出确认提示信息。
+- 验证方法：在测试环境执行 `./scripts/ai/bootstrap_models.sh --models tft,lightgbm --conda-env test`，检查日志与安装结果；通过回放脚本输出确认提示信息。
 - 责任角色与成功判据：DevOps 工程师验证脚本对至少两种模型组合执行成功（返回码 0）并生成提示信息后完成验收。
 
 ### 0.3 依赖清单
@@ -46,7 +46,7 @@
 - 在 `config/models/dependencies.yaml` 维护模型→依赖映射，供环境自检与自动安装使用。
 #### 验收目标与验证
 - 验收目标：针对每个模型提供独立的依赖文件并与 `dependencies.yaml` 一致，确保脚本可以读取并完成依赖校验。
-- 验证方法：通过 `python scripts/generate_ai_model_ops_env.py --check` 自动校验依赖映射，并由代码审查确认文件清单完整；可选运行单元测试覆盖映射解析。
+- 验证方法：通过 `python scripts/env/generate_ai_model_ops_env.py --check` 自动校验依赖映射，并由代码审查确认文件清单完整；可选运行单元测试覆盖映射解析。
 - 责任角色与成功判据：配置管理员确认所有模型依赖在自检报告中均被识别且无缺失项即通过验收。
 
 ## 阶段 1：数据层开发
@@ -75,7 +75,7 @@
 - 验证方法：执行 `pytest tests/ai/data/test_dataset_manager.py`；手动检查生成的 `.npz` 与导出文件结构。
 - 责任角色与成功判据：数据平台工程师验证所有测试通过且导出的示例文件可被下游加载后视为验收通过。
 
-### 1.3 数据验证脚本：`scripts/validate_trend_datasets.py`
+### 1.3 数据验证脚本：`scripts/ai/validate_trend_datasets.py`
 - 新增参数 `--interval`（默认 `1m`）、`--mode`（`table`/`patch`/`lob`）。
 - 新增校验：
   - 均值/方差对比分钟级基准。
@@ -84,7 +84,7 @@
 - 输出报告：`validation_report.json`，供 CI 上传。
 #### 验收目标与验证
 - 验收目标：脚本可输出包含统计指标与异常提示的 `validation_report.json`，对超出阈值的数据集给出失败标识。
-- 验证方法：执行 `python scripts/validate_trend_datasets.py --interval 1m --mode patch --output validation_report.json`，审阅报告内容并在 CI 中比对阈值。
+- 验证方法：执行 `python scripts/ai/validate_trend_datasets.py --interval 1m --mode patch --output validation_report.json`，审阅报告内容并在 CI 中比对阈值。
 - 责任角色与成功判据：质量工程师确认脚本对正常数据返回通过状态，对构造异常数据返回失败状态，即完成验收。
 
 ## 阶段 2：训练框架插件化
@@ -200,15 +200,15 @@
 - 模块：`src/ai/registry/registry_utils.py`
   - 函数 `capture_dependency_versions(model_list)`。
   - 函数 `generate_registry_manifest(version_id)` 输出 CSV/JSON。
-- 脚本：`scripts/export_registry_manifest.py` 调用上述函数。
+- 脚本：`scripts/deploy/export_registry_manifest.py` 调用上述函数。
 #### 验收目标与验证
 - 验收目标：注册工具可导出包含依赖版本、模型元数据的 CSV/JSON，并与评估报告保持一致。
-- 验证方法：运行 `python scripts/export_registry_manifest.py --version demo` 生成样例清单，人工核对字段；可在 CI 中比较输出与预期模板。
+- 验证方法：运行 `python scripts/deploy/export_registry_manifest.py --version demo` 生成样例清单，人工核对字段；可在 CI 中比较输出与预期模板。
 - 责任角色与成功判据：模型运营人员确认导出的清单在注册系统成功导入且字段齐全后完成验收。
 
 ## 阶段 5：自动化脚本与部署
 ### 5.1 训练 CLI
-- 更新 `scripts/train_trend_model.py`：
+- 更新 `scripts/ai/train_trend_model.py`：
   - 新增子命令 `train`、`ensemble`, `self-check`。
   - `train`：读取 `--model`，合并 `config/models/<model>.yaml` 与 CLI 参数，构造 API payload。
   - `ensemble`：读取 `--ensemble-config`，调用组合引擎。
@@ -216,7 +216,7 @@
 - 输出：训练完成后生成 `training_summary_<job_id>.json`，包含版本号、指标、artifact 路径。
 #### 验收目标与验证
 - 验收目标：CLI 支持三种子命令并生成结构化的训练总结，包含指标、版本、artifact。
-- 验证方法：执行 `python scripts/train_trend_model.py train --model tft --dry-run`（如有）和 `ensemble`、`self-check` 命令，检查输出文件内容；在 CI 中运行针对 CLI 的单元或冒烟测试。
+- 验证方法：执行 `python scripts/ai/train_trend_model.py train --model tft --dry-run`（如有）和 `ensemble`、`self-check` 命令，检查输出文件内容；在 CI 中运行针对 CLI 的单元或冒烟测试。
 - 责任角色与成功判据：自动化工具开发者确认三种子命令执行成功且生成的 `training_summary` 字段完整后完成验收。
 - 交付物：
   - `training_summary_<job_id>.json`（版本号、指标、artifact 路径、耗时统计）。
@@ -224,17 +224,17 @@
   - `docs/runbooks/train_trend_model.md`，包含脚本简介、参数说明、示例命令、常见报错处理与日志定位方法，随每次脚本参数调整更新。
 
 ### 5.2 自动化流水线
-- 新建 `scripts/run_model_pipeline.py`：
+- 新建 `scripts/ai/run_model_pipeline.py`：
   - 解析 YAML（示例 `pipelines/minute_models.yaml`）。
   - 按顺序执行：`bootstrap_models.sh` → `generate_ai_model_ops_env.py --check` → `validate_trend_datasets.py` → `train_trend_model.py` → `deploy_registry_version.py`。
   - 支持 `--dry-run`。
-- 新建 `scripts/deploy_registry_version.py`：
+- 新建 `scripts/deploy/deploy_registry_version.py`：
   - 参数：`--version`, `--target-env`, `--dry-run`。
   - 调用内部 API 更新上线模型；成功后记录到 `logs/deployments.log`。
-- 新建 `scripts/rollback_model.py`：根据版本号从 registry 恢复。
+- 新建 `scripts/ai/rollback_model.py`：根据版本号从 registry 恢复。
 #### 验收目标与验证
 - 验收目标：流水线脚本可根据 YAML 配置串联执行全流程，支持干跑与实际部署，同时记录部署日志。
-- 验证方法：运行 `python scripts/run_model_pipeline.py --config pipelines/minute_models.yaml --dry-run` 验证流程顺序，再在沙箱环境执行真实部署并检查 `logs/deployments.log`；通过回滚脚本恢复指定版本。
+- 验证方法：运行 `python scripts/ai/run_model_pipeline.py --config pipelines/minute_models.yaml --dry-run` 验证流程顺序，再在沙箱环境执行真实部署并检查 `logs/deployments.log`；通过回滚脚本恢复指定版本。
 - 责任角色与成功判据：发布经理确认干跑与真实执行均成功、日志记录完整且回滚脚本有效后完成验收。
 - 交付物：
   - `pipeline_runs/<timestamp>_<pipeline>.json`，记录每一步状态、耗时、输出产物路径。
@@ -246,7 +246,7 @@
 - 在 `config/models/` 添加默认 YAML。
 #### 验收目标与验证
 - 验收目标：为每个模型提供默认配置模板，覆盖训练、评估、部署所需关键参数，并与 CLI 解析兼容。
-- 验证方法：通过代码审查确认模板字段与文档一致；运行 `python scripts/train_trend_model.py train --model tft --config config/models/tft.yaml`（示例）验证加载成功。
+- 验证方法：通过代码审查确认模板字段与文档一致；运行 `python scripts/ai/train_trend_model.py train --model tft --config config/models/tft.yaml`（示例）验证加载成功。
 - 责任角色与成功判据：配置管理员与模型负责人联合签字确认模板在训练 CLI 中加载成功且参数无缺漏后完成验收。
 - 在 `config/ensembles/` 添加样例（TFT+Informer+LightGBM）。
 - 在 `pipelines/` 添加 `minute_models.yaml`（覆盖安装、数据准备、训练、评估、上线）。

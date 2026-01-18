@@ -10,7 +10,7 @@ historical single-batch implementation.
 1. Generate the DOM snapshots and staging environment overrides:
 
    ```bash
-   python scripts/prepare_staging_optimizer_inputs.py --overwrite \
+   python scripts/ai/prepare_staging_optimizer_inputs.py --overwrite \
      --symbol ES-STAGING --points 7200 --frequency-seconds 1 \
      --backend thread --max-workers 6 --worker-concurrency 2 \
      --vector-target-mb 768 --vector-max 96 --topk-limit 40 \
@@ -99,7 +99,7 @@ parity with the baseline. The JSON payloads for both runs contain the full measu
 
 ## Staging Parquet Sample Profile
 
-Synthetic DOM data for `ES-STAGING` was generated with `python scripts/prepare_staging_optimizer_inputs.py --overwrite --symbol ES-STAGING --points 7200 --frequency-seconds 1 --backend thread --max-workers 6 --worker-concurrency 2 --vector-target-mb 768 --vector-max 96 --topk-limit 40 --chunk-threshold 256 --chunk-size 128`.
+Synthetic DOM data for `ES-STAGING` was generated with `python scripts/ai/prepare_staging_optimizer_inputs.py --overwrite --symbol ES-STAGING --points 7200 --frequency-seconds 1 --backend thread --max-workers 6 --worker-concurrency 2 --vector-target-mb 768 --vector-max 96 --topk-limit 40 --chunk-threshold 256 --chunk-size 128`.
 
 Due to network restrictions the container cannot install `pandas`, so load timings were collected with
 `pyarrow.parquet.read_table` as a drop-in measurement.

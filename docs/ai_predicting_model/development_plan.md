@@ -81,13 +81,13 @@
   - `src/ai_model_ops/runtime/training_runner.py`
   - `src/ai_model_ops/runtime/checkpoint.py`
   - `src/ai_model_ops/runtime/event_publisher.py`
-  - `scripts/ai_model_ops_worker.py`
+  - `scripts/ai/ai_model_ops_worker.py`
 - **详细设计**：
   1. `celery_app.py` 定义名为 `ai_model_ops` 的 Celery 实例，使用 Redis，拆分 `train`、`optimize` 队列，配置软超时/并发度。
   2. `tasks.py` 暴露 `run_training_job`、`run_optimize_job`，内部调用 `TrainingRunner` 执行阶段化训练。
   3. `TrainingRunner` 抽象类提供 `execute`、`resume_from_checkpoint`，在 BNN、RL、评估阶段分段上报事件；`CheckpointManager` 负责 `artifacts/<job_id>/`。
   4. `event_publisher.py` 封装 Redis Stream/Kafka 推送，主题统一为 `ai_model_ops.progress/result`。
-  5. Worker 启动脚本 `scripts/ai_model_ops_worker.py` 负责读取配置、拉起 Celery worker。
+  5. Worker 启动脚本 `scripts/ai/ai_model_ops_worker.py` 负责读取配置、拉起 Celery worker。
 - **验证/测试**：
   - `pytest tests/ai_model_ops/test_scheduler.py`
   - 本地运行 `celery -A src.ai_model_ops.scheduler.celery_app worker -Q train --loglevel=info`，提交演示任务观察事件。
@@ -117,13 +117,13 @@
 - **需求**：确保迁移后的数据管线与原逻辑一致，并兼容新闻特征时间对齐。
 - **目标**：提供可复用的数据验证脚本与监控项。
 - **修改内容**：
-  - `scripts/validate_trend_datasets.py`
+  - `scripts/ai/validate_trend_datasets.py`
   - `docs/ai_predicting_model/data_quality_checklist.md`
 - **详细设计**：
   1. 脚本对比迁移前后特征摘要统计（均值、方差、缺失率）。
   2. 预留新闻特征时间戳对齐校验，确保与行情数据同一粒度。
   3. 文档列出异常阈值、告警渠道。
-- **验证/测试**：运行 `python scripts/validate_trend_datasets.py --symbols=...`，生成校验报告并比对阈值。
+- **验证/测试**：运行 `python scripts/ai/validate_trend_datasets.py --symbols=...`，生成校验报告并比对阈值。
 
 ---
 
@@ -139,12 +139,12 @@
   - `src/ai/trend_probability/training/trainer.py`
   - `src/ai/trend_probability/training/evaluator.py`
   - `src/ai/trend_probability/registry.py`
-  - `scripts/train_trend_model.py`
+  - `scripts/ai/train_trend_model.py`
 - **详细设计**：
   1. `Trainer.start_training` 在 `data`、`bnn`、`rl`、`evaluation` 阶段调用 `event_publisher.publish(job_id, stage, metrics)`。
   2. `Evaluator.persist_report` 通过 `ModelRegistry.register_model` 写入指标并返回 `model_version_id`。
   3. `ModelRegistry` 使用 MLflow，配置 `mlflow_tracking_uri`、`model_registry_uri`，支持版本激活与回滚。
-  4. `scripts/train_trend_model.py` 支持 `--use-ai-model-ops`，启用时调用 REST API 提交任务。
+  4. `scripts/ai/train_trend_model.py` 支持 `--use-ai-model-ops`，启用时调用 REST API 提交任务。
 - **验证/测试**：
   - `pytest tests/ai_model_ops/test_training_runner_integration.py`
   - `pytest tests/ai_predicting_model/test_trainer_components.py`
@@ -161,7 +161,7 @@
   2. `hyperparam_pipeline.py` 支持网格/Bayesian 搜索，记录最优参数并触发训练。
   3. 事件流中增加 `stage="hyperparam"` 指标，前端实时展示。
 - **验证/测试**：
-  - 使用假数据运行 `scripts/train_trend_model.py --epochs 1 --use-ai-model-ops` 验证事件顺序。
+  - 使用假数据运行 `scripts/ai/train_trend_model.py --epochs 1 --use-ai-model-ops` 验证事件顺序。
   - 单元测试覆盖超参搜索分支。
 
 ---
@@ -234,7 +234,7 @@
   - `src/news_service/training/trainer.py`
   - `src/news_service/training/evaluator.py`
   - `src/news_service/training/registry.py`
-  - `scripts/train_news_model.py`
+  - `scripts/ai/train_news_model.py`
 - **详细设计**：
   1. `dataset.py` 基于 `datasets.Dataset` 构建训练集，支持情绪标签、多语言。
   2. `model.py` 使用 Transformers（`bert-base-uncased` 或中文模型）封装 `SentimentModelWrapper`。

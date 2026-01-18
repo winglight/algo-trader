@@ -129,7 +129,7 @@ Run the helper script to create `config/optimizer_service.env` with sensible
 defaults for your machine:
 
 ```bash
-python scripts/generate_optimizer_env.py --output config/optimizer_service.env --overwrite
+python scripts/env/generate_optimizer_env.py --output config/optimizer_service.env --overwrite
 ```
 
 The script composes values from `.env.example` and writes the optimizer-specific

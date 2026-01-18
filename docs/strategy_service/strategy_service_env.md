@@ -6,11 +6,11 @@
 - 模板与 `config/strategy_service.env.example` 内容保持同步，可通过脚本快速生成后根据部署环境调整。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_strategy_env.py`，默认写入 `config/strategy_service.env`。
+- 执行 `python scripts/env/generate_strategy_env.py`，默认写入 `config/strategy_service.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.strategy`）。
   - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删人工调优后的配置。
-- 生成脚本会优先读取根目录 `.env.example` 与 `config/strategy_service.env.example` 的模板值，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_strategy_example_defaults()` 等助手函数统一解析，确保生成的 `.env.strategy` 与服务运行时加载的基线完全一致。【F:scripts/generate_strategy_env.py†L16-L164】
+- 生成脚本会优先读取根目录 `.env.example` 与 `config/strategy_service.env.example` 的模板值，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_strategy_example_defaults()` 等助手函数统一解析，确保生成的 `.env.strategy` 与服务运行时加载的基线完全一致。【F:scripts/env/generate_strategy_env.py†L16-L164】
 
 ## 3. 模板字段说明
 - **FastAPI 元数据**：`STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址；对应默认值来自 `config/strategy_service.env.example` 与 `.env.example`，`load_strategy_example_defaults()` 会在服务启动与 pytest fixture 中重用这套模板。【F:src/strategy_service/config.py†L16-L207】【F:tests/strategy/conftest.py†L10-L104】

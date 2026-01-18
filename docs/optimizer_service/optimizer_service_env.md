@@ -6,11 +6,11 @@
 - 脚本输出与 `config/optimizer_service.env.example` 保持同步，可在生成后按部署目标调整具体数值。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_optimizer_env.py`，默认写入 `config/optimizer_service.env`。
+- 执行 `python scripts/env/generate_optimizer_env.py`，默认写入 `config/optimizer_service.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.optimizer`）。
   - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删调优后的配置。
-- 生成脚本会先解析根目录 `.env.example` 与 `config/optimizer_service.env.example`，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_optimizer_example_defaults()`、`apply_root_env_overrides()` 等助手函数生成最终配置，确保 CLI 输出与运行时默认值一致。【F:scripts/generate_optimizer_env.py†L16-L185】
+- 生成脚本会先解析根目录 `.env.example` 与 `config/optimizer_service.env.example`，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_optimizer_example_defaults()`、`apply_root_env_overrides()` 等助手函数生成最终配置，确保 CLI 输出与运行时默认值一致。【F:scripts/env/generate_optimizer_env.py†L16-L185】
 
 ## 3. 模板字段说明
 - **FastAPI 元数据**：`OPTIMIZER_APP_NAME`、`OPTIMIZER_APP_VERSION`、`OPTIMIZER_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址；默认值来源于 `config/optimizer_service.env.example` 与 `.env.example`，`load_optimizer_example_defaults()` 在 FastAPI 应用初始化时重用同一套模板。【F:src/optimizer_service/config.py†L17-L182】【F:src/optimizer_service/application.py†L32-L108】

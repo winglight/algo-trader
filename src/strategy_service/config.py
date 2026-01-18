@@ -12,8 +12,8 @@ try:  # pragma: no cover - optional dependency
 except Exception:  # pragma: no cover - executed when PyYAML is absent
     yaml = None  # type: ignore[assignment]
 
-from scripts._env_shared import _parse_env_file
-from scripts.pubsub_channels import resolve_account_channels
+from scripts.env._env_shared import _parse_env_file
+from scripts.debug.pubsub_channels import resolve_account_channels
 
 __all__ = [
     "ScannerDefaults",

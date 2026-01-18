@@ -6,11 +6,11 @@
 - 模板与 `config/market_data_service.env.example` 内容同步，可通过脚本快速更新并在部署前按需修改。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_market_data_env.py`，默认写入 `config/market_data_service.env`。
+- 执行 `python scripts/env/generate_market_data_env.py`，默认写入 `config/market_data_service.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.market_data`）。
   - `--overwrite`：若目标文件存在需显式带上该参数才会覆盖，防止误覆盖手动调优后的配置。
-- 生成脚本会先加载根目录 `.env.example` 以及 `config/market_data_service.env.example` 的模板值，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`set_value_from_template()` 与 `apply_root_env_overrides()` 等助手函数合并，确保所有环境的默认值与示例模板保持一致。【F:scripts/generate_market_data_env.py†L17-L161】
+- 生成脚本会先加载根目录 `.env.example` 以及 `config/market_data_service.env.example` 的模板值，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`set_value_from_template()` 与 `apply_root_env_overrides()` 等助手函数合并，确保所有环境的默认值与示例模板保持一致。【F:scripts/env/generate_market_data_env.py†L17-L161】
 
 ## 3. 模板字段说明
 - **FastAPI 元数据**：`MARKET_DATA_APP_NAME`、`MARKET_DATA_APP_VERSION`、`MARKET_DATA_DOCS_URL` 等控制服务标题、版本与 OpenAPI 文档路径；对应默认值直接来源于 `config/market_data_service.env.example` 与 `.env.example`，服务端加载器通过 `load_market_data_example_defaults()` 与 `load_market_data_api_settings()` 还原与 CLI 相同的基线。【F:src/market_data/config.py†L18-L204】

@@ -9,7 +9,7 @@
    - 建议使用 8 核及以上的物理或虚拟机，允许通过 `taskset`/`numactl` 控制 CPU 亲和性。
    - 若需对比 Dask，请额外安装 `dask[distributed]`，并确认可以在本地启动 scheduler + worker。
 2. **数据与配置**：
-   - 使用 `tests/optimizer_service` 提供的合成数据或通过 `scripts/generate_market_data_env.py` 拉取真实行情快照。
+   - 使用 `tests/optimizer_service` 提供的合成数据或通过 `scripts/env/generate_market_data_env.py` 拉取真实行情快照。
    - 调整 `OptimizerServiceSettings` 中的 `vector_batch_max_combinations`、`execution_backend`、`execution_max_workers` 等关键参数，以覆盖同步 / 线程 / Dask 三种模式。
 
 ## 建议压测脚本

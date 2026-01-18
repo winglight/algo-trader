@@ -6,11 +6,11 @@
 - 模板默认与 `config/risk_service.env.example` 保持同步，可在生成后按部署环境修改。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_risk_env.py`，默认写入 `config/risk_service.env`。
+- 执行 `python scripts/env/generate_risk_env.py`，默认写入 `config/risk_service.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（如 `--output ./deploy/.env.risk`）。
   - `--overwrite`：若目标文件已存在需显式添加以覆盖，避免误删人工调整的内容。
-- 生成脚本会先读取根目录 `.env.example` 与 `config/risk_service.env.example` 的模板，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_risk_example_defaults()` 等助手函数统一解析默认值，确保 CLI 输出、测试与运行时加载到的基线一致。【F:scripts/generate_risk_env.py†L15-L156】
+- 生成脚本会先读取根目录 `.env.example` 与 `config/risk_service.env.example` 的模板，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_risk_example_defaults()` 等助手函数统一解析默认值，确保 CLI 输出、测试与运行时加载到的基线一致。【F:scripts/env/generate_risk_env.py†L15-L156】
 
 ## 3. 模板字段说明
 - **FastAPI 元数据**：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址；这些缺省值来自 `config/risk_service.env.example` 和 `.env.example`，`load_risk_example_defaults()` 会在服务启动及 pytest fixture 中重用同样的模板，避免出现漂移。【F:src/risk_service/config.py†L18-L206】【F:tests/risk/conftest.py†L14-L182】

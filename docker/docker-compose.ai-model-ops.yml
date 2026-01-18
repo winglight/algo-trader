@@ -23,7 +23,7 @@ services:
     command:
       [
         "python",
-        "scripts/ai_model_ops_worker.py",
+        "scripts/ai/ai_model_ops_worker.py",
         "--queues",
         "ai_model_ops.train",
         "--concurrency",
@@ -44,7 +44,7 @@ services:
     command:
       [
         "python",
-        "scripts/ai_model_ops_worker.py",
+        "scripts/ai/ai_model_ops_worker.py",
         "--queues",
         "ai_model_ops.optimize",
         "--concurrency",

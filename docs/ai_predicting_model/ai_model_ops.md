@@ -63,7 +63,7 @@ CI/CD 流水线建议包含以下阶段：
    - `docker build -f docker/Dockerfile.base -t algo-trader/base:latest .`
    - `docker build -f docker/Dockerfile.ai-model-ops -t algo-trader/ai-model-ops:${GIT_SHA} .`
 2. **单元测试**：执行 `pytest tests/ai_model_ops` 以及 `pytest tests/ai_predicting_model -m "not news"`。
-3. **端到端演练**（可选）：通过 `docker compose -f docker/docker-compose.ai-model-ops.yml up -d` 启动集群，运行 `scripts/train_trend_model.py` 提交演示任务并校验模型产物。
+3. **端到端演练**（可选）：通过 `docker compose -f docker/docker-compose.ai-model-ops.yml up -d` 启动集群，运行 `scripts/ai/train_trend_model.py` 提交演示任务并校验模型产物。
 4. **制品发布**：将镜像推送至镜像仓库，生成包含配置、指标抓取说明的发布记录。
 
 ## Worker 与队列并发策略
@@ -72,10 +72,10 @@ CI/CD 流水线建议包含以下阶段：
 
 | 服务 | 消费队列 | 建议并发 | 适用场景 | Compose/K8s 启动命令 |
 | --- | --- | --- | --- | --- |
-| `worker-train` | `ai_model_ops.train` | 4（可按 CPU 核数调节） | 常规训练、回测任务 | `python scripts/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 4` |
-| `worker-optimize` | `ai_model_ops.optimize` | 1 | 超参优化、AutoML 任务，限制同机仅运行一个作业 | `python scripts/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1` |
+| `worker-train` | `ai_model_ops.train` | 4（可按 CPU 核数调节） | 常规训练、回测任务 | `python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train --concurrency 4` |
+| `worker-optimize` | `ai_model_ops.optimize` | 1 | 超参优化、AutoML 任务，限制同机仅运行一个作业 | `python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.optimize --concurrency 1` |
 
-`scripts/ai_model_ops_worker.py` 现支持 `--queues` 与 `--concurrency` 参数，可在裸机、Compose、Kubernetes 部署中灵活覆盖配置文件值。生产环境建议：
+`scripts/ai/ai_model_ops_worker.py` 现支持 `--queues` 与 `--concurrency` 参数，可在裸机、Compose、Kubernetes 部署中灵活覆盖配置文件值。生产环境建议：
 
 - 将 `worker-optimize` 调度到独立节点或为其容器配置更高内存 / GPU 配额；
 - 若需横向扩容优化任务，可增加多台 `worker-optimize` 主机，每台仍保持 `--concurrency 1`，由调度器实现多机并行；
