@@ -29,11 +29,11 @@ COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
 # Copy only required scripts
-COPY scripts/backend.sh ./scripts/backend.sh
-COPY scripts/_env_shared.py ./scripts/_env_shared.py
-COPY scripts/_env_shared.py ./_env_shared.py
-COPY scripts/pubsub_channels.py ./scripts/pubsub_channels.py
-COPY scripts/generate_market_data_env.py ./scripts/generate_market_data_env.py
+COPY scripts/run/backend.sh ./scripts/run/backend.sh
+COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
+COPY scripts/env/_env_shared.py ./_env_shared.py
+COPY scripts/debug/pubsub_channels.py ./scripts/debug/pubsub_channels.py
+COPY scripts/env/generate_market_data_env.py ./scripts/env/generate_market_data_env.py
 
 # Runtime will generate config from /app/.env
 
@@ -44,8 +44,8 @@ ENV PYTHONPATH=/app/src \
     DATA_DIR=/app/data
 
 # Make scripts executable
-RUN chmod +x ./scripts/backend.sh
+RUN chmod +x ./scripts/run/backend.sh
 
 EXPOSE 8102
 
-CMD ["./scripts/backend.sh", "market-data"]
+CMD ["./scripts/run/backend.sh", "market-data"]

@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Mapping, Tuple
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
-from scripts._env_shared import _parse_env_file
-from scripts.pubsub_channels import (
+from scripts.env._env_shared import _parse_env_file
+from scripts.debug.pubsub_channels import (
     resolve_account_channels,
     resolve_market_data_channels,
     resolve_orders_channels,

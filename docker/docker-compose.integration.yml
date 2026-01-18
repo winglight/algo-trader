@@ -22,7 +22,7 @@ services:
 
   ai-model-ops-worker:
     image: algo-trader/ai-model-ops:integration
-    command: ["python", "scripts/ai_model_ops_worker.py"]
+    command: ["python", "scripts/ai/ai_model_ops_worker.py"]
     environment:
       - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
       - AI_MODEL_OPS_INTEGRATION_CONFIG=/app/config/integration.yml

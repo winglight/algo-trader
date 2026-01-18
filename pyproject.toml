@@ -29,8 +29,8 @@ ignore = [
 [tool.mypy]
 python_version = "3.11"
 files = [
-    "scripts/compare_backtest_artifacts.py",
-    "scripts/check_backtest_coverage.py",
+    "scripts/debug/compare_backtest_artifacts.py",
+    "scripts/debug/check_backtest_coverage.py",
     "src/backtest_service/validation",
     "tests/backtest/test_flow.py",
 ]

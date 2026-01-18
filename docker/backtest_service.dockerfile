@@ -21,7 +21,7 @@ ENV PYTHONPATH=/app/src \
     LOG_DIR=/app/logs \
     DATA_DIR=/app/data
 
-RUN chmod +x ./scripts/generate_backtest_openapi.py
+RUN chmod +x ./scripts/maintenance/generate_backtest_openapi.py
 
 EXPOSE 8108
 

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/run/frontend.sh <command>
+
+Commands:
+  install        Install npm dependencies (uses npm ci when lockfile is present)
+  dev            Run the Vite dev server on 0.0.0.0 (PORT env overrides default 5173)
+  build          Build the production bundle
+  preview        Serve the production bundle for inspection (PREVIEW_PORT env overrides default 4173)
+  lint           Run ESLint against the source tree
+  check          Run lint and TypeScript project build sequentially
+
+Any additional arguments after the command are forwarded to the underlying npm script.
+USAGE
+}
+
+ensure_npm() {
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "npm is required but was not found on PATH" >&2
+    exit 1
+  fi
+}
+
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+frontend_dir="${project_root}/frontend"
+
+run_install() {
+  ensure_npm
+  cd "$frontend_dir"
+  if [ -d node_modules ]; then
+    return
+  fi
+
+  if [ -f package-lock.json ]; then
+    npm ci || npm install
+  else
+    npm install
+  fi
+}
+
+run_npm_script() {
+  local script="$1"
+  shift || true
+  ensure_npm
+  cd "$frontend_dir"
+  run_install
+  npm run "$script" -- "$@"
+}
+
+command="${1:-}"
+if [ -z "$command" ]; then
+  usage
+  exit 1
+fi
+shift || true
+
+case "$command" in
+  install)
+    run_install
+    ;;
+  dev)
+    port="${PORT:-5173}"
+    run_npm_script build
+    run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
+    ;;
+  build)
+    run_npm_script build "$@"
+    ;;
+  preview)
+    port="${PREVIEW_PORT:-4173}"
+    run_npm_script preview --host 0.0.0.0 --port "$port" "$@"
+    ;;
+  lint)
+    run_npm_script lint "$@"
+    ;;
+  check)
+    ensure_npm
+    cd "$frontend_dir"
+    run_install
+    npm run lint -- "$@"
+    npm run build
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $command" >&2
+    usage
+    exit 1
+    ;;
+esac
