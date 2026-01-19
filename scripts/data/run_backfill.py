@@ -26,7 +26,7 @@ import httpx
 import os
 
 # Ensure project root is on sys.path so `src.*` imports work when running directly
-_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -304,9 +304,7 @@ def _normalize_bar_records(
     return records
 
 
-def _duration_for_async(range_start: datetime, range_end: datetime, override: str | None) -> str:
-    if override:
-        return override
+def _duration_for_async(range_start: datetime, range_end: datetime) -> str:
     duration = _duration_from_bounds(range_start, range_end)
     if duration.endswith(" S"):
         return "1 D"
@@ -354,8 +352,13 @@ def _build_retry_command(
     parts = [
         "python",
         "scripts/data/run_backfill.py",
-        "--service-url",
-        args.service_url,
+    ]
+    if args.service_url:
+        parts.extend(["--service-url", args.service_url])
+    elif args.direct_ib:
+        parts.append("--direct-ib")
+
+    parts.extend([
         "--symbol",
         args.symbol,
         "--timeframe",
@@ -364,9 +367,8 @@ def _build_retry_command(
         _format_iso(start),
         "--end",
         _format_iso(end),
-    ]
+    ])
     if args.direct_ib:
-        parts.append("--direct-ib")
         if args.ib_host:
             parts.extend(["--ib-host", args.ib_host])
         if args.ib_port:
@@ -397,8 +399,6 @@ def _build_retry_command(
             parts.extend(["--ib-trading-class", args.ib_trading_class])
         if args.ib_expiry:
             parts.extend(["--ib-expiry", args.ib_expiry])
-        if args.ib_duration:
-            parts.extend(["--ib-duration", args.ib_duration])
         if args.ib_retry_exchange:
             parts.extend(["--ib-retry-exchange", args.ib_retry_exchange])
         if args.ib_retry_primary_exchange:
@@ -527,7 +527,9 @@ async def run_backfill(
         pool=args.pool_timeout,
     )
 
-    client = MarketDataServiceClient(args.service_url, timeout=timeout)
+    client: MarketDataServiceClient | None = None
+    if args.service_url:
+        client = MarketDataServiceClient(args.service_url, timeout=timeout)
     ib_client: IBAsyncClient | None = None
     qualified_contract: Any | None = None
     qualified_contract_key: tuple[Any, ...] | None = None
@@ -686,7 +688,7 @@ async def run_backfill(
                                 range_end: datetime,
                             ) -> list[dict[str, Any]]:
                                 duration = _duration_for_async(
-                                    range_start, range_end, args.ib_duration
+                                    range_start, range_end
                                 )
                                 retry_attempts = max(1, args.ib_retry_attempts)
                                 retry_delay = max(0.0, args.ib_retry_delay)
@@ -838,6 +840,7 @@ async def run_backfill(
 
                         job = await manager.run_backfill_job(job.id, runner=_runner)
                     else:
+                        assert client is not None
                         job = await manager.run_backfill_job_with_service(
                             job.id,
                             client=client,
@@ -966,7 +969,13 @@ async def run_backfill(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run a market-data backfill locally.")
-    parser.add_argument("--service-url", required=True, help="Market data service base URL.")
+    mode_group = parser.add_mutually_exclusive_group(required=True)
+    mode_group.add_argument("--service-url", help="Market data service base URL.")
+    mode_group.add_argument(
+        "--direct-ib",
+        action="store_true",
+        help="Fetch historical bars directly from IB using a dedicated client id.",
+    )
     parser.add_argument("--symbol", required=True, help="Instrument symbol (e.g. ES).")
     parser.add_argument("--timeframe", default="bar_1m", help="Data type / timeframe.")
     parser.add_argument("--start", required=True, help="Inclusive start (ISO 8601, e.g. 2024-01-01T00:00:00Z).")
@@ -1052,11 +1061,6 @@ def main() -> None:
         action="store_true",
         help="Skip catalog refresh after each chunk (avoids long filesystem scans).",
     )
-    parser.add_argument(
-        "--direct-ib",
-        action="store_true",
-        help="Fetch historical bars directly from IB using a dedicated client id.",
-    )
     parser.add_argument("--ib-host", help="IB gateway host for direct IB backfill.")
     parser.add_argument("--ib-port", type=int, help="IB gateway port for direct IB backfill.")
     parser.add_argument("--ib-client-id", type=int, help="IB client id for direct IB backfill.")
@@ -1124,10 +1128,6 @@ def main() -> None:
     parser.add_argument(
         "--ib-expiry",
         help="Override IB lastTradeDateOrContractMonth (YYYYMM or YYYYMMDD).",
-    )
-    parser.add_argument(
-        "--ib-duration",
-        help="Override IB durationStr for direct IB requests (e.g. '10 D').",
     )
     parser.add_argument(
         "--ib-retry-exchange",
