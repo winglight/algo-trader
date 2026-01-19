@@ -23,7 +23,6 @@ from ..risk.strategy_manager import (
     StrategyRiskEvaluationResult,
     StrategyRiskManager,
 )
-from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from .base import BaseStrategy
@@ -394,7 +393,6 @@ class StrategyOrderExecutor:
         metadata_provider: StrategyMetadataProvider | None = None,
         position_provider: PositionProvider | None = None,
         position_snapshot_lookup: SnapshotPositionLookup | None = None,
-        strategy_hierarchy: StrategyHierarchy | None = None,
         event_publisher: PubSubChannel | None = None,
         redis_manager: RedisClientManager | None = None,
         exit_cooldown_seconds: float = 60.0,
@@ -406,7 +404,6 @@ class StrategyOrderExecutor:
         self._metadata_provider = metadata_provider or (lambda strategy: {})
         self._position_provider = position_provider
         self._snapshot_position_lookup = position_snapshot_lookup
-        self._hierarchy = strategy_hierarchy
         self._logger = LOGGER.getChild("StrategyOrderExecutor")
         self._event_publisher = event_publisher
         self._redis_manager = redis_manager
@@ -1585,25 +1582,7 @@ class StrategyOrderExecutor:
         strategy_identifier: StrategyIdentifier | None,
         owner_hint: StrategyIdentifier | None = None,
     ) -> StrategyIdentifier | None:
-        hierarchy = getattr(self, "_hierarchy", None)
         owner_hint = owner_hint or getattr(strategy, "metrics_owner_id", None)
-        candidates = (
-            owner_hint,
-            strategy_identifier,
-            getattr(strategy, "identifier", None),
-            getattr(strategy, "name", None),
-        )
-        if hierarchy is not None:
-            for candidate in candidates:
-                if candidate is None:
-                    continue
-                context = hierarchy.resolve_owner(candidate)
-                if context is None:
-                    continue
-                owner = context.metrics_owner_id or context.strategy_id
-                resolved_owner = normalize_strategy_identifier(owner)
-                if resolved_owner is not None:
-                    return resolved_owner
         resolved_hint = normalize_strategy_identifier(owner_hint)
         if resolved_hint is not None:
             return resolved_hint
@@ -1638,7 +1617,6 @@ class OrdersEventBridge:
         fill_channel: str,
         channel_prefix: str = "",
         risk_manager: StrategyRiskManager | None = None,
-        strategy_hierarchy: StrategyHierarchy | None = None,
     ) -> None:
         self._pubsub = pubsub
         self._performance = performance_service
@@ -1646,7 +1624,6 @@ class OrdersEventBridge:
         self._fill_channel = fill_channel
         self._channel_prefix = channel_prefix or ""
         self._risk_manager = risk_manager
-        self._hierarchy = strategy_hierarchy
         self._tasks: list[asyncio.Task[None]] = []
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
@@ -1800,34 +1777,8 @@ class OrdersEventBridge:
             strategy_key = normalize_strategy_identifier(strategy_name)
         strategy_identifier = strategy_key
         metrics_owner_hint = normalize_strategy_identifier(info.get("metrics_owner_id"))
-        context = self._resolve_owner_context(
-            strategy_id=strategy_key,
-            strategy_name=strategy_name,
-            metrics_owner_id=metrics_owner_hint,
-        )
         symbol = info.get("symbol")
-        if context is not None:
-            resolved_owner = normalize_strategy_identifier(
-                context.metrics_owner_id or context.strategy_id
-            )
-            if resolved_owner is not None:
-                metrics_owner_hint = resolved_owner
-            context_strategy = normalize_strategy_identifier(context.strategy_id)
-            if context_strategy is not None:
-                strategy_key = context_strategy
-                strategy_identifier = context_strategy
-            if context.symbol:
-                info["symbol"] = context.symbol
-                if not symbol:
-                    symbol = context.symbol
-            parent_name = None
-            if isinstance(context.metadata, Mapping):
-                parent_name = context.metadata.get("parent")
-            if parent_name:
-                strategy_name = parent_name
-            if metrics_owner_hint is not None:
-                info["metrics_owner_id"] = metrics_owner_hint
-        elif metrics_owner_hint is not None:
+        if metrics_owner_hint is not None:
             info["metrics_owner_id"] = metrics_owner_hint
         owner_identifier = metrics_owner_hint or strategy_key or normalize_strategy_identifier(strategy_name)
         if owner_identifier is None:
@@ -1950,24 +1901,6 @@ class OrdersEventBridge:
         if self._channel_prefix:
             return f"{self._channel_prefix}{name}"
         return name
-
-    def _resolve_owner_context(
-        self,
-        *,
-        strategy_id: StrategyIdentifier | None,
-        strategy_name: StrategyIdentifier | str | None,
-        metrics_owner_id: StrategyIdentifier | None,
-    ) -> StrategyOwnerContext | None:
-        hierarchy = getattr(self, "_hierarchy", None)
-        if hierarchy is None:
-            return None
-        for candidate in (strategy_id, strategy_name, metrics_owner_id):
-            if candidate is None:
-                continue
-            context = hierarchy.resolve_owner(candidate)
-            if context is not None:
-                return context
-        return None
 
 
 def _ensure_mapping(value: Any) -> MutableMapping[str, Any] | None:

@@ -47,7 +47,6 @@ from ..server.discovery import RedisServiceDiscovery
 from ..server.market_data import MarketDataServiceUnavailable
 from ..data_layer import reset_data_source_manager
 from ..strategy.resources import StrategyServiceResources, ProtectiveStopHandler
-from ..strategy.scanner.events import ScannerEventPublisher
 from ..strategy.runner import StrategyRunner
 from ..strategy.orders_client import AsyncOrdersClient, OrdersEventBridge
 from ..server.account import AccountServiceClient
@@ -475,10 +474,6 @@ def create_app(
         strategy_throttles = dict(resources.market_data_throttles)
         orders_config_resolver: ServiceConfigResolver | None = None
         market_data_config_resolver: ServiceConfigResolver | None = None
-        scanner_scheduler: Any | None = resources.scanner_scheduler
-        ib_scanner_client: Any | None = resources.ib_scanner_client
-        child_controller: Any | None = resources.child_strategy_controller
-        strategy_hierarchy: Any | None = resources.strategy_hierarchy
 
         def _set_runner_status(ready: bool, reason: str | None) -> None:
             app.state.strategy_runner_status = {"ready": ready, "reason": reason}
@@ -783,10 +778,6 @@ def create_app(
 
             if init_error is None and resources.order_executor is not None:
                 runner = resources.create_runner()
-                scanner_scheduler = resources.scanner_scheduler
-                ib_scanner_client = resources.ib_scanner_client
-                child_controller = resources.child_strategy_controller
-                strategy_hierarchy = resources.strategy_hierarchy
                 _set_runner_status(True, None)
                 break
 
@@ -1128,86 +1119,8 @@ def create_app(
         if runner is not None:
             resources.attach_market_data_handlers(runner)
             resources.attach_risk_manager_handlers(runner)
-        scanner_scheduler = resources.scanner_scheduler
-        ib_scanner_client = resources.ib_scanner_client
-        child_controller = resources.child_strategy_controller
-        strategy_hierarchy = resources.strategy_hierarchy
-        await _call_lifecycle(ib_scanner_client, "connect", "start")
-        await _call_lifecycle(scanner_scheduler, "start")
-        if scanner_scheduler is not None:
-            app.state.scanner_scheduler = scanner_scheduler
-        if ib_scanner_client is not None:
-            app.state.ib_scanner_client = ib_scanner_client
-        if child_controller is not None:
-            app.state.child_strategy_controller = child_controller
-        if strategy_hierarchy is not None:
-            app.state.strategy_hierarchy = strategy_hierarchy
-
-        async def _seed_scanner_metadata() -> None:
-            try:
-                await resources.refresh_scanner_metadata_snapshot(logger=LOGGER)
-            except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
-                raise
-            except Exception:  # pragma: no cover - defensive safeguard
-                LOGGER.exception("Background scanner metadata refresh failed")
-
-        if ib_scanner_client is not None:
-            task = asyncio.create_task(
-                _seed_scanner_metadata(),
-                name="scanner-metadata-refresh",
-            )
-            background_tasks.append(task)
-        scanner_event_publisher: ScannerEventPublisher | None = None
-        pubsub_channel = resources.pubsub_channel
-        if pubsub_channel is not None:
-            children_channel = (
-                settings.scanner_children_channel or "scanner_children"
-            )
-            results_channel = (
-                settings.scanner_results_channel or "scanner_results"
-            )
-            prefix_value = resources.shared_dependencies.get("redis_channel_prefix", "")
-            prefix = str(prefix_value or "")
-            scanner_event_publisher = ScannerEventPublisher(
-                pubsub_channel,
-                children_channel=children_channel,
-                results_channel=results_channel,
-                channel_prefix=prefix,
-                logger=LOGGER.getChild("scanner.events"),
-            )
-            resources.scanner_event_publisher = scanner_event_publisher
-        else:
-            resources.scanner_event_publisher = None
-        if scanner_event_publisher is not None:
-            resources.shared_dependencies[
-                "scanner_event_publisher"
-            ] = scanner_event_publisher
-            if child_controller is not None:
-                setter = getattr(child_controller, "set_event_publisher", None)
-                if callable(setter):
-                    try:
-                        setter(scanner_event_publisher)
-                    except Exception:  # pragma: no cover - defensive bridge
-                        LOGGER.debug(
-                            "Child controller rejected scanner event publisher", exc_info=True
-                        )
-                elif hasattr(child_controller, "event_publisher"):
-                    try:
-                        setattr(child_controller, "event_publisher", scanner_event_publisher)
-                    except Exception:  # pragma: no cover - defensive bridge
-                        LOGGER.debug(
-                            "Failed to assign scanner event publisher attribute", exc_info=True
-                        )
-            if performance_service is not None:
-                performance_service.set_runtime_observer(
-                    scanner_event_publisher.publish_results
-                )
-            app.state.scanner_event_publisher = scanner_event_publisher
-        else:
-            resources.shared_dependencies.pop("scanner_event_publisher", None)
-            if performance_service is not None:
-                performance_service.set_runtime_observer(None)
-            app.state.scanner_event_publisher = None
+        if performance_service is not None:
+            performance_service.set_runtime_observer(None)
         if orders_endpoint is not None:
             resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
         else:
@@ -1439,7 +1352,6 @@ def create_app(
                 fill_channel=settings.orders_fill_channel,
                 channel_prefix=settings.orders_channel_prefix or "",
                 risk_manager=resources.risk_manager,
-                strategy_hierarchy=strategy_hierarchy,
             )
             await orders_event_bridge.start()
             app.state.orders_event_bridge = orders_event_bridge
@@ -1597,8 +1509,6 @@ def create_app(
                     LOGGER.exception("Failed to stop account snapshot listener")
             if resources.subscription_coordinator is not None:
                 await resources.subscription_coordinator.release_all()
-            await _call_lifecycle(scanner_scheduler, "stop", "shutdown")
-            await _call_lifecycle(ib_scanner_client, "disconnect", "close", "stop")
             await _call_lifecycle(child_controller, "shutdown", "close", "stop")
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
