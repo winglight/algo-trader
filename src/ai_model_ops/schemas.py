@@ -7,7 +7,7 @@ from enum import Enum
 import re
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import AliasChoices, BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 class JobType(str, Enum):
@@ -292,6 +292,8 @@ class NewsModelRegistrationRequest(BaseModel):
 class NewsModelRegistrationResponse(BaseModel):
     """Response returned after registering a news sentiment model."""
 
+    model_config = ConfigDict(protected_namespaces=())
+
     model_id: str = Field(..., description="Identifier assigned to the registered news model.")
     version: str = Field(..., description="Version identifier for the registered model.")
     active: bool = Field(..., description="Whether the version is currently the default for fusion.")
@@ -426,6 +428,8 @@ class JobResultSummary(BaseModel):
 class ActivationOverview(BaseModel):
     """Details about the currently active model version."""
 
+    model_config = ConfigDict(protected_namespaces=())
+
     model_name: str = Field(..., description="Name of the trend model.")
     version: str = Field(..., description="Activated model version identifier.")
     activated_at: Optional[datetime] = Field(
@@ -446,6 +450,8 @@ class ActivationOverview(BaseModel):
 
 class AiModelOpsOverviewResponse(BaseModel):
     """Aggregated overview used by the dashboard."""
+
+    model_config = ConfigDict(protected_namespaces=())
 
     model_name: str = Field(..., description="Canonical name of the trend probability model.")
     fusion: FusionOverview = Field(..., description="Fusion defaults shared across jobs.")

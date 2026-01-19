@@ -231,7 +231,7 @@ class NewsModelRegistrationRequest(BaseModel):
 class NewsModelRegistrationResponse(BaseModel):
     """Response returned when registering a news sentiment model."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     model_id: str = Field(alias="model_id")
     version: str
@@ -474,7 +474,7 @@ class JobResultSummary(BaseModel):
 class ActivationOverview(BaseModel):
     """Snapshot describing the currently active model version."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     model_name: str = Field(alias="model_name")
     version: str
@@ -489,7 +489,7 @@ class ActivationOverview(BaseModel):
 class AiModelOpsOverviewResponse(BaseModel):
     """Aggregated overview response returned by the downstream service."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     model_name: str = Field(alias="model_name")
     fusion: FusionOverview

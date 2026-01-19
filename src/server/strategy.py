@@ -937,6 +937,33 @@ class StrategyServiceClient:
                 pass
             raise StrategyServiceResponseError(502, "Invalid performance payload") from exc
 
+    async def evaluate_performance(
+        self,
+        *,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        strategy_ids: list[int] | None = None,
+    ) -> Mapping[str, Any]:
+        params = {}
+        if start_date:
+            params["start_date"] = start_date.isoformat()
+        if end_date:
+            params["end_date"] = end_date.isoformat()
+        if strategy_ids:
+            params["strategy_ids"] = strategy_ids
+
+        payload = await self._request(
+            "GET",
+            "/strategies/performance/evaluate",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
     async def get_performance_summary(
         self,
         strategy_id: StrategyIdentifier,
@@ -1053,30 +1080,6 @@ class StrategyServiceClient:
                 502, "Strategy service returned an unexpected payload"
             )
         return dict(payload)
-
-    async def evaluate_performance(
-        self,
-        *,
-        start_date: datetime | None = None,
-        end_date: datetime | None = None,
-        strategy_ids: list[int] | None = None,
-    ) -> Mapping[str, Any]:
-        params: dict[str, Any] = {}
-        if start_date is not None:
-            params["start_date"] = start_date
-        if end_date is not None:
-            params["end_date"] = end_date
-        if strategy_ids:
-            params["strategy_ids"] = strategy_ids
-        payload = await self._request(
-            "GET",
-            "/strategies/performance/evaluate",
-            params=params or None,
-            timeout=self._long_request_timeout,
-        )
-        if not isinstance(payload, Mapping):
-            raise StrategyServiceResponseError(502, "Strategy service returned an unexpected payload")
-        return payload
 
     async def get_scanner_children(
         self, strategy_id: StrategyIdentifier

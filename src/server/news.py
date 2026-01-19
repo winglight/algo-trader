@@ -71,7 +71,7 @@ class NewsQueryResponse(BaseModel):
 class SentimentSignal(BaseModel):
     """Representation of a published sentiment signal."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     id: str
     probability: float = 0.0
@@ -108,7 +108,7 @@ class PredictionItem(BaseModel):
 class PredictionRequestPayload(BaseModel):
     """Payload submitted to generate sentiment predictions."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     items: Sequence[PredictionItem] = Field(default_factory=list)
     model_version: str | None = Field(default=None, alias="model_version")
@@ -123,7 +123,7 @@ class PredictionRequestPayload(BaseModel):
 class PredictionResponsePayload(BaseModel):
     """Response returned after running sentiment inference."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     model_version: str = Field(alias="model_version")
     signals: Sequence[SentimentSignal] = Field(default_factory=list)
@@ -188,7 +188,7 @@ class NewsHeadlineSummary(BaseModel):
 class SentimentSignalSummary(BaseModel):
     """Lightweight representation of a news sentiment signal."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, protected_namespaces=())
 
     id: str
     probability: float
