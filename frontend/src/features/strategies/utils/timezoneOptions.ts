@@ -1,4 +1,4 @@
-import { DEFAULT_TIMEZONE } from '../components/scanner/ScannerSummaryFormUtils';
+export const DEFAULT_TIMEZONE = 'America/New_York';
 
 export interface TimezoneOption {
   value: string;

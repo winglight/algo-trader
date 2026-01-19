@@ -633,7 +633,7 @@ await (async () => {
             {
               ownerId: 'ws:client-2',
               referenceCount: 1,
-              name: 'Scanner',
+              name: 'Strategy Beta',
               subscribedAt: '1672646400000',
               pushedAt: '2023-01-02T09:40:00Z'
             },
@@ -698,14 +698,14 @@ await (async () => {
       throw new Error('Latest push timestamp should render as a relative duration');
     }
 
-    const scannerRow = Array.from(rows).find(row => row.textContent?.includes('Scanner'));
-    if (!scannerRow) {
-      throw new Error('Ticker subscriber row should be rendered for Scanner');
+    const strategyBetaRow = Array.from(rows).find(row => row.textContent?.includes('Strategy Beta'));
+    if (!strategyBetaRow) {
+      throw new Error('Ticker subscriber row should be rendered for Strategy Beta');
     }
-    if (!scannerRow.textContent?.includes('10 小时前')) {
+    if (!strategyBetaRow.textContent?.includes('10 小时前')) {
       throw new Error('Ticker subscriber subscribedAt timestamp should render as relative hours');
     }
-    if (!scannerRow.textContent?.includes('40 分钟前')) {
+    if (!strategyBetaRow.textContent?.includes('40 分钟前')) {
       throw new Error('Ticker subscriber pushedAt timestamp should render as relative minutes');
     }
 

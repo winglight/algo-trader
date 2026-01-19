@@ -139,17 +139,6 @@ const createBaseRootState = (): RootState => {
       candlesRequest: { 'alpha-id': { interval: '5m', intervalSeconds: 300 } },
       parameterStatus: {},
       parameterError: {},
-      scannerChildren: {},
-      scannerSelections: {},
-      scannerScheduleStatus: {},
-      scannerScheduleError: {},
-      scannerProfileStatus: {},
-      scannerProfileError: {},
-      scannerChildStatus: {},
-      scannerChildError: {},
-      scannerMetadata: null,
-      scannerMetadataStatus: 'idle',
-      scannerMetadataError: undefined,
       marketDataSubscriptions: {
         items: [],
         status: 'idle',
@@ -227,10 +216,6 @@ const recordDispatch = (state: RootState, actions: RecordedAction[]): ((action: 
       }
       case 'strategies/setStrategyFallbackMode': {
         state.strategies.fallbackMode = action.payload as 'websocket' | 'http-polling';
-        break;
-      }
-      case 'strategies/setRealtimeScannerSelections': {
-        state.strategies = strategiesReducer(state.strategies as never, action as never);
         break;
       }
       case 'strategies/setMarketDataSubscriptions': {
@@ -857,88 +842,10 @@ const runManualMarketDataScenario = async () => {
   await client.disconnect();
 };
 
-const runScannerResultsRetentionScenario = async () => {
-  const actions: RecordedAction[] = [];
-  const state = createBaseRootState();
-  const initialRows = [
-    { symbol: 'ESM4', rank: 1, score: 1.23 },
-    { symbol: 'NQM4', rank: 2, score: 0.87 }
-  ];
-  state.strategies.scannerSelections['alpha-id'] = {
-    runtime: {
-      status: 'idle',
-      selections: initialRows.map((entry) => ({ ...entry })),
-      selection_limit: 50,
-      total_candidates: initialRows.length
-    },
-    selections: initialRows.map((entry) => ({ ...entry })),
-    overrides: [],
-    refreshedAt: '2024-05-01T00:00:00Z',
-    status: 'succeeded',
-    error: undefined,
-    initialized: true,
-    submitStatus: 'idle',
-    submitError: undefined
-  } as never;
-  const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
-  const client = new StrategyRealtimeClient({
-    dispatch: recordDispatch(state, actions) as never,
-    tokenProvider: () => 'token-123',
-    stateProvider: () => state,
-    dependencies: {
-      subscribeWebSocket,
-      getStrategyPerformanceSummary: async () => null,
-      getStrategyCandlesSnapshot: (async () => null) as unknown as StrategyCandlesSnapshotFetcher,
-      listStrategiesMapped: async () => state.strategies.items
-    }
-  });
-
-  await client.connect();
-  assert(subscribeInvocations.length === 1, 'should open websocket connection');
-  const subscription = subscribeInvocations[0];
-  subscription.onOpen?.(undefined);
-
-  subscription.onMessage?.(
-    JSON.stringify({
-      type: 'event',
-      event: 'scanner_results',
-      payload: {
-        id: 'alpha-id',
-        runtime: {
-          status: 'running',
-          total_candidates: 3,
-          selection_limit: 50
-        },
-        refreshed_at: '2024-05-01T00:10:00Z'
-      }
-    })
-  );
-
-  const entry = state.strategies.scannerSelections['alpha-id'];
-  assert(entry !== undefined, 'scanner selections entry should exist after update');
-  assertDeepEqual(
-    entry?.selections ?? [],
-    initialRows,
-    'scanner selections should retain previous rows when payload omits selections'
-  );
-  assertDeepEqual(
-    entry?.runtime?.selections ?? [],
-    initialRows,
-    'runtime selections should retain previous rows when payload omits selections'
-  );
-  assert(
-    actions.some((action) => action.type === 'strategies/setRealtimeScannerSelections'),
-    'scanner_results event should dispatch selections update even without explicit selections'
-  );
-
-  await client.disconnect();
-};
-
 (async () => {
   await runSelectedStrategyRefreshScenario();
   await runDashboardModalRefreshScenario();
   await runMarketDataSubscriptionScenario();
   await runManualMarketDataScenario();
-  await runScannerResultsRetentionScenario();
   console.log('Strategy realtime integration tests passed');
 })();

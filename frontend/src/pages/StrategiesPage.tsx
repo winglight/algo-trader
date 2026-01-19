@@ -55,7 +55,7 @@ function StrategiesPage() {
   const realtimeRef = useRef<StrategyRealtimeClient | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingStrategy, setEditingStrategy] = useState<StrategyItem | null>(null);
-  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
+  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'AI'>('__ALL__');
 
   const performanceMap = useMemo<Record<string, StrategyPerformanceSnapshot | null>>(() => {
     const result: Record<string, StrategyPerformanceSnapshot | null> = {};
@@ -96,7 +96,7 @@ function StrategiesPage() {
     });
   }, [strategies]);
 
-  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'Scanner' | 'AI' | null => {
+  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'AI' | null => {
     if (typeof strategy.isKlineStrategy === 'boolean') {
       return strategy.isKlineStrategy ? 'Bar' : 'DOM';
     }
@@ -114,7 +114,6 @@ function StrategiesPage() {
       if (!normalized) continue;
       if (includesKeyword(normalized, DOM_KEYWORDS)) return 'DOM';
       if (includesKeyword(normalized, KLINE_KEYWORDS)) return 'Bar';
-      if (normalized.includes('scanner')) return 'Scanner';
       if (normalized.includes('ai') || normalized.includes('ml') || normalized.includes('model')) return 'AI';
     }
     return null;
@@ -271,12 +270,12 @@ function StrategiesPage() {
             >
               {t('strategies.filters.all')}
             </button>
-            {['DOM', 'Bar', 'Scanner', 'AI'].map((label) => (
+            {['DOM', 'Bar', 'AI'].map((label) => (
               <button
                 key={label}
                 type="button"
-                className={`${headerStyles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'Scanner' | 'AI') ? headerStyles.tagSelected : ''}`}
-                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'Scanner' | 'AI')}
+                className={`${headerStyles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'AI') ? headerStyles.tagSelected : ''}`}
+                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'AI')}
               >
                 {label}
               </button>
