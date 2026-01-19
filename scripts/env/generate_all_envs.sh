@@ -102,7 +102,7 @@ def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Pat
         else:
             target_rel = GENERATOR_OUTPUTS.get(script_name)
             if target_rel:
-                written_path = script_dir.parent / target_rel
+                written_path = ROOT_DIR / target_rel
         if written_path and written_path.exists():
             _synchronise_url_hosts_in_file(written_path)
 
@@ -111,7 +111,7 @@ def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Pat
         _synchronise_env_service_urls_in_dir(output_dir)
         _synchronise_url_hosts_in_file(output_dir / ".env.container")
     else:
-        print(f"Environment files generated in {script_dir.parent / 'config'}")
+        print(f"Environment files generated in {ROOT_DIR / 'config'}")
         _synchronise_root_env_service_urls()
 
 
