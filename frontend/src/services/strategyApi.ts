@@ -21,12 +21,7 @@ import type {
   StrategyCandlesSnapshot,
   StrategyCandleSignal,
   StrategyPerformancePoint,
-  StrategyDistributionPoint,
-  ScannerSelectionLite,
-  ScannerChildRuntime,
-  ScannerRuntimeState,
-  ScannerFilterDefinition,
-  ScannerFilterOption
+  StrategyDistributionPoint
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 import { normalizeTimestampToUtc } from '../utils/timezone.js';
@@ -115,8 +110,6 @@ export interface StrategyRecordPayload {
   data_feed_mode?: string | null;
   is_kline_strategy?: boolean | null;
   strategy_origin?: string | null;
-  scanner_profile?: Record<string, unknown> | null;
-  scanner_schedule?: Record<string, unknown> | null;
   child_strategy_type?: string | null;
   child_parameters?: Record<string, unknown> | null;
   max_children?: number | string | null;
@@ -165,101 +158,6 @@ export interface StrategyOrderPayload {
   commission?: number | string | null;
   order_source?: string | null;
   [key: string]: unknown;
-}
-
-export interface ScannerChildStatusPayload {
-  key?: string | null;
-  strategy_id?: string | number | null;
-  parent_key?: string | null;
-  parent_id?: string | number | null;
-  symbol?: string | null;
-  name?: string | null;
-  title?: string | null;
-  metadata?: Record<string, unknown> | null;
-  metrics?: Record<string, unknown> | null;
-  status?: unknown;
-  pnl?: number | string | null;
-  realized_pnl?: number | string | null;
-  unrealized_pnl?: number | string | null;
-  trade_count?: number | string | null;
-  runtime_seconds?: number | string | null;
-  origin_file?: string | null;
-  origin_module?: string | null;
-  origin_path?: string | null;
-  parent_strategy_id?: string | null;
-  updated_at?: string | null;
-  created_at?: string | null;
-  [key: string]: unknown;
-}
-
-export interface ScannerChildrenResponsePayload {
-  strategy_id?: number | string | null;
-  name?: string | null;
-  parent?: Record<string, unknown> | null;
-  refreshed_at?: string | null;
-  children?: ScannerChildStatusPayload[] | null;
-  total?: number | null;
-}
-
-export interface ScannerSummaryResponsePayload {
-  strategy_id?: number | string | null;
-  name?: string | null;
-  refreshed_at?: string | null;
-  scanner?: Record<string, unknown> | null;
-}
-
-export interface ScannerMetadataResponsePayload {
-  instruments?: string[] | null;
-  locations?: string[] | null;
-  scanCodes?: string[] | null;
-  filterDefinitions?: Array<Record<string, unknown>> | ScannerFilterDefinition[] | null;
-  filter_definitions?: Array<Record<string, unknown>> | ScannerFilterDefinition[] | null;
-}
-
-export interface ScannerMetadataPayload {
-  instruments: string[];
-  locations: string[];
-  scanCodes: string[];
-  filterDefinitions: ScannerFilterDefinition[];
-}
-
-export interface ScannerScheduleUpdatePayload {
-  frequency: string;
-  timeOfDay?: string | null;
-  timezone?: string | null;
-  offsetSeconds?: number | null;
-  weekdays?: number[] | null;
-  dayOfMonth?: number | null;
-}
-
-export interface ScannerScheduleUpdateParams {
-  strategyId: number | string;
-  schedule: ScannerScheduleUpdatePayload;
-}
-
-export interface ScannerProfileUpdatePayload {
-  instrument: string;
-  location: string;
-  scanCode: string;
-  numberOfRows?: number | null;
-  filters?: Record<string, unknown> | null;
-}
-
-export interface ScannerProfileUpdateParams {
-  strategyId: number | string;
-  profile: ScannerProfileUpdatePayload;
-}
-
-export interface ScannerChildConfigUpdatePayload {
-  childStrategyType: string;
-  parameters?: Record<string, unknown> | null;
-  maxChildren?: number | null;
-  selectionLimit?: number | null;
-}
-
-export interface ScannerChildConfigUpdateParams {
-  strategyId: number | string;
-  child: ScannerChildConfigUpdatePayload;
 }
 
 export interface StrategyPerformanceResponse {
@@ -321,7 +219,6 @@ export interface StrategyConfigResponsePayload {
   parameters?: Record<string, unknown> | null;
   parameter_definitions?: Array<Record<string, unknown>> | null;
   exit_config?: Array<Record<string, unknown>> | null;
-  scanner_filter_definitions?: ScannerFilterDefinition[] | Array<Record<string, unknown>> | null;
   schedule?: {
     skip_weekends?: boolean | null;
     windows?: Array<Record<string, unknown>> | null;
@@ -329,8 +226,6 @@ export interface StrategyConfigResponsePayload {
     timezone_notice?: string | null;
   } | null;
   strategy_origin?: string | null;
-  scanner_profile?: Record<string, unknown> | null;
-  scanner_schedule?: Record<string, unknown> | null;
   child_strategy_type?: string | null;
   child_parameters?: Record<string, unknown> | null;
   max_children?: number | string | null;
@@ -404,7 +299,6 @@ export interface StrategyCandlesResponse {
 export interface StrategySummaryUpdateResponse {
   summary?: StrategyConfigResponsePayload | null;
   config?: StrategyConfigResponsePayload | null;
-  scanner_schedule?: Record<string, unknown> | null;
   profile?: Record<string, unknown> | null;
   child_strategy_type?: string | null;
   child_parameters?: Record<string, unknown> | null;
@@ -1340,154 +1234,6 @@ const mapParameterDefinitionsFromConfig = (
   return parameters.length ? parameters : null;
 };
 
-const toScannerFilterOptions = (value: unknown): ScannerFilterDefinition['options'] => {
-  if (!Array.isArray(value)) {
-    return null;
-  }
-  const options = value
-    .map((entry): ScannerFilterOption | null => {
-      if (!entry) {
-        return null;
-      }
-      if (typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean') {
-        return { value: entry, label: String(entry) };
-      }
-      if (typeof entry === 'object') {
-        const record = entry as Record<string, unknown>;
-        const rawValue =
-          record.value ?? record.key ?? record.id ?? record.code ?? record.name ?? record.label;
-        if (
-          rawValue === undefined ||
-          rawValue === null ||
-          !['string', 'number', 'boolean'].includes(typeof rawValue)
-        ) {
-          return null;
-        }
-        const valueType = typeof rawValue as 'string' | 'number' | 'boolean';
-        const optionValue = rawValue as string | number | boolean;
-        const labelSource = record.label ?? record.title ?? record.name ?? null;
-        const label =
-          typeof labelSource === 'string'
-            ? labelSource
-            : valueType === 'string'
-              ? (optionValue as string)
-              : String(optionValue);
-        return {
-          value: optionValue,
-          label
-        };
-      }
-      return null;
-    })
-    .filter((entry): entry is ScannerFilterOption => Boolean(entry));
-  return options.length ? options : null;
-};
-
-export const mapScannerFilterDefinitionEntry = (
-  entry: unknown
-): ScannerFilterDefinition | null => {
-  if (!entry || typeof entry !== 'object') {
-    return null;
-  }
-  if ((entry as ScannerFilterDefinition).key && typeof (entry as ScannerFilterDefinition).key === 'string') {
-    const normalizedKey = (entry as ScannerFilterDefinition).key.trim();
-    if (!normalizedKey) {
-      return null;
-    }
-    return {
-      ...entry,
-      key: normalizedKey
-    } as ScannerFilterDefinition;
-  }
-  const record = entry as Record<string, unknown>;
-  const keySource = record.key ?? record.name ?? record.field ?? record.identifier;
-  const key = typeof keySource === 'string' ? keySource.trim() : '';
-  if (!key) {
-    return null;
-  }
-  const typeSource =
-    record.type ??
-    record.dataType ??
-    record.data_type ??
-    record.input_type ??
-    record.kind ??
-    record.value_type;
-  const descriptionSource = record.description ?? record.help ?? record.hint ?? null;
-  const placeholderSource = record.placeholder ?? record.placeholder_text ?? null;
-  const defaultSource =
-    record.defaultValue ?? record.default_value ?? record.default ?? record.initial ?? record.value;
-  const minSource = record.min ?? record.min_value ?? record.minimum ?? null;
-  const maxSource = record.max ?? record.max_value ?? record.maximum ?? null;
-  const stepSource = record.step ?? record.step_value ?? record.interval ?? null;
-  const requiredSource = record.required ?? record.is_required ?? record.mandatory ?? null;
-  const optionsSource = record.options ?? record.choices ?? record.values ?? null;
-
-  const definition: ScannerFilterDefinition = {
-    key,
-    label:
-      typeof record.label === 'string'
-        ? record.label
-        : typeof record.title === 'string'
-          ? record.title
-          : typeof record.name === 'string'
-            ? record.name
-            : null,
-    type: typeof typeSource === 'string' ? typeSource.trim().toLowerCase() : null,
-    description: typeof descriptionSource === 'string' ? descriptionSource : null,
-    placeholder: typeof placeholderSource === 'string' ? placeholderSource : null,
-    defaultValue: defaultSource,
-    options: toScannerFilterOptions(optionsSource)
-  };
-
-  const minValue = toNumber(minSource);
-  if (minValue !== null) {
-    definition.min = minValue;
-  }
-  const maxValue = toNumber(maxSource);
-  if (maxValue !== null) {
-    definition.max = maxValue;
-  }
-  const stepValue = toNumber(stepSource);
-  if (stepValue !== null) {
-    definition.step = stepValue;
-  }
-  if (typeof requiredSource === 'boolean') {
-    definition.required = requiredSource;
-  } else if (typeof requiredSource === 'string') {
-    const normalized = requiredSource.trim().toLowerCase();
-    if (normalized) {
-      definition.required = ['true', '1', 'yes', 'required'].includes(normalized);
-    }
-  }
-  return definition;
-};
-
-const mapScannerFilterDefinitionsFromConfig = (
-  payload: StrategyConfigResponsePayload
-): ScannerFilterDefinition[] | null => {
-  const rawEntries = payload.scanner_filter_definitions;
-  const entries: unknown[] | null = Array.isArray(rawEntries)
-    ? rawEntries
-    : rawEntries && typeof rawEntries === 'object'
-      ? Object.entries(rawEntries).map(([key, meta]) => {
-          if (meta && typeof meta === 'object') {
-            return { key, ...(meta as Record<string, unknown>) };
-          }
-          return { key, value: meta };
-        })
-      : null;
-  if (!entries?.length) {
-    return null;
-  }
-  const definitions = entries
-    .map((entry) => mapScannerFilterDefinitionEntry(entry))
-    .filter((value): value is ScannerFilterDefinition => Boolean(value));
-  if (!definitions.length) {
-    return null;
-  }
-  return definitions;
-};
-
 const mapStrategyDetailSummary = (
   payload: StrategyConfigResponsePayload
 ): StrategyDetailSummary => {
@@ -1508,8 +1254,6 @@ const mapStrategyDetailSummary = (
       ? payload.file_path.trim()
       : null;
   const triggerCount = toNumber(payload.trigger_count);
-  const scannerProfile = toRecordOrNull(payload.scanner_profile);
-  const scannerSchedule = toRecordOrNull(payload.scanner_schedule);
   const childParameters = toRecordOrNull(payload.child_parameters);
   const childStrategyType =
     typeof payload.child_strategy_type === 'string' && payload.child_strategy_type.trim()
@@ -1533,9 +1277,6 @@ const mapStrategyDetailSummary = (
     dataSource,
     strategyOrigin,
     filePath,
-    scannerProfile,
-    scannerSchedule,
-    scannerFilterDefinitions: mapScannerFilterDefinitionsFromConfig(payload),
     childStrategyType,
     childParameters,
     maxChildren,
@@ -1733,171 +1474,6 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
   return entries.length ? entries : null;
 };
 
-export const mapScannerSelections = (payload: unknown): ScannerSelectionLite[] | null => {
-  if (!Array.isArray(payload)) {
-    return null;
-  }
-  const selections = payload
-    .map((item, index) => {
-      if (!item || typeof item !== 'object') {
-        return null;
-      }
-      const record = item as Record<string, unknown>;
-      const symbol = toStringOrNull(record.symbol ?? record.ticker ?? record.contract_symbol);
-      if (!symbol) {
-        return null;
-      }
-      const entry: ScannerSelectionLite = {
-        symbol,
-        rank: toNumber(record.rank),
-        score: toNumber(record.score),
-        contract_id:
-          toNumber(record.contract_id ?? record.contractId) ??
-          (typeof record.contract_id === 'string' ? record.contract_id : null),
-        details: toRecordOrNull(record.details)
-      };
-      for (const [key, value] of Object.entries(record)) {
-        if (!(key in entry)) {
-          entry[key] = value;
-        }
-      }
-      entry.rank = entry.rank ?? index + 1;
-      return entry;
-    })
-    .filter((entry): entry is ScannerSelectionLite => Boolean(entry));
-  return selections.length ? selections : null;
-};
-
-const normaliseChildStatus = (value: unknown): string | null => {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed || null;
-  }
-  if (value && typeof value === 'object') {
-    const statusRecord = value as Record<string, unknown>;
-    const active = toBoolean(statusRecord.active, false);
-    const enabled = toBoolean(statusRecord.enabled, false);
-    if (active) {
-      return 'running';
-    }
-    if (enabled) {
-      return 'enabled';
-    }
-    if (typeof statusRecord.state === 'string') {
-      const trimmed = statusRecord.state.trim();
-      return trimmed || null;
-    }
-    if (typeof statusRecord.status === 'string') {
-      const trimmed = statusRecord.status.trim();
-      return trimmed || null;
-    }
-    return 'stopped';
-  }
-  return null;
-};
-
-export const mapScannerChildren = (payload: unknown): ScannerChildRuntime[] | null => {
-  if (!Array.isArray(payload)) {
-    return null;
-  }
-  const children = payload
-    .map((item, index) => {
-      if (!item || typeof item !== 'object') {
-        return null;
-      }
-      const record = item as Record<string, unknown>;
-      const id =
-        toStringOrNull(record.id ?? record.identifier ?? record.key) ??
-        toStringOrNull(record.name ?? record.symbol) ??
-        `child-${index}`;
-      const metadata = toRecordOrNull(record.metadata);
-      const metricsCandidate = toRecordOrNull(record.metrics) ?? metadata;
-      const status = normaliseChildStatus(record.status);
-      const entry: ScannerChildRuntime = {
-        id,
-        name: toStringOrNull(record.name),
-        symbol: toStringOrNull(record.symbol ?? record.ticker),
-        status: status ?? toStringOrNull(record.state),
-        pnl: toNumber(record.pnl ?? record.unrealized_pnl ?? record.realized_pnl),
-        updated_at: toStringOrNull(record.updated_at ?? record.updatedAt),
-        created_at: toStringOrNull(record.created_at ?? record.createdAt),
-        metrics: metricsCandidate ?? null
-      };
-      if (metadata) {
-        entry.metadata = metadata;
-      }
-      if (record.status && typeof record.status === 'object') {
-        entry.status_details = record.status;
-      }
-      for (const [key, value] of Object.entries(record)) {
-        if (!(key in entry)) {
-          entry[key] = value;
-        }
-      }
-      return entry;
-    })
-    .filter((entry): entry is ScannerChildRuntime => Boolean(entry));
-  return children.length ? children : null;
-};
-
-export const mapScannerRuntimeState = (payload: unknown): ScannerRuntimeState | null => {
-  const record = toRecordOrNull(payload);
-  if (!record) {
-    return null;
-  }
-  const state: ScannerRuntimeState = {
-    status: toStringOrNull(record.status),
-    trigger_reason: toStringOrNull(record.trigger_reason ?? record.reason),
-    last_run: toStringOrNull(record.last_run ?? record.lastExecutedAt),
-    last_error: toStringOrNull(record.last_error ?? record.error),
-    metadata: toRecordOrNull(record.metadata),
-    total_candidates: toNumber(record.total_candidates ?? record.totalCandidates),
-    last_updated: toStringOrNull(record.last_updated ?? record.lastUpdated),
-    last_stopped: toStringOrNull(record.last_stopped ?? record.lastStopped),
-    child_strategy_type: toStringOrNull(record.child_strategy_type ?? record.childStrategyType),
-    max_children: toNumber(record.max_children ?? record.maxChildren),
-    selection_limit: toNumber(record.selection_limit ?? record.selectionLimit),
-    selections: mapScannerSelections(record.selections),
-    active_children: mapScannerChildren(record.active_children ?? record.children),
-    last_child_event: toRecordOrNull(record.last_child_event)
-  };
-  const handled = new Set(
-    [
-      'status',
-      'trigger_reason',
-      'reason',
-      'last_run',
-      'lastExecutedAt',
-      'last_error',
-      'error',
-      'metadata',
-      'total_candidates',
-      'totalCandidates',
-      'last_updated',
-      'lastUpdated',
-      'last_stopped',
-      'lastStopped',
-      'child_strategy_type',
-      'childStrategyType',
-      'max_children',
-      'maxChildren',
-      'selection_limit',
-      'selectionLimit',
-      'selections',
-      'active_children',
-      'children',
-      'last_child_event'
-    ]
-  );
-  for (const [key, value] of Object.entries(record)) {
-    if (handled.has(key)) {
-      continue;
-    }
-    state[key] = value;
-  }
-  return state;
-};
-
 export const mapRuntimeSnapshot = (
   payload: Record<string, unknown> | null | undefined
 ): StrategyRuntimeSnapshotData => {
@@ -1922,9 +1498,6 @@ export const mapRuntimeSnapshot = (
     if ('logs' in payload) {
       snapshot.logs = mapRuntimeLogs(payload.logs);
     }
-    if ('scanner' in payload) {
-      snapshot.scanner = mapScannerRuntimeState(payload.scanner);
-    }
     for (const [key, value] of Object.entries(payload)) {
       if (
         key === 'summary' ||
@@ -1932,8 +1505,7 @@ export const mapRuntimeSnapshot = (
         key === 'updated_at' ||
         key === 'data_push' ||
         key === 'stop_levels' ||
-        key === 'logs' ||
-        key === 'scanner'
+        key === 'logs'
       ) {
         continue;
       }
@@ -3154,224 +2726,6 @@ export const fetchStrategyDetail = async (
   return requestJson<StrategyDetailResponsePayload>(`/strategies/${strategyId}`, token);
 };
 
-export const fetchScannerChildren = async (
-  token: string,
-  strategyId: number | string
-): Promise<ScannerChildrenResponsePayload> => {
-  const strategyKey = ensureStrategyId(strategyId);
-  return requestJson<ScannerChildrenResponsePayload>(`/strategies/${strategyKey}/children`, token);
-};
-
-export const fetchScannerSummary = async (
-  token: string,
-  strategyId: number | string
-): Promise<ScannerSummaryResponsePayload> => {
-  const strategyKey = ensureStrategyId(strategyId);
-  return requestJson<ScannerSummaryResponsePayload>(
-    `/strategies/${strategyKey}/scanner/summary`,
-    token
-  );
-};
-
-export const fetchScannerMetadata = async (
-  token: string
-): Promise<ScannerMetadataPayload> => {
-  const payload = await requestJson<ScannerMetadataResponsePayload>(
-    '/strategies/scanner/metadata',
-    token
-  );
-  const normalize = (values: string[] | null | undefined) =>
-    Array.isArray(values)
-      ? values
-          .map((value) => (typeof value === 'string' ? value.trim() : ''))
-          .filter((value) => !!value)
-      : [];
-  const instruments = normalize(payload.instruments);
-  const locations = normalize(payload.locations);
-  const scanCodes = normalize(payload.scanCodes);
-  const definitionEntries =
-    (Array.isArray(payload.filterDefinitions)
-      ? payload.filterDefinitions
-      : Array.isArray(payload.filter_definitions)
-        ? payload.filter_definitions
-        : null) ?? [];
-  const filterDefinitions = definitionEntries
-    .map((entry) => mapScannerFilterDefinitionEntry(entry))
-    .filter((entry): entry is ScannerFilterDefinition => Boolean(entry));
-  instruments.sort();
-  locations.sort();
-  scanCodes.sort();
-  return { instruments, locations, scanCodes, filterDefinitions };
-};
-
-const toScannerScheduleBody = (schedule: ScannerScheduleUpdatePayload) => {
-  const body: Record<string, unknown> = {
-    frequency: schedule.frequency
-  };
-  if (schedule.timeOfDay !== undefined) {
-    body.time_of_day = schedule.timeOfDay;
-  }
-  if (schedule.timezone !== undefined) {
-    body.timezone = schedule.timezone;
-  }
-  if (schedule.offsetSeconds !== undefined) {
-    body.offset_seconds = schedule.offsetSeconds;
-  }
-  if (schedule.weekdays !== undefined) {
-    body.weekdays = schedule.weekdays;
-  }
-  if (schedule.dayOfMonth !== undefined) {
-    body.day_of_month = schedule.dayOfMonth;
-  }
-  return body;
-};
-
-const toScannerProfileBody = (profile: ScannerProfileUpdatePayload) => {
-  const body: Record<string, unknown> = {
-    instrument: profile.instrument,
-    location_code: profile.location,
-    scan_code: profile.scanCode
-  };
-  if (profile.numberOfRows !== undefined) {
-    body.number_of_rows = profile.numberOfRows;
-  }
-  if (profile.filters !== undefined) {
-    body.filters = profile.filters;
-  }
-  return body;
-};
-
-const toScannerChildBody = (child: ScannerChildConfigUpdatePayload) => {
-  const body: Record<string, unknown> = {
-    child_strategy_type: child.childStrategyType
-  };
-  if (child.parameters !== undefined) {
-    body.child_parameters = child.parameters;
-  }
-  if (child.maxChildren !== undefined) {
-    body.max_children = child.maxChildren;
-  }
-  if (child.selectionLimit !== undefined) {
-    body.selection_limit = child.selectionLimit;
-  }
-  return body;
-};
-
-const mapSummaryFallback = (
-  strategyId: number | string,
-  overrides: Partial<StrategyDetailSummary>
-): StrategyDetailSummary => {
-  const id = ensureStrategyId(strategyId);
-  return {
-    id,
-    name: id,
-    description: null,
-    strategyType: null,
-    primarySymbol: null,
-    dataSource: null,
-    strategyOrigin: null,
-    filePath: null,
-    scannerProfile: null,
-    scannerSchedule: null,
-    scannerFilterDefinitions: null,
-    childStrategyType: null,
-    childParameters: null,
-    maxChildren: null,
-    selectionLimit: null,
-    triggerCount: null,
-    lastTriggeredAt: null,
-    schedule: null,
-    createdAt: null,
-    updatedAt: null,
-    parameters: null,
-    parameterDefinitions: null,
-    ...overrides
-  };
-};
-
-export const updateScannerSchedule = async (
-  token: string,
-  params: ScannerScheduleUpdateParams
-): Promise<StrategyDetailSummary> => {
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const body = toScannerScheduleBody(params.schedule);
-  const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategies/${strategyKey}/scanner/schedule`,
-    token,
-    {
-      method: 'PUT',
-      body: JSON.stringify(body)
-    }
-  );
-  const summaryPayload = response.summary ?? response.config ?? null;
-  if (summaryPayload) {
-    return mapStrategyDetailSummary(summaryPayload);
-  }
-  const schedulePayload =
-    toRecordOrNull(response.scanner_schedule) ?? (Object.keys(body).length ? body : null);
-  return mapSummaryFallback(strategyKey, {
-    scannerSchedule: schedulePayload
-  });
-};
-
-export const updateScannerProfile = async (
-  token: string,
-  params: ScannerProfileUpdateParams
-): Promise<StrategyDetailSummary> => {
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const body = toScannerProfileBody(params.profile);
-  const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategies/${strategyKey}/scanner/profile`,
-    token,
-    {
-      method: 'PUT',
-      body: JSON.stringify(body)
-    }
-  );
-  const summaryPayload = response.summary ?? response.config ?? null;
-  if (summaryPayload) {
-    return mapStrategyDetailSummary(summaryPayload);
-  }
-  const profilePayload = toRecordOrNull(response.profile) ?? (Object.keys(body).length ? body : null);
-  return mapSummaryFallback(strategyKey, {
-    scannerProfile: profilePayload
-  });
-};
-
-export const updateScannerChildConfig = async (
-  token: string,
-  params: ScannerChildConfigUpdateParams
-): Promise<StrategyDetailSummary> => {
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const body = toScannerChildBody(params.child);
-  const response = await requestJson<StrategySummaryUpdateResponse>(
-    `/strategies/${strategyKey}/scanner/child-config`,
-    token,
-    {
-      method: 'PUT',
-      body: JSON.stringify(body)
-    }
-  );
-  const summaryPayload = response.summary ?? response.config ?? null;
-  if (summaryPayload) {
-    return mapStrategyDetailSummary(summaryPayload);
-  }
-  const childParameters =
-    toRecordOrNull(response.child_parameters) ?? params.child.parameters ?? null;
-  const childStrategyType =
-    toStringOrNull(response.child_strategy_type) ?? params.child.childStrategyType ?? null;
-  const maxChildren =
-    toNumber(response.max_children) ?? params.child.maxChildren ?? null;
-  const selectionLimit =
-    toNumber(response.selection_limit) ?? params.child.selectionLimit ?? null;
-  return mapSummaryFallback(strategyKey, {
-    childStrategyType,
-    childParameters,
-    maxChildren,
-    selectionLimit
-  });
-};
-
 export const fetchStrategyRuntimeDetail = async (
   token: string,
   params: StrategyRuntimeParams
@@ -3466,13 +2820,8 @@ export const postStrategyParameterUpdate = async (
   token: string,
   params: StrategyParameterUpdateParams
 ): Promise<StrategyParameterUpdateResponse> => {
-  // Filter out scanner_selection which should not be persisted via parameter API
-  const rawOverrides = params.parameters ?? {};
-  const filteredOverrides = Object.fromEntries(
-    Object.entries(rawOverrides).filter(([key]) => key !== 'scanner_selection')
-  );
   const body = {
-    parameters: sanitizeParameterOverrides(filteredOverrides)
+    parameters: sanitizeParameterOverrides(params.parameters ?? {})
   };
   return requestJson<StrategyParameterUpdateResponse>(
     `/strategies/${params.strategyId}/parameters`,
@@ -3611,11 +2960,7 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
   const strategyId = payload.name.trim();
   const templateId = payload.templateId ?? null;
   const schedule = toSchedulePayload(payload);
-  // Filter out scanner_selection for DOM/scanner strategies; this key is managed separately
-  const filteredParameterList = Array.isArray(payload.parameters)
-    ? payload.parameters.filter((p) => p && p.name !== 'scanner_selection')
-    : null;
-  const parameters = toParameterOverrides(filteredParameterList);
+  const parameters = toParameterOverrides(payload.parameters ?? null);
   const rawFilePath = typeof payload.filePath === 'string' ? payload.filePath.trim() : '';
   const filePath = rawFilePath ? rawFilePath.replace(/\\/g, '/') : null;
 
@@ -3721,131 +3066,6 @@ export const listStrategyTemplatesMapped = async (token: string): Promise<Strate
 export const listStrategyFilesMapped = async (token: string): Promise<StrategyFileItem[]> => {
   const response = await fetchStrategyFiles(token);
   return (response.files ?? []).map((file) => mapStrategyFile(file));
-};
-
-const mapScannerChildrenSnapshotPayload = (
-  payload: ScannerChildrenResponsePayload,
-  fallbackId: number | string
-) => {
-  const id = ensureStrategyId(payload.strategy_id ?? fallbackId);
-  const name = toStringOrNull(payload.name);
-  const parent = toRecordOrNull(payload.parent);
-  const refreshedAt = toStringOrNull(payload.refreshed_at);
-  const children = mapScannerChildren(payload.children ?? []) ?? [];
-  const total =
-    typeof payload.total === 'number' && Number.isFinite(payload.total)
-      ? payload.total
-      : children.length;
-  return { id, name, parent, refreshedAt, children, total };
-};
-
-export const getScannerChildrenSnapshot = async (
-  token: string,
-  strategyId: number | string
-): Promise<{
-  id: string;
-  name: string | null;
-  parent: Record<string, unknown> | null;
-  refreshedAt: string | null;
-  children: ScannerChildRuntime[];
-  total: number;
-}> => {
-  const response = await fetchScannerChildren(token, strategyId);
-  return mapScannerChildrenSnapshotPayload(response, strategyId);
-};
-
-export const getScannerSummarySnapshot = async (
-  token: string,
-  strategyId: number | string
-): Promise<{
-  id: string;
-  name: string | null;
-  runtime: ScannerRuntimeState | null;
-  selections: ScannerSelectionLite[];
-  refreshedAt: string | null;
-}> => {
-  const response = await fetchScannerSummary(token, strategyId);
-  const id = ensureStrategyId(response.strategy_id ?? strategyId);
-  const name = toStringOrNull(response.name);
-  const runtime = mapScannerRuntimeState(response.scanner);
-  const selections = runtime?.selections ?? [];
-  const refreshedAt = toStringOrNull(response.refreshed_at);
-  return {
-    id,
-    name,
-    runtime,
-    selections: selections ?? [],
-    refreshedAt
-  };
-};
-
-export const syncScannerChildrenRequest = async (
-  token: string,
-  params: { strategyId: string | number; symbols: string[] }
-): Promise<{
-  id: string;
-  name: string | null;
-  parent: Record<string, unknown> | null;
-  refreshedAt: string | null;
-  children: ScannerChildRuntime[];
-  total: number;
-}> => {
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const selections = params.symbols.map((symbol, index) => ({
-    symbol,
-    rank: index + 1
-  }));
-  const body: Record<string, unknown> = {
-    selections
-  };
-  if (params.symbols.length) {
-    body.metadata = {
-      overrides: params.symbols
-    };
-  }
-  const response = await requestJson<ScannerChildrenResponsePayload>(
-    `/strategies/${strategyKey}/children`,
-    token,
-    {
-      method: 'POST',
-      body: JSON.stringify(body)
-    }
-  );
-  return mapScannerChildrenSnapshotPayload(response, params.strategyId);
-};
-
-export const runScannerChildStrategiesRequest = async (
-  token: string,
-  params: { strategyId: string | number; symbols: string[]; metadata?: Record<string, unknown> | null }
-): Promise<{
-  id: string;
-  name: string | null;
-  parent: Record<string, unknown> | null;
-  refreshedAt: string | null;
-  children: ScannerChildRuntime[];
-  total: number;
-}> => {
-  const strategyKey = ensureStrategyId(params.strategyId);
-  const selections = params.symbols.map((symbol, index) => ({
-    symbol,
-    rank: index + 1
-  }));
-  const body: Record<string, unknown> = {
-    action: 'run',
-    selections
-  };
-  if (params.metadata && typeof params.metadata === 'object') {
-    body.metadata = params.metadata;
-  }
-  const response = await requestJson<ScannerChildrenResponsePayload>(
-    `/strategies/${strategyKey}/children`,
-    token,
-    {
-      method: 'POST',
-      body: JSON.stringify(body)
-    }
-  );
-  return mapScannerChildrenSnapshotPayload(response, strategyKey);
 };
 
 // 已废弃：使用独立的标签页API替代
