@@ -1548,6 +1548,25 @@ class MarketDataSnapshotHistoricalEntry(BaseModel):
         return value
 
 
+class MarketDataSubscriptionSubscriber(BaseModel):
+    """Represents a subscriber attached to a market data stream."""
+
+    model_config = ConfigDict(extra="allow")
+
+    owner_id: str = Field(..., description="Logical owner of the subscription")
+    source: str | None = Field(None, description="Originator of the subscription")
+    stream: str | None = Field(None, description="Stream identifier the subscriber is attached to")
+    subscribed_at: datetime | str | int | float | None = Field(
+        None, description="Timestamp when the subscription started"
+    )
+    pushed_at: datetime | str | int | float | None = Field(
+        None, description="Timestamp of the last push to this subscriber"
+    )
+    metadata: dict[str, Any] | None = Field(
+        None, description="Arbitrary metadata associated with the subscriber"
+    )
+
+
 class MarketDataSubscriptionResponse(BaseModel):
     """Response payload returned by the subscription start endpoint."""
 

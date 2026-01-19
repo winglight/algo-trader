@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Mapping, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class NewsQuery(BaseModel):
@@ -86,6 +86,8 @@ class PredictionItemPayload(BaseModel):
 class PredictionRequest(BaseModel):
     """Request payload for running sentiment predictions."""
 
+    model_config = ConfigDict(protected_namespaces=())
+
     items: list[PredictionItemPayload] = Field(default_factory=list)
     model_version: Optional[str] = Field(default=None, description="Optional override for the model version")
     publish: bool = Field(default=True, description="Whether to publish signals to the event channel")
@@ -93,6 +95,8 @@ class PredictionRequest(BaseModel):
 
 class SentimentSignalPayload(BaseModel):
     """Payload returned when exposing sentiment signals."""
+
+    model_config = ConfigDict(protected_namespaces=())
 
     id: str
     text: str
@@ -106,6 +110,8 @@ class SentimentSignalPayload(BaseModel):
 
 class PredictionResponse(BaseModel):
     """Response returned after running predictions."""
+
+    model_config = ConfigDict(protected_namespaces=())
 
     model_version: str
     signals: list[SentimentSignalPayload]
@@ -138,6 +144,8 @@ class NewsHeadlineSummary(BaseModel):
 
 class SentimentSignalSummary(BaseModel):
     """Lightweight summary of a published sentiment signal."""
+
+    model_config = ConfigDict(protected_namespaces=())
 
     id: str
     probability: float

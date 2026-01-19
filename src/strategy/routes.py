@@ -1635,7 +1635,7 @@ def _get_performance(
     service = getattr(request.app.state, "strategy_performance", None)
     if service is None and required:
         raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "Performance service unavailable"
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Performance service unavailable"
         )
     return service
 
@@ -3821,53 +3821,63 @@ async def evaluate_performance_range(
     performance = _get_performance(request)
 
     if repository is None:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy repository unavailable")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Strategy repository unavailable")
 
-    records = await repository.list()
-    if not records:
+    try:
+        records = await repository.list()
+        if not records:
+            return {
+                "strategies": [],
+                "start_date": start_date.isoformat() if start_date else None,
+                "end_date": end_date.isoformat() if end_date else None,
+                "market_timezone": performance.market_timezone_name(),
+            }
+
+        target_ids: set[int] = set(strategy_ids or [])
+        selected = [r for r in records if not target_ids or r.id in target_ids]
+
+        def _tz(v: Optional[datetime]) -> Optional[datetime]:
+            if v is None:
+                return None
+            return v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
+
+        start_dt = _tz(start_date)
+        end_dt = _tz(end_date)
+
+        results: list[dict[str, Any]] = []
+        for record in selected:
+            fills_result = await performance._repository.fetch_fills(record.id, start=start_dt)  # noqa: SLF001
+            fills = (
+                [f for f in fills_result.fills if end_dt is None or f.timestamp <= end_dt]
+                if end_dt is not None
+                else fills_result.fills
+            )
+            summary = StrategyPerformanceService._compute_summary(fills)
+            results.append(
+                {
+                    "strategy_id": record.id,
+                    "id": record.id,
+                    "name": record.name,
+                    "symbol": getattr(record, "primary_symbol", None),
+                    "summary": summary,
+                }
+            )
+
         return {
-            "strategies": [],
-            "start_date": start_date.isoformat() if start_date else None,
-            "end_date": end_date.isoformat() if end_date else None,
+            "strategies": results,
+            "start_date": start_dt.isoformat() if start_dt else None,
+            "end_date": end_dt.isoformat() if end_dt else None,
             "market_timezone": performance.market_timezone_name(),
         }
-
-    target_ids: set[int] = set(strategy_ids or [])
-    selected = [r for r in records if not target_ids or r.id in target_ids]
-
-    def _tz(v: Optional[datetime]) -> Optional[datetime]:
-        if v is None:
-            return None
-        return v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
-
-    start_dt = _tz(start_date)
-    end_dt = _tz(end_date)
-
-    results: list[dict[str, Any]] = []
-    for record in selected:
-        fills_result = await performance._repository.fetch_fills(record.id, start=start_dt)  # noqa: SLF001
-        fills = (
-            [f for f in fills_result.fills if end_dt is None or f.timestamp <= end_dt]
-            if end_dt is not None
-            else fills_result.fills
+    except Exception as exc:
+        LOGGER.exception(
+            "Failed to evaluate performance range",
+            extra={"event": "strategy.performance.evaluate_failed"},
         )
-        summary = StrategyPerformanceService._compute_summary(fills)
-        results.append(
-            {
-                "strategy_id": record.id,
-                "id": record.id,
-                "name": record.name,
-                "symbol": getattr(record, "primary_symbol", None),
-                "summary": summary,
-            }
-        )
-
-    return {
-        "strategies": results,
-        "start_date": start_dt.isoformat() if start_dt else None,
-        "end_date": end_dt.isoformat() if end_dt else None,
-        "market_timezone": performance.market_timezone_name(),
-    }
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"Performance evaluation unavailable: {exc}",
+        ) from exc
 
 
 @router.get("/{strategy_id:int}/metrics", summary="Fetch latest realtime metrics")
@@ -3879,52 +3889,65 @@ async def get_realtime_metrics(
     repository = _get_repository(request)
     performance = _get_performance(request)
 
-    record = await _require_strategy_record(repository, strategy_id)
-    resolved_period = (period or "day").strip()
-    if not resolved_period:
-        resolved_period = "day"
+    try:
+        record = await _require_strategy_record(repository, strategy_id)
+        resolved_period = (period or "day").strip()
+        if not resolved_period:
+            resolved_period = "day"
 
-    cached_snapshot = await performance.get_cached_period_snapshot(
-        record.id,
-        resolved_period,
-    )
-    if cached_snapshot is None:
-        realtime = await performance.get_realtime_metrics(record.id)
-        metrics = dict(realtime or {})
-        updated_at = None
-        asyncio.create_task(
-            performance.refresh_from_database(
-                record.id,
-                periods=[resolved_period],
-                include_visual=False,
+        cached_snapshot = await performance.get_cached_period_snapshot(
+            record.id,
+            resolved_period,
+        )
+        if cached_snapshot is None:
+            realtime = await performance.get_realtime_metrics(record.id)
+            metrics = dict(realtime or {})
+            updated_at = None
+            asyncio.create_task(
+                performance.refresh_from_database(
+                    record.id,
+                    periods=[resolved_period],
+                    include_visual=False,
+                )
             )
-        )
-    else:
-        metrics = dict(cached_snapshot.get("summary", {}))
-        updated_at = cached_snapshot.get("generated_at") or cached_snapshot.get(
-            "last_updated_at"
-        )
-    if metrics:
-        await performance.publish_realtime_metrics(record.id, metrics)
-    if updated_at is None:
-        updated_at = _current_time_iso(performance)
+        else:
+            metrics = dict(cached_snapshot.get("summary", {}))
+            updated_at = cached_snapshot.get("generated_at") or cached_snapshot.get(
+                "last_updated_at"
+            )
+        if metrics:
+            await performance.publish_realtime_metrics(record.id, metrics)
+        if updated_at is None:
+            updated_at = _current_time_iso(performance)
 
-    payload: dict[str, Any] = {
-        "strategy_id": strategy_id,
-        "id": record.id,
-        "name": record.name,
-        "metrics": metrics,
-        "summary": metrics,  # Alias for backward compatibility
-        "period": resolved_period,
-        "updated_at": updated_at,
-        "market_timezone": performance.market_timezone_name(),
-    }
-    last_updated_at = (
-        cached_snapshot.get("last_updated_at") if cached_snapshot is not None else None
-    )
-    if last_updated_at is not None:
-        payload["last_updated_at"] = last_updated_at
-    return payload
+        payload: dict[str, Any] = {
+            "strategy_id": strategy_id,
+            "id": record.id,
+            "name": record.name,
+            "metrics": metrics,
+            "summary": metrics,  # Alias for backward compatibility
+            "period": resolved_period,
+            "updated_at": updated_at,
+            "market_timezone": performance.market_timezone_name(),
+        }
+        last_updated_at = (
+            cached_snapshot.get("last_updated_at") if cached_snapshot is not None else None
+        )
+        if last_updated_at is not None:
+            payload["last_updated_at"] = last_updated_at
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        LOGGER.exception(
+            "Failed to fetch realtime metrics for strategy %s",
+            strategy_id,
+            extra={"event": "strategy.metrics.fetch_failed"},
+        )
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"Metrics unavailable: {exc}",
+        ) from exc
 
 @router.post("/{strategy_id:int}/metrics/reset", summary="Reset cached metrics for period")
 async def reset_metrics_cache(
