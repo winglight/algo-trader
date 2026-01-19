@@ -12,15 +12,11 @@ import type {
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyCandlesSnapshot,
-  ScannerChildRuntime,
-  ScannerRuntimeState,
-  ScannerSelectionLite,
   StrategyRiskLogEntry
 } from '@features/dashboard/types';
 import type { RootState } from '@store/index';
 import {
   fetchStrategyRiskLogs,
-  fetchScannerMetadata,
   getStrategyDetailSnapshot,
   getStrategyRuntimeSnapshot,
   getStrategyMetricsSnapshot,
@@ -51,19 +47,8 @@ import {
   type StrategyParameterUpdateParams,
   deleteStrategyRequest,
   type StrategyDeleteParams,
-  getScannerChildrenSnapshot,
-  getScannerSummarySnapshot,
-  syncScannerChildrenRequest,
   type StrategyRiskLogsParams,
-  updateScannerSchedule,
-  updateScannerProfile,
-  updateScannerChildConfig,
-  type ScannerScheduleUpdateParams,
-  type ScannerProfileUpdateParams,
-  type ScannerChildConfigUpdateParams,
-  type ScannerMetadataPayload,
-  StrategyApiError,
-  runScannerChildStrategiesRequest
+  StrategyApiError
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -318,15 +303,6 @@ export const loadStrategyRiskLogs = createAsyncThunk<
   }
 });
 
-export const loadScannerMetadata = createAsyncThunk<
-  ScannerMetadataPayload,
-  void,
-  { state: RootState }
->('strategies/loadScannerMetadata', async (_, thunkAPI) => {
-  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法加载扫描器元数据');
-  return fetchScannerMetadata(token);
-});
-
 export const loadStrategyMetrics = createAsyncThunk<
   { id: string; metrics: StrategyMetricsSnapshot | null },
   StrategyMetricsParams,
@@ -374,47 +350,6 @@ export const loadStrategyFiles = createAsyncThunk<
     throw new Error('缺少访问令牌，无法获取策略文件列表');
   }
   return listStrategyFilesMapped(token);
-});
-
-export const saveScannerSchedule = createAsyncThunk<
-  { id: string; detail: StrategyDetailSummary },
-  ScannerScheduleUpdateParams,
-  { state: RootState }
->('strategies/saveScannerSchedule', async (params, thunkAPI) => {
-  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新扫描调度');
-  const detail = await updateScannerSchedule(token, params);
-  const id = normalizeStrategyId(params.strategyId);
-  return { id, detail };
-});
-
-export const saveScannerProfile = createAsyncThunk<
-  { id: string; detail: StrategyDetailSummary },
-  ScannerProfileUpdateParams,
-  { state: RootState }
->('strategies/saveScannerProfile', async (params, thunkAPI) => {
-  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新扫描订阅配置');
-  const detail = await updateScannerProfile(token, params);
-  const id = normalizeStrategyId(params.strategyId);
-  return { id, detail };
-});
-
-export const saveScannerChildConfig = createAsyncThunk<
-  { id: string; detail: StrategyDetailSummary },
-  ScannerChildConfigUpdateParams,
-  { state: RootState }
->('strategies/saveScannerChildConfig', async (params, thunkAPI) => {
-  const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法更新子策略配置');
-  const detail = await updateScannerChildConfig(token, params);
-  const id = normalizeStrategyId(params.strategyId);
-  // 成功保存后，主动刷新 Scanner 概览以更新运行时展示（如子策略类型、最大数量、选择上限等）
-  try {
-    await thunkAPI.dispatch(
-      loadScannerSelections({ strategyId: id })
-    ).unwrap();
-  } catch {
-    // 刷新失败不影响保存成功的返回，交给 UI 的刷新按钮或后续轮询补齐
-  }
-  return { id, detail };
 });
 
 export const updateStrategySummarySettings = createAsyncThunk<
@@ -481,142 +416,9 @@ export const updateStrategyParameters = createAsyncThunk<
     throw new Error('缺少访问令牌，无法更新策略参数');
   }
   const strategyKey = normalizeStrategyId(params.strategyId);
-  const state = thunkAPI.getState();
-  const detail = state.strategies.details[strategyKey] ?? null;
-  const item = state.strategies.items.find((s) => s.id === strategyKey) ?? null;
-  const strategyType = detail?.strategyType ?? item?.templateId ?? null;
-  const isDomStrategy = typeof strategyType === 'string' && strategyType.startsWith('dom');
-
-  const filteredParams: StrategyParameterUpdateParams = isDomStrategy
-    ? {
-        ...params,
-        parameters: Object.fromEntries(
-          Object.entries(params.parameters ?? {}).filter(([key]) => key !== 'scanner_selection')
-        )
-      }
-    : params;
-
-  const response = await updateStrategyParametersRequest(token, filteredParams);
+  const response = await updateStrategyParametersRequest(token, params);
   const id = strategyKey;
   return { id, parameters: response.parameters ?? {}, exitConfig: response.exit_config ?? null };
-});
-
-export const loadScannerChildren = createAsyncThunk<
-  {
-    id: string;
-    children: ScannerChildRuntime[];
-    parent: Record<string, unknown> | null;
-    refreshedAt: string | null;
-    total: number;
-  },
-  { strategyId: string },
-  { state: RootState }
->('strategies/loadScannerChildren', async ({ strategyId }, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法加载子策略列表');
-  }
-  const snapshot = await getScannerChildrenSnapshot(token, strategyId);
-  return {
-    id: snapshot.id,
-    children: snapshot.children,
-    parent: snapshot.parent,
-    refreshedAt: snapshot.refreshedAt ?? null,
-    total: snapshot.total
-  };
-});
-
-export const loadScannerSelections = createAsyncThunk<
-  {
-    id: string;
-    runtime: ScannerRuntimeState | null;
-    selections: ScannerSelectionLite[];
-    overrides: string[];
-    refreshedAt: string | null;
-  },
-  { strategyId: string },
-  { state: RootState }
->('strategies/loadScannerSelections', async ({ strategyId }, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法加载扫描结果');
-  }
-  const snapshot = await getScannerSummarySnapshot(token, strategyId);
-  const runtime = snapshot.runtime ?? null;
-  const overrides = extractScannerOverrides(runtime);
-  return {
-    id: snapshot.id,
-    runtime,
-    selections: snapshot.selections ?? [],
-    overrides,
-    refreshedAt: snapshot.refreshedAt ?? null
-  };
-});
-
-export const submitScannerOverrides = createAsyncThunk<
-  {
-    id: string;
-    overrides: string[];
-    children: ScannerChildRuntime[];
-    parent: Record<string, unknown> | null;
-    refreshedAt: string | null;
-    total: number;
-  },
-  { strategyId: string; symbols: string[] },
-  { state: RootState }
->('strategies/submitScannerOverrides', async ({ strategyId, symbols }, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法提交子策略覆盖列表');
-  }
-  const normalized = normalizeOverrideSymbols(symbols);
-  const snapshot = await syncScannerChildrenRequest(token, {
-    strategyId,
-    symbols: normalized
-  });
-  return {
-    id: snapshot.id,
-    overrides: normalized,
-    children: snapshot.children,
-    parent: snapshot.parent,
-    refreshedAt: snapshot.refreshedAt ?? null,
-    total: snapshot.total
-  };
-});
-
-export const runScannerChildStrategies = createAsyncThunk<
-  {
-    id: string;
-    symbols: string[];
-    children: ScannerChildRuntime[];
-    parent: Record<string, unknown> | null;
-    refreshedAt: string | null;
-    total: number;
-  },
-  { strategyId: string; symbols: string[]; metadata?: Record<string, unknown> | null },
-  { state: RootState }
->('strategies/runScannerChildStrategies', async ({ strategyId, symbols, metadata }, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法启动子策略');
-  }
-  const normalizedSymbols = normalizeOverrideSymbols(symbols);
-  if (!normalizedSymbols.length) {
-    throw new Error('请选择至少一个标的后再运行子策略');
-  }
-  const snapshot = await runScannerChildStrategiesRequest(token, {
-    strategyId,
-    symbols: normalizedSymbols,
-    metadata: metadata ?? null
-  });
-  return {
-    id: snapshot.id,
-    symbols: normalizedSymbols,
-    children: snapshot.children,
-    parent: snapshot.parent,
-    refreshedAt: snapshot.refreshedAt ?? null,
-    total: snapshot.total
-  };
 });
 
 const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
@@ -644,72 +446,6 @@ const notifyStrategyWarnings = (
       })
     );
   });
-};
-
-const normalizeOverrideSymbols = (symbols: string[]): string[] => {
-  return Array.from(
-    new Set(
-      symbols
-        .map((symbol) => symbol.trim())
-        .filter((symbol) => Boolean(symbol))
-        .map((symbol) => symbol.toUpperCase())
-    )
-  );
-};
-
-const extractScannerOverrides = (
-  runtime: ScannerRuntimeState | null | undefined
-): string[] => {
-  if (!runtime) {
-    return [];
-  }
-  const direct = runtime.overrides;
-  if (Array.isArray(direct) && direct.length) {
-    return normalizeOverrideSymbols(
-      direct.filter((item): item is string => typeof item === 'string')
-    );
-  }
-  const metadata = runtime.metadata;
-  if (metadata && typeof metadata === 'object') {
-    const candidates = ['overrides', 'override_symbols', 'overrideSymbols', 'symbols'];
-    for (const key of candidates) {
-      const value = (metadata as Record<string, unknown>)[key];
-      if (!value) {
-        continue;
-      }
-      if (typeof value === 'string') {
-        const tokens = value
-          .split(/[\s,]+/)
-          .map((token) => token.trim())
-          .filter((token) => Boolean(token));
-        if (tokens.length) {
-          return normalizeOverrideSymbols(tokens);
-        }
-      } else if (Array.isArray(value)) {
-        const items = value
-          .map((item) => {
-            if (typeof item === 'string') {
-              return item;
-            }
-            if (typeof item === 'number') {
-              return String(item);
-            }
-            if (item && typeof item === 'object' && 'symbol' in (item as Record<string, unknown>)) {
-              const symbolCandidate = (item as Record<string, unknown>).symbol;
-              if (typeof symbolCandidate === 'string') {
-                return symbolCandidate;
-              }
-            }
-            return '';
-          })
-          .filter((entry): entry is string => Boolean(entry));
-        if (items.length) {
-          return normalizeOverrideSymbols(items);
-        }
-      }
-    }
-  }
-  return [];
 };
 
 export interface SaveStrategyArgs {
