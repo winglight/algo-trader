@@ -3038,6 +3038,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._record_last_processed(interval, start=start, end=end)
         try:
             self.on_candle(dict(snapshot))
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="active",
+                status_code="monitoring",
+                status_reason="Monitoring for signals",
+            )
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Candle handler failed for %s", self.symbol)
         try:
