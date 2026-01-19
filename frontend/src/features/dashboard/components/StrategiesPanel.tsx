@@ -265,7 +265,7 @@ function StrategiesPanel({
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
   const [performanceOpen, setPerformanceOpen] = useState<boolean>(false);
-  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
+  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'AI'>('__ALL__');
   const { statusById: subscriptionResyncStatus, resync } = useStrategiesResyncController();
   const statusLabelMap = buildStatusLabelMap(t);
   const modeLabelMap = buildModeLabelMap(t);
@@ -275,7 +275,7 @@ function StrategiesPanel({
     { label: '绩效', onClick: () => setPerformanceOpen(true) }
   ].filter(Boolean) as PanelAction[];
 
-  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'Scanner' | 'AI' | null => {
+  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'AI' | null => {
     if (typeof strategy.isKlineStrategy === 'boolean') {
       return strategy.isKlineStrategy ? 'Bar' : 'DOM';
     }
@@ -293,7 +293,6 @@ function StrategiesPanel({
       if (!normalized) continue;
       if (includesKeyword(normalized, DOM_KEYWORDS)) return 'DOM';
       if (includesKeyword(normalized, KLINE_KEYWORDS)) return 'Bar';
-      if (normalized.includes('scanner')) return 'Scanner';
       if (normalized.includes('ai') || normalized.includes('ml') || normalized.includes('model')) return 'AI';
     }
     return null;
@@ -345,12 +344,12 @@ function StrategiesPanel({
             >
               {t('strategies.filters.all')}
             </button>
-            {['DOM', 'Bar', 'Scanner', 'AI'].map((label) => (
+            {['DOM', 'Bar', 'AI'].map((label) => (
               <button
                 key={label}
                 type="button"
-                className={`${styles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'Scanner' | 'AI') ? styles.tagSelected : ''}`}
-                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'Scanner' | 'AI')}
+                className={`${styles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'AI') ? styles.tagSelected : ''}`}
+                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'AI')}
               >
                 {label}
               </button>
@@ -431,7 +430,7 @@ function StrategiesPanel({
             const hasSubscriptionData = !!(domMetrics || klineMetrics);
             const receivingInfo = (() => {
               // Desired format: "Dom/Bar: On/Off/Linking"
-              const makeLabel = (kind: 'DOM' | 'Bar' | 'Scanner' | 'AI' | null): string => {
+              const makeLabel = (kind: 'DOM' | 'Bar' | 'AI' | null): string => {
                 if (kind === 'DOM') return 'Dom';
                 if (kind === 'Bar') return 'Bar';
                 return '';

@@ -17,7 +17,6 @@ import type {
   StrategyDistributionPoint,
   StrategyPnLCalendar,
   StrategyCandlesSnapshot,
-  ScannerRuntimeState,
   MarketBar,
   TradeMarker
 } from '@features/dashboard/types';
@@ -36,12 +35,7 @@ import {
   loadStrategyRiskLogs,
   loadStrategyCandles,
   updateStrategyParameters,
-  loadStrategyTemplates,
-  saveScannerSchedule,
-  saveScannerProfile,
-  saveScannerChildConfig,
-  resyncStrategySubscription,
-  runScannerChildStrategies
+  resyncStrategySubscription
 } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
@@ -54,13 +48,9 @@ import { computeFixedRrTargets } from './exitTargets';
 import VolatilityRegimeMultipliersModal from './VolatilityRegimeMultipliersModal';
 import DisabledRegimesModal from './DisabledRegimesModal';
 import KlineSummarySection from './kline/KlineSummarySection';
-import ScannerSummarySection from './scanner/ScannerSummarySection';
-import ScannerChildrenTab from './scanner/ScannerChildrenTab';
 import DynamicOrbRuntimePanel from './DynamicOrbRuntimePanel';
-import { DEFAULT_TIMEZONE as DEFAULT_SCHEDULE_TIMEZONE } from './scanner/ScannerSummaryFormUtils';
-import { getTimezoneOptions } from '../utils/timezoneOptions';
+import { DEFAULT_TIMEZONE as DEFAULT_SCHEDULE_TIMEZONE, getTimezoneOptions } from '../utils/timezoneOptions';
 import { buildPeriodRange, buildZonedDate, getLocalTimezone, getZonedDateParts } from '../utils/dateAggregation';
-import { useScannerChildren } from '../hooks/useScannerChildren';
 import {
   buildDomRuntimeMetrics,
   DomRuntimeMetricsViewModel,
@@ -74,15 +64,10 @@ import {
   type RuntimeLogEntry
 } from './runtimeMetrics';
 import { includesKeyword, KLINE_KEYWORDS } from './strategyKeywords';
-import type {
-  ScannerScheduleUpdatePayload,
-  ScannerProfileUpdatePayload,
-  ScannerChildConfigUpdatePayload
-} from '@services/strategyApi';
 
 export { formatTimestamp } from './formatTimestamp';
 
-type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar' | 'children';
+type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar';
 
 type MetricValue = number | string | null | undefined;
 
@@ -95,8 +80,6 @@ interface DistributionBin {
 const DEFAULT_DISTRIBUTION_BIN_COUNT = 12;
 const RUNTIME_PHASE_LOG_LIMIT = 3;
 
-const EMPTY_REQUEST_STATUS_MAP = Object.freeze({}) as Readonly<Record<string, RequestStatus>>;
-const EMPTY_ERROR_STRING_MAP = Object.freeze({}) as Readonly<Record<string, string>>;
 const extractNumericValues = (label: string): number[] => {
   if (!label) {
     return [];
@@ -1935,7 +1918,6 @@ function StrategyDetailPanel({
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
   );
-  const scannerStrategyId = detail?.id ?? strategy?.id ?? null;
   const detailStatus = useAppSelector((state) =>
     strategy?.id ? state.strategies.detailStatus[strategy.id] ?? 'idle' : 'idle'
   );
@@ -1943,13 +1925,13 @@ function StrategyDetailPanel({
     strategy?.id ? state.strategies.detailError[strategy.id] : undefined
   );
   const runtimeDetail: StrategyRuntimeDetail | null = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.runtime[scannerStrategyId] ?? null : null
+    strategyKey ? state.strategies.runtime[strategyKey] ?? null : null
   );
   const runtimeStatus = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.runtimeStatus[scannerStrategyId] ?? 'idle' : 'idle'
+    strategyKey ? state.strategies.runtimeStatus[strategyKey] ?? 'idle' : 'idle'
   );
   const runtimeError = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.runtimeError[scannerStrategyId] : undefined
+    strategyKey ? state.strategies.runtimeError[strategyKey] : undefined
   );
   const authToken = useAppSelector((state) => state.auth?.token ?? null);
   const clientId = useAppSelector((state) => state.realtime.clientId ?? null);
@@ -1989,42 +1971,6 @@ function StrategyDetailPanel({
   const riskSaveError = useAppSelector((state) =>
     strategy?.id ? state.strategies.riskSaveError[strategy.id] : undefined
   );
-  const scannerScheduleStatus = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerScheduleStatus[scannerStrategyId] ?? 'idle' : 'idle'
-  );
-  const scannerScheduleError = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerScheduleError[scannerStrategyId] : undefined
-  );
-  const scannerProfileStatus = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerProfileStatus[scannerStrategyId] ?? 'idle' : 'idle'
-  );
-  const scannerProfileError = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerProfileError[scannerStrategyId] : undefined
-  );
-  const scannerChildStatus = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerChildStatus[scannerStrategyId] ?? 'idle' : 'idle'
-  );
-  const scannerChildError = useAppSelector((state) =>
-    scannerStrategyId ? state.strategies.scannerChildError[scannerStrategyId] : undefined
-  );
-  const scannerChildRunStatusMap = useAppSelector((state) =>
-    scannerStrategyId
-      ? state.strategies.scannerChildRunStatus[scannerStrategyId] ?? EMPTY_REQUEST_STATUS_MAP
-      : EMPTY_REQUEST_STATUS_MAP
-  );
-  const scannerChildRunErrorMap = useAppSelector((state) =>
-    scannerStrategyId
-      ? state.strategies.scannerChildRunError[scannerStrategyId] ?? EMPTY_ERROR_STRING_MAP
-      : EMPTY_ERROR_STRING_MAP
-  );
-  const templates = useAppSelector((state) => state.strategies.templates);
-  const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
-
-  useEffect(() => {
-    if (templatesStatus === 'idle') {
-      void dispatch(loadStrategyTemplates());
-    }
-  }, [dispatch, templatesStatus]);
 
   const memoizedRiskLogs: RiskLogView[] = useMemo(
     () =>
@@ -2191,7 +2137,6 @@ function StrategyDetailPanel({
 
   const [summarySymbol, setSummarySymbol] = useState<string>('');
   const [isEditingSymbol, setIsEditingSymbol] = useState<boolean>(false);
-  const [scannerStreaming, setScannerStreaming] = useState<boolean>(false);
   const [isEditingScheduleTimezone, setIsEditingScheduleTimezone] = useState<boolean>(false);
   const [scheduleTimezoneDraft, setScheduleTimezoneDraft] = useState<string>('');
 
@@ -2273,12 +2218,6 @@ function StrategyDetailPanel({
       setSummarySymbol(baselineSummary.symbol);
     }
   }, [strategy?.id, baselineSummary.symbol, isEditingSymbol]);
-
-  useEffect(() => {
-    if (!strategy?.id) {
-      setScannerStreaming(false);
-    }
-  }, [strategy?.id]);
 
   useEffect(() => {
     if (isEditingSymbol && symbolEditorRef.current) {
@@ -2483,35 +2422,10 @@ function StrategyDetailPanel({
     }
     return includesKeyword(normalizedRuntimeTemplate, KLINE_KEYWORDS);
   }, [explicitIsKlineStrategy, normalizedRuntimeTemplate]);
-  const isScannerStrategy = useMemo(
-    () => normalizedRuntimeTemplate.includes('scanner'),
-    [normalizedRuntimeTemplate]
-  );
   const isDynamicOrbStrategy = useMemo(
     () => normalizedRuntimeTemplate.includes('dynamic_orb_breakout'),
     [normalizedRuntimeTemplate]
   );
-  useEffect(() => {
-    if (activeTab === 'children' && !isScannerStrategy) {
-      setActiveTab('summary');
-    }
-  }, [activeTab, isScannerStrategy]);
-  const scannerStrategyName = detail?.name ?? strategy?.name ?? null;
-  const {
-    runtime: scannerRuntime,
-    children: scannerChildren,
-    selections: scannerSelections,
-    overrides: scannerOverrides,
-    loading: scannerChildrenLoading,
-    refreshing: scannerChildrenRefreshing,
-    submitting: scannerChildrenSubmitting,
-    error: scannerChildrenError,
-    refresh: refreshScannerChildren,
-    submitOverrides: submitScannerOverrides
-  } = useScannerChildren(isScannerStrategy ? scannerStrategyId : null, {
-    pollIntervalMs: 15000,
-    strategyName: scannerStrategyName
-  });
 
   const resolvedDataSourceLabel = useMemo(() => {
     const candidate =
@@ -2537,11 +2451,7 @@ function StrategyDetailPanel({
     return 'Market Data Feed';
   }, [detail?.dataSource, strategy?.dataSource, parameterDataSource, resolvedTemplate]);
 
-  const summaryMode: 'scanner' | 'kline' | 'dom' = isScannerStrategy
-    ? 'scanner'
-    : isKlineStrategy
-      ? 'kline'
-      : 'dom';
+  const summaryMode: 'kline' | 'dom' = isKlineStrategy ? 'kline' : 'dom';
 
   const riskDirty = useMemo(() => {
     if (!strategy?.id) {
@@ -2869,175 +2779,6 @@ function StrategyDetailPanel({
     candlesInterval
   ]);
 
-  const scannerRuntimeState: ScannerRuntimeState | null =
-    runtimeDetail?.snapshot?.scanner ?? null;
-  const scannerRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
-
-  const scannerLogs: RuntimeLogEntry[] = useMemo(() => {
-    const logs: RuntimeLogEntry[] = [];
-    const metadata = scannerRuntimeState?.metadata;
-    const pushFromArray = (source: unknown) => {
-      if (!Array.isArray(source)) return;
-      for (const item of source) {
-        if (!item || typeof item !== 'object') continue;
-        const record = item as Record<string, unknown>;
-        const level = typeof record.level === 'string' ? record.level.toUpperCase() : 'INFO';
-        const toneCandidate = typeof record.tone === 'string' ? record.tone.toLowerCase() : null;
-        const tone: RuntimeLogTone = toneCandidate === 'error'
-          ? 'error'
-          : toneCandidate === 'warning'
-            ? 'warning'
-            : toneCandidate === 'success'
-              ? 'success'
-              : toneCandidate === 'debug'
-                ? 'debug'
-                : toneCandidate === 'neutral'
-                  ? 'neutral'
-                  : /error|fail|fatal|rejected|timeout/i.test(level)
-                    ? 'error'
-                    : /warn|delay|retry|waiting|degrad|backoff/i.test(level)
-                      ? 'warning'
-                      : /success|ok|ready|running|connected/i.test(level)
-                        ? 'success'
-                        : 'info';
-        const timestamp = typeof record.timestamp === 'string' ? record.timestamp : null;
-        const message = typeof record.message === 'string' ? record.message : '';
-        const details: Array<{ key: string; value: string }> = Array.isArray(record.details)
-          ? (record.details as Array<{ key: string; value: string }>).
-              filter((d) => d && typeof d === 'object' && typeof d.key === 'string')
-              .map((d) => ({ key: String(d.key), value: String(d.value ?? '') }))
-          : [];
-        logs.push({
-          id: (typeof record.id === 'string' && record.id) || `log-${logs.length}`,
-          level,
-          tone,
-          timestamp,
-          message,
-          details,
-          raw: record
-        });
-      }
-    };
-    if (metadata && typeof metadata === 'object') {
-      const map = metadata as Record<string, unknown>;
-      pushFromArray(map.logs);
-      pushFromArray(map.log_entries);
-      pushFromArray(map.entries);
-      pushFromArray(map.history);
-      pushFromArray(map.events);
-    }
-    if (typeof scannerRuntimeState?.last_error === 'string' && scannerRuntimeState.last_error.trim()) {
-      logs.unshift({
-        id: 'last-error',
-        level: 'ERROR',
-        tone: 'error',
-        timestamp: scannerRuntimeState.last_run ?? null,
-        message: scannerRuntimeState.last_error,
-        details: [],
-        raw: null
-      });
-    }
-    return logs;
-  }, [scannerRuntimeState]);
-
-  const scannerRuntimeView = useMemo(() => {
-    if (!scannerRuntimeState) {
-      return null;
-    }
-    const metadata =
-      scannerRuntimeState.metadata &&
-      typeof scannerRuntimeState.metadata === 'object' &&
-      !Array.isArray(scannerRuntimeState.metadata)
-        ? (scannerRuntimeState.metadata as Record<string, unknown>)
-        : null;
-    const pickString = (...values: unknown[]): string | null => {
-      for (const v of values) {
-        if (typeof v === 'string') {
-          const trimmed = v.trim();
-          if (trimmed) return trimmed;
-        }
-      }
-      return null;
-    };
-    const pickNumber = (...values: unknown[]): number | null => {
-      for (const v of values) {
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          return v;
-        }
-        if (typeof v === 'string') {
-          const parsed = Number(v);
-          if (Number.isFinite(parsed)) return parsed;
-        }
-      }
-      return null;
-    };
-
-    const scheduleInterval = pickString(
-      (scannerRuntimeState as { schedule_interval?: unknown }).schedule_interval,
-      metadata?.interval as unknown as string,
-      metadata?.schedule_interval as unknown as string
-    );
-  const scheduleTimezone = pickString(
-      (scannerRuntimeState as { schedule_timezone?: unknown }).schedule_timezone,
-      metadata?.timezone as unknown as string,
-      metadata?.schedule_timezone as unknown as string
-    );
-
-    const overridesArray = Array.isArray(scannerRuntimeState.overrides)
-      ? (scannerRuntimeState.overrides.filter((s) => typeof s === 'string') as string[])
-      : [];
-
-    return {
-      strategyId: strategy?.id ?? null,
-      strategyName: detail?.name ?? strategy?.name ?? null,
-      status: pickString(
-        (scannerRuntimeState as { status?: unknown }).status as unknown as string,
-        metadata?.status as unknown as string
-      ),
-      triggerReason: pickString(
-        (scannerRuntimeState as { trigger_reason?: unknown }).trigger_reason as unknown as string,
-        metadata?.trigger_reason as unknown as string
-      ),
-      lastRun: pickString(
-        (scannerRuntimeState as { last_run?: unknown }).last_run as unknown as string,
-        metadata?.last_run as unknown as string
-      ),
-      lastError: pickString(
-        (scannerRuntimeState as { last_error?: unknown }).last_error as unknown as string,
-        metadata?.last_error as unknown as string
-      ),
-      lastUpdated: pickString(
-        (scannerRuntimeState as { last_updated?: unknown }).last_updated as unknown as string,
-        scannerRefreshedAt
-      ),
-      lastStopped: pickString(
-        (scannerRuntimeState as { last_stopped?: unknown }).last_stopped as unknown as string,
-        metadata?.last_stopped as unknown as string
-      ),
-      maxChildren: pickNumber(
-        (scannerRuntimeState as { max_children?: unknown }).max_children as unknown as number,
-        metadata?.max_children as unknown as number
-      ),
-      selectionLimit: pickNumber(
-        (scannerRuntimeState as { selection_limit?: unknown }).selection_limit as unknown as number,
-        metadata?.selection_limit as unknown as number
-      ),
-      childStrategyType: pickString(
-        (scannerRuntimeState as { child_strategy_type?: unknown }).child_strategy_type as unknown as string,
-        metadata?.child_strategy_type as unknown as string
-      ),
-      totalCandidates: pickNumber(
-        (scannerRuntimeState as { total_candidates?: unknown }).total_candidates as unknown as number,
-        metadata?.total_candidates as unknown as number
-      ),
-      scheduleInterval: scheduleInterval,
-      scheduleTimezone: scheduleTimezone,
-      refreshedAt: scannerRefreshedAt ?? null,
-      metadata,
-      overrides: overridesArray
-    };
-  }, [scannerRuntimeState, strategy?.id, detail?.name, strategy?.name, scannerRefreshedAt]);
-
   const domRuntimeMetrics = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
   const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail, normalizedRuntimeTemplate);
   const runtimeLogHintText = useMemo(
@@ -3046,18 +2787,6 @@ function StrategyDetailPanel({
   );
   const receivingHintText = runtimeLogHintText;
   const runtimeMode: 'dom' | 'kline' = isKlineStrategy ? 'kline' : 'dom';
-
-  useEffect(() => {
-    const metadata = scannerRuntimeState?.metadata;
-    if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-      const candidate = (metadata as Record<string, unknown>).streaming;
-      if (typeof candidate === 'boolean') {
-        setScannerStreaming(candidate);
-        return;
-      }
-    }
-    setScannerStreaming(false);
-  }, [scannerRuntimeState]);
 
   const resubscribeSymbol = useMemo(() => {
     if (isKlineStrategy) {
@@ -3663,69 +3392,6 @@ function StrategyDetailPanel({
     );
   }, [dispatch, strategy?.id]);
 
-  const handleRunScanner = useCallback(() => {
-    if (!strategy?.id) {
-      return;
-    }
-    dispatch(
-      addToast({
-        message: '已请求刷新扫描摘要，请稍后查看最新结果。',
-        variant: 'info',
-        preventDuplicates: true
-      })
-    );
-    handleRefreshRuntime();
-  }, [dispatch, strategy?.id, handleRefreshRuntime]);
-
-  const handleRunChildStrategies = useCallback(
-    async (symbols: string[]) => {
-      if (!scannerStrategyId) {
-        throw new Error('缺少策略 ID，无法启动子策略');
-      }
-      const filteredSymbols = symbols
-        .map((symbol) => (typeof symbol === 'string' ? symbol.trim().toUpperCase() : ''))
-        .filter((symbol) => Boolean(symbol));
-      if (!filteredSymbols.length) {
-        throw new Error('请选择至少一个标的后再运行子策略');
-      }
-      try {
-        await dispatch(
-          runScannerChildStrategies({
-            strategyId: scannerStrategyId,
-            symbols: filteredSymbols,
-            metadata: {
-              trigger: 'manual-ui',
-              parent_strategy_id: scannerStrategyId,
-              requested_at: new Date().toISOString()
-            }
-          })
-        ).unwrap();
-        dispatch(
-          addToast({
-            message: `已请求启动 ${filteredSymbols.length} 个子策略`,
-            variant: 'success',
-            preventDuplicates: true
-          })
-        );
-      } catch (error) {
-        const message =
-          typeof error === 'string'
-            ? error
-            : error instanceof Error
-              ? error.message
-              : '运行子策略失败';
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw error instanceof Error ? error : new Error(message);
-      }
-    },
-    [dispatch, scannerStrategyId]
-  );
 
   const handleRetryChildSubscription = useCallback(
     async () => {
@@ -3777,175 +3443,6 @@ function StrategyDetailPanel({
     [dispatch, strategyKey, strategy?.name]
   );
 
-  const handleToggleScannerStreaming = useCallback(
-    (next: boolean) => {
-      if (!strategy?.id) {
-        return;
-      }
-      setScannerStreaming(next);
-      dispatch(
-        addToast({
-          message: next
-            ? '已开启 Streaming 模式，将在 60 秒后自动停止。'
-            : 'Streaming 模式已手动关闭。',
-          variant: 'info',
-          preventDuplicates: true
-        })
-      );
-    },
-    [dispatch, strategy?.id]
-  );
-
-  const handleSaveScannerSchedule = useCallback(
-    async (values: ScannerScheduleUpdatePayload) => {
-      if (!scannerStrategyId) {
-        throw new Error('缺少策略 ID，无法保存扫描调度');
-      }
-      try {
-        await dispatch(
-          saveScannerSchedule({
-            strategyId: scannerStrategyId,
-            schedule: values
-          })
-        ).unwrap();
-        dispatch(
-          addToast({
-            message: '扫描调度已保存。',
-            variant: 'success',
-            preventDuplicates: true
-          })
-        );
-      } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : '保存扫描调度失败';
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw error instanceof Error ? error : new Error(message);
-      }
-    },
-    [dispatch, scannerStrategyId]
-  );
-
-  const handleSaveScannerProfile = useCallback(
-    async (values: ScannerProfileUpdatePayload) => {
-      if (!scannerStrategyId) {
-        throw new Error('缺少策略 ID，无法保存订阅配置');
-      }
-      try {
-        await dispatch(
-          saveScannerProfile({
-            strategyId: scannerStrategyId,
-            profile: values
-          })
-        ).unwrap();
-        dispatch(
-          addToast({
-            message: 'IB 订阅参数已保存。',
-            variant: 'success',
-            preventDuplicates: true
-          })
-        );
-      } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : '保存订阅配置失败';
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw error instanceof Error ? error : new Error(message);
-      }
-    },
-    [dispatch, scannerStrategyId]
-  );
-
-  const handleSaveScannerChildConfig = useCallback(
-    async (values: ScannerChildConfigUpdatePayload) => {
-      if (!scannerStrategyId) {
-        throw new Error('缺少策略 ID，无法保存子策略配置');
-      }
-      try {
-        await dispatch(
-          saveScannerChildConfig({
-            strategyId: scannerStrategyId,
-            child: values
-          })
-        ).unwrap();
-        dispatch(
-          addToast({
-            message: '子策略配置已保存。',
-            variant: 'success',
-            preventDuplicates: true
-          })
-        );
-      } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : '保存子策略失败';
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw error instanceof Error ? error : new Error(message);
-      }
-    },
-    [dispatch, scannerStrategyId]
-  );
-
-  const handleSubmitScannerOverrides = useCallback(
-    async (symbols: string[]) => {
-      if (!scannerStrategyId) {
-        const message = '缺少策略 ID，无法提交覆盖列表';
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw new Error(message);
-      }
-      try {
-        await submitScannerOverrides(symbols);
-        dispatch(
-          addToast({
-            message: '覆盖列表已保存。',
-            variant: 'success',
-            preventDuplicates: true
-          })
-        );
-      } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : '提交覆盖列表失败';
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw error instanceof Error ? error : new Error(message);
-      }
-    },
-    [dispatch, scannerStrategyId, submitScannerOverrides]
-  );
 
   const summaryCards = useMemo(
     () =>
@@ -4298,8 +3795,8 @@ function StrategyDetailPanel({
     const type = (detail?.strategyType ?? strategy?.templateId ?? '').toString().toLowerCase();
     const dsFlag = ds.includes('dom');
     const typeFlag = type.includes('dom');
-    return dsFlag || typeFlag || (!isKlineStrategy && !isScannerStrategy);
-  }, [detail?.dataSource, strategy?.dataSource, detail?.strategyType, strategy?.templateId, isKlineStrategy, isScannerStrategy]);
+    return dsFlag || typeFlag || !isKlineStrategy;
+  }, [detail?.dataSource, strategy?.dataSource, detail?.strategyType, strategy?.templateId, isKlineStrategy]);
 
   const buildExitOptions = useCallback(
     (
@@ -5079,7 +4576,7 @@ function StrategyDetailPanel({
       const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
         .trim()
         .toLowerCase() === 'true';
-      const isPressureThresholdParam = definition.name === 'pressure_threshold';
+                                const isPressureThresholdParam = definition.name === 'pressure_threshold';
       const resolvedValue =
         relativeImbalanceEnabled && isPressureThresholdParam && typeof parsed === 'number'
           ? parsed / 100
@@ -5533,15 +5030,6 @@ function StrategyDetailPanel({
         >
           Visual Metrics
         </button>
-        {isScannerStrategy ? (
-          <button
-            type="button"
-            className={activeTab === 'children' ? styles.activeTab : styles.tabButton}
-            onClick={() => setActiveTab('children')}
-          >
-            子策略
-          </button>
-        ) : null}
         <button
           type="button"
           className={activeTab === 'candles' ? styles.activeTab : styles.tabButton}
@@ -5562,38 +5050,7 @@ function StrategyDetailPanel({
         {activeTab === 'summary' ? (
           <div className={styles.summaryGrid}>
             <div className={styles.summaryColumn}>
-              {summaryMode === 'scanner' ? (
-                <ScannerSummarySection
-                  strategy={strategy}
-                  summary={detail}
-                  runtime={scannerRuntimeState}
-                  refreshedAt={scannerRefreshedAt}
-                  streamingEnabled={scannerStreaming}
-                  controlsDisabled={!strategy?.id || strategy.status !== 'running'}
-                  controlsDisabledReason={
-                    !strategy?.id
-                      ? '请选择一个扫描策略查看运行信息。'
-                      : strategy.status !== 'running'
-                        ? '启动策略后可手动触发扫描。'
-                        : null
-                  }
-                  onRunScan={handleRunScanner}
-                  onToggleStreaming={handleToggleScannerStreaming}
-                  scheduleStatus={scannerScheduleStatus}
-                  scheduleError={scannerScheduleError}
-                  profileStatus={scannerProfileStatus}
-                  profileError={scannerProfileError}
-                  childStatus={scannerChildStatus}
-                  childError={scannerChildError}
-                  childRunStatusMap={scannerChildRunStatusMap}
-                  childRunErrorMap={scannerChildRunErrorMap}
-                  onRunChildStrategies={handleRunChildStrategies}
-                  onSaveSchedule={handleSaveScannerSchedule}
-                  onSaveProfile={handleSaveScannerProfile}
-                  onSaveChildConfig={handleSaveScannerChildConfig}
-                  templates={templates}
-                />
-              ) : summaryMode === 'kline' ? (
+              {summaryMode === 'kline' ? (
                 <KlineSummarySection
                   summarySymbol={summarySymbol}
                   resolvedSymbol={resolvedPrimarySymbol}
@@ -5846,8 +5303,7 @@ function StrategyDetailPanel({
                 </div>
               )}
 
-              {summaryMode !== 'scanner' ? (
-                <>
+              <>
                   <div className={styles.sectionCard}>
                     <div className={styles.sectionHeaderRow}>
                       <div className={styles.sectionHeader}>Strategy Parameters</div>
@@ -6004,8 +5460,7 @@ function StrategyDetailPanel({
                       </div>
                     </div>
                   </div>
-                </>
-              ) : null}
+              </>
             </div>
             <aside className={styles.runtimeCard}>
               <div className={styles.runtimeHeader}>
@@ -6036,100 +5491,7 @@ function StrategyDetailPanel({
               {runtimeLoading ? (
                 <div className={styles.formHint}>{t('strategies.runtime.ui.refreshing_hint')}</div>
               ) : null}
-              {summaryMode === 'scanner' ? (
-                <>
-                  <div className={styles.runtimeMetricsGrid}>
-                    {runnerMetricCard}
-                    {scannerRuntimeView ? (
-                      <>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>调度原因</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {scannerRuntimeView.triggerReason ?? '—'}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>
-                            {t('strategies.runtime.ui.last_run_label')}
-                          </div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatTimestamp(scannerRuntimeView.lastRun)}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>最近更新</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatTimestamp(scannerRuntimeView.lastUpdated)}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>候选数</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatNumber(scannerRuntimeView.totalCandidates, 0)}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>最大子策略</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatNumber(scannerRuntimeView.maxChildren, 0)}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>选择上限</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatNumber(scannerRuntimeView.selectionLimit, 0)}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>子策略类型</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {scannerRuntimeView.childStrategyType ?? '—'}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>调度间隔</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {scannerRuntimeView.scheduleInterval ?? '—'}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>时区</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {scannerRuntimeView.scheduleTimezone ?? '—'}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>覆盖符号数</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatNumber(scannerRuntimeView.overrides.length, 0)}
-                          </div>
-                        </div>
-                        <div className={styles.runtimeMetric}>
-                          <div className={styles.runtimeMetricLabel}>Streaming</div>
-                          <div
-                            className={clsx(
-                              styles.runtimeMetricValue,
-                              scannerStreaming ? styles.runtimeMetricPositive : styles.runtimeMetricWarning
-                            )}
-                          >
-                            {scannerStreaming ? '开启' : '关闭'}
-                          </div>
-                        </div>
-                        {scannerRuntimeView.lastError ? (
-                          <div className={styles.runtimeMetric}>
-                            <div className={styles.runtimeMetricLabel}>错误</div>
-                            <div className={clsx(styles.runtimeMetricValue, styles.runtimeMetricWarning)}>
-                              {scannerRuntimeView.lastError}
-                            </div>
-                          </div>
-                        ) : null}
-                      </>
-                    ) : (
-                      <div className={styles.formHint}>{t('strategies.runtime.ui.empty_hint')}</div>
-                    )}
-                  </div>
-                </>
-              ) : runtimeMode === 'dom' ? (
+              {runtimeMode === 'dom' ? (
                 <>
                   <div className={styles.runtimeMetricsGrid}>
                     <div className={styles.runtimeMetric}>
@@ -6321,59 +5683,6 @@ function StrategyDetailPanel({
                       </ul>
                     ) : (
                       <div className={styles.emptyBody}>No records yet</div>
-                    )}
-                  </div>
-                </>
-              ) : isScannerStrategy ? (
-                <>
-                  <div className={styles.runtimeMetricsGrid}>{runnerMetricCard}</div>
-                  <div className={styles.runtimeLogSection}>
-                    <div className={styles.runtimeLogHeaderRow}>
-                      <div className={styles.runtimeLogTitle}>Scanner Logs</div>
-                    </div>
-                    {scannerLogs.length ? (
-                      <ul className={styles.runtimeLogList}>
-                        {scannerLogs.map((log, index) => {
-                          const itemKey = `${log.id}-${index}`;
-                          return (
-                            <li key={itemKey} className={styles.runtimeLogItem}>
-                              <div className={styles.runtimeLogHeader}>
-                                <span
-                                  className={clsx(
-                                    styles.runtimeLogLevel,
-                                    RUNTIME_LOG_LEVEL_CLASS[log.tone]
-                                  )}
-                                >
-                                  {log.level}
-                                </span>
-                                {log.timestamp ? (
-                                  <span className={styles.runtimeLogTimestamp}>
-                                    {log.timestamp}
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
-                              {log.details.length ? (
-                                <dl className={styles.runtimeLogDetails}>
-                                  {log.details.map((detail, detailIndex) => (
-                                    <div
-                                      key={`${itemKey}-detail-${detailIndex}`}
-                                      className={styles.runtimeLogDetail}
-                                    >
-                                      <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                      <dd className={styles.runtimeLogDetailValue}>
-                                        {formatRuntimeLogDetailValue(detail.key, detail.value)}
-                                      </dd>
-                                    </div>
-                                  ))}
-                                </dl>
-                              ) : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : (
-                      <div className={styles.emptyBody}>{t('strategies.runtime.ui.empty_hint')}</div>
                     )}
                   </div>
                 </>
@@ -6662,25 +5971,6 @@ function StrategyDetailPanel({
               )}
             </aside>
           </div>
-        ) : null}
-
-        {activeTab === 'children' && isScannerStrategy ? (
-          <ScannerChildrenTab
-            strategyId={scannerStrategyId}
-            strategyName={scannerStrategyName}
-            runtime={scannerRuntime}
-            childItems={scannerChildren}
-            selections={scannerSelections}
-            overrides={scannerOverrides}
-            loading={scannerChildrenLoading}
-            refreshing={scannerChildrenRefreshing}
-            submitting={scannerChildrenSubmitting}
-            error={scannerChildrenError}
-            onRefresh={refreshScannerChildren}
-            onSubmitOverrides={handleSubmitScannerOverrides}
-            streaming={scannerStreaming}
-            onRetrySubscription={handleRetryChildSubscription}
-          />
         ) : null}
 
         {activeTab === 'risk' ? (
