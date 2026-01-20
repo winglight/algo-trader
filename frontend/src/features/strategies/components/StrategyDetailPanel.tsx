@@ -63,11 +63,12 @@ import {
   RuntimeLogTone,
   type RuntimeLogEntry
 } from './runtimeMetrics';
-import { includesKeyword, KLINE_KEYWORDS } from './strategyKeywords';
+import { includesKeyword, KLINE_KEYWORDS, SCREENER_KEYWORDS } from './strategyKeywords';
+import ScreenerResultsPanel from './ScreenerResultsPanel';
 
 export { formatTimestamp } from './formatTimestamp';
 
-type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar';
+type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar' | 'screener';
 
 type MetricValue = number | string | null | undefined;
 
@@ -2422,6 +2423,18 @@ function StrategyDetailPanel({
     }
     return includesKeyword(normalizedRuntimeTemplate, KLINE_KEYWORDS);
   }, [explicitIsKlineStrategy, normalizedRuntimeTemplate]);
+  const isScreenerStrategy = useMemo(
+    () =>
+      includesKeyword(normalizedRuntimeTemplate, SCREENER_KEYWORDS) ||
+      Boolean(detail?.screenerProfile ?? strategy?.screenerProfile),
+    [normalizedRuntimeTemplate, detail?.screenerProfile, strategy?.screenerProfile]
+  );
+
+  useEffect(() => {
+    if (activeTab === 'screener' && !isScreenerStrategy) {
+      setActiveTab('summary');
+    }
+  }, [activeTab, isScreenerStrategy]);
   const isDynamicOrbStrategy = useMemo(
     () => normalizedRuntimeTemplate.includes('dynamic_orb_breakout'),
     [normalizedRuntimeTemplate]
@@ -5044,6 +5057,15 @@ function StrategyDetailPanel({
         >
           PnL Calendar
         </button>
+        {isScreenerStrategy ? (
+          <button
+            type="button"
+            className={activeTab === 'screener' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('screener')}
+          >
+            Screener
+          </button>
+        ) : null}
       </nav>
 
       <section className={styles.tabPanel}>
@@ -6292,6 +6314,14 @@ function StrategyDetailPanel({
               timezone={localTimezone}
             />
           </div>
+        ) : null}
+
+        {activeTab === 'screener' && isScreenerStrategy ? (
+          strategy?.id ? (
+            <ScreenerResultsPanel strategyId={strategy.id} />
+          ) : (
+            <div className={styles.statusMessage}>暂无可用的筛选策略。</div>
+          )
         ) : null}
 
         {activeTab === 'candles' ? (

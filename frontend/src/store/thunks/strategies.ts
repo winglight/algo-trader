@@ -462,6 +462,8 @@ export interface SaveStrategyArgs {
   active?: boolean;
   tags?: string[];
   filePath?: string | null;
+  screenerProfile?: Record<string, unknown> | null;
+  screenerSchedule?: Record<string, unknown> | null;
 }
 
 const toMutationPayload = (payload: SaveStrategyArgs): StrategyMutationPayload => ({
@@ -476,7 +478,9 @@ const toMutationPayload = (payload: SaveStrategyArgs): StrategyMutationPayload =
   enabled: payload.enabled,
   active: payload.active,
   tags: payload.tags ?? null,
-  filePath: payload.filePath ?? null
+  filePath: payload.filePath ?? null,
+  screenerProfile: payload.screenerProfile ?? undefined,
+  screenerSchedule: payload.screenerSchedule ?? undefined
 });
 
 export const startStrategy = createAsyncThunk<
