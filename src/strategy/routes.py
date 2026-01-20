@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta, timezone
 import inspect
 import json
@@ -13,11 +12,11 @@ from importlib import import_module
 from pathlib import Path
 import time
 from types import ModuleType
-from typing import Any, Iterable, Mapping, Literal, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
 from .runtime import DomRuntimeTelemetryService
@@ -29,17 +28,15 @@ from .repository import (
     StrategyRiskSettingsModel,
     StrategyRiskSettingsRepository,
 )
+from .screener_repository import (
+    ScreenerResultRecord,
+    ScreenerResultRepository,
+    ScreenerResultSymbolRecord,
+)
+from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
-from .scanner.controller import ChildStrategyController
-from .scanner.engine import ScannerMetadataUnavailable
-from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
-from .scanner.models import (
-    ScannerScheduleConfig,
-    ScannerSelection,
-    ScannerSubscriptionSpec,
-)
 from .types import normalize_strategy_identifier
 from ..server.market_data import (
     MarketDataServiceResponseError,
@@ -48,8 +45,6 @@ from ..server.market_data import (
 from ..server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
-from src.strategy.scanner.strategy import ScannerStrategy as BaseScannerStrategy
-from .scanner.metadata_fallback import load_fallback_metadata
 
 __all__ = ["router", "include_routes"]
 
@@ -65,22 +60,14 @@ _RISK_EVENT_NAMES = {
 }
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
 
-SCANNER_METADATA_FALLBACK: dict[str, Any] = load_fallback_metadata()
-_SCANNER_SNAPSHOT_MAX_AGE = timedelta(minutes=5)
-
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
     f"{CandleSubscriptionStrategy.__module__}.{CandleSubscriptionStrategy.__name__}"
 )
 _DOM_BASE_NAME = DOMSubscriptionStrategy.__name__
 _DOM_BASE_PATH = f"{DOMSubscriptionStrategy.__module__}.{DOMSubscriptionStrategy.__name__}"
-_SCANNER_BASE_NAME = BaseScannerStrategy.__name__
-_SCANNER_BASE_PATH = (
-    f"{BaseScannerStrategy.__module__}.{BaseScannerStrategy.__name__}"
-)
 
 _PARAMETER_DEFINITION_CACHE: dict[tuple[int, str], list[dict[str, Any]]] = {}
-_SCANNER_DEFINITION_CACHE: dict[tuple[int, str], dict[str, dict[str, Any]]] = {}
 _REGISTRY_REFRESH_INTERVAL_SECONDS = 60.0
 _REGISTRY_REFRESHED_AT: float | None = None
 _RUNTIME_FETCH_TIMEOUT_SECONDS = 2.5
@@ -92,135 +79,6 @@ def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
     except (TypeError, ValueError):
         return False
     return True
-
-
-def _coerce_metadata_strings(values: object) -> list[str]:
-    if values is None:
-        return []
-    if isinstance(values, str):
-        iterator: Iterable[Any] = [values]
-    elif isinstance(values, Iterable) and not isinstance(values, (str, bytes)):
-        iterator = values
-    else:
-        return []
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for value in iterator:
-        if not isinstance(value, str):
-            continue
-        text = value.strip()
-        if text and text not in seen:
-            seen.add(text)
-            cleaned.append(text)
-    cleaned.sort()
-    return cleaned
-
-
-def _coerce_metadata_filters(values: object) -> list[dict[str, Any]]:
-    if values is None:
-        return []
-
-    def _coerce_iterable(candidate: object) -> Iterable[Any] | None:
-        if isinstance(candidate, Mapping):
-            return candidate.values()
-        if isinstance(candidate, Iterable) and not isinstance(candidate, (str, bytes)):
-            return candidate
-        return None
-
-    entries = _coerce_iterable(values)
-    if entries is None:
-        return []
-
-    sanitised: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    for candidate in entries:
-        if not isinstance(candidate, Mapping):
-            continue
-        raw_key = candidate.get("key")
-        if not isinstance(raw_key, str):
-            continue
-        key = raw_key.strip()
-        if not key or key in seen:
-            continue
-        payload: dict[str, Any] = {"key": key}
-
-        def _copy_string(target: str, *sources: str, lower: bool = False) -> None:
-            for source in sources or (target,):
-                value = candidate.get(source)
-                if isinstance(value, str):
-                    text = value.strip()
-                    if not text:
-                        continue
-                    payload[target] = text.lower() if lower else text
-                    return
-
-        def _copy_value(target: str, *sources: str) -> None:
-            for source in sources or (target,):
-                if source not in candidate:
-                    continue
-                value = candidate.get(source)
-                if value is None:
-                    continue
-                if _is_metadata_serializable(value):
-                    payload[target] = value
-                    return
-
-        def _copy_bool(target: str, *sources: str) -> None:
-            for source in sources or (target,):
-                value = candidate.get(source)
-                if isinstance(value, bool):
-                    payload[target] = value
-                    return
-
-        def _copy_number(target: str, *sources: str) -> None:
-            for source in sources or (target,):
-                value = candidate.get(source)
-                if isinstance(value, (int, float)):
-                    payload[target] = value
-                    return
-
-        _copy_string("label", "label")
-        _copy_string("type", "type", lower=True)
-        _copy_string("description", "description")
-        _copy_string("placeholder", "placeholder")
-        _copy_value("defaultValue", "defaultValue", "default_value")
-        _copy_number("min", "min")
-        _copy_number("max", "max")
-        _copy_number("step", "step")
-        _copy_bool("required", "required")
-
-        options_raw = _coerce_iterable(candidate.get("options"))
-        if options_raw is not None:
-            options: list[dict[str, Any]] = []
-            for option in options_raw:
-                if not isinstance(option, Mapping):
-                    continue
-                option_payload: dict[str, Any] = {}
-                label = option.get("label")
-                if isinstance(label, str):
-                    text = label.strip()
-                    if text:
-                        option_payload["label"] = text
-                elif label is not None and _is_metadata_serializable(label):
-                    option_payload["label"] = label
-                value = option.get("value")
-                if value is not None and _is_metadata_serializable(value):
-                    option_payload["value"] = value
-                if "value" not in option_payload:
-                    continue
-                if option_payload and _is_metadata_serializable(option_payload):
-                    options.append(option_payload)
-            if options:
-                payload["options"] = options
-
-        if not _is_metadata_serializable(payload):
-            continue
-
-        sanitised.append(payload)
-        seen.add(key)
-
-    return sanitised
 
 
 async def _await_with_timeout(
@@ -242,35 +100,6 @@ async def _await_with_timeout(
             extra={"event": "strategy.runtime.fetch_failed", "label": label},
         )
     return None
-
-
-def _build_scanner_metadata_payload(
-    metadata: Mapping[str, Any] | None,
-    fallback_payload: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    source_payload = metadata if isinstance(metadata, Mapping) else {}
-    fallback = fallback_payload if isinstance(fallback_payload, Mapping) else {}
-
-    def _with_fallback(key: str) -> list[str]:
-        primary = _coerce_metadata_strings(source_payload.get(key))
-        if primary:
-            return primary
-        return _coerce_metadata_strings(fallback.get(key))
-
-    instruments = _with_fallback("instruments")
-    locations = _with_fallback("locations")
-    scan_codes = _with_fallback("scanCodes")
-
-    filters = _coerce_metadata_filters(source_payload.get("filterDefinitions"))
-    if not filters:
-        filters = _coerce_metadata_filters(fallback.get("filterDefinitions"))
-
-    return {
-        "instruments": instruments,
-        "locations": locations,
-        "scanCodes": scan_codes,
-        "filterDefinitions": filters,
-    }
 
 
 def _safe_import_module(name: str) -> ModuleType | None:
@@ -300,8 +129,6 @@ def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
         return _CANDLE_BASE_NAME, _CANDLE_BASE_PATH
     if issubclass(cls, DOMSubscriptionStrategy):
         return _DOM_BASE_NAME, _DOM_BASE_PATH
-    if issubclass(cls, BaseScannerStrategy):
-        return _SCANNER_BASE_NAME, _SCANNER_BASE_PATH
     return None
 
 
@@ -337,43 +164,6 @@ def _parse_iso_timestamp(value: Any) -> datetime | None:
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
-    return None
-
-
-def _is_scanner_snapshot_recent(scanner: Mapping[str, Any], now: datetime) -> bool:
-    last_run = scanner.get("last_run")
-    last_run_dt = _parse_iso_timestamp(last_run)
-    if last_run_dt is None:
-        return False
-    current = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
-    return current - last_run_dt <= _SCANNER_SNAPSHOT_MAX_AGE
-
-
-def _as_serializable_mapping(value: Any) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    if isinstance(value, Mapping):
-        return dict(value)
-    if is_dataclass(value):
-        return asdict(value)
-    describe = getattr(value, "describe", None)
-    if callable(describe):
-        try:
-            described = describe()
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to describe mapping payload")
-            described = None
-        if isinstance(described, Mapping):
-            return dict(described)
-    to_payload = getattr(value, "to_ib_payload", None)
-    if callable(to_payload):
-        try:
-            payload = to_payload()
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to convert scanner payload")
-            payload = None
-        if isinstance(payload, Mapping):
-            return dict(payload)
     return None
 
 
@@ -511,108 +301,13 @@ async def health(request: Request) -> dict[str, object]:
     }
 
 
-@system_router.get(
-    "/strategy/scanner/metadata",
-    summary="Fetch available IB scanner enumerations",
-)
-async def get_scanner_metadata(request: Request) -> dict[str, Any]:
-    resources = _get_resources(request)
-    client = getattr(resources, "ib_scanner_client", None)
-    if client is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scanner client unavailable",
-        )
-
-    cached_payload: dict[str, Any] | None = None
-    getter = getattr(client, "get_cached_scanner_metadata", None)
-    if callable(getter):
-        try:
-            cached_value = getter()
-        except Exception:  # pragma: no cover - defensive cache path
-            LOGGER.debug("Failed to obtain cached scanner metadata", exc_info=True)
-        else:
-            if isinstance(cached_value, Mapping):
-                filter_definitions: list[Any] = []
-                raw_filters = cached_value.get("filterDefinitions", [])
-                if isinstance(raw_filters, Mapping):
-                    filter_definitions = [
-                        entry for entry in raw_filters.values() if isinstance(entry, Mapping)
-                    ]
-                elif isinstance(raw_filters, Iterable) and not isinstance(raw_filters, (str, bytes)):
-                    filter_definitions = [
-                        entry for entry in raw_filters if isinstance(entry, Mapping)
-                    ]
-                cached_payload = {
-                    "instruments": list(cached_value.get("instruments", [])),
-                    "locations": list(cached_value.get("locations", [])),
-                    "scanCodes": list(cached_value.get("scanCodes", [])),
-                    "filterDefinitions": filter_definitions,
-                }
-
-    fallback_payload: Mapping[str, Any] = cached_payload or load_fallback_metadata()
-    source: Literal["live", "cache"] = "live"
-    try:
-        metadata = await client.fetch_scanner_metadata()
-    except asyncio.CancelledError:
-        LOGGER.warning("strategy.scanner.metadata.cancelled_using_fallback")
-        metadata = fallback_payload
-        source = "cache"
-    except ScannerMetadataUnavailable as exc:
-        LOGGER.warning(
-            "strategy.scanner.metadata.unavailable_using_fallback error=%s", exc
-        )
-        metadata = fallback_payload
-        source = "cache"
-    except asyncio.TimeoutError as exc:
-        LOGGER.warning(
-            "strategy.scanner.metadata.timeout_using_fallback error=%s", exc
-        )
-        metadata = fallback_payload
-        source = "cache"
-    except (TimeoutError, ConnectionError, OSError) as exc:
-        LOGGER.warning(
-            "strategy.scanner.metadata.connection_failed_using_fallback error=%s",
-            exc,
-        )
-        metadata = fallback_payload
-        source = "cache"
-    except Exception as exc:  # pragma: no cover - defensive logging
-        LOGGER.exception("Failed to fetch scanner metadata")
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to fetch scanner metadata",
-        ) from exc
-
-    timestamp = datetime.now(timezone.utc)
-    payload = _build_scanner_metadata_payload(metadata, fallback_payload)
-    payload["source"] = source
-    payload["fetchedAt"] = timestamp
-    return payload
-
-
-@system_router.post(
-    "/strategy/scanner/metadata/refresh",
-    summary="Force refresh of the scanner metadata cache",
-)
-async def refresh_scanner_metadata(request: Request) -> dict[str, Any]:
-    resources = _get_resources(request)
-    metadata = await resources.refresh_scanner_metadata_snapshot()
-    if metadata is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scanner metadata refresh failed",
-        )
-
-    timestamp = datetime.now(timezone.utc)
-    fallback_payload = load_fallback_metadata()
-    payload = _build_scanner_metadata_payload(metadata, fallback_payload)
-    payload["source"] = "live"
-    payload["fetchedAt"] = timestamp
-    return payload
-
-
 router = APIRouter(prefix="/strategies", tags=["strategies"])
+
+
+@router.get("/screener/metadata", summary="Fetch IB screener metadata")
+async def get_screener_metadata(request: Request) -> dict[str, Any]:
+    service = _get_screener_service(request, required=True)
+    return await service.get_metadata()
 
 
 class StrategyCreatePayload(BaseModel):
@@ -642,6 +337,12 @@ class StrategyCreatePayload(BaseModel):
     enabled: bool = Field(True, description="Whether the strategy should be enabled")
     parameters: dict[str, Any] = Field(default_factory=dict, description="Initial parameter overrides")
     schedule: StrategyScheduleModel | None = Field(None, description="Trading schedule configuration")
+    screener_profile: dict[str, Any] | None = Field(
+        None, description="Screener profile payload for IB scanner integrations"
+    )
+    screener_schedule: dict[str, Any] | None = Field(
+        None, description="Scheduling metadata for screener runs"
+    )
     auto_start: bool = Field(False, description="Whether to start the strategy immediately")
     ignore_schedule: bool = Field(
         False, description="Start immediately even if outside the configured schedule"
@@ -664,6 +365,8 @@ class StrategyCreatePayload(BaseModel):
             enabled=self.enabled,
             parameters=parameters,
             schedule=self.schedule,
+            screener_profile=self.screener_profile,
+            screener_schedule=self.screener_schedule,
             primary_symbol=(symbol or None),
             data_source=data_source,
             trigger_count=trigger_count,
@@ -726,209 +429,6 @@ class StrategyRiskSettingsPayload(BaseModel):
         return StrategyRiskSettingsModel(strategy_ref_id=identifier, **payload)
 
 
-class ScannerChildSelectionPayload(BaseModel):
-    """Payload describing a scanner selection used to spawn a child strategy."""
-
-    model_config = ConfigDict(extra="allow")
-
-    symbol: str = Field(..., description="Symbol selected by the scanner")
-    rank: int = Field(..., ge=0, description="Rank assigned by the scanner feed")
-    score: float | None = Field(
-        None, description="Optional score returned by the scanner feed"
-    )
-    contract_id: int | None = Field(
-        None, description="Optional contract identifier returned by the scanner"
-    )
-    details: dict[str, Any] | None = Field(
-        default=None,
-        description="Additional metadata associated with the selection",
-    )
-
-    def to_selection(self) -> ScannerSelection:
-        symbol = (self.symbol or "").strip().upper()
-        if not symbol:
-            raise ValueError("symbol must be provided for scanner selections")
-        details = dict(self.details or {})
-        extra = getattr(self, "model_extra", None) or {}
-        for key, value in extra.items():
-            details[key] = value
-        return ScannerSelection(
-            symbol=symbol,
-            rank=int(self.rank),
-            score=self.score,
-            contract_id=self.contract_id,
-            details=details,
-        )
-
-
-class ScannerChildrenUpdatePayload(BaseModel):
-    """Payload accepted when synchronising scanner child strategies."""
-
-    selections: list[ScannerChildSelectionPayload] = Field(
-        default_factory=list,
-        description="Ordered collection of selections to activate",
-    )
-    metadata: dict[str, Any] | None = Field(
-        default=None,
-        description="Optional metadata applied to the parent hierarchy entry",
-    )
-
-
-class ScannerChildStatusPayload(BaseModel):
-    """Representation of a scanner-managed child strategy."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    key: str = Field(..., description="Runtime key used to identify the child strategy")
-    strategy_id: str | None = Field(
-        None, description="Normalised strategy identifier used for metrics aggregation"
-    )
-    parent_key: str | None = Field(
-        None, description="Identifier of the parent strategy within the hierarchy"
-    )
-    parent_id: str | None = Field(
-        None, description="Normalised identifier of the parent strategy"
-    )
-    symbol: str | None = Field(
-        None, description="Symbol associated with the child strategy"
-    )
-    name: str | None = Field(
-        None, description="Runtime name reported by the child strategy"
-    )
-    title: str | None = Field(
-        None, description="Optional descriptive title for the child strategy"
-    )
-    metadata: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Additional metadata captured for the child",
-    )
-    metrics_owner_id: str | None = Field(
-        None, description="Identifier used when aggregating metrics for the child"
-    )
-    status: dict[str, Any] | None = Field(
-        default=None, description="Runtime status flags for the child strategy"
-    )
-
-
-class ScannerChildrenResponse(BaseModel):
-    """Envelope returned when listing scanner child strategies."""
-
-    strategy_id: int = Field(..., description="Identifier of the parent strategy")
-    name: str | None = Field(
-        None, description="Runtime name of the parent strategy"
-    )
-    parent: dict[str, Any] | None = Field(
-        default=None,
-        description="Metadata describing the parent strategy",
-    )
-    refreshed_at: str = Field(
-        ..., description="Timestamp when the response payload was generated"
-    )
-    children: list[ScannerChildStatusPayload] = Field(
-        default_factory=list,
-        description="Current set of active child strategies",
-    )
-    total: int = Field(0, description="Total number of tracked child strategies")
-
-
-class ScannerSummaryResponse(BaseModel):
-    """Response payload exposing the latest scanner execution snapshot."""
-
-    strategy_id: int = Field(..., description="Identifier of the parent strategy")
-    name: str | None = Field(
-        None, description="Runtime name of the parent strategy"
-    )
-    refreshed_at: str | None = Field(
-        None, description="Timestamp of the latest scanner snapshot"
-    )
-    scanner: dict[str, Any] | None = Field(
-        default=None,
-        description="Latest scanner execution metadata returned by the runtime",
-    )
-
-
-class ScannerProfileUpdatePayload(BaseModel):
-    """Payload accepted when updating a scanner subscription profile."""
-
-    model_config = ConfigDict(extra="allow")
-
-    instrument: str | None = Field(
-        default=None, description="Instrument type requested from the scanner"
-    )
-    location_code: str | None = Field(
-        default=None, description="Scanner location code to query"
-    )
-    scan_code: str | None = Field(
-        default=None, description="Scanner query code to execute"
-    )
-    number_of_rows: int | None = Field(
-        default=None,
-        ge=1,
-        description="Maximum number of rows to request from the scanner",
-    )
-    filters: dict[str, Any] | None = Field(
-        default=None,
-        description="Optional filter overrides applied to the scanner request",
-    )
-    tag_filters: dict[str, Any] | None = Field(
-        default=None,
-        description="Explicit tag filter mapping persisted alongside the profile",
-    )
-
-
-class ScannerScheduleUpdatePayload(BaseModel):
-    """Payload accepted when updating the scanner execution schedule."""
-
-    model_config = ConfigDict(extra="allow")
-
-    frequency: str | None = Field(
-        default=None, description="Schedule frequency (daily, weekly, monthly)",
-    )
-    time_of_day: str | None = Field(
-        default=None, description="Time of day when the scanner should run",
-    )
-    timezone: str | None = Field(
-        default=None, description="Timezone identifier associated with the schedule",
-    )
-    weekdays: list[int | str] | None = Field(
-        default=None,
-        description="Weekday values applied when the schedule runs weekly",
-    )
-    day_of_month: int | None = Field(
-        default=None, description="Day of month used for monthly schedules",
-    )
-    offset_seconds: int | None = Field(
-        default=None,
-        description="Offset in seconds applied to the scheduled trigger",
-    )
-
-    def to_updates(self) -> dict[str, Any]:
-        payload = self.model_dump(exclude_unset=True)
-        extra = getattr(self, "model_extra", None) or {}
-        if extra:
-            payload.update(extra)
-        return payload
-
-
-class ScannerTemplateUpdatePayload(BaseModel):
-    """Payload accepted when mutating scanner child template configuration."""
-
-    child_strategy_type: str | None = Field(
-        default=None,
-        description="Template identifier applied when spawning child strategies",
-    )
-    child_parameters: dict[str, Any] | None = Field(
-        default=None,
-        description="Partial parameter overrides applied to child strategies",
-    )
-    max_children: int | None = Field(
-        default=None,
-        description="Maximum number of concurrently running child strategies",
-    )
-    selection_limit: int | None = Field(
-        default=None,
-        description="Limit on the number of selections activated per scan",
-    )
 def _isoformat(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -996,22 +496,12 @@ def _serialize_strategy_config(
         "enabled": config.enabled,
         "parameters": dict(config.parameters),
         "schedule": _serialize_schedule_model(config.schedule),
-        "scanner_profile": dict(config.scanner_profile)
-        if config.scanner_profile is not None
+        "screener_profile": dict(config.screener_profile)
+        if config.screener_profile is not None
         else None,
-        "scanner_schedule": dict(config.scanner_schedule)
-        if config.scanner_schedule is not None
+        "screener_schedule": dict(config.screener_schedule)
+        if config.screener_schedule is not None
         else None,
-        "scanner_filter_definitions": dict(config.scanner_filter_definitions)
-        if config.scanner_filter_definitions is not None
-        else None,
-        "scanner_tag_filters": dict(config.scanner_tag_filters)
-        if config.scanner_tag_filters is not None
-        else None,
-        "child_strategy_type": config.child_strategy_type,
-        "child_parameters": dict(config.child_parameters),
-        "max_children": config.max_children,
-        "selection_limit": config.selection_limit,
         "strategy_origin": config.strategy_origin,
         "primary_symbol": config.primary_symbol,
         "data_source": config.data_source,
@@ -1038,159 +528,49 @@ def _serialize_strategy_record(
     return payload
 
 
-def _parent_candidate_keys(
-    record: StrategyRecord, strategy: BaseStrategy | None
-) -> list[Any]:
-    candidates: list[Any] = []
-    if strategy is not None:
-        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
-        if identifier is not None:
-            candidates.append(identifier)
-        name = getattr(strategy, "name", None)
-        if isinstance(name, str) and name:
-            candidates.append(name)
-    identifier = normalize_strategy_identifier(record.id)
-    if identifier is not None:
-        candidates.append(identifier)
-    if record.name:
-        candidates.append(record.name)
-    return [candidate for candidate in candidates if candidate not in (None, "")]
-
-
-def _resolve_children_for_parent(
-    hierarchy: StrategyHierarchy,
-    record: StrategyRecord,
-    strategy: BaseStrategy | None,
-) -> tuple[Any | None, tuple[StrategyOwnerContext, ...]]:
-    candidates = _parent_candidate_keys(record, strategy)
-    if not candidates:
-        return None, ()
-    for candidate in candidates:
-        contexts = hierarchy.children_of(candidate)
-        if contexts:
-            return candidate, contexts
-    return candidates[0], ()
-
-
-def _parent_metadata(
-    hierarchy: StrategyHierarchy | None, parent_key: Any
-) -> dict[str, Any]:
-    if hierarchy is None or parent_key is None:
-        return {}
-    try:
-        context = hierarchy.resolve_owner(parent_key)
-    except Exception:  # pragma: no cover - defensive lookup
-        context = None
-    if context is None:
-        return {}
-    metadata = _as_serializable_mapping(context.metadata)
-    return metadata or {}
-
-
-def _build_parent_payload(
-    record: StrategyRecord,
-    strategy: BaseStrategy | None,
-    parent_key: Any,
-    hierarchy: StrategyHierarchy | None,
-) -> dict[str, Any]:
-    identifier = None
-    if strategy is not None:
-        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
-    if identifier is None:
-        identifier = normalize_strategy_identifier(record.id)
-    payload: dict[str, Any] = {
-        "id": identifier if identifier is not None else str(record.id),
-        "key": str(parent_key) if parent_key is not None else record.name,
-        "name": getattr(strategy, "name", record.name),
-        "title": getattr(strategy, "title", record.title if hasattr(record, "title") else record.name),
-        "strategy_type": getattr(strategy, "strategy_type", None) or record.strategy_type,
-    }
-    description = getattr(strategy, "description", None)
-    if not description:
-        description = record.description
-    if description:
-        payload["description"] = description
-    metadata = _parent_metadata(hierarchy, parent_key)
-    if metadata:
-        payload["metadata"] = metadata
-    return {key: value for key, value in payload.items() if value not in (None, "")}
-
-
-def _child_metadata(context: StrategyOwnerContext) -> dict[str, Any]:
-    metadata = _as_serializable_mapping(context.metadata)
-    return metadata or {}
-
-
-def _serialize_child_context(
-    context: StrategyOwnerContext, manager: StrategyManager
-) -> ScannerChildStatusPayload:
-    metadata = _child_metadata(context)
-    # Coerce identifiers to strings for Pydantic schema compatibility
-    _strategy_id = normalize_strategy_identifier(context.strategy_id)
-    _parent_id = normalize_strategy_identifier(context.parent_id)
-    _metrics_owner_id = normalize_strategy_identifier(context.metrics_owner_id)
-    strategy_id: str | None = None if _strategy_id is None else str(_strategy_id)
-    parent_id: str | None = None if _parent_id is None else str(_parent_id)
-    metrics_owner_id: str | None = None if _metrics_owner_id is None else str(_metrics_owner_id)
-    status: dict[str, Any] | None = None
-    name: str | None = None
-    title: str | None = None
-    try:
-        strategy = manager.get(context.key)
-    except StrategyRegistrationError:
-        strategy = None
-    if strategy is not None:
-        name = getattr(strategy, "name", context.key)
-        title = getattr(strategy, "title", None)
-        status = {"active": bool(strategy.active), "enabled": bool(strategy.enabled)}
-        selection = getattr(strategy, "scanner_selection", None)
-        if isinstance(selection, Mapping):
-            metadata.setdefault("selection", dict(selection))
-        elif hasattr(selection, "serialize") and callable(selection.serialize):
-            try:
-                metadata.setdefault("selection", selection.serialize())
-            except Exception:  # pragma: no cover - defensive metadata copy
-                pass
-    else:
-        status = {"active": False, "enabled": False}
-    payload = {
-        "key": str(context.key),
-        "strategy_id": strategy_id,
-        "parent_key": None if context.parent_key is None else str(context.parent_key),
-        "parent_id": parent_id,
-        "symbol": context.symbol,
-        "name": name,
-        "title": title,
-        "metadata": metadata,
-        "metrics_owner_id": metrics_owner_id,
-        "status": status,
-    }
-    return ScannerChildStatusPayload.model_validate(payload)
-
-
-def _build_children_response(
+def _serialize_screener_result(
+    record: ScreenerResultRecord,
     *,
-    manager: StrategyManager,
-    hierarchy: StrategyHierarchy,
-    performance: StrategyPerformanceService | None,
-    record: StrategyRecord,
-    strategy: BaseStrategy | None,
-) -> ScannerChildrenResponse:
-    parent_key, contexts = _resolve_children_for_parent(hierarchy, record, strategy)
-    children = [
-        _serialize_child_context(context, manager)
-        for context in contexts
-    ]
-    parent_payload = _build_parent_payload(record, strategy, parent_key, hierarchy)
-    refreshed_at = _current_time_iso(performance)
-    return ScannerChildrenResponse(
-        strategy_id=record.id,
-        name=record.name,
-        parent=parent_payload or None,
-        refreshed_at=refreshed_at,
-        children=children,
-        total=len(children),
-    )
+    symbols: list[ScreenerResultSymbolRecord] | None = None,
+) -> dict[str, Any]:
+    payload = {
+        "id": record.id,
+        "strategy_id": record.strategy_ref_id,
+        "run_id": record.run_id,
+        "run_at": _isoformat(record.run_at),
+        "trading_date": record.trading_date.isoformat(),
+        "screener_profile": dict(record.screener_profile or {}),
+        "screener_schedule": dict(record.screener_schedule or {}),
+        "created_at": _isoformat(record.created_at),
+        "updated_at": _isoformat(record.updated_at),
+    }
+    if symbols is not None:
+        payload["symbols"] = [
+            {
+                "id": symbol.id,
+                "symbol": symbol.symbol,
+                "rank": symbol.rank,
+                "metadata": dict(symbol.metadata or {}),
+                "open_price": symbol.open_price,
+                "close_price": symbol.close_price,
+                "return_rate": symbol.return_rate,
+                "created_at": _isoformat(symbol.created_at),
+                "updated_at": _isoformat(symbol.updated_at),
+            }
+            for symbol in symbols
+        ]
+    return payload
+
+
+def _serialize_screener_run_summary(summary: ScreenerRunSummary) -> dict[str, Any]:
+    return {
+        "run_id": summary.run_id,
+        "strategy_id": summary.strategy_id,
+        "run_at": _isoformat(summary.run_at),
+        "trading_date": summary.trading_date.isoformat(),
+        "result_count": summary.result_count,
+        "symbols": list(summary.symbols),
+    }
 
 
 def _normalise_parameter_definitions(
@@ -1286,200 +666,6 @@ def _resolve_parameter_definitions(
     return resolved
 
 
-_SCANNER_PROFILE_IGNORED_KEYS = {
-    "instrument",
-    "instrument_type",
-    "instrumentType",
-    "sec_type",
-    "secType",
-    "location_code",
-    "locationCode",
-    "scan_code",
-    "scanCode",
-    "number_of_rows",
-    "numberOfRows",
-    "filters",
-}
-
-
-def _normalise_scanner_filter_definitions(
-    entries: Iterable[Mapping[str, Any]] | None,
-) -> dict[str, dict[str, Any]]:
-    normalised: dict[str, dict[str, Any]] = {}
-    if entries is None:
-        return normalised
-    for raw in entries:
-        if not isinstance(raw, Mapping):
-            continue
-        name = raw.get("name")
-        if not name:
-            continue
-        key = str(name)
-        metadata = {str(k): v for k, v in raw.items() if k != "name"}
-        normalised[key] = metadata
-    return normalised
-
-
-def _filters_from_spec(spec: Any) -> dict[str, Any]:
-    filters: dict[str, Any] = {}
-    if spec is None:
-        return filters
-    if isinstance(spec, Mapping):
-        mapping_filters = spec.get("filters")
-        if isinstance(mapping_filters, Mapping):
-            for key, value in mapping_filters.items():
-                filters[str(key)] = value
-        for key, value in spec.items():
-            if key in _SCANNER_PROFILE_IGNORED_KEYS:
-                continue
-            if not isinstance(key, str):
-                continue
-            filters.setdefault(str(key), value)
-        return filters
-
-    spec_filters = getattr(spec, "filters", None)
-    if isinstance(spec_filters, Mapping):
-        for key, value in spec_filters.items():
-            filters[str(key)] = value
-    to_payload = getattr(spec, "to_ib_payload", None)
-    if callable(to_payload):
-        try:
-            payload = to_payload()
-        except Exception:  # pragma: no cover - defensive
-            payload = None
-        if isinstance(payload, Mapping):
-            for key, value in payload.items():
-                if not isinstance(key, str) or key in _SCANNER_PROFILE_IGNORED_KEYS:
-                    continue
-                filters.setdefault(key, value)
-    return filters
-
-
-def _filters_from_profile(profile: Mapping[str, Any] | None) -> dict[str, Any]:
-    if profile is None:
-        return {}
-    filters: dict[str, Any] = {}
-    mapping = dict(profile)
-    nested = mapping.get("filters")
-    if isinstance(nested, Mapping):
-        for key, value in nested.items():
-            filters[str(key)] = value
-    for key, value in mapping.items():
-        if not isinstance(key, str) or key in _SCANNER_PROFILE_IGNORED_KEYS:
-            continue
-        filters.setdefault(str(key), value)
-    return filters
-
-
-def _extract_scanner_filter_values(
-    strategy: BaseStrategy | None, config: StrategyConfigModel
-) -> dict[str, Any]:
-    if strategy is not None:
-        runtime_filters = getattr(strategy, "scanner_tag_filters", None)
-        if isinstance(runtime_filters, Mapping):
-            resolved = {str(key): value for key, value in runtime_filters.items()}
-            if resolved:
-                return resolved
-        values = _filters_from_spec(getattr(strategy, "scanner_spec", None))
-        if values:
-            return values
-    if isinstance(config.scanner_tag_filters, Mapping):
-        tag_filters = {str(key): value for key, value in config.scanner_tag_filters.items()}
-        if tag_filters:
-            return tag_filters
-    values = _filters_from_profile(config.scanner_profile)
-    if values:
-        return values
-    return {}
-
-
-def _manual_scan_metadata(
-    strategy: BaseStrategy | None, config: StrategyConfigModel | None
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {}
-    filters_map: dict[str, Any] = {}
-    if strategy is not None:
-        runtime_filters = getattr(strategy, "scanner_tag_filters", None)
-        if isinstance(runtime_filters, Mapping):
-            filters_map.update({str(key): value for key, value in runtime_filters.items()})
-        else:
-            filters_map.update(_filters_from_spec(getattr(strategy, "scanner_spec", None)))
-    if not filters_map and config is not None:
-        if isinstance(config.scanner_tag_filters, Mapping):
-            filters_map.update({str(key): value for key, value in config.scanner_tag_filters.items()})
-        elif config.scanner_profile:
-            filters_map.update(_filters_from_profile(config.scanner_profile))
-    if filters_map:
-        metadata["filters"] = [
-            {"name": name, "value": filters_map[name]} for name in sorted(filters_map)
-        ]
-    selection_limit: int | None = None
-    if strategy is not None:
-        raw_limit = getattr(strategy, "selection_limit", None)
-        try:
-            if raw_limit is not None:
-                selection_limit = int(raw_limit)
-        except (TypeError, ValueError):
-            selection_limit = None
-    if selection_limit is None and config is not None:
-        selection_limit = config.selection_limit
-    if selection_limit is not None:
-        metadata["selection_limit"] = int(selection_limit)
-    return metadata
-
-
-def _resolve_scanner_filter_definitions(
-    *,
-    strategy: BaseStrategy | None,
-    config: StrategyConfigModel,
-    registry: StrategyRegistry | None,
-    cache_key: tuple[int, str] | None = None,
-) -> dict[str, dict[str, Any]]:
-    if cache_key is not None and strategy is None:
-        cached = _SCANNER_DEFINITION_CACHE.get(cache_key)
-        if cached is not None:
-            return {key: dict(value) for key, value in cached.items()}
-
-    if strategy is not None:
-        definitions = _normalise_scanner_filter_definitions(
-            strategy.describe_scanner_filters()
-        )
-    else:
-        entries: Iterable[Mapping[str, Any]] | None = None
-        template: BaseStrategy | None = None
-        if registry is not None:
-            try:
-                template = registry.create_instance(config.model_copy())
-            except StrategyRegistrationError:
-                template = None
-            except StrategyError:
-                LOGGER.warning(
-                    "Failed to instantiate strategy '%s' for scanner filters",
-                    config.strategy_type,
-                    exc_info=True,
-                )
-                template = None
-        if template is not None:
-            entries = template.describe_scanner_filters()
-        elif config.scanner_filter_definitions:
-            entries = (
-                {
-                    "name": name,
-                    **(dict(meta) if isinstance(meta, Mapping) else {}),
-                }
-                for name, meta in config.scanner_filter_definitions.items()
-            )
-        definitions = _normalise_scanner_filter_definitions(entries)
-
-    values = _extract_scanner_filter_values(strategy, config)
-    if values:
-        for name, value in values.items():
-            definitions.setdefault(name, {})["value"] = value
-    if cache_key is not None and strategy is None:
-        _SCANNER_DEFINITION_CACHE[cache_key] = {key: dict(value) for key, value in definitions.items()}
-    return definitions
-
-
 def _coerce_optional_int(value: Any) -> int | None:
     if value is None:
         return None
@@ -1529,13 +715,6 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
     strategy_type = getattr(strategy, "strategy_type", None) or strategy.__class__.__name__
     title = getattr(strategy, "title", None) or strategy.name
     description = getattr(strategy, "description", None)
-    scanner_profile = _snapshot_scanner_profile(strategy)
-    scanner_schedule = _snapshot_scanner_schedule(strategy)
-    scanner_filter_definitions = _snapshot_scanner_filter_definitions(strategy)
-    child_strategy_type = _snapshot_child_strategy_type(strategy)
-    child_parameters = _snapshot_child_parameters(strategy)
-    max_children = _snapshot_child_limit(strategy, "max_children")
-    selection_limit = _snapshot_child_limit(strategy, "selection_limit")
     return StrategyConfigModel(
         strategy_type=strategy_type,
         title=title,
@@ -1543,13 +722,8 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
         enabled=strategy.enabled,
         parameters=_snapshot_parameters(strategy),
         schedule=_snapshot_schedule(strategy),
-        scanner_profile=scanner_profile,
-        scanner_schedule=scanner_schedule,
-        scanner_filter_definitions=scanner_filter_definitions,
-        child_strategy_type=child_strategy_type,
-        child_parameters=child_parameters,
-        max_children=max_children,
-        selection_limit=selection_limit,
+        screener_profile=None,
+        screener_schedule=None,
         strategy_origin=origin,
         primary_symbol=symbol_value,
         data_source=data_source,
@@ -1570,30 +744,6 @@ def _get_manager(request: Request) -> StrategyManager:
     if manager is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy manager unavailable")
     return manager
-
-
-def _get_child_controller(
-    request: Request, *, required: bool = False
-) -> ChildStrategyController | Any | None:
-    controller = getattr(request.app.state, "child_strategy_controller", None)
-    if controller is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Child strategy controller unavailable",
-        )
-    return controller
-
-
-def _get_hierarchy(
-    request: Request, *, required: bool = False
-) -> StrategyHierarchy | None:
-    hierarchy = getattr(request.app.state, "strategy_hierarchy", None)
-    if hierarchy is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Strategy hierarchy unavailable",
-        )
-    return hierarchy
 
 
 def _get_registry(request: Request) -> StrategyRegistry:
@@ -1646,6 +796,17 @@ def _get_runtime_telemetry(request: Request) -> DomRuntimeTelemetryService | Non
 
 def _get_repository(request: Request) -> StrategyRepository | None:
     return getattr(request.app.state, "strategy_repository", None)
+
+
+def _get_screener_repository(request: Request) -> ScreenerResultRepository | None:
+    return getattr(request.app.state, "screener_repository", None)
+
+
+def _get_screener_service(request: Request, *, required: bool = False) -> ScreenerService | None:
+    service = getattr(request.app.state, "screener_service", None)
+    if service is None and required:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screener service unavailable")
+    return service
 
 
 def _get_risk_repository(
@@ -1841,61 +1002,6 @@ def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
     )
 
 
-def _snapshot_scanner_profile(strategy: BaseStrategy) -> dict[str, Any] | None:
-    if not hasattr(strategy, "scanner_spec"):
-        return None
-    return _as_serializable_mapping(getattr(strategy, "scanner_spec", None))
-
-
-def _snapshot_scanner_schedule(strategy: BaseStrategy) -> dict[str, Any] | None:
-    if not hasattr(strategy, "scanner_spec"):
-        return None
-    return _as_serializable_mapping(getattr(strategy, "schedule", None))
-
-
-def _snapshot_scanner_filter_definitions(
-    strategy: BaseStrategy,
-) -> dict[str, dict[str, Any]] | None:
-    describe = getattr(strategy, "describe_scanner_filters", None)
-    if not callable(describe):
-        return None
-    entries = describe()
-    definitions = _normalise_scanner_filter_definitions(entries)
-    return definitions or None
-
-
-def _snapshot_child_strategy_type(strategy: BaseStrategy) -> str | None:
-    if not hasattr(strategy, "child_strategy_type"):
-        return None
-    value = getattr(strategy, "child_strategy_type", None)
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _snapshot_child_parameters(strategy: BaseStrategy) -> dict[str, Any]:
-    if not hasattr(strategy, "child_parameters"):
-        return {}
-    value = getattr(strategy, "child_parameters", None)
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _snapshot_child_limit(strategy: BaseStrategy, attribute: str) -> int | None:
-    if not hasattr(strategy, attribute):
-        return None
-    value = getattr(strategy, attribute, None)
-    if value is None:
-        return None
-    try:
-        coerced = int(value)
-    except (TypeError, ValueError):
-        return None
-    return coerced
-
-
 def _describe_runtime_strategy(
     strategy: BaseStrategy | None, name: str, identifier: int | None
 ) -> dict[str, Any] | None:
@@ -1934,6 +1040,7 @@ async def _persist_registered_strategy(
     strategy: BaseStrategy,
     config: StrategyConfigModel,
     *,
+    screener_service: ScreenerService | None,
     auto_start: bool,
     ignore_schedule: bool,
 ) -> dict[str, Any]:
@@ -1943,7 +1050,6 @@ async def _persist_registered_strategy(
         update={
             "parameters": _snapshot_parameters(strategy),
             "schedule": _snapshot_schedule(strategy),
-            "scanner_filter_definitions": _snapshot_scanner_filter_definitions(strategy),
             "enabled": strategy.enabled,
             "title": runtime_name,
         }
@@ -1959,6 +1065,8 @@ async def _persist_registered_strategy(
             persisted_config = record.to_config()
             runtime_name = record.title
             record_id = record.id
+            if screener_service is not None:
+                screener_service.register_strategy(record.id, persisted_config.screener_schedule)
 
     if resources is not None:
         resources.record_strategy_identity(
@@ -2164,14 +1272,6 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     )
     config_payload["parameter_definitions"] = parameter_definitions
 
-    scanner_filter_definitions = _resolve_scanner_filter_definitions(
-        strategy=strategy,
-        config=config_model,
-        registry=registry,
-        cache_key=cache_key,
-    )
-    config_payload["scanner_filter_definitions"] = scanner_filter_definitions
-
     runtime_snapshot = await _await_with_timeout(
         "runtime_snapshot",
         performance.get_runtime_snapshot(record.id),
@@ -2212,9 +1312,6 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         "trigger_count": config_model.trigger_count,
         "last_triggered_at": _isoformat(config_model.last_triggered_at),
     }
-    scanner_snapshot = runtime_payload.get("scanner")
-    if isinstance(scanner_snapshot, Mapping):
-        runtime_detail["scanner"] = dict(scanner_snapshot)
 
     return {
         "strategy": _describe_runtime_strategy(strategy, runtime_name, record.id),
@@ -2268,6 +1365,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
         resources,
         strategy,
         config,
+        screener_service=_get_screener_service(request),
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
@@ -2354,9 +1452,64 @@ async def update_strategy(
         resources,
         strategy,
         config,
+        screener_service=_get_screener_service(request),
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
+
+
+@router.post("/{strategy_id:int}/run", summary="Run screener manually")
+async def run_screener(strategy_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_repository(request)
+    await _require_strategy_record(repository, strategy_id)
+    screener_service = _get_screener_service(request, required=True)
+    summary = await screener_service.run_screener(strategy_id, manual=True)
+    return {"run": _serialize_screener_run_summary(summary)}
+
+
+@router.get(
+    "/{strategy_id:int}/screener/results",
+    summary="List screener run history",
+)
+async def list_screener_results(strategy_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_repository(request)
+    await _require_strategy_record(repository, strategy_id)
+    screener_repository = _get_screener_repository(request)
+    if screener_repository is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Screener repository unavailable",
+        )
+    results = await screener_repository.list_results(strategy_id)
+    return {
+        "strategy_id": strategy_id,
+        "results": [_serialize_screener_result(result) for result in results],
+    }
+
+
+@router.get(
+    "/{strategy_id:int}/screener/results/{run_id}",
+    summary="Fetch screener run details",
+)
+async def get_screener_result(
+    strategy_id: int, run_id: str, request: Request
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    await _require_strategy_record(repository, strategy_id)
+    screener_repository = _get_screener_repository(request)
+    if screener_repository is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Screener repository unavailable",
+        )
+    result = await screener_repository.get_result_by_run_id(strategy_id, run_id)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Screener run not found")
+    symbols = await screener_repository.list_symbols(result.id)
+    return {
+        "strategy_id": strategy_id,
+        "result": _serialize_screener_result(result, symbols=symbols),
+    }
 
 
 @router.post("/{strategy_id:int}/start", summary="Start a registered strategy")
@@ -2455,15 +1608,6 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     await runner.stop_strategy(runtime_name)
 
     manager.disable(runtime_name)
-
-    controller = _get_child_controller(request)
-    if controller is not None:
-        try:
-            result = controller.sync_children(strategy, [])
-            if inspect.isawaitable(result):
-                await result
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to synchronise child strategies for '%s'", runtime_name)
 
     config_model = record.to_config()
     config_model.enabled = False
@@ -2588,6 +1732,7 @@ async def resync_strategy_subscription(
 async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    screener_service = _get_screener_service(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -2611,6 +1756,8 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
         if risk_repository is not None:
             await risk_repository.delete(strategy_id)
         await repository.delete(strategy_id)
+    if screener_service is not None:
+        screener_service.unregister_strategy(strategy_id)
 
     return {"message": f"Strategy '{runtime_name}' deleted successfully"}
 
@@ -2842,541 +1989,6 @@ async def update_strategy_summary(
         }
 
 
-@router.get(
-    "/{strategy_id:int}/children",
-    response_model=ScannerChildrenResponse,
-    summary="List scanner child strategies",
-)
-async def get_scanner_children(strategy_id: int, request: Request) -> ScannerChildrenResponse:
-    manager = _get_manager(request)
-    repository = _get_repository(request)
-    hierarchy = _get_hierarchy(request, required=True)
-    performance = _get_performance(request, required=False)
-
-    record = await _require_strategy_record(repository, strategy_id)
-    try:
-        strategy = manager.get(record.name)
-    except StrategyRegistrationError:
-        strategy = None
-
-    return _build_children_response(
-        manager=manager,
-        hierarchy=hierarchy,
-        performance=performance,
-        record=record,
-        strategy=strategy,
-    )
-
-
-@router.post(
-    "/{strategy_id:int}/children",
-    response_model=ScannerChildrenResponse,
-    summary="Synchronise scanner child strategies",
-)
-async def sync_scanner_children(
-    strategy_id: int,
-    request: Request,
-    payload: ScannerChildrenUpdatePayload,
-) -> ScannerChildrenResponse:
-    manager = _get_manager(request)
-    repository = _get_repository(request)
-    controller = _get_child_controller(request, required=True)
-    hierarchy = _get_hierarchy(request, required=True)
-    performance = _get_performance(request, required=False)
-
-    record = await _require_strategy_record(repository, strategy_id)
-    try:
-        strategy = manager.get(record.name)
-    except StrategyRegistrationError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-    if not hasattr(strategy, "scanner_spec"):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="Strategy does not expose scanner functionality",
-        )
-
-    handler = getattr(controller, "sync_children", None)
-    if handler is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Child strategy controller does not support synchronisation",
-        )
-
-    selections: list[ScannerSelection] = []
-    for selection_payload in payload.selections:
-        try:
-            selections.append(selection_payload.to_selection())
-        except ValueError as exc:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
-
-    metadata = dict(payload.metadata or {})
-    try:
-        result = handler(strategy, selections, metadata=metadata)
-    except TypeError:
-        result = handler(strategy, selections)
-    except Exception as exc:  # pragma: no cover - defensive bridge
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
-        ) from exc
-    if inspect.isawaitable(result):
-        await result
-
-    return _build_children_response(
-        manager=manager,
-        hierarchy=hierarchy,
-        performance=performance,
-        record=record,
-        strategy=strategy,
-    )
-
-
-@router.get(
-    "/{strategy_id:int}/scanner/summary",
-    response_model=ScannerSummaryResponse,
-    summary="Fetch latest scanner run summary",
-)
-async def get_scanner_summary(
-    strategy_id: int, request: Request
-) -> ScannerSummaryResponse:
-    repository = _get_repository(request)
-    performance = _get_performance(request)
-
-    record = await _require_strategy_record(repository, strategy_id)
-    snapshot = await performance.get_runtime_snapshot(record.id)
-    current_time = performance.current_time()
-    if current_time.tzinfo is None:
-        current_time = current_time.replace(tzinfo=timezone.utc)
-    else:
-        current_time = current_time.astimezone(timezone.utc)
-
-    scanner_state = None
-    scanner_recent = False
-    if isinstance(snapshot, Mapping):
-        scanner_section = snapshot.get("scanner")
-        if isinstance(scanner_section, Mapping):
-            scanner_state = dict(scanner_section)
-            scanner_recent = _is_scanner_snapshot_recent(scanner_section, current_time)
-
-    needs_refresh = snapshot is None or not scanner_recent
-    preserve_keys = ["scanner"] if scanner_state is not None else None
-    if needs_refresh:
-        snapshot = await performance.refresh_runtime_snapshot(
-            record.id, preserve_keys=preserve_keys
-        )
-        scanner_state = None
-        if isinstance(snapshot, Mapping):
-            scanner_section = snapshot.get("scanner")
-            if isinstance(scanner_section, Mapping):
-                scanner_state = dict(scanner_section)
-
-    refreshed_at = None
-    if isinstance(snapshot, Mapping):
-        refreshed_at = snapshot.get("refreshed_at")
-    if not isinstance(refreshed_at, str):
-        refreshed_at = _current_time_iso(performance)
-
-    return ScannerSummaryResponse(
-        strategy_id=record.id,
-        name=record.name,
-        refreshed_at=refreshed_at,
-        scanner=scanner_state,
-    )
-
-
-@router.api_route(
-    "/{strategy_id:int}/scanner/schedule",
-    methods=["PATCH", "PUT"],
-    summary="Update scanner execution schedule",
-)
-async def update_scanner_schedule(
-    strategy_id: int, request: Request, payload: ScannerScheduleUpdatePayload
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    repository = _get_repository(request)
-    registry = _resolve_registry(request)
-
-    record = await _require_strategy_record(repository, strategy_id)
-    try:
-        strategy = manager.get(record.name)
-    except StrategyRegistrationError:
-        strategy = None
-
-    base_schedule: dict[str, Any] = {}
-    if record.scanner_schedule:
-        base_schedule.update(record.scanner_schedule)
-    elif strategy is not None:
-        snapshot = _snapshot_scanner_schedule(strategy)
-        if snapshot:
-            base_schedule.update(snapshot)
-
-    updates = payload.to_updates()
-    normalised: dict[str, Any] = {}
-    for key, value in updates.items():
-        if value is None:
-            normalised[key] = None
-            continue
-        if key == "weekdays":
-            if not isinstance(value, (list, tuple)):
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="weekdays must be provided as a list",
-                )
-            normalised[key] = list(value)
-            continue
-        if key in {"day_of_month", "offset_seconds"}:
-            try:
-                coerced = int(value)
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"{key} must be an integer value",
-                ) from exc
-            normalised[key] = coerced
-            continue
-        if key in {"frequency", "time_of_day", "timezone"}:
-            normalised[key] = str(value)
-            continue
-        normalised[key] = value
-
-    merged = dict(base_schedule)
-    for key, value in normalised.items():
-        if value is None:
-            merged.pop(key, None)
-        else:
-            merged[key] = value
-
-    schedule_payload: dict[str, Any] | None = None
-    schedule_model: ScannerScheduleConfig | None = None
-    if merged:
-        try:
-            schedule_model = ScannerScheduleConfig.from_mapping(merged)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-        schedule_payload = schedule_model.describe()
-
-    if strategy is not None:
-        try:
-            setattr(strategy, "schedule", schedule_model)
-        except Exception:  # pragma: no cover - defensive bridge
-            LOGGER.debug(
-                "Failed to apply updated scanner schedule to runtime strategy",
-                exc_info=True,
-            )
-        try:
-            setattr(strategy, "scanner_schedule", schedule_payload)
-        except Exception:  # pragma: no cover - defensive bridge
-            LOGGER.debug(
-                "Failed to assign scanner_schedule on runtime strategy",
-                exc_info=True,
-            )
-
-    config = record.to_config()
-    config.scanner_schedule = schedule_payload
-
-    updated_record = record
-    if repository is not None:
-        updated_record = await repository.save(config)
-
-    response: dict[str, Any] = {
-        "message": f"Scanner schedule updated for strategy '{updated_record.name}'",
-        "scanner_schedule": schedule_payload,
-    }
-    if repository is not None:
-        response["config"] = _serialize_strategy_config(
-            updated_record.to_config(), registry
-        )
-    return response
-
-
-@router.patch(
-    "/{strategy_id:int}/scanner/template",
-    summary="Update scanner child template configuration",
-)
-async def update_scanner_template(
-    strategy_id: int, request: Request, payload: ScannerTemplateUpdatePayload
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    repository = _get_repository(request)
-    registry = _resolve_registry(request)
-
-    record = await _require_strategy_record(repository, strategy_id)
-    try:
-        strategy = manager.get(record.name)
-    except StrategyRegistrationError:
-        strategy = None
-
-    config = record.to_config()
-
-    if "child_strategy_type" in payload.model_fields_set:
-        strategy_type_value = payload.child_strategy_type
-        if strategy_type_value is None:
-            config.child_strategy_type = None
-        else:
-            text = str(strategy_type_value).strip()
-            config.child_strategy_type = text or None
-        if strategy is not None:
-            try:
-                setattr(strategy, "child_strategy_type", config.child_strategy_type)
-            except Exception:  # pragma: no cover - defensive bridge
-                LOGGER.debug(
-                    "Failed to update child_strategy_type on runtime strategy",
-                    exc_info=True,
-                )
-
-    if "child_parameters" in payload.model_fields_set:
-        params_value = payload.child_parameters
-        if params_value is None:
-            config.child_parameters = {}
-        else:
-            if not isinstance(params_value, Mapping):
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="child_parameters must be provided as a mapping",
-                )
-            merged_params = dict(config.child_parameters or {})
-            if not merged_params and strategy is not None:
-                runtime_params = getattr(strategy, "child_parameters", None)
-                if isinstance(runtime_params, Mapping):
-                    merged_params.update(dict(runtime_params))
-            merged_params.update(dict(params_value))
-            config.child_parameters = merged_params
-        if strategy is not None:
-            try:
-                setattr(
-                    strategy,
-                    "child_parameters",
-                    dict(config.child_parameters or {}),
-                )
-            except Exception:  # pragma: no cover - defensive bridge
-                LOGGER.debug(
-                    "Failed to update child_parameters on runtime strategy",
-                    exc_info=True,
-                )
-
-    max_children_provided = "max_children" in payload.model_fields_set
-    selection_limit_provided = "selection_limit" in payload.model_fields_set
-    selection_limit_changed = False
-
-    if max_children_provided:
-        max_children_value = payload.max_children
-        if max_children_value is None:
-            if config.max_children is not None:
-                config.max_children = None
-        else:
-            try:
-                numeric = int(max_children_value)
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="max_children must be an integer",
-                ) from exc
-            if numeric < 1:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="max_children must be greater than zero",
-                )
-            if config.max_children != numeric:
-                config.max_children = numeric
-        if strategy is not None:
-            try:
-                setattr(strategy, "max_children", config.max_children)
-            except Exception:  # pragma: no cover - defensive bridge
-                LOGGER.debug(
-                    "Failed to update max_children on runtime strategy",
-                    exc_info=True,
-                )
-
-    if selection_limit_provided:
-        selection_limit_value = payload.selection_limit
-        if selection_limit_value is None:
-            if config.selection_limit is not None:
-                config.selection_limit = None
-                selection_limit_changed = True
-        else:
-            try:
-                numeric = int(selection_limit_value)
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="selection_limit must be an integer",
-                ) from exc
-            if numeric < 1:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="selection_limit must be greater than zero",
-                )
-            if config.selection_limit != numeric:
-                config.selection_limit = numeric
-                selection_limit_changed = True
-
-    if max_children_provided or not selection_limit_provided:
-        if config.selection_limit != config.max_children:
-            config.selection_limit = config.max_children
-            selection_limit_changed = True
-
-    if (
-        config.selection_limit is not None
-        and config.max_children is not None
-        and config.selection_limit > config.max_children
-    ):
-        config.selection_limit = config.max_children
-        selection_limit_changed = True
-
-    if strategy is not None and selection_limit_changed:
-        try:
-            setattr(strategy, "selection_limit", config.selection_limit)
-        except Exception:  # pragma: no cover - defensive bridge
-            LOGGER.debug(
-                "Failed to update selection_limit on runtime strategy",
-                exc_info=True,
-            )
-
-    updated_record = record
-    if repository is not None:
-        updated_record = await repository.save(config)
-
-    response: dict[str, Any] = {
-        "message": f"Scanner template updated for strategy '{updated_record.name}'",
-        "child_strategy_type": config.child_strategy_type,
-        "child_parameters": dict(config.child_parameters or {}),
-        "max_children": config.max_children,
-        "selection_limit": config.selection_limit,
-    }
-    if repository is not None:
-        response["config"] = _serialize_strategy_config(
-            updated_record.to_config(), registry
-        )
-    return response
-
-
-@router.api_route(
-    "/{strategy_id:int}/scanner/profile",
-    methods=["PATCH", "PUT"],
-    summary="Update scanner subscription profile",
-)
-async def update_scanner_profile(
-    strategy_id: int, request: Request, payload: ScannerProfileUpdatePayload
-) -> dict[str, Any]:
-    manager = _get_manager(request)
-    repository = _get_repository(request)
-    registry = _resolve_registry(request)
-
-    record = await _require_strategy_record(repository, strategy_id)
-    try:
-        strategy = manager.get(record.name)
-    except StrategyRegistrationError:
-        strategy = None
-
-    base_profile: dict[str, Any] = {}
-    if record.scanner_profile:
-        base_profile = dict(record.scanner_profile)
-    else:
-        spec_candidate = getattr(strategy, "scanner_spec", None)
-        if isinstance(spec_candidate, ScannerSubscriptionSpec):
-            base_profile = spec_candidate.to_ib_payload()
-        elif isinstance(spec_candidate, Mapping):
-            base_profile = dict(spec_candidate)
-        elif hasattr(spec_candidate, "to_ib_payload") and callable(
-            getattr(spec_candidate, "to_ib_payload")
-        ):
-            try:
-                base_profile = dict(spec_candidate.to_ib_payload())
-            except Exception:  # pragma: no cover - defensive profile extraction
-                base_profile = {}
-
-    base_tag_filters: dict[str, Any] = {}
-    if record.scanner_tag_filters:
-        base_tag_filters.update({str(key): value for key, value in record.scanner_tag_filters.items()})
-    elif strategy is not None:
-        runtime_tags = getattr(strategy, "scanner_tag_filters", None)
-        if isinstance(runtime_tags, Mapping):
-            for key, value in runtime_tags.items():
-                base_tag_filters.setdefault(str(key), value)
-    if base_tag_filters:
-        filters = dict(base_profile.get("filters") or {})
-        filters.update(base_tag_filters)
-        base_profile["filters"] = filters
-
-    updates = payload.model_dump(exclude_unset=True)
-    extra_updates = getattr(payload, "model_extra", None) or {}
-    for key, value in extra_updates.items():
-        updates.setdefault(key, value)
-    filters_update = updates.pop("filters", None)
-    tag_filters_update = updates.pop("tag_filters", None)
-    for key in list(updates.keys()):
-        if updates[key] is None:
-            updates.pop(key, None)
-    base_profile.update(updates)
-    if filters_update is not None:
-        if not isinstance(filters_update, Mapping):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="filters must be provided as a mapping",
-            )
-        filters = dict(base_profile.get("filters") or {})
-        filters.update(dict(filters_update))
-        base_profile["filters"] = filters
-        base_tag_filters.update({str(key): value for key, value in filters.items()})
-    if tag_filters_update is not None:
-        if not isinstance(tag_filters_update, Mapping):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="tag_filters must be provided as a mapping",
-            )
-        base_tag_filters.update({str(key): value for key, value in tag_filters_update.items()})
-    if base_tag_filters:
-        filters = dict(base_profile.get("filters") or {})
-        filters.update(base_tag_filters)
-        base_profile["filters"] = filters
-
-    try:
-        subscription = ScannerSubscriptionSpec.from_mapping(base_profile)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-
-    profile_payload = subscription.to_ib_payload()
-    filter_payload = {str(key): value for key, value in subscription.filters.items()}
-    if filter_payload:
-        profile_payload.setdefault("filters", dict(filter_payload))
-
-    if strategy is not None:
-        try:
-            setattr(strategy, "scanner_spec", subscription)
-        except Exception:  # pragma: no cover - defensive bridge
-            LOGGER.debug(
-                "Failed to apply updated scanner profile to runtime strategy",
-                exc_info=True,
-            )
-        try:
-            setattr(strategy, "scanner_tag_filters", dict(filter_payload))
-        except Exception:  # pragma: no cover - defensive bridge
-            LOGGER.debug(
-                "Failed to update scanner_tag_filters on runtime strategy",
-                exc_info=True,
-            )
-
-    updated_record = record
-    if repository is not None:
-        config = record.to_config()
-        config.scanner_profile = profile_payload
-        config.scanner_tag_filters = dict(filter_payload)
-        updated_record = await repository.save(config)
-
-    response: dict[str, Any] = {
-        "message": f"Scanner profile updated for strategy '{record.name}'",
-        "profile": profile_payload,
-    }
-    if filter_payload:
-        response["tag_filters"] = dict(filter_payload)
-    if repository is not None:
-        response["config"] = _serialize_strategy_config(updated_record.to_config(), registry)
-    return response
-
-
 @router.get("/{strategy_id:int}/runtime", summary="Fetch strategy runtime snapshot")
 async def get_strategy_runtime(
     strategy_id: int, request: Request, refresh: bool = False
@@ -3419,155 +2031,6 @@ async def get_strategy_runtime(
             performance.get_runtime_snapshot(record.id),
             _RUNTIME_FETCH_TIMEOUT_SECONDS,
         )
-
-    if refresh and strategy is not None:
-        config_model = record.to_config()
-        run_scan_callable = getattr(strategy, "run_scan", None)
-        scanner_spec = getattr(strategy, "scanner_spec", None)
-        is_active = bool(getattr(strategy, "active", False))
-        can_trigger_scan = (
-            is_active
-            and scanner_spec is not None
-            and callable(run_scan_callable)
-        )
-
-        def _schedule_awaitable(awaitable: object, *, source: str) -> bool:
-            if not inspect.isawaitable(awaitable):
-                LOGGER.warning(
-                    "Manual scanner refresh via %s for strategy '%s' returned a non-awaitable",
-                    source,
-                    runtime_name,
-                )
-                return False
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                LOGGER.warning(
-                    "Unable to schedule manual scanner refresh for strategy '%s': event loop unavailable",
-                    runtime_name,
-                )
-                return False
-
-            async def _runner() -> None:
-                try:
-                    await awaitable  # type: ignore[func-returns-value]
-                except Exception:
-                    LOGGER.exception(
-                        "Manual scanner refresh via %s failed for strategy '%s'",
-                        source,
-                        runtime_name,
-                    )
-
-            loop.create_task(_runner())
-            return True
-
-        manual_scan_dispatched = False
-        manual_metadata = _manual_scan_metadata(strategy, config_model)
-        if can_trigger_scan:
-            scheduler = getattr(request.app.state, "scanner_scheduler", None)
-            if scheduler is None:
-                resources = _get_resources(request)
-                if resources is not None:
-                    scheduler = getattr(resources, "scanner_scheduler", None)
-                    if scheduler is None:
-                        shared_dependencies = getattr(resources, "shared_dependencies", {})
-                        scheduler = shared_dependencies.get("scanner_scheduler")
-
-            if scheduler is not None and hasattr(scheduler, "run_now"):
-                def _apply_manual_metadata(target_id: str) -> None:
-                    if not manual_metadata:
-                        return
-                    try:
-                        setter = getattr(scheduler, "set_metadata", None)
-                        if callable(setter):
-                            setter(target_id, dict(manual_metadata))
-                            return
-                    except Exception:  # pragma: no cover - defensive bridge
-                        LOGGER.debug(
-                            "Failed to invoke set_metadata on scanner scheduler", exc_info=True
-                        )
-                    metadata_store = getattr(scheduler, "_metadata", None)
-                    if isinstance(metadata_store, dict):
-                        try:
-                            metadata_store[target_id] = dict(manual_metadata)
-                        except Exception:  # pragma: no cover - defensive bridge
-                            LOGGER.debug(
-                                "Failed to assign manual metadata on scanner scheduler", exc_info=True
-                            )
-
-                def _candidate_keys() -> Iterable[str]:
-                    seen: set[str] = set()
-                    raw_candidates: list[Any] = [
-                        getattr(strategy, "identifier", None),
-                        getattr(strategy, "name", None),
-                        runtime_name,
-                        runtime_data.get("id"),
-                        strategy_id,
-                    ]
-                    for value in raw_candidates:
-                        if value is None:
-                            continue
-                        text = None
-                        if isinstance(value, str):
-                            text = value.strip()
-                        elif isinstance(value, int):
-                            text = str(value)
-                        else:
-                            coerced = str(value).strip()
-                            text = coerced or None
-                        if text:
-                            normalised = normalize_strategy_identifier(text)
-                            for candidate in (text, normalised):
-                                if candidate is None:
-                                    continue
-                                candidate_text = str(candidate)
-                                if candidate_text and candidate_text not in seen:
-                                    seen.add(candidate_text)
-                                    yield candidate_text
-
-                for candidate in _candidate_keys():
-                    try:
-                        _apply_manual_metadata(candidate)
-                        awaitable = scheduler.run_now(candidate, reason="manual")
-                    except KeyError:
-                        continue
-                    except Exception:
-                        LOGGER.exception(
-                            "Failed to dispatch manual scanner refresh via scheduler for strategy '%s' using key '%s'",
-                            runtime_name,
-                            candidate,
-                        )
-                        break
-                    else:
-                        manual_scan_dispatched = _schedule_awaitable(
-                            awaitable,
-                            source=f"scheduler[{candidate}]",
-                        )
-                        if manual_scan_dispatched:
-                            break
-
-            if not manual_scan_dispatched and callable(run_scan_callable):
-                try:
-                    kwargs = {"reason": "manual"}
-                    if manual_metadata:
-                        kwargs["metadata"] = dict(manual_metadata)
-                    awaitable = run_scan_callable(**kwargs)
-                except Exception:
-                    LOGGER.exception(
-                        "Failed to initiate manual scanner refresh via run_scan for strategy '%s'",
-                        runtime_name,
-                    )
-                else:
-                    manual_scan_dispatched = _schedule_awaitable(
-                        awaitable,
-                        source="strategy.run_scan",
-                    )
-
-            if not manual_scan_dispatched:
-                LOGGER.warning(
-                    "Manual scanner refresh request for strategy '%s' could not be dispatched",
-                    runtime_name,
-                )
 
     telemetry_service = _get_runtime_telemetry(request)
     if telemetry_service:

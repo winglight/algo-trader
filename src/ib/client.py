@@ -38,6 +38,13 @@ from .market_data import (
 from .orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from ..orders.trade_update import TradeUpdate
 
+try:  # pragma: no cover - optional IB scanner types
+    from ib_async import ScannerSubscription
+    from ib_async.objects import TagValue
+except Exception:  # pragma: no cover - optional dependency missing
+    ScannerSubscription = None  # type: ignore[assignment]
+    TagValue = None  # type: ignore[assignment]
+
 T = TypeVar("T")
 CallRunner = Callable[[Callable[[IB], T], IB], Awaitable[T]]
 
@@ -547,6 +554,43 @@ class IBAsyncClient:
                     )
                 )
             return items
+
+        return await self._run_with_ib_async(fetch)
+
+    async def request_scanner_parameters(self) -> str:
+        """Fetch IB scanner metadata XML."""
+
+        async def fetch(ib: IB) -> str:
+            method = getattr(ib, "reqScannerParametersAsync", None)
+            if method is not None:
+                return await method()  # type: ignore[misc]
+            sync_method = getattr(ib, "reqScannerParameters", None)
+            if sync_method is None:
+                raise IBMarketDataError("IB client does not support scanner parameters")
+            result = sync_method()  # type: ignore[misc]
+            return result if isinstance(result, str) else str(result)
+
+        return await self._run_with_ib_async(fetch)
+
+    async def request_scanner_data(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        tag_filters: Iterable[Mapping[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Execute an IB scanner request and normalize the results."""
+
+        subscription, tags = _build_scanner_subscription(payload, tag_filters)
+
+        async def fetch(ib: IB) -> list[dict[str, Any]]:
+            method = getattr(ib, "reqScannerDataAsync", None)
+            if method is None:
+                raise IBMarketDataError("IB client does not support scanner data requests")
+            try:
+                data = await method(subscription, tags)  # type: ignore[misc]
+            except TypeError:
+                data = await method(subscription)  # type: ignore[misc]
+            return [_scanner_data_to_dict(entry) for entry in (data or [])]
 
         return await self._run_with_ib_async(fetch)
 
@@ -3126,6 +3170,81 @@ def _build_historical_tick(
             unreported=_optional_bool(getattr(attrib, "unreported", None)),
         )
     return None
+
+
+def _build_scanner_subscription(
+    payload: Mapping[str, Any],
+    tag_filters: Iterable[Mapping[str, Any]] | None = None,
+) -> tuple[Any, list[Any]]:
+    if ScannerSubscription is None:
+        subscription: Any = {}
+    else:
+        subscription = ScannerSubscription()
+
+    key_map = {
+        "scan_code": "scanCode",
+        "scanCode": "scanCode",
+        "location_code": "locationCode",
+        "locationCode": "locationCode",
+        "number_of_rows": "numberOfRows",
+        "numberOfRows": "numberOfRows",
+        "instrument": "instrument",
+    }
+
+    for raw_key, value in payload.items():
+        if raw_key in {"filters", "tag_filters", "tagFilters"}:
+            continue
+        key = key_map.get(raw_key, raw_key)
+        if isinstance(subscription, dict):
+            subscription[key] = value
+            continue
+        try:
+            setattr(subscription, key, value)
+        except Exception:
+            continue
+
+    tags: list[Any] = []
+    filters = payload.get("filters") or payload.get("tag_filters") or payload.get("tagFilters")
+    if filters is None:
+        filters = tag_filters
+    if filters:
+        for entry in filters:
+            if not isinstance(entry, Mapping):
+                continue
+            tag = entry.get("tag") or entry.get("name")
+            value = entry.get("value") if "value" in entry else entry.get("tagValue")
+            if tag is None or value is None:
+                continue
+            if TagValue is not None:
+                try:
+                    tags.append(TagValue(str(tag), str(value)))
+                    continue
+                except Exception:
+                    pass
+            tags.append({"tag": str(tag), "value": str(value)})
+
+    return subscription, tags
+
+
+def _scanner_data_to_dict(entry: Any) -> dict[str, Any]:
+    if isinstance(entry, Mapping):
+        return dict(entry)
+    payload: dict[str, Any] = {}
+    rank = getattr(entry, "rank", None)
+    if rank is not None:
+        payload["rank"] = rank
+    contract = getattr(entry, "contractDetails", None) or getattr(entry, "contract", None)
+    if contract is not None:
+        payload["symbol"] = getattr(contract, "symbol", None)
+        payload["localSymbol"] = getattr(contract, "localSymbol", None)
+        payload["exchange"] = getattr(contract, "exchange", None)
+        payload["primaryExchange"] = getattr(contract, "primaryExchange", None)
+        payload["currency"] = getattr(contract, "currency", None)
+    else:
+        payload["symbol"] = getattr(entry, "symbol", None)
+    if hasattr(entry, "details") and not contract:
+        payload["details"] = getattr(entry, "details", None)
+    return payload
 
 
 __all__ = [

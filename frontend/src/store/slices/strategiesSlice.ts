@@ -11,11 +11,7 @@ import type {
   StrategyRuntimeDetail,
   StrategyRuntimeSnapshotData,
   StrategyCandlesSnapshot,
-  ScannerChildRuntime,
-  ScannerSelectionLite,
-  ScannerRuntimeState,
-  StrategyRiskLogEntry,
-  ScannerFilterDefinition
+  StrategyRiskLogEntry
 } from '@features/dashboard/types';
 import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
@@ -38,15 +34,7 @@ import {
   saveStrategyRiskSettings,
   loadStrategyCandles,
   updateStrategyParameters,
-  loadScannerChildren,
-  loadScannerSelections,
-  submitScannerOverrides,
   loadStrategyRiskLogs,
-  saveScannerSchedule,
-  saveScannerProfile,
-  saveScannerChildConfig,
-  loadScannerMetadata,
-  runScannerChildStrategies,
   loadStrategyPerformanceSummary,
   loadStrategyPerformanceOrders,
   loadStrategyPerformanceCharts,
@@ -54,33 +42,9 @@ import {
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
-export type ScannerUpdateStatus = 'idle' | 'pending' | 'success' | 'error';
-
 interface StrategyCandlesRequestState {
   interval: string;
   intervalSeconds?: number | null;
-}
-
-interface ScannerChildrenSliceEntry {
-  items: ScannerChildRuntime[];
-  parent: Record<string, unknown> | null;
-  refreshedAt: string | null;
-  total: number;
-  status: RequestStatus;
-  error?: string;
-  initialized: boolean;
-}
-
-interface ScannerSelectionsSliceEntry {
-  runtime: ScannerRuntimeState | null;
-  selections: ScannerSelectionLite[];
-  overrides: string[];
-  refreshedAt: string | null;
-  status: RequestStatus;
-  error?: string;
-  initialized: boolean;
-  submitStatus: RequestStatus;
-  submitError?: string;
 }
 
 interface StrategiesState {
@@ -125,24 +89,6 @@ interface StrategiesState {
   candlesRequest: Record<string, StrategyCandlesRequestState | undefined>;
   parameterStatus: Record<string, RequestStatus>;
   parameterError: Record<string, string | undefined>;
-  scannerChildren: Record<string, ScannerChildrenSliceEntry>;
-  scannerSelections: Record<string, ScannerSelectionsSliceEntry>;
-  scannerScheduleStatus: Record<string, ScannerUpdateStatus>;
-  scannerScheduleError: Record<string, string | undefined>;
-  scannerProfileStatus: Record<string, ScannerUpdateStatus>;
-  scannerProfileError: Record<string, string | undefined>;
-  scannerChildStatus: Record<string, ScannerUpdateStatus>;
-  scannerChildError: Record<string, string | undefined>;
-  scannerMetadata: {
-    instruments: string[];
-    locations: string[];
-    scanCodes: string[];
-    filterDefinitions: ScannerFilterDefinition[];
-  } | null;
-  scannerMetadataStatus: RequestStatus;
-  scannerMetadataError?: string;
-  scannerChildRunStatus: Record<string, Record<string, RequestStatus>>;
-  scannerChildRunError: Record<string, Record<string, string | undefined>>;
   marketDataSubscriptions: {
     items: ActiveSubscriptionSummaryPayload[];
     status: 'idle' | 'updating';
@@ -179,7 +125,9 @@ const createStrategyItem = (
   isKlineStrategy:
     typeof partial.isKlineStrategy === 'boolean' ? partial.isKlineStrategy : undefined,
   triggerCount: typeof partial.triggerCount === 'number' ? partial.triggerCount : null,
-  lastTriggeredAt: partial.lastTriggeredAt ?? null
+  lastTriggeredAt: partial.lastTriggeredAt ?? null,
+  screenerProfile: partial.screenerProfile ?? null,
+  screenerSchedule: partial.screenerSchedule ?? null
 });
 
 const toStrategyKey = (value: string | number): string =>
@@ -199,81 +147,6 @@ const mergeStrategyItem = (
     delete sanitizedChanges.isKlineStrategy;
   }
   return createStrategyItem({ ...existing, ...sanitizedChanges });
-};
-
-const mergeScannerChildItems = (
-  previous: ScannerChildRuntime[] | undefined,
-  incoming: ScannerChildRuntime[]
-): ScannerChildRuntime[] => {
-  if (!previous || previous.length === 0) {
-    return incoming.slice();
-  }
-  const merged = new Map<string, ScannerChildRuntime>();
-  for (const entry of previous) {
-    if (entry && typeof entry.id === 'string') {
-      merged.set(entry.id, entry);
-    }
-  }
-  for (const entry of incoming) {
-    if (!entry || typeof entry.id !== 'string') {
-      continue;
-    }
-    const existing = merged.get(entry.id);
-    merged.set(entry.id, existing ? { ...existing, ...entry } : entry);
-  }
-  return Array.from(merged.values());
-};
-
-const mergeScannerSelectionItems = (
-  previous: ScannerSelectionLite[] | undefined,
-  incoming: ScannerSelectionLite[]
-): ScannerSelectionLite[] => {
-  if (!previous || previous.length === 0) {
-    return incoming.slice();
-  }
-  const merged = new Map<string, ScannerSelectionLite>();
-  for (const entry of previous) {
-    if (entry && typeof entry.symbol === 'string') {
-      merged.set(entry.symbol, entry);
-    }
-  }
-  for (const entry of incoming) {
-    if (!entry || typeof entry.symbol !== 'string') {
-      continue;
-    }
-    const symbol = entry.symbol;
-    const existing = merged.get(symbol);
-    merged.set(symbol, existing ? { ...existing, ...entry } : entry);
-  }
-  return Array.from(merged.values());
-};
-
-const normalizeSymbolKey = (value: string | null | undefined): string | null => {
-  if (typeof value !== 'string') {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed ? trimmed.toUpperCase() : null;
-};
-
-const ensureChildRunStatusMap = (
-  map: Record<string, Record<string, RequestStatus>>,
-  id: string
-): Record<string, RequestStatus> => {
-  if (!map[id]) {
-    map[id] = {};
-  }
-  return map[id];
-};
-
-const ensureChildRunErrorMap = (
-  map: Record<string, Record<string, string | undefined>>,
-  id: string
-): Record<string, string | undefined> => {
-  if (!map[id]) {
-    map[id] = {};
-  }
-  return map[id];
 };
 
 const updateStrategyItemFromDetail = (
@@ -296,7 +169,9 @@ const updateStrategyItemFromDetail = (
     strategyOrigin: detail.strategyOrigin ?? state.items[index].strategyOrigin ?? null,
     schedule: detail.schedule ?? state.items[index].schedule ?? null,
     triggerCount: detail.triggerCount ?? state.items[index].triggerCount ?? null,
-    lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null
+    lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null,
+    screenerProfile: detail.screenerProfile ?? state.items[index].screenerProfile ?? null,
+    screenerSchedule: detail.screenerSchedule ?? state.items[index].screenerSchedule ?? null
   });
 };
 
@@ -310,41 +185,6 @@ const mergeStrategyDetailSummary = (
   return { ...existing, ...incoming };
 };
 
-const mergeRuntimeScannerSnapshot = (
-  current: StrategyRuntimeDetail | null | undefined,
-  id: string,
-  scanner: ScannerRuntimeState | null,
-  refreshedAt?: string | null
-): StrategyRuntimeDetail => {
-  const existingSnapshot =
-    current?.snapshot && typeof current.snapshot === 'object'
-      ? current.snapshot
-      : null;
-  const baseSnapshot: StrategyRuntimeSnapshotData = existingSnapshot
-    ? { ...existingSnapshot }
-    : {
-        summary: {},
-        scanner: null,
-        refreshedAt: null
-      };
-  const nextSnapshot: StrategyRuntimeSnapshotData = {
-    ...baseSnapshot,
-    scanner,
-    refreshedAt: refreshedAt ?? baseSnapshot.refreshedAt ?? null
-  };
-  if (current && typeof current === 'object') {
-    return {
-      ...current,
-      snapshot: nextSnapshot
-    };
-  }
-  return {
-    strategyId: id,
-    status: { active: false, enabled: false },
-    snapshot: nextSnapshot
-  };
-};
-
 const mergeRuntimeSnapshotData = (
   current: StrategyRuntimeSnapshotData | null | undefined,
   incoming: StrategyRuntimeSnapshotData
@@ -352,10 +192,9 @@ const mergeRuntimeSnapshotData = (
   const base: StrategyRuntimeSnapshotData = current
     ? { ...current }
     : {
-        summary: {},
-        scanner: null,
-        refreshedAt: null
-      };
+      summary: {},
+      refreshedAt: null
+    };
   const next: StrategyRuntimeSnapshotData = { ...base, ...incoming };
   if (!Object.prototype.hasOwnProperty.call(incoming, 'summary')) {
     next.summary = base.summary;
@@ -368,9 +207,6 @@ const mergeRuntimeSnapshotData = (
   }
   if (!Object.prototype.hasOwnProperty.call(incoming, 'logs')) {
     next.logs = base.logs;
-  }
-  if (!Object.prototype.hasOwnProperty.call(incoming, 'scanner')) {
-    next.scanner = base.scanner;
   }
   if (!Object.prototype.hasOwnProperty.call(incoming, 'refreshedAt')) {
     next.refreshedAt = base.refreshedAt;
@@ -417,19 +253,6 @@ const initialState: StrategiesState = {
   candlesRequest: {},
   parameterStatus: {},
   parameterError: {},
-  scannerChildren: {},
-  scannerSelections: {},
-  scannerScheduleStatus: {},
-  scannerScheduleError: {},
-  scannerProfileStatus: {},
-  scannerProfileError: {},
-  scannerChildStatus: {},
-  scannerChildError: {},
-  scannerChildRunStatus: {},
-  scannerChildRunError: {},
-  scannerMetadata: null,
-  scannerMetadataStatus: 'idle',
-  scannerMetadataError: undefined,
   marketDataSubscriptions: {
     items: [],
     status: 'idle',
@@ -515,16 +338,6 @@ const strategiesSlice = createSlice({
       delete state.candlesRequest[action.payload];
       delete state.parameterStatus[action.payload];
       delete state.parameterError[action.payload];
-      delete state.scannerChildren[action.payload];
-      delete state.scannerSelections[action.payload];
-      delete state.scannerScheduleStatus[action.payload];
-      delete state.scannerScheduleError[action.payload];
-      delete state.scannerProfileStatus[action.payload];
-      delete state.scannerProfileError[action.payload];
-      delete state.scannerChildStatus[action.payload];
-      delete state.scannerChildError[action.payload];
-      delete state.scannerChildRunStatus[action.payload];
-      delete state.scannerChildRunError[action.payload];
       if (state.selectedId === action.payload) {
         state.selectedId = state.items[0]?.id ?? null;
       }
@@ -651,119 +464,7 @@ const strategiesSlice = createSlice({
       state.saveError = null;
       delete state.operations.__create__;
     },
-    setRealtimeScannerChildren(
-      state,
-      action: PayloadAction<{
-        id: string;
-        children: ScannerChildRuntime[];
-        parent?: Record<string, unknown> | null;
-        refreshedAt?: string | null;
-        total?: number;
-      }>
-    ) {
-      const { id, children, parent, refreshedAt, total } = action.payload;
-      const previous = state.scannerChildren[id];
-      const mergedItems = mergeScannerChildItems(previous?.items, children);
-      const effectiveTotal =
-        typeof total === 'number' && Number.isFinite(total)
-          ? total
-          : mergedItems.length;
-      state.scannerChildren[id] = {
-        items: mergedItems,
-        parent: parent ?? previous?.parent ?? null,
-        refreshedAt: refreshedAt ?? previous?.refreshedAt ?? null,
-        total: effectiveTotal,
-        status: 'succeeded',
-        error: undefined,
-        initialized: true
-      };
-      if (children.length) {
-        const statusMap = ensureChildRunStatusMap(state.scannerChildRunStatus, id);
-        const errorMap = ensureChildRunErrorMap(state.scannerChildRunError, id);
-        for (const child of children) {
-          const symbolKey = normalizeSymbolKey(
-            (child && typeof child.symbol === 'string' ? child.symbol : null) ?? undefined
-          );
-          if (!symbolKey) {
-            continue;
-          }
-          statusMap[symbolKey] = 'succeeded';
-          errorMap[symbolKey] = undefined;
-        }
-      }
-    },
-    setRealtimeScannerSelections(
-      state,
-      action: PayloadAction<{
-        id: string;
-        runtime: ScannerRuntimeState | null;
-        selections: ScannerSelectionLite[];
-        overrides?: string[];
-        refreshedAt?: string | null;
-      }>
-    ) {
-      const { id, runtime, selections, overrides, refreshedAt } = action.payload;
-      const metaArg = (action as typeof action & {
-        meta?: { arg?: { strategyId?: string | number } };
-      }).meta?.arg?.strategyId;
-      const targetId =
-        metaArg !== undefined && metaArg !== null ? normalizeStrategyId(metaArg) : id;
-      const previous = state.scannerSelections[targetId] ?? state.scannerSelections[id];
-      const runtimeSelections =
-        Array.isArray(runtime?.selections) && runtime.selections.length > 0
-          ? runtime.selections
-          : null;
-      const previousSelections =
-        Array.isArray(previous?.selections) && previous.selections.length > 0
-          ? previous.selections
-          : null;
-      const baseSelections =
-        selections.length > 0
-          ? selections
-          : runtimeSelections
-            ? runtimeSelections.slice()
-            : previousSelections
-              ? previousSelections.slice()
-              : selections;
-      const nextSelections = mergeScannerSelectionItems(previous?.selections, baseSelections);
-      const baseRuntime = runtime ?? previous?.runtime ?? null;
-      const nextRuntime =
-        baseRuntime && nextSelections.length > 0
-          ? {
-              ...baseRuntime,
-              selections:
-                Array.isArray(baseRuntime.selections) && baseRuntime.selections.length > 0
-                  ? baseRuntime.selections
-                  : nextSelections
-            }
-          : baseRuntime;
-      const effectiveRefreshedAt = refreshedAt ?? previous?.refreshedAt ?? null;
-      state.scannerSelections[targetId] = {
-        runtime: nextRuntime,
-        selections: nextSelections,
-        overrides: overrides ?? previous?.overrides ?? [],
-        refreshedAt: effectiveRefreshedAt,
-        status: 'succeeded',
-        error: undefined,
-        initialized: true,
-        submitStatus: previous?.submitStatus ?? 'idle',
-        submitError: previous?.submitError
-      };
-      const existingRuntime = state.runtime[targetId] ?? state.runtime[id];
-      const mergedRuntime = mergeRuntimeScannerSnapshot(
-        existingRuntime,
-        targetId,
-        nextRuntime,
-        effectiveRefreshedAt
-      );
-      state.runtime[targetId] = mergedRuntime;
-      if (targetId !== id) {
-        state.scannerSelections[id] = state.scannerSelections[targetId];
-      }
-      if (targetId !== id) {
-        state.runtime[id] = mergedRuntime;
-      }
-    }
+    
   },
   extraReducers: (builder) => {
     builder
@@ -849,12 +550,6 @@ const strategiesSlice = createSlice({
         state.riskSaveError[id] = undefined;
         state.parameterStatus[id] = 'idle';
         state.parameterError[id] = undefined;
-        state.scannerScheduleStatus[id] = 'idle';
-        state.scannerScheduleError[id] = undefined;
-        state.scannerProfileStatus[id] = 'idle';
-        state.scannerProfileError[id] = undefined;
-        state.scannerChildStatus[id] = 'idle';
-        state.scannerChildError[id] = undefined;
         updateStrategyItemFromDetail(state, id, {
           ...detail,
           triggerCount: detail.triggerCount ?? runtime.triggerCount ?? null,
@@ -881,19 +576,6 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.riskLogsStatus[id] = 'failed';
         state.riskLogsError[id] = action.error.message;
-      })
-      .addCase(loadScannerMetadata.pending, (state) => {
-        state.scannerMetadataStatus = 'loading';
-        state.scannerMetadataError = undefined;
-      })
-      .addCase(loadScannerMetadata.fulfilled, (state, action) => {
-        state.scannerMetadataStatus = 'succeeded';
-        state.scannerMetadata = action.payload;
-        state.scannerMetadataError = undefined;
-      })
-      .addCase(loadScannerMetadata.rejected, (state, action) => {
-        state.scannerMetadataStatus = 'failed';
-        state.scannerMetadataError = action.error.message;
       })
       .addCase(loadStrategyRuntime.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
@@ -1116,319 +798,6 @@ const strategiesSlice = createSlice({
             performanceSnapshot: merged
           });
         }
-      })
-      .addCase(loadScannerChildren.pending, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const entry = state.scannerChildren[id];
-        if (entry) {
-          entry.status = 'loading';
-          entry.error = undefined;
-        } else {
-          state.scannerChildren[id] = {
-            items: [],
-            parent: null,
-            refreshedAt: null,
-            total: 0,
-            status: 'loading',
-            error: undefined,
-            initialized: false
-          };
-        }
-      })
-      .addCase(loadScannerChildren.fulfilled, (state, action) => {
-        const { id, children, parent, refreshedAt, total } = action.payload;
-        state.scannerChildren[id] = {
-          items: children,
-          parent: parent ?? null,
-          refreshedAt: refreshedAt ?? null,
-          total,
-          status: 'succeeded',
-          error: undefined,
-          initialized: true
-        };
-      })
-      .addCase(loadScannerChildren.rejected, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const error = action.error.message;
-        const entry = state.scannerChildren[id];
-        if (entry) {
-          entry.status = 'failed';
-          entry.error = error;
-          entry.initialized = true;
-        } else {
-          state.scannerChildren[id] = {
-            items: [],
-            parent: null,
-            refreshedAt: null,
-            total: 0,
-            status: 'failed',
-            error,
-            initialized: true
-          };
-        }
-      })
-      .addCase(loadScannerSelections.pending, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const entry = state.scannerSelections[id];
-        if (entry) {
-          entry.status = 'loading';
-          entry.error = undefined;
-        } else {
-          state.scannerSelections[id] = {
-            runtime: null,
-            selections: [],
-            overrides: [],
-            refreshedAt: null,
-            status: 'loading',
-            error: undefined,
-            initialized: false,
-            submitStatus: 'idle',
-            submitError: undefined
-          };
-        }
-      })
-      .addCase(loadScannerSelections.fulfilled, (state, action) => {
-        const { id, runtime, selections, overrides, refreshedAt } = action.payload;
-        const requestedId = action.meta?.arg?.strategyId;
-        const targetId =
-          requestedId !== undefined && requestedId !== null
-            ? normalizeStrategyId(requestedId)
-            : id;
-        const previous = state.scannerSelections[targetId] ?? state.scannerSelections[id];
-        state.scannerSelections[targetId] = {
-          runtime,
-          selections,
-          overrides: overrides ?? previous?.overrides ?? [],
-          refreshedAt: refreshedAt ?? null,
-          status: 'succeeded',
-          error: undefined,
-          initialized: true,
-          submitStatus: previous?.submitStatus ?? 'idle',
-          submitError: previous?.submitError
-        };
-        const existingRuntime = state.runtime[targetId] ?? state.runtime[id];
-        const mergedRuntime = mergeRuntimeScannerSnapshot(
-          existingRuntime,
-          targetId,
-          runtime,
-          refreshedAt ?? null
-        );
-        state.runtime[targetId] = mergedRuntime;
-        if (targetId !== id) {
-          state.scannerSelections[id] = state.scannerSelections[targetId];
-          state.runtime[id] = mergedRuntime;
-        }
-      })
-      .addCase(loadScannerSelections.rejected, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const error = action.error.message;
-        const entry = state.scannerSelections[id];
-        if (entry) {
-          entry.status = 'failed';
-          entry.error = error;
-          entry.initialized = true;
-        } else {
-          state.scannerSelections[id] = {
-            runtime: null,
-            selections: [],
-            overrides: [],
-            refreshedAt: null,
-            status: 'failed',
-            error,
-            initialized: true,
-            submitStatus: 'idle',
-            submitError: undefined
-          };
-        }
-      })
-      .addCase(submitScannerOverrides.pending, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const entry = state.scannerSelections[id];
-        if (entry) {
-          entry.submitStatus = 'loading';
-          entry.submitError = undefined;
-        } else {
-          state.scannerSelections[id] = {
-            runtime: null,
-            selections: [],
-            overrides: [],
-            refreshedAt: null,
-            status: 'idle',
-            error: undefined,
-            initialized: false,
-            submitStatus: 'loading',
-            submitError: undefined
-          };
-        }
-      })
-      .addCase(submitScannerOverrides.fulfilled, (state, action) => {
-        const { id, overrides, children, parent, refreshedAt, total } = action.payload;
-        const previousChildren = state.scannerChildren[id];
-        const mergedItems = mergeScannerChildItems(previousChildren?.items, children);
-        state.scannerChildren[id] = {
-          items: mergedItems,
-          parent: parent ?? previousChildren?.parent ?? null,
-          refreshedAt: refreshedAt ?? previousChildren?.refreshedAt ?? null,
-          total: total ?? mergedItems.length,
-          status: 'succeeded',
-          error: undefined,
-          initialized: true
-        };
-        const previousSelections = state.scannerSelections[id];
-        state.scannerSelections[id] = {
-          runtime: previousSelections?.runtime ?? null,
-          selections: previousSelections?.selections ?? [],
-          overrides,
-          refreshedAt: refreshedAt ?? previousSelections?.refreshedAt ?? null,
-          status: previousSelections?.status ?? 'idle',
-          error: previousSelections?.error,
-          initialized: true,
-          submitStatus: 'succeeded',
-          submitError: undefined
-        };
-        const statusMap = ensureChildRunStatusMap(state.scannerChildRunStatus, id);
-        const errorMap = ensureChildRunErrorMap(state.scannerChildRunError, id);
-        for (const symbol of overrides) {
-          const key = normalizeSymbolKey(symbol);
-          if (!key) {
-            continue;
-          }
-          statusMap[key] = 'succeeded';
-          errorMap[key] = undefined;
-        }
-      })
-      .addCase(submitScannerOverrides.rejected, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const error = action.error.message;
-        const entry = state.scannerSelections[id];
-        if (entry) {
-          entry.submitStatus = 'failed';
-          entry.submitError = error;
-        } else {
-          state.scannerSelections[id] = {
-            runtime: null,
-            selections: [],
-            overrides: [],
-            refreshedAt: null,
-            status: 'idle',
-            error: undefined,
-            initialized: false,
-            submitStatus: 'failed',
-            submitError: error
-          };
-        }
-      })
-      .addCase(runScannerChildStrategies.pending, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const statusMap = ensureChildRunStatusMap(state.scannerChildRunStatus, id);
-        const errorMap = ensureChildRunErrorMap(state.scannerChildRunError, id);
-        for (const symbol of action.meta.arg.symbols ?? []) {
-          const key = normalizeSymbolKey(symbol);
-          if (!key) {
-            continue;
-          }
-          statusMap[key] = 'loading';
-          errorMap[key] = undefined;
-        }
-      })
-      .addCase(runScannerChildStrategies.fulfilled, (state, action) => {
-        const { id, symbols, children, parent, refreshedAt, total } = action.payload;
-        const previousChildren = state.scannerChildren[id];
-        const mergedItems = mergeScannerChildItems(previousChildren?.items, children);
-        state.scannerChildren[id] = {
-          items: mergedItems,
-          parent: parent ?? previousChildren?.parent ?? null,
-          refreshedAt: refreshedAt ?? previousChildren?.refreshedAt ?? null,
-          total: total ?? mergedItems.length,
-          status: 'succeeded',
-          error: undefined,
-          initialized: true
-        };
-        const statusMap = ensureChildRunStatusMap(state.scannerChildRunStatus, id);
-        const errorMap = ensureChildRunErrorMap(state.scannerChildRunError, id);
-        for (const symbol of symbols) {
-          const key = normalizeSymbolKey(symbol);
-          if (!key) {
-            continue;
-          }
-          statusMap[key] = 'succeeded';
-          errorMap[key] = undefined;
-        }
-      })
-      .addCase(runScannerChildStrategies.rejected, (state, action) => {
-        const id = action.meta.arg.strategyId;
-        const statusMap = ensureChildRunStatusMap(state.scannerChildRunStatus, id);
-        const errorMap = ensureChildRunErrorMap(state.scannerChildRunError, id);
-        const message =
-          action.error.message ?? '运行子策略失败，请稍后重试';
-        for (const symbol of action.meta.arg.symbols ?? []) {
-          const key = normalizeSymbolKey(symbol);
-          if (!key) {
-            continue;
-          }
-          statusMap[key] = 'failed';
-          errorMap[key] = message;
-        }
-      })
-      .addCase(saveScannerSchedule.pending, (state, action) => {
-        const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerScheduleStatus[id] = 'pending';
-        state.scannerScheduleError[id] = undefined;
-      })
-      .addCase(saveScannerSchedule.fulfilled, (state, action) => {
-        const { id, detail } = action.payload;
-        state.scannerScheduleStatus[id] = 'success';
-        state.scannerScheduleError[id] = undefined;
-        const mergedDetail = mergeStrategyDetailSummary(state.details[id], detail);
-        state.details[id] = mergedDetail;
-        state.detailStatus[id] = 'succeeded';
-        state.detailError[id] = undefined;
-        updateStrategyItemFromDetail(state, id, mergedDetail);
-      })
-      .addCase(saveScannerSchedule.rejected, (state, action) => {
-        const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerScheduleStatus[id] = 'error';
-        state.scannerScheduleError[id] = action.error.message ?? '保存扫描调度失败';
-      })
-      .addCase(saveScannerProfile.pending, (state, action) => {
-        const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerProfileStatus[id] = 'pending';
-        state.scannerProfileError[id] = undefined;
-      })
-      .addCase(saveScannerProfile.fulfilled, (state, action) => {
-        const { id, detail } = action.payload;
-        state.scannerProfileStatus[id] = 'success';
-        state.scannerProfileError[id] = undefined;
-        const mergedDetail = mergeStrategyDetailSummary(state.details[id], detail);
-        state.details[id] = mergedDetail;
-        state.detailStatus[id] = 'succeeded';
-        state.detailError[id] = undefined;
-        updateStrategyItemFromDetail(state, id, mergedDetail);
-      })
-      .addCase(saveScannerProfile.rejected, (state, action) => {
-        const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerProfileStatus[id] = 'error';
-        state.scannerProfileError[id] = action.error.message ?? '保存 IB 订阅配置失败';
-      })
-      .addCase(saveScannerChildConfig.pending, (state, action) => {
-        const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerChildStatus[id] = 'pending';
-        state.scannerChildError[id] = undefined;
-      })
-      .addCase(saveScannerChildConfig.fulfilled, (state, action) => {
-        const { id, detail } = action.payload;
-        state.scannerChildStatus[id] = 'success';
-        state.scannerChildError[id] = undefined;
-        const mergedDetail = mergeStrategyDetailSummary(state.details[id], detail);
-        state.details[id] = mergedDetail;
-        state.detailStatus[id] = 'succeeded';
-        state.detailError[id] = undefined;
-        updateStrategyItemFromDetail(state, id, mergedDetail);
-      })
-      .addCase(saveScannerChildConfig.rejected, (state, action) => {
-        const id = toStrategyKey(action.meta.arg.strategyId);
-        state.scannerChildStatus[id] = 'error';
-        state.scannerChildError[id] = action.error.message ?? '保存子策略失败';
       })
       .addCase(updateStrategyParameters.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
@@ -1669,9 +1038,7 @@ export const {
   setMarketDataSubscriptionsStatus,
   setMarketDataSubscriptionsStreamingEnabled,
   setStrategyOperationStatus,
-  resetStrategySave,
-  setRealtimeScannerChildren,
-  setRealtimeScannerSelections
+  resetStrategySave
 } = strategiesSlice.actions;
 
 export default strategiesSlice.reducer;

@@ -7,9 +7,12 @@ import type {
   StrategyItem,
   StrategyParameterConfig,
   StrategyScheduleWindow,
-  StrategyTemplateItem
+  StrategyTemplateItem,
+  ScreenerScheduleMode
 } from '@features/dashboard/types';
 import type { SaveStrategyArgs } from '@store/thunks/strategies';
+import { useAppSelector } from '@store/hooks';
+import { fetchScreenerMetadata, type ScreenerFilterDefinition, type ScreenerMetadata } from '@services/strategyApi';
 
 interface StrategyEditorModalProps {
   open: boolean;
@@ -44,6 +47,20 @@ interface ParameterDraft {
   step?: number | null;
 }
 
+interface ScreenerFilterDraft {
+  id: string;
+  field: string;
+  value: string;
+}
+
+interface ScreenerScheduleDraft {
+  mode: ScreenerScheduleMode;
+  time: string;
+  minute: string;
+  weekday: string;
+  day: string;
+}
+
 interface FormState {
   name: string;
   symbol: string;
@@ -59,12 +76,26 @@ interface FormState {
   strategyFile: string;
   fileMode: 'new' | 'existing';
   autoGenerateFile: boolean;
+  screenerInstrument: string;
+  screenerLocation: string;
+  screenerScanCode: string;
+  screenerNumberOfRows: string;
+  screenerFilters: ScreenerFilterDraft[];
+  screenerSchedule: ScreenerScheduleDraft;
 }
 
 const createId = (): string => Math.random().toString(36).slice(2, 10);
 
 const DEFAULT_WINDOW: StrategyScheduleWindow = { start: '00:00', end: '23:59' };
 const EMPTY_WINDOW: StrategyScheduleWindow = { start: '', end: '' };
+const DEFAULT_SCREENER_SCHEDULE: ScreenerScheduleDraft = {
+  mode: 'manual',
+  time: '09:30',
+  minute: '0',
+  weekday: 'mon',
+  day: '1'
+};
+const SCREENER_BASE_FIELDS = new Set(['instrument', 'location_code', 'scan_code', 'number_of_rows']);
 
 const createWindowDraft = (
   window?: StrategyScheduleWindow | null,
@@ -123,6 +154,47 @@ const createEmptyParameter = (): ParameterDraft => ({
   step: null
 });
 
+const toScreenerFilterDraft = (entry: [string, unknown]): ScreenerFilterDraft => ({
+  id: createId(),
+  field: entry[0],
+  value: formatParameterValue(entry[1])
+});
+
+const createEmptyScreenerFilter = (): ScreenerFilterDraft => ({
+  id: createId(),
+  field: '',
+  value: ''
+});
+
+const isScreenerTemplate = (templateId: string | null | undefined): boolean =>
+  (templateId ?? '').trim().toLowerCase() === 'screener';
+
+const coerceScheduleMode = (value: unknown): ScreenerScheduleMode => {
+  const normalized = typeof value === 'string' ? value.toLowerCase() : '';
+  if (normalized === 'hourly' || normalized === 'daily' || normalized === 'weekly' || normalized === 'monthly') {
+    return normalized;
+  }
+  return 'manual';
+};
+
+const normalizeScreenerSchedule = (value: Record<string, unknown> | null | undefined): ScreenerScheduleDraft => {
+  if (!value) {
+    return { ...DEFAULT_SCREENER_SCHEDULE };
+  }
+  const mode = coerceScheduleMode(value.mode);
+  const time = typeof value.time === 'string' ? value.time : DEFAULT_SCREENER_SCHEDULE.time;
+  const minute = value.minute !== undefined && value.minute !== null ? String(value.minute) : DEFAULT_SCREENER_SCHEDULE.minute;
+  const weekday = typeof value.weekday === 'string' ? value.weekday : DEFAULT_SCREENER_SCHEDULE.weekday;
+  const day = value.day !== undefined && value.day !== null ? String(value.day) : DEFAULT_SCREENER_SCHEDULE.day;
+  return {
+    mode,
+    time,
+    minute,
+    weekday,
+    day
+  };
+};
+
 const parseParameterValue = (value: string): unknown => {
   const trimmed = value.trim();
   if (!trimmed.length) {
@@ -170,6 +242,125 @@ const normalizeParameters = (parameters: ParameterDraft[]): StrategyParameterCon
     }));
 };
 
+const parseScreenerFilterValue = (
+  value: string,
+  definition?: ScreenerFilterDefinition | null
+): unknown => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!definition) {
+    return trimmed;
+  }
+  const normalizedType = definition.type.toLowerCase();
+  if (normalizedType.includes('bool')) {
+    if (trimmed === 'true' || trimmed === 'false') {
+      return trimmed === 'true';
+    }
+  }
+  if (
+    normalizedType.includes('int') ||
+    normalizedType.includes('float') ||
+    normalizedType.includes('double') ||
+    normalizedType.includes('decimal') ||
+    normalizedType.includes('number')
+  ) {
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : trimmed;
+  }
+  return trimmed;
+};
+
+const buildScreenerProfile = (
+  state: FormState,
+  filterDefinitions: ScreenerFilterDefinition[]
+): Record<string, unknown> => {
+  const profile: Record<string, unknown> = {
+    instrument: state.screenerInstrument.trim(),
+    location_code: state.screenerLocation.trim(),
+    scan_code: state.screenerScanCode.trim()
+  };
+  const numberOfRows = state.screenerNumberOfRows.trim();
+  if (numberOfRows) {
+    const parsed = Number(numberOfRows);
+    profile.number_of_rows = Number.isFinite(parsed) ? parsed : numberOfRows;
+  }
+
+  const definitionMap = filterDefinitions.reduce<Record<string, ScreenerFilterDefinition>>((acc, def) => {
+    acc[def.name] = def;
+    return acc;
+  }, {});
+
+  state.screenerFilters.forEach((filter) => {
+    const key = filter.field.trim();
+    if (!key) {
+      return;
+    }
+    const value = parseScreenerFilterValue(filter.value, definitionMap[key] ?? null);
+    if (value === null || value === undefined || value === '') {
+      return;
+    }
+    profile[key] = value;
+  });
+
+  return profile;
+};
+
+const buildScreenerSchedulePayload = (
+  draft: ScreenerScheduleDraft
+): Record<string, unknown> | null => {
+  if (draft.mode === 'manual') {
+    return null;
+  }
+  const toTimeWindow = (value: string): StrategyScheduleWindow | null => {
+    if (!value) {
+      return null;
+    }
+    const [hourRaw, minuteRaw] = value.split(':');
+    const hour = Number(hourRaw);
+    const minute = Number(minuteRaw);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) {
+      return null;
+    }
+    const endMinute = minute + 1;
+    const endHour = endMinute >= 60 ? (hour + 1) % 24 : hour;
+    const normalizedMinute = endMinute % 60;
+    const start = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    const end = `${String(endHour).padStart(2, '0')}:${String(normalizedMinute).padStart(2, '0')}`;
+    return { start, end };
+  };
+  const payload: Record<string, unknown> = { mode: draft.mode };
+  if (draft.mode === 'hourly') {
+    const minute = Number(draft.minute);
+    if (Number.isFinite(minute)) {
+      payload.minute = minute;
+    }
+  }
+  if (draft.mode === 'daily') {
+    payload.time = draft.time.trim();
+  }
+  if (draft.mode === 'weekly') {
+    payload.time = draft.time.trim();
+    payload.weekday = draft.weekday;
+  }
+  if (draft.mode === 'monthly') {
+    payload.time = draft.time.trim();
+    const day = Number(draft.day);
+    if (Number.isFinite(day)) {
+      payload.day = day;
+    }
+  }
+  if (draft.mode !== 'hourly') {
+    const timeWindow = toTimeWindow(draft.time.trim());
+    if (timeWindow) {
+      payload.windows = [timeWindow];
+    }
+  }
+  payload.skip_weekends = true;
+  return payload;
+};
+
 const defaultFormState: FormState = {
   name: '',
   symbol: '',
@@ -184,7 +375,13 @@ const defaultFormState: FormState = {
   tags: '',
   strategyFile: '',
   fileMode: 'new',
-  autoGenerateFile: true
+  autoGenerateFile: true,
+  screenerInstrument: '',
+  screenerLocation: '',
+  screenerScanCode: '',
+  screenerNumberOfRows: '',
+  screenerFilters: [],
+  screenerSchedule: { ...DEFAULT_SCREENER_SCHEDULE }
 };
 
 const STRATEGY_FILE_BASE = 'src/strategies';
@@ -385,9 +582,15 @@ function StrategyEditorModal({
   onClose
 }: StrategyEditorModalProps) {
   const { t } = useTranslation();
+  const token = useAppSelector((state) => state.auth.token);
   const [formState, setFormState] = useState<FormState>(defaultFormState);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [metadataAppliedFor, setMetadataAppliedFor] = useState<string | null>(null);
+  const [screenerMetadata, setScreenerMetadata] = useState<ScreenerMetadata | null>(null);
+  const [screenerMetadataStatus, setScreenerMetadataStatus] = useState<
+    'idle' | 'loading' | 'succeeded' | 'failed'
+  >('idle');
+  const [screenerMetadataError, setScreenerMetadataError] = useState<string | null>(null);
 
   const availableTemplates = useMemo(() => {
     const merged: StrategyTemplateItem[] = [];
@@ -434,6 +637,15 @@ function StrategyEditorModal({
       }
     });
 
+    if (!merged.some((template) => template.id === 'screener')) {
+      merged.push({
+        id: 'screener',
+        name: 'Screener',
+        description: 'IB 筛选器策略',
+        parameters: null
+      });
+    }
+
     return merged.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
   }, [files, templates]);
 
@@ -452,6 +664,26 @@ function StrategyEditorModal({
     const parameters = strategy?.parameters?.length
       ? strategy.parameters.map((parameter) => toParameterDraft(parameter))
       : [];
+
+    const screenerProfile = (strategy?.screenerProfile ?? null) as Record<string, unknown> | null;
+    const screenerInstrument =
+      typeof screenerProfile?.instrument === 'string' ? screenerProfile.instrument : '';
+    const screenerLocation =
+      typeof screenerProfile?.location_code === 'string' ? screenerProfile.location_code : '';
+    const screenerScanCode =
+      typeof screenerProfile?.scan_code === 'string' ? screenerProfile.scan_code : '';
+    const screenerNumberOfRows =
+      screenerProfile?.number_of_rows !== undefined && screenerProfile?.number_of_rows !== null
+        ? String(screenerProfile.number_of_rows)
+        : '';
+    const screenerFilters = screenerProfile
+      ? Object.entries(screenerProfile)
+          .filter(([key]) => !SCREENER_BASE_FIELDS.has(key))
+          .map((entry) => toScreenerFilterDraft(entry))
+      : [];
+    const screenerSchedule = normalizeScreenerSchedule(
+      (strategy?.screenerSchedule ?? null) as Record<string, unknown> | null
+    );
 
     const normalizedExistingFilePath = normalizeExistingFilePath(
       (strategy as { filePath?: string | null } | null)?.filePath ?? null
@@ -474,7 +706,13 @@ function StrategyEditorModal({
       tags: strategy?.tags?.join(', ') ?? '',
       strategyFile: derivedStrategyFile,
       fileMode: derivedFileMode,
-      autoGenerateFile: !normalizedExistingFilePath
+      autoGenerateFile: !normalizedExistingFilePath,
+      screenerInstrument,
+      screenerLocation,
+      screenerScanCode,
+      screenerNumberOfRows,
+      screenerFilters,
+      screenerSchedule
     });
     setValidationError(null);
     setMetadataAppliedFor(null);
@@ -484,6 +722,28 @@ function StrategyEditorModal({
     () => availableTemplates.find((template) => template.id === formState.templateId) ?? null,
     [availableTemplates, formState.templateId]
   );
+  const isScreener = useMemo(() => isScreenerTemplate(formState.templateId), [formState.templateId]);
+
+  useEffect(() => {
+    if (!open || !isScreener || !token) {
+      return;
+    }
+    if (screenerMetadataStatus === 'loading' || screenerMetadataStatus === 'succeeded') {
+      return;
+    }
+    setScreenerMetadataStatus('loading');
+    setScreenerMetadataError(null);
+    fetchScreenerMetadata(token)
+      .then((metadata) => {
+        setScreenerMetadata(metadata);
+        setScreenerMetadataStatus('succeeded');
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : '加载筛选器元数据失败';
+        setScreenerMetadataError(message);
+        setScreenerMetadataStatus('failed');
+      });
+  }, [open, isScreener, token, screenerMetadataStatus]);
 
   useEffect(() => {
     if (!open) {
@@ -672,6 +932,60 @@ function StrategyEditorModal({
     }));
   };
 
+  const handleScreenerProfileChange = (field: keyof FormState) => (
+    event: ChangeEvent<HTMLInputElement | HTMLSelectElement>
+  ) => {
+    const value = event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      [field]: value
+    }));
+  };
+
+  const handleScreenerFilterChange = (id: string, field: keyof ScreenerFilterDraft) => (
+    event: ChangeEvent<HTMLInputElement | HTMLSelectElement>
+  ) => {
+    const value = event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      screenerFilters: previous.screenerFilters.map((filter) =>
+        filter.id === id
+          ? {
+              ...filter,
+              [field]: value
+            }
+          : filter
+      )
+    }));
+  };
+
+  const handleAddScreenerFilter = () => {
+    setFormState((previous) => ({
+      ...previous,
+      screenerFilters: [...previous.screenerFilters, createEmptyScreenerFilter()]
+    }));
+  };
+
+  const handleRemoveScreenerFilter = (id: string) => {
+    setFormState((previous) => ({
+      ...previous,
+      screenerFilters: previous.screenerFilters.filter((filter) => filter.id !== id)
+    }));
+  };
+
+  const handleScreenerScheduleChange = (field: keyof ScreenerScheduleDraft) => (
+    event: ChangeEvent<HTMLInputElement | HTMLSelectElement>
+  ) => {
+    const value = event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      screenerSchedule: {
+        ...previous.screenerSchedule,
+        [field]: value
+      }
+    }));
+  };
+
   const tagsList = useMemo(() => {
     return formState.tags
       .split(',')
@@ -679,20 +993,52 @@ function StrategyEditorModal({
       .filter((tag) => tag.length > 0);
   }, [formState.tags]);
 
+  const screenerFilterDefinitions = screenerMetadata?.filters ?? [];
+  const screenerInstrumentOptions = screenerMetadata?.instruments ?? [];
+  const screenerLocationOptions = screenerMetadata?.locations ?? [];
+  const screenerScanCodeOptions = screenerMetadata?.scanCodes ?? [];
+  const screenerFilterMap = useMemo(() => {
+    return screenerFilterDefinitions.reduce<Record<string, ScreenerFilterDefinition>>((acc, definition) => {
+      acc[definition.name] = definition;
+      return acc;
+    }, {});
+  }, [screenerFilterDefinitions]);
+
   const selectedFileValue = formState.fileMode === 'existing' ? formState.strategyFile : '__new__';
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const isScreenerStrategy = isScreenerTemplate(formState.templateId);
     if (!formState.name.trim()) {
       setValidationError('请输入策略名称');
       return;
     }
-    if (!formState.symbol.trim()) {
+    const resolvedSymbol = formState.symbol.trim() || (isScreenerStrategy ? formState.screenerInstrument.trim() : '');
+    if (!resolvedSymbol) {
       setValidationError('请输入交易合约代码');
       return;
     }
+    if (isScreenerStrategy) {
+      if (!formState.screenerInstrument.trim()) {
+        setValidationError('请输入 Instrument');
+        return;
+      }
+      if (!formState.screenerLocation.trim()) {
+        setValidationError('请输入 Location');
+        return;
+      }
+      if (!formState.screenerScanCode.trim()) {
+        setValidationError('请输入 Scan Code');
+        return;
+      }
+      if (!formState.screenerNumberOfRows.trim()) {
+        setValidationError('请输入 Number of Rows');
+        return;
+      }
+    }
+
     const windows = normalizeScheduleWindows(formState.windows);
-    if (!windows.length) {
+    if (!isScreenerStrategy && !windows.length) {
       setValidationError('至少需要设置一个交易时段');
       return;
     }
@@ -708,7 +1054,7 @@ function StrategyEditorModal({
     const payload: SaveStrategyArgs = {
       id: strategy?.id,
       name: formState.name.trim(),
-      symbol: formState.symbol.trim(),
+      symbol: resolvedSymbol,
       mode: formState.mode,
       templateId: formState.templateId || null,
       description: description || undefined,
@@ -719,6 +1065,12 @@ function StrategyEditorModal({
       active: formState.active,
       tags: tagsList
     };
+
+    if (isScreenerStrategy) {
+      payload.screenerProfile = buildScreenerProfile(formState, screenerFilterDefinitions);
+      const schedulePayload = buildScreenerSchedulePayload(formState.screenerSchedule);
+      payload.screenerSchedule = schedulePayload ?? null;
+    }
 
     const filePath = resolvedStrategyFile.trim();
     if (filePath) {
@@ -872,130 +1224,392 @@ function StrategyEditorModal({
           </label>
         </section>
 
-        <section className={styles.section}>
-          <div className={styles.sectionHeader}>
-            <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.windows.title')}</h3>
-            <button type="button" className={styles.addButton} onClick={handleAddWindow}>
-              {t('modals.strategy_editor.actions.add_window')}
-            </button>
-          </div>
-          <div className={styles.windowList}>
-            {formState.windows.map((window, index) => (
-              <div key={window.id} className={styles.windowRow}>
+        {isScreener ? (
+          <>
+            <section className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.screener.title')}</h3>
+              </div>
+              <div className={styles.fieldGrid}>
                 <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.window_start.label')}</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.screener.fields.instrument.label')}</span>
                   <input
                     className={styles.input}
-                    value={window.start}
-                    onChange={handleWindowChange(window.id, 'start')}
-                    placeholder={t('modals.strategy_editor.fields.window_start.placeholder')}
+                    value={formState.screenerInstrument}
+                    onChange={handleScreenerProfileChange('screenerInstrument')}
+                    placeholder={t('modals.strategy_editor.screener.fields.instrument.placeholder')}
+                    list="screener-instrument-options"
                   />
+                  {screenerInstrumentOptions.length ? (
+                    <datalist id="screener-instrument-options">
+                      {screenerInstrumentOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  ) : null}
                 </label>
                 <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.window_end.label')}</span>
+                  <span className={styles.label}>{t('modals.strategy_editor.screener.fields.location.label')}</span>
                   <input
                     className={styles.input}
-                    value={window.end}
-                    onChange={handleWindowChange(window.id, 'end')}
-                    placeholder={t('modals.strategy_editor.fields.window_end.placeholder')}
+                    value={formState.screenerLocation}
+                    onChange={handleScreenerProfileChange('screenerLocation')}
+                    placeholder={t('modals.strategy_editor.screener.fields.location.placeholder')}
+                    list="screener-location-options"
+                  />
+                  {screenerLocationOptions.length ? (
+                    <datalist id="screener-location-options">
+                      {screenerLocationOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  ) : null}
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>{t('modals.strategy_editor.screener.fields.scan_code.label')}</span>
+                  <input
+                    className={styles.input}
+                    value={formState.screenerScanCode}
+                    onChange={handleScreenerProfileChange('screenerScanCode')}
+                    placeholder={t('modals.strategy_editor.screener.fields.scan_code.placeholder')}
+                    list="screener-scan-code-options"
+                  />
+                  {screenerScanCodeOptions.length ? (
+                    <datalist id="screener-scan-code-options">
+                      {screenerScanCodeOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  ) : null}
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>{t('modals.strategy_editor.screener.fields.number_of_rows.label')}</span>
+                  <input
+                    className={styles.input}
+                    type="number"
+                    min={1}
+                    value={formState.screenerNumberOfRows}
+                    onChange={handleScreenerProfileChange('screenerNumberOfRows')}
+                    placeholder={t('modals.strategy_editor.screener.fields.number_of_rows.placeholder')}
                   />
                 </label>
-                {formState.windows.length > 1 ? (
-                  <button
-                    type="button"
-                    className={styles.removeButton}
-                    onClick={() => handleRemoveWindow(window.id)}
+              </div>
+              <div className={styles.sectionHint}>
+                {screenerMetadataStatus === 'loading'
+                  ? t('modals.strategy_editor.screener.status.loading')
+                  : screenerMetadataStatus === 'failed'
+                    ? screenerMetadataError ?? t('modals.strategy_editor.screener.status.failed')
+                    : t('modals.strategy_editor.screener.status.ready')}
+              </div>
+            </section>
+
+            <section className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.screener_filters.title')}</h3>
+                <button type="button" className={styles.addButton} onClick={handleAddScreenerFilter}>
+                  {t('modals.strategy_editor.actions.add_filter')}
+                </button>
+              </div>
+              {formState.screenerFilters.length === 0 ? (
+                <div className={styles.sectionHint}>{t('modals.strategy_editor.screener_filters.empty')}</div>
+              ) : null}
+              <div className={styles.filterList}>
+                {formState.screenerFilters.map((filter) => {
+                  const definition = screenerFilterMap[filter.field] ?? null;
+                  const normalizedType = (definition?.type ?? '').toLowerCase();
+                  const isBoolean = normalizedType.includes('bool');
+                  const isNumber =
+                    normalizedType.includes('int') ||
+                    normalizedType.includes('float') ||
+                    normalizedType.includes('double') ||
+                    normalizedType.includes('decimal') ||
+                    normalizedType.includes('number');
+                  return (
+                    <div key={filter.id} className={styles.filterRow}>
+                      <div className={styles.filterGrid}>
+                        <label className={styles.field}>
+                          <span className={styles.label}>{t('modals.strategy_editor.screener_filters.field.label')}</span>
+                          <select
+                            className={styles.select}
+                            value={filter.field}
+                            onChange={handleScreenerFilterChange(filter.id, 'field')}
+                          >
+                            <option value="">{t('modals.strategy_editor.screener_filters.field.placeholder')}</option>
+                            {screenerFilterDefinitions.map((item) => (
+                              <option key={item.name} value={item.name}>
+                                {item.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className={styles.field}>
+                          <span className={styles.label}>{t('modals.strategy_editor.screener_filters.value.label')}</span>
+                          {definition?.options?.length ? (
+                            <select
+                              className={styles.select}
+                              value={filter.value}
+                              onChange={handleScreenerFilterChange(filter.id, 'value')}
+                            >
+                              <option value="">{t('modals.strategy_editor.screener_filters.value.placeholder')}</option>
+                              {definition.options.map((option) => (
+                                <option key={option.value} value={String(option.value)}>
+                                  {option.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : isBoolean ? (
+                            <select
+                              className={styles.select}
+                              value={filter.value}
+                              onChange={handleScreenerFilterChange(filter.id, 'value')}
+                            >
+                              <option value="">{t('modals.strategy_editor.screener_filters.value.placeholder')}</option>
+                              <option value="true">True</option>
+                              <option value="false">False</option>
+                            </select>
+                          ) : (
+                            <input
+                              className={styles.input}
+                              type={isNumber ? 'number' : 'text'}
+                              min={definition?.min ?? undefined}
+                              max={definition?.max ?? undefined}
+                              step={definition?.step ?? (isNumber ? 'any' : undefined)}
+                              value={filter.value}
+                              onChange={handleScreenerFilterChange(filter.id, 'value')}
+                              placeholder={definition?.description ?? t('modals.strategy_editor.screener_filters.value.placeholder')}
+                            />
+                          )}
+                        </label>
+                        <button
+                          type="button"
+                          className={styles.removeButton}
+                          onClick={() => handleRemoveScreenerFilter(filter.id)}
+                        >
+                          {t('modals.strategy_editor.actions.remove')}
+                        </button>
+                      </div>
+                      {definition?.description ? (
+                        <div className={styles.filterHint}>{definition.description}</div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.screener_schedule.title')}</h3>
+              </div>
+              <div className={styles.fieldGrid}>
+                <label className={styles.field}>
+                  <span className={styles.label}>{t('modals.strategy_editor.screener_schedule.mode.label')}</span>
+                  <select
+                    className={styles.select}
+                    value={formState.screenerSchedule.mode}
+                    onChange={handleScreenerScheduleChange('mode')}
                   >
-                    {t('modals.strategy_editor.actions.remove')}
-                  </button>
-                ) : (
-                  <div />
-                )}
-                {index === 0 ? (
-                  <span className={styles.sectionHint}>{t('modals.strategy_editor.sections.windows.format_hint')}</span>
+                    <option value="manual">{t('modals.strategy_editor.screener_schedule.mode.manual')}</option>
+                    <option value="hourly">{t('modals.strategy_editor.screener_schedule.mode.hourly')}</option>
+                    <option value="daily">{t('modals.strategy_editor.screener_schedule.mode.daily')}</option>
+                    <option value="weekly">{t('modals.strategy_editor.screener_schedule.mode.weekly')}</option>
+                    <option value="monthly">{t('modals.strategy_editor.screener_schedule.mode.monthly')}</option>
+                  </select>
+                </label>
+                {formState.screenerSchedule.mode === 'hourly' ? (
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.screener_schedule.minute.label')}</span>
+                    <input
+                      className={styles.input}
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={formState.screenerSchedule.minute}
+                      onChange={handleScreenerScheduleChange('minute')}
+                      placeholder={t('modals.strategy_editor.screener_schedule.minute.placeholder')}
+                    />
+                  </label>
+                ) : null}
+                {formState.screenerSchedule.mode === 'daily' ||
+                formState.screenerSchedule.mode === 'weekly' ||
+                formState.screenerSchedule.mode === 'monthly' ? (
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.screener_schedule.time.label')}</span>
+                    <input
+                      className={styles.input}
+                      type="time"
+                      value={formState.screenerSchedule.time}
+                      onChange={handleScreenerScheduleChange('time')}
+                    />
+                  </label>
+                ) : null}
+                {formState.screenerSchedule.mode === 'weekly' ? (
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.screener_schedule.weekday.label')}</span>
+                    <select
+                      className={styles.select}
+                      value={formState.screenerSchedule.weekday}
+                      onChange={handleScreenerScheduleChange('weekday')}
+                    >
+                      <option value="mon">{t('modals.strategy_editor.screener_schedule.weekday.mon')}</option>
+                      <option value="tue">{t('modals.strategy_editor.screener_schedule.weekday.tue')}</option>
+                      <option value="wed">{t('modals.strategy_editor.screener_schedule.weekday.wed')}</option>
+                      <option value="thu">{t('modals.strategy_editor.screener_schedule.weekday.thu')}</option>
+                      <option value="fri">{t('modals.strategy_editor.screener_schedule.weekday.fri')}</option>
+                    </select>
+                  </label>
+                ) : null}
+                {formState.screenerSchedule.mode === 'monthly' ? (
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.screener_schedule.day.label')}</span>
+                    <input
+                      className={styles.input}
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={formState.screenerSchedule.day}
+                      onChange={handleScreenerScheduleChange('day')}
+                      placeholder={t('modals.strategy_editor.screener_schedule.day.placeholder')}
+                    />
+                  </label>
                 ) : null}
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section className={styles.section}>
-          <div className={styles.sectionHeader}>
-            <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.parameters.title')}</h3>
-            <button type="button" className={styles.addButton} onClick={handleAddParameter}>
-              {t('modals.strategy_editor.actions.add_parameter')}
-            </button>
-          </div>
-          {selectedTemplate && !formState.parameters.length ? (
-            <div className={styles.sectionHint}>
-              {t('modals.strategy_editor.parameters.template_empty_hint', { name: selectedTemplate.name })}
+            </section>
+          </>
+        ) : (
+          <section className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.windows.title')}</h3>
+              <button type="button" className={styles.addButton} onClick={handleAddWindow}>
+                {t('modals.strategy_editor.actions.add_window')}
+              </button>
             </div>
-          ) : null}
-          <div className={styles.parameterList}>
-            {formState.parameters.map((parameter) => (
-              <div key={parameter.id} className={styles.parameterCard}>
-                <div className={styles.parameterHeader}>
-                  <div>
-                    <p className={styles.parameterTitle}>{parameter.label || parameter.name || t('modals.strategy_editor.parameters.default_label')}</p>
-                    <p className={styles.parameterMeta}>{parameter.type || t('modals.strategy_editor.parameters.type_unset')}</p>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.removeButton}
-                    onClick={() => handleRemoveParameter(parameter.id)}
-                  >
-                    {t('modals.strategy_editor.actions.remove')}
-                  </button>
+            <div className={styles.windowList}>
+              {formState.windows.map((window, index) => (
+                <div key={window.id} className={styles.windowRow}>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.window_start.label')}</span>
+                    <input
+                      className={styles.input}
+                      value={window.start}
+                      onChange={handleWindowChange(window.id, 'start')}
+                      placeholder={t('modals.strategy_editor.fields.window_start.placeholder')}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.window_end.label')}</span>
+                    <input
+                      className={styles.input}
+                      value={window.end}
+                      onChange={handleWindowChange(window.id, 'end')}
+                      placeholder={t('modals.strategy_editor.fields.window_end.placeholder')}
+                    />
+                  </label>
+                  {formState.windows.length > 1 ? (
+                    <button
+                      type="button"
+                      className={styles.removeButton}
+                      onClick={() => handleRemoveWindow(window.id)}
+                    >
+                      {t('modals.strategy_editor.actions.remove')}
+                    </button>
+                  ) : (
+                    <div />
+                  )}
+                  {index === 0 ? (
+                    <span className={styles.sectionHint}>{t('modals.strategy_editor.sections.windows.format_hint')}</span>
+                  ) : null}
                 </div>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_name.label')}</span>
-                  <input
-                    className={styles.input}
-                    value={parameter.name}
-                    onChange={handleParameterChange(parameter.id, 'name')}
-                    placeholder={t('modals.strategy_editor.fields.param_name.placeholder')}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_label.label')}</span>
-                  <input
-                    className={styles.input}
-                    value={parameter.label}
-                    onChange={handleParameterChange(parameter.id, 'label')}
-                    placeholder={t('modals.strategy_editor.fields.param_label.placeholder')}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_type.label')}</span>
-                  <input
-                    className={styles.input}
-                    value={parameter.type}
-                    onChange={handleParameterChange(parameter.id, 'type')}
-                    placeholder={t('modals.strategy_editor.fields.param_type.placeholder')}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_value.label')}</span>
-                  <input
-                    className={styles.input}
-                    value={parameter.value}
-                    onChange={handleParameterChange(parameter.id, 'value')}
-                    placeholder={t('modals.strategy_editor.fields.param_value.placeholder')}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.fields.param_desc.label')}</span>
-                  <textarea
-                    className={styles.textarea}
-                    value={parameter.description}
-                    onChange={handleParameterChange(parameter.id, 'description')}
-                    placeholder={t('modals.strategy_editor.fields.param_desc.placeholder')}
-                  />
-                </label>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {!isScreener ? (
+          <section className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <h3 className={styles.sectionTitle}>{t('modals.strategy_editor.sections.parameters.title')}</h3>
+              <button type="button" className={styles.addButton} onClick={handleAddParameter}>
+                {t('modals.strategy_editor.actions.add_parameter')}
+              </button>
+            </div>
+            {selectedTemplate && !formState.parameters.length ? (
+              <div className={styles.sectionHint}>
+                {t('modals.strategy_editor.parameters.template_empty_hint', { name: selectedTemplate.name })}
               </div>
-            ))}
-          </div>
-        </section>
+            ) : null}
+            <div className={styles.parameterList}>
+              {formState.parameters.map((parameter) => (
+                <div key={parameter.id} className={styles.parameterCard}>
+                  <div className={styles.parameterHeader}>
+                    <div>
+                      <p className={styles.parameterTitle}>{parameter.label || parameter.name || t('modals.strategy_editor.parameters.default_label')}</p>
+                      <p className={styles.parameterMeta}>{parameter.type || t('modals.strategy_editor.parameters.type_unset')}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.removeButton}
+                      onClick={() => handleRemoveParameter(parameter.id)}
+                    >
+                      {t('modals.strategy_editor.actions.remove')}
+                    </button>
+                  </div>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.param_name.label')}</span>
+                    <input
+                      className={styles.input}
+                      value={parameter.name}
+                      onChange={handleParameterChange(parameter.id, 'name')}
+                      placeholder={t('modals.strategy_editor.fields.param_name.placeholder')}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.param_label.label')}</span>
+                    <input
+                      className={styles.input}
+                      value={parameter.label}
+                      onChange={handleParameterChange(parameter.id, 'label')}
+                      placeholder={t('modals.strategy_editor.fields.param_label.placeholder')}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.param_type.label')}</span>
+                    <input
+                      className={styles.input}
+                      value={parameter.type}
+                      onChange={handleParameterChange(parameter.id, 'type')}
+                      placeholder={t('modals.strategy_editor.fields.param_type.placeholder')}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.param_value.label')}</span>
+                    <input
+                      className={styles.input}
+                      value={parameter.value}
+                      onChange={handleParameterChange(parameter.id, 'value')}
+                      placeholder={t('modals.strategy_editor.fields.param_value.placeholder')}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span className={styles.label}>{t('modals.strategy_editor.fields.param_desc.label')}</span>
+                    <textarea
+                      className={styles.textarea}
+                      value={parameter.description}
+                      onChange={handleParameterChange(parameter.id, 'description')}
+                      placeholder={t('modals.strategy_editor.fields.param_desc.placeholder')}
+                    />
+                  </label>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {validationError ? <div className={styles.error}>{validationError}</div> : null}
         {error ? <div className={styles.error}>{error}</div> : null}

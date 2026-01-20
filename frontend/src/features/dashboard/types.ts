@@ -126,6 +126,28 @@ export interface StrategyScheduleConfig {
   timezoneNotice?: string | null;
 }
 
+export type ScreenerScheduleMode = 'manual' | 'hourly' | 'daily' | 'weekly' | 'monthly';
+
+export interface ScreenerProfileConfig {
+  instrument?: string | null;
+  location_code?: string | null;
+  scan_code?: string | null;
+  number_of_rows?: number | null;
+  [key: string]: unknown;
+}
+
+export interface ScreenerScheduleConfig {
+  mode?: ScreenerScheduleMode | null;
+  time?: string | null;
+  minute?: number | null;
+  weekday?: string | null;
+  day?: number | null;
+  timezone?: string | null;
+  skip_weekends?: boolean | null;
+  windows?: StrategyScheduleWindow[] | null;
+  [key: string]: unknown;
+}
+
 export interface StrategyParameterOption {
   value: string | number | boolean;
   label: string;
@@ -142,25 +164,6 @@ export interface StrategyParameterConfig {
   min?: number | null;
   max?: number | null;
   step?: number | null;
-}
-
-export interface ScannerFilterOption {
-  value: string | number | boolean;
-  label?: string | null;
-}
-
-export interface ScannerFilterDefinition {
-  key: string;
-  label?: string | null;
-  type?: string | null;
-  description?: string | null;
-  defaultValue?: unknown;
-  placeholder?: string | null;
-  options?: ScannerFilterOption[] | null;
-  min?: number | null;
-  max?: number | null;
-  step?: number | null;
-  required?: boolean | null;
 }
 
 export interface StrategyTemplateItem {
@@ -333,6 +336,8 @@ export interface StrategyItem {
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
   exit_config?: Array<Record<string, unknown>> | null;
+  screenerProfile?: ScreenerProfileConfig | null;
+  screenerSchedule?: ScreenerScheduleConfig | null;
 }
 
 export interface StrategyRuntimeLogEntry {
@@ -378,69 +383,12 @@ export interface StrategyRuntimeSummary {
   [key: string]: unknown;
 }
 
-export interface ScannerSelectionLite {
-  symbol: string;
-  rank?: number | null;
-  score?: number | null;
-  contract_id?: number | string | null;
-  details?: Record<string, unknown> | null;
-  price?: number | null;
-  change?: number | null;
-  change_percent?: number | null;
-  volume?: number | null;
-  [key: string]: unknown;
-}
-
-export interface ScannerChildRuntime {
-  id: string;
-  name?: string | null;
-  symbol?: string | null;
-  status?: string | null;
-  pnl?: number | null;
-  realized_pnl?: number | null;
-  unrealized_pnl?: number | null;
-  trade_count?: number | null;
-  runtime_seconds?: number | null;
-  origin_file?: string | null;
-  origin_module?: string | null;
-  origin_path?: string | null;
-  parent_strategy_id?: string | null;
-  metrics?: Record<string, unknown> | null;
-  updated_at?: string | null;
-  created_at?: string | null;
-  [key: string]: unknown;
-}
-
-export interface ScannerRuntimeState {
-  status?: string | null;
-  trigger_reason?: string | null;
-  last_run?: string | null;
-  last_error?: string | null;
-  metadata?: Record<string, unknown> | null;
-  total_candidates?: number | null;
-  last_updated?: string | null;
-  last_stopped?: string | null;
-  child_strategy_type?: string | null;
-  max_children?: number | null;
-  selection_limit?: number | null;
-  selections?: ScannerSelectionLite[] | null;
-  active_children?: ScannerChildRuntime[] | null;
-  last_child_event?: Record<string, unknown> | null;
-  overrides?: string[] | null;
-  schedule_interval?: string | null;
-  schedule_timezone?: string | null;
-  [key: string]: unknown;
-}
-
-export type ScannerRuntimeSnapshot = ScannerRuntimeState;
-
 export interface StrategyRuntimeSnapshotData {
   summary: StrategyRuntimeSummary;
   refreshedAt?: string | null;
   data_push?: StrategyRuntimeDataPush | null;
   stop_levels?: StrategyRuntimeStopLevels | null;
   logs?: StrategyRuntimeLogEntry[] | null;
-  scanner?: ScannerRuntimeState | null;
   [key: string]: unknown;
 }
 
@@ -467,9 +415,6 @@ export interface StrategyDetailSummary {
   dataSource?: string | null;
   strategyOrigin?: string | null;
   filePath?: string | null;
-  scannerProfile?: Record<string, unknown> | null;
-  scannerSchedule?: Record<string, unknown> | null;
-  scannerFilterDefinitions?: ScannerFilterDefinition[] | null;
   childStrategyType?: string | null;
   childParameters?: Record<string, unknown> | null;
   maxChildren?: number | null;
@@ -483,6 +428,8 @@ export interface StrategyDetailSummary {
   parameterDefinitions?: StrategyParameterConfig[] | null;
   isKlineStrategy?: boolean;
   exit_config?: Array<Record<string, unknown>> | null;
+  screenerProfile?: ScreenerProfileConfig | null;
+  screenerSchedule?: ScreenerScheduleConfig | null;
 }
 
 export interface StrategyRiskSettings {
@@ -676,4 +623,3 @@ export interface DashboardData {
   marketAvailability: MarketAvailability | null;
   marketTicker: MarketTickerSnapshot | null;
 }
-
