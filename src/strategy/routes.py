@@ -28,6 +28,12 @@ from .repository import (
     StrategyRiskSettingsModel,
     StrategyRiskSettingsRepository,
 )
+from .screener_repository import (
+    ScreenerResultRecord,
+    ScreenerResultRepository,
+    ScreenerResultSymbolRecord,
+)
+from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
@@ -298,6 +304,12 @@ async def health(request: Request) -> dict[str, object]:
 router = APIRouter(prefix="/strategies", tags=["strategies"])
 
 
+@router.get("/screener/metadata", summary="Fetch IB screener metadata")
+async def get_screener_metadata(request: Request) -> dict[str, Any]:
+    service = _get_screener_service(request, required=True)
+    return await service.get_metadata()
+
+
 class StrategyCreatePayload(BaseModel):
     strategy_id: str | None = Field(None, description="Unique identifier for the strategy instance")
     strategy_type: str = Field(..., description="Registered strategy template identifier")
@@ -325,6 +337,12 @@ class StrategyCreatePayload(BaseModel):
     enabled: bool = Field(True, description="Whether the strategy should be enabled")
     parameters: dict[str, Any] = Field(default_factory=dict, description="Initial parameter overrides")
     schedule: StrategyScheduleModel | None = Field(None, description="Trading schedule configuration")
+    screener_profile: dict[str, Any] | None = Field(
+        None, description="Screener profile payload for IB scanner integrations"
+    )
+    screener_schedule: dict[str, Any] | None = Field(
+        None, description="Scheduling metadata for screener runs"
+    )
     auto_start: bool = Field(False, description="Whether to start the strategy immediately")
     ignore_schedule: bool = Field(
         False, description="Start immediately even if outside the configured schedule"
@@ -347,6 +365,8 @@ class StrategyCreatePayload(BaseModel):
             enabled=self.enabled,
             parameters=parameters,
             schedule=self.schedule,
+            screener_profile=self.screener_profile,
+            screener_schedule=self.screener_schedule,
             primary_symbol=(symbol or None),
             data_source=data_source,
             trigger_count=trigger_count,
@@ -476,22 +496,12 @@ def _serialize_strategy_config(
         "enabled": config.enabled,
         "parameters": dict(config.parameters),
         "schedule": _serialize_schedule_model(config.schedule),
-        "scanner_profile": dict(config.scanner_profile)
-        if config.scanner_profile is not None
+        "screener_profile": dict(config.screener_profile)
+        if config.screener_profile is not None
         else None,
-        "scanner_schedule": dict(config.scanner_schedule)
-        if config.scanner_schedule is not None
+        "screener_schedule": dict(config.screener_schedule)
+        if config.screener_schedule is not None
         else None,
-        "scanner_filter_definitions": dict(config.scanner_filter_definitions)
-        if config.scanner_filter_definitions is not None
-        else None,
-        "scanner_tag_filters": dict(config.scanner_tag_filters)
-        if config.scanner_tag_filters is not None
-        else None,
-        "child_strategy_type": config.child_strategy_type,
-        "child_parameters": dict(config.child_parameters),
-        "max_children": config.max_children,
-        "selection_limit": config.selection_limit,
         "strategy_origin": config.strategy_origin,
         "primary_symbol": config.primary_symbol,
         "data_source": config.data_source,
@@ -516,6 +526,51 @@ def _serialize_strategy_record(
         }
     )
     return payload
+
+
+def _serialize_screener_result(
+    record: ScreenerResultRecord,
+    *,
+    symbols: list[ScreenerResultSymbolRecord] | None = None,
+) -> dict[str, Any]:
+    payload = {
+        "id": record.id,
+        "strategy_id": record.strategy_ref_id,
+        "run_id": record.run_id,
+        "run_at": _isoformat(record.run_at),
+        "trading_date": record.trading_date.isoformat(),
+        "screener_profile": dict(record.screener_profile or {}),
+        "screener_schedule": dict(record.screener_schedule or {}),
+        "created_at": _isoformat(record.created_at),
+        "updated_at": _isoformat(record.updated_at),
+    }
+    if symbols is not None:
+        payload["symbols"] = [
+            {
+                "id": symbol.id,
+                "symbol": symbol.symbol,
+                "rank": symbol.rank,
+                "metadata": dict(symbol.metadata or {}),
+                "open_price": symbol.open_price,
+                "close_price": symbol.close_price,
+                "return_rate": symbol.return_rate,
+                "created_at": _isoformat(symbol.created_at),
+                "updated_at": _isoformat(symbol.updated_at),
+            }
+            for symbol in symbols
+        ]
+    return payload
+
+
+def _serialize_screener_run_summary(summary: ScreenerRunSummary) -> dict[str, Any]:
+    return {
+        "run_id": summary.run_id,
+        "strategy_id": summary.strategy_id,
+        "run_at": _isoformat(summary.run_at),
+        "trading_date": summary.trading_date.isoformat(),
+        "result_count": summary.result_count,
+        "symbols": list(summary.symbols),
+    }
 
 
 def _normalise_parameter_definitions(
@@ -660,10 +715,6 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
     strategy_type = getattr(strategy, "strategy_type", None) or strategy.__class__.__name__
     title = getattr(strategy, "title", None) or strategy.name
     description = getattr(strategy, "description", None)
-    child_strategy_type = _snapshot_child_strategy_type(strategy)
-    child_parameters = _snapshot_child_parameters(strategy)
-    max_children = _snapshot_child_limit(strategy, "max_children")
-    selection_limit = _snapshot_child_limit(strategy, "selection_limit")
     return StrategyConfigModel(
         strategy_type=strategy_type,
         title=title,
@@ -671,13 +722,8 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
         enabled=strategy.enabled,
         parameters=_snapshot_parameters(strategy),
         schedule=_snapshot_schedule(strategy),
-        scanner_profile=None,
-        scanner_schedule=None,
-        scanner_filter_definitions=None,
-        child_strategy_type=child_strategy_type,
-        child_parameters=child_parameters,
-        max_children=max_children,
-        selection_limit=selection_limit,
+        screener_profile=None,
+        screener_schedule=None,
         strategy_origin=origin,
         primary_symbol=symbol_value,
         data_source=data_source,
@@ -750,6 +796,17 @@ def _get_runtime_telemetry(request: Request) -> DomRuntimeTelemetryService | Non
 
 def _get_repository(request: Request) -> StrategyRepository | None:
     return getattr(request.app.state, "strategy_repository", None)
+
+
+def _get_screener_repository(request: Request) -> ScreenerResultRepository | None:
+    return getattr(request.app.state, "screener_repository", None)
+
+
+def _get_screener_service(request: Request, *, required: bool = False) -> ScreenerService | None:
+    service = getattr(request.app.state, "screener_service", None)
+    if service is None and required:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screener service unavailable")
+    return service
 
 
 def _get_risk_repository(
@@ -945,38 +1002,6 @@ def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
     )
 
 
-def _snapshot_child_strategy_type(strategy: BaseStrategy) -> str | None:
-    if not hasattr(strategy, "child_strategy_type"):
-        return None
-    value = getattr(strategy, "child_strategy_type", None)
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _snapshot_child_parameters(strategy: BaseStrategy) -> dict[str, Any]:
-    if not hasattr(strategy, "child_parameters"):
-        return {}
-    value = getattr(strategy, "child_parameters", None)
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _snapshot_child_limit(strategy: BaseStrategy, attribute: str) -> int | None:
-    if not hasattr(strategy, attribute):
-        return None
-    value = getattr(strategy, attribute, None)
-    if value is None:
-        return None
-    try:
-        coerced = int(value)
-    except (TypeError, ValueError):
-        return None
-    return coerced
-
-
 def _describe_runtime_strategy(
     strategy: BaseStrategy | None, name: str, identifier: int | None
 ) -> dict[str, Any] | None:
@@ -1015,6 +1040,7 @@ async def _persist_registered_strategy(
     strategy: BaseStrategy,
     config: StrategyConfigModel,
     *,
+    screener_service: ScreenerService | None,
     auto_start: bool,
     ignore_schedule: bool,
 ) -> dict[str, Any]:
@@ -1024,7 +1050,6 @@ async def _persist_registered_strategy(
         update={
             "parameters": _snapshot_parameters(strategy),
             "schedule": _snapshot_schedule(strategy),
-            "scanner_filter_definitions": None,
             "enabled": strategy.enabled,
             "title": runtime_name,
         }
@@ -1040,6 +1065,8 @@ async def _persist_registered_strategy(
             persisted_config = record.to_config()
             runtime_name = record.title
             record_id = record.id
+            if screener_service is not None:
+                screener_service.register_strategy(record.id, persisted_config.screener_schedule)
 
     if resources is not None:
         resources.record_strategy_identity(
@@ -1338,6 +1365,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
         resources,
         strategy,
         config,
+        screener_service=_get_screener_service(request),
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
@@ -1424,9 +1452,64 @@ async def update_strategy(
         resources,
         strategy,
         config,
+        screener_service=_get_screener_service(request),
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
+
+
+@router.post("/{strategy_id:int}/run", summary="Run screener manually")
+async def run_screener(strategy_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_repository(request)
+    await _require_strategy_record(repository, strategy_id)
+    screener_service = _get_screener_service(request, required=True)
+    summary = await screener_service.run_screener(strategy_id, manual=True)
+    return {"run": _serialize_screener_run_summary(summary)}
+
+
+@router.get(
+    "/{strategy_id:int}/screener/results",
+    summary="List screener run history",
+)
+async def list_screener_results(strategy_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_repository(request)
+    await _require_strategy_record(repository, strategy_id)
+    screener_repository = _get_screener_repository(request)
+    if screener_repository is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Screener repository unavailable",
+        )
+    results = await screener_repository.list_results(strategy_id)
+    return {
+        "strategy_id": strategy_id,
+        "results": [_serialize_screener_result(result) for result in results],
+    }
+
+
+@router.get(
+    "/{strategy_id:int}/screener/results/{run_id}",
+    summary="Fetch screener run details",
+)
+async def get_screener_result(
+    strategy_id: int, run_id: str, request: Request
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    await _require_strategy_record(repository, strategy_id)
+    screener_repository = _get_screener_repository(request)
+    if screener_repository is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Screener repository unavailable",
+        )
+    result = await screener_repository.get_result_by_run_id(strategy_id, run_id)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Screener run not found")
+    symbols = await screener_repository.list_symbols(result.id)
+    return {
+        "strategy_id": strategy_id,
+        "result": _serialize_screener_result(result, symbols=symbols),
+    }
 
 
 @router.post("/{strategy_id:int}/start", summary="Start a registered strategy")
@@ -1649,6 +1732,7 @@ async def resync_strategy_subscription(
 async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    screener_service = _get_screener_service(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -1672,6 +1756,8 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
         if risk_repository is not None:
             await risk_repository.delete(strategy_id)
         await repository.delete(strategy_id)
+    if screener_service is not None:
+        screener_service.unregister_strategy(strategy_id)
 
     return {"message": f"Strategy '{runtime_name}' deleted successfully"}
 

@@ -35,6 +35,8 @@ from ..strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
 )
+from ..strategy.screener_repository import ScreenerResultRepository
+from ..strategy.screener_service import ScreenerService
 from ..redis_client.manager import RedisClientManager, RedisDependencyError
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
@@ -44,7 +46,7 @@ from ..redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from ..server.discovery import RedisServiceDiscovery
-from ..server.market_data import MarketDataServiceUnavailable
+from ..server.market_data import MarketDataServiceClient, MarketDataServiceUnavailable
 from ..data_layer import reset_data_source_manager
 from ..strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from ..strategy.runner import StrategyRunner
@@ -462,6 +464,10 @@ def create_app(
         performance_service = resources.performance_service
         repository = resources.repository
         risk_repository = resources.risk_repository
+        screener_repository: ScreenerResultRepository | None = getattr(
+            resources, "screener_repository", None
+        )
+        screener_service: ScreenerService | None = None
         redis_client = None
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
@@ -520,6 +526,8 @@ def create_app(
                 session_factory = database_engine.session_factory()
                 repository = StrategyRepository(session_factory)
                 resources.repository = repository
+                if screener_repository is None:
+                    screener_repository = ScreenerResultRepository(session_factory)
                 if risk_repository is None:
                     risk_repository = StrategyRiskSettingsRepository(session_factory)
                     resources.risk_repository = risk_repository
@@ -532,6 +540,8 @@ def create_app(
         if repository is not None and risk_repository is None:
             risk_repository = StrategyRiskSettingsRepository(repository.session_factory)
             resources.risk_repository = risk_repository
+        if repository is not None and screener_repository is None:
+            screener_repository = ScreenerResultRepository(repository.session_factory)
 
         if resources.redis_manager is not None:
             try:
@@ -648,6 +658,32 @@ def create_app(
             explicit_channel_prefix=settings.market_data_channel_prefix,
             explicit_channels=market_data_channels,
         )
+
+        if repository is not None and screener_repository is not None:
+            market_data_client = None
+            if settings.market_data_rest_base_url:
+                market_data_client = MarketDataServiceClient(
+                    settings.market_data_rest_base_url,
+                    timeout=settings.market_data_rest_timeout,
+                )
+            screener_service = ScreenerService(
+                strategy_repository=repository,
+                screener_repository=screener_repository,
+                market_data_client=market_data_client,
+                pubsub_channel=resources.pubsub_channel,
+                metadata_cache_path=settings.screener_metadata_cache_path,
+                results_channel=settings.screener_results_channel,
+                market_timezone=settings.market_timezone,
+                default_profile={
+                    "scan_code": settings.screener_defaults.scan_code,
+                    "location_code": settings.screener_defaults.location_code,
+                    "instrument": settings.screener_defaults.instrument,
+                    "number_of_rows": settings.screener_defaults.selection_limit,
+                },
+            )
+            app.state.screener_service = screener_service
+            app.state.screener_repository = screener_repository
+            await screener_service.start()
 
         # Account channels for positions and account data
         account_channels = {
@@ -1058,6 +1094,10 @@ def create_app(
                     continue
                 config = record.to_config()
                 runner.register_config(strategy_id, config.model_dump())
+                if screener_service is not None:
+                    screener_service.register_strategy(
+                        record.id, config.screener_schedule
+                    )
             if loaded:
                 try:
                     actions = resources.manager.synchronize()
@@ -1492,6 +1532,8 @@ def create_app(
                 await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()
+            if screener_service is not None:
+                await screener_service.shutdown()
             if orders_event_bridge is not None:
                 await orders_event_bridge.stop()
             # Stop position subscriber if available
