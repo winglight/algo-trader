@@ -4,6 +4,10 @@
   gap: 16px;
 }
 
+.panelEmbedded {
+  gap: 12px;
+}
+
 .headerRow {
   display: flex;
   align-items: center;
@@ -18,9 +22,17 @@
   color: var(--color-text-primary);
 }
 
+.titleEmbedded {
+  font-size: 0.9rem;
+}
+
 .subtitle {
   font-size: 0.8rem;
   color: var(--color-text-tertiary);
+}
+
+.subtitleEmbedded {
+  font-size: 0.75rem;
 }
 
 .actions {
@@ -53,6 +65,10 @@
   gap: 16px;
 }
 
+.contentGridEmbedded {
+  gap: 12px;
+}
+
 .card {
   background: #ffffff;
   border-radius: 12px;
@@ -63,10 +79,19 @@
   gap: 12px;
 }
 
+.cardEmbedded {
+  padding: 10px 12px;
+  gap: 10px;
+}
+
 .cardHeader {
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--color-text-secondary);
+}
+
+.cardHeaderEmbedded {
+  font-size: 0.8rem;
 }
 
 .historyList {
@@ -86,6 +111,10 @@
   border: 1px solid rgba(148, 163, 184, 0.2);
   background: #f8fafc;
   cursor: pointer;
+}
+
+.historyItemEmbedded {
+  padding: 6px 8px;
 }
 
 .historyItemActive {
