@@ -105,7 +105,7 @@ class StrategyRunner:
         queue_map: Dict[_StreamSubscription, asyncio.Queue[StrategyEvent]] = {
             subscription: asyncio.Queue() for subscription in subscriptions
         }
-        if not queue_map:
+        if not queue_map and not getattr(strategy, "is_screener", False):
             queue_map[_StreamSubscription(stream="bar", symbol=None, interval=None)] = (
                 asyncio.Queue()
             )
@@ -192,6 +192,9 @@ class StrategyRunner:
 
     # ------------------------------------------------------------------
     def _build_subscriptions(self, strategy: BaseStrategy) -> tuple[_StreamSubscription, ...]:
+        if getattr(strategy, "is_screener", False):
+            return tuple()
+
         streams = self._infer_streams(strategy)
         symbol = self._normalise_symbol(getattr(strategy, "symbol", None))
         interval = self._normalise_interval(

@@ -44,6 +44,18 @@ class BaseStrategy:
         default=None, init=False, repr=False
     )
 
+    # Internal state fields
+    _logger: logging.Logger = field(init=False, repr=False, default=None)  # type: ignore
+    _parameter_definitions: Dict[str, Dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+    _dependencies: Dict[str, Any] = field(default_factory=dict, init=False, repr=False)
+    _scanner_filter_definitions: Dict[str, Dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+    _exit_state: ExitRuntimeState = field(default_factory=ExitRuntimeState, init=False, repr=False)
+
+    @property
+    def is_screener(self) -> bool:
+        """Check if the strategy is a scanner/screener."""
+        return getattr(self, "scanner_spec", None) is not None or bool(self._scanner_filter_definitions)
+
     def __post_init__(self) -> None:
         if not self.description:
             object.__setattr__(self, "description", self.name)
