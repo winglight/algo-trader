@@ -451,7 +451,11 @@ class IBAsyncClient:
         """
         if self._connected.is_set():
             assert self._ib is not None
-            return self._ib
+            if self._ib.isConnected():
+                return self._ib
+
+            LOGGER.warning("IB client event is set but isConnected() returned False; triggering reconnect.")
+            self._connected.clear()
 
         LOGGER.debug(
             "IB gateway client is not connected; establishing connection: host=%s port=%s client_id=%s",
@@ -2023,7 +2027,7 @@ class IBAsyncClient:
 
     async def _execute_with_reconnect_sync(self, func: Callable[[IB], T]) -> T:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(5):
             ib = await self.ensure_connected()
             if self._trade_update_handler is not None:
                 self._install_order_listeners(ib)
@@ -2044,7 +2048,7 @@ class IBAsyncClient:
 
     async def _execute_with_reconnect_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(5):
             ib = await self.ensure_connected()
             if self._trade_update_handler is not None:
                 self._install_order_listeners(ib)
