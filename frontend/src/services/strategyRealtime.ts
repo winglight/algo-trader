@@ -7,8 +7,6 @@ import {
   setStrategyCandles,
   updateStrategyStatus,
   setStrategyRuntimeSnapshot,
-  setRealtimeScannerChildren,
-  setRealtimeScannerSelections,
   setMarketDataSubscriptions,
   setMarketDataSubscriptionsStatus
 } from '@store/slices/strategiesSlice';
@@ -27,9 +25,6 @@ import {
   listStrategiesMapped,
   mapStrategyRecord,
   mapStrategyMetrics,
-  mapScannerChildren,
-  mapScannerRuntimeState,
-  mapScannerSelections,
   mapStrategyPerformance,
   mapRuntimeSnapshot,
   type StrategyRecordPayload,
@@ -234,9 +229,7 @@ export class StrategyRealtimeClient {
           topics: [
             'strategy.status',
             'strategy.metric',
-            'strategy.market_data',
-            'scanner_children',
-            'scanner_results'
+            'strategy.market_data'
           ]
         });
       },
@@ -347,14 +340,6 @@ export class StrategyRealtimeClient {
     }
     if (event === 'strategy.market_data') {
       this.handleMarketData(payload, timestamp);
-      return;
-    }
-    if (event === 'scanner_children') {
-      this.handleScannerChildren(payload);
-      return;
-    }
-    if (event === 'scanner_results') {
-      this.handleScannerResults(payload);
       return;
     }
   }
@@ -1351,70 +1336,6 @@ export class StrategyRealtimeClient {
     return (['dom', 'ticker', 'bars'] as const)
       .map((stream) => buildStream(stream))
       .filter((stream) => stream.ownerCount > 0 || stream.subscribers.length > 0);
-  }
-
-  private handleScannerChildren(payload: unknown) {
-    if (!payload || typeof payload !== 'object') {
-      return;
-    }
-    const record = payload as Record<string, unknown>;
-    const id = normalizeIdentifier(toIdCandidate(record['id']), toIdCandidate(record['strategy_id']));
-    if (!id) {
-      return;
-    }
-    try {
-      const rawChildren = record['children'];
-      const childrenInput = Array.isArray(rawChildren) ? rawChildren : [];
-      const children = mapScannerChildren(childrenInput) ?? [];
-      const parent =
-        typeof record['parent'] === 'object' && record['parent'] !== null
-          ? (record['parent'] as Record<string, unknown>)
-          : null;
-      const refreshedAtRaw = (record['refreshed_at'] ?? record['refreshedAt']);
-      const refreshedAt = typeof refreshedAtRaw === 'string' ? refreshedAtRaw : null;
-      const totalRaw = record['total'];
-      const total = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? totalRaw : children.length;
-      this.dispatch(
-        setRealtimeScannerChildren({ id, children, parent, refreshedAt, total })
-      );
-    } catch (error) {
-      console.warn('处理 scanner_children 事件失败：', error);
-    }
-  }
-
-  private handleScannerResults(payload: unknown) {
-    if (!payload || typeof payload !== 'object') {
-      return;
-    }
-    const record = payload as Record<string, unknown>;
-    const id = normalizeIdentifier(toIdCandidate(record['id']), toIdCandidate(record['strategy_id']));
-    if (!id) {
-      return;
-    }
-    try {
-      const runtimeInput =
-        (typeof record['runtime'] === 'object' && record['runtime'] !== null
-          ? (record['runtime'] as Record<string, unknown>)
-          : null) ??
-        (typeof record['scanner'] === 'object' && record['scanner'] !== null
-          ? (record['scanner'] as Record<string, unknown>)
-          : null);
-      const runtime = mapScannerRuntimeState(runtimeInput);
-      const rawSelections = record['selections'];
-      const selectionsInput = Array.isArray(rawSelections)
-        ? rawSelections
-        : runtime?.selections && Array.isArray(runtime.selections)
-          ? runtime.selections
-          : [];
-      const selections = mapScannerSelections(selectionsInput) ?? (runtime?.selections ?? []);
-      const refreshedAtRaw = (record['refreshed_at'] ?? record['refreshedAt']);
-      const refreshedAt = typeof refreshedAtRaw === 'string' ? refreshedAtRaw : null;
-      this.dispatch(
-        setRealtimeScannerSelections({ id, runtime, selections, refreshedAt })
-      );
-    } catch (error) {
-      console.warn('处理 scanner_results 事件失败：', error);
-    }
   }
 
   private handleMetric(payload: StrategyMetricEventPayload | undefined) {

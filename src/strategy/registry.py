@@ -57,37 +57,13 @@ class StrategyConfigModel(BaseModel):
     enabled: bool = True
     parameters: dict[str, Any] = Field(default_factory=dict)
     schedule: StrategyScheduleModel | None = None
-    scanner_profile: dict[str, Any] | None = Field(
+    screener_profile: dict[str, Any] | None = Field(
         None,
-        description="Configuration payload for scanner integrations",
+        description="Configuration payload for screener integrations",
     )
-    scanner_schedule: dict[str, Any] | None = Field(
+    screener_schedule: dict[str, Any] | None = Field(
         None,
-        description="Scheduling metadata for scanner strategies",
-    )
-    scanner_filter_definitions: dict[str, Any] | None = Field(
-        None,
-        description="Metadata describing configurable scanner filters",
-    )
-    scanner_tag_filters: dict[str, Any] | None = Field(
-        None,
-        description="Current scanner tag filter overrides applied to the profile",
-    )
-    child_strategy_type: str | None = Field(
-        None,
-        description="Template identifier used when spawning child strategies",
-    )
-    child_parameters: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Default parameters applied to spawned child strategies",
-    )
-    max_children: int | None = Field(
-        None,
-        description="Maximum number of concurrently running child strategies",
-    )
-    selection_limit: int | None = Field(
-        None,
-        description="Maximum number of scanner selections to activate",
+        description="Scheduling metadata for screener strategies",
     )
     file_path: str | None = Field(
         None, description="Filesystem path of the backing strategy implementation",
@@ -199,15 +175,6 @@ class StrategyRegistry:
 
         if config.file_path:
             setattr(strategy, "file_path", config.file_path)
-        if config.scanner_filter_definitions:
-            strategy.set_scanner_filter_definitions(config.scanner_filter_definitions)
-        if config.scanner_tag_filters and hasattr(strategy, "scanner_tag_filters"):
-            try:
-                setattr(strategy, "scanner_tag_filters", dict(config.scanner_tag_filters))
-            except Exception:
-                LOGGER.debug(
-                    "Failed to assign scanner_tag_filters on %s", config.strategy_type, exc_info=True
-                )
         if config.parameters:
             parameters = dict(config.parameters)
             definitions = strategy.get_parameter_definitions()
@@ -285,58 +252,16 @@ class StrategyRegistry:
         except Exception:
             pass
 
-        if config.scanner_profile:
-            from .scanner.models import ScannerSubscriptionSpec
-
-            apply_profile = getattr(strategy, "apply_scanner_profile", None)
-            if callable(apply_profile):
-                try:
-                    profile_payload = dict(config.scanner_profile)
-                    if config.scanner_tag_filters:
-                        profile_payload.setdefault("filters", dict(config.scanner_tag_filters))
-                    apply_profile(profile_payload)
-                except Exception:  # pragma: no cover - defensive bridge
-                    LOGGER.warning(
-                        "Failed to apply scanner profile to %s", config.strategy_type, exc_info=True
-                    )
-            elif hasattr(strategy, "scanner_spec"):
-                try:
-                    spec = ScannerSubscriptionSpec.from_mapping(config.scanner_profile)
-                except (TypeError, ValueError):
-                    LOGGER.warning(
-                        "Invalid scanner profile for %s; skipping", config.strategy_type,
-                    )
-                else:
-                    setattr(strategy, "scanner_spec", spec)
-
-        if config.scanner_schedule:
-            from .scanner.models import ScannerScheduleConfig
-
+        if config.screener_profile is not None:
             try:
-                schedule_model = ScannerScheduleConfig.from_mapping(config.scanner_schedule)
-            except (TypeError, ValueError):
-                LOGGER.warning(
-                    "Invalid scanner schedule for %s; skipping", config.strategy_type,
-                )
-            else:
-                apply_schedule = getattr(strategy, "apply_scanner_schedule", None)
-                if callable(apply_schedule):
-                    try:
-                        apply_schedule(schedule_model)
-                    except Exception:  # pragma: no cover - defensive bridge
-                        LOGGER.warning(
-                            "Failed to apply scanner schedule to %s",
-                            config.strategy_type,
-                            exc_info=True,
-                        )
-                else:
-                    setattr(strategy, "schedule", schedule_model)
-                    try:
-                        describe = schedule_model.describe()
-                    except Exception:  # pragma: no cover - defensive bridge
-                        describe = None
-                    if describe is not None:
-                        setattr(strategy, "scanner_schedule", describe)
+                setattr(strategy, "screener_profile", dict(config.screener_profile))
+            except Exception:
+                pass
+        if config.screener_schedule is not None:
+            try:
+                setattr(strategy, "screener_schedule", dict(config.screener_schedule))
+            except Exception:
+                pass
 
         return strategy
 

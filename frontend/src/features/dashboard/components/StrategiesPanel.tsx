@@ -11,7 +11,7 @@ import type {
   StrategyPerformanceSnapshot,
   StrategyRuntimeDetail
 } from '../types';
-import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
+import { DOM_KEYWORDS, KLINE_KEYWORDS, SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 import { buildDomRuntimeMetrics, buildKlineRuntimeMetrics } from '@features/strategies/components/runtimeMetrics';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -265,7 +265,7 @@ function StrategiesPanel({
 }: StrategiesPanelProps) {
   const { t } = useTranslation();
   const [performanceOpen, setPerformanceOpen] = useState<boolean>(false);
-  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'Scanner' | 'AI'>('__ALL__');
+  const [selectedFilter, setSelectedFilter] = useState<'__ALL__' | 'DOM' | 'Bar' | 'AI' | 'Screener'>('__ALL__');
   const { statusById: subscriptionResyncStatus, resync } = useStrategiesResyncController();
   const statusLabelMap = buildStatusLabelMap(t);
   const modeLabelMap = buildModeLabelMap(t);
@@ -275,7 +275,7 @@ function StrategiesPanel({
     { label: '绩效', onClick: () => setPerformanceOpen(true) }
   ].filter(Boolean) as PanelAction[];
 
-  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'Scanner' | 'AI' | null => {
+  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'AI' | 'Screener' | null => {
     if (typeof strategy.isKlineStrategy === 'boolean') {
       return strategy.isKlineStrategy ? 'Bar' : 'DOM';
     }
@@ -293,7 +293,7 @@ function StrategiesPanel({
       if (!normalized) continue;
       if (includesKeyword(normalized, DOM_KEYWORDS)) return 'DOM';
       if (includesKeyword(normalized, KLINE_KEYWORDS)) return 'Bar';
-      if (normalized.includes('scanner')) return 'Scanner';
+      if (includesKeyword(normalized, SCREENER_KEYWORDS)) return 'Screener';
       if (normalized.includes('ai') || normalized.includes('ml') || normalized.includes('model')) return 'AI';
     }
     return null;
@@ -345,16 +345,16 @@ function StrategiesPanel({
             >
               {t('strategies.filters.all')}
             </button>
-            {['DOM', 'Bar', 'Scanner', 'AI'].map((label) => (
-              <button
-                key={label}
-                type="button"
-                className={`${styles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'Scanner' | 'AI') ? styles.tagSelected : ''}`}
-                onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'Scanner' | 'AI')}
-              >
-                {label}
-              </button>
-            ))}
+              {['DOM', 'Bar', 'AI', 'Screener'].map((label) => (
+                <button
+                  key={label}
+                  type="button"
+                  className={`${styles.tag} ${selectedFilter === (label as 'DOM' | 'Bar' | 'AI' | 'Screener') ? styles.tagSelected : ''}`}
+                  onClick={() => setSelectedFilter(label as 'DOM' | 'Bar' | 'AI' | 'Screener')}
+                >
+                  {label}
+                </button>
+              ))}
           </div>
         </div>
       }
@@ -431,9 +431,10 @@ function StrategiesPanel({
             const hasSubscriptionData = !!(domMetrics || klineMetrics);
             const receivingInfo = (() => {
               // Desired format: "Dom/Bar: On/Off/Linking"
-              const makeLabel = (kind: 'DOM' | 'Bar' | 'Scanner' | 'AI' | null): string => {
+              const makeLabel = (kind: 'DOM' | 'Bar' | 'AI' | 'Screener' | null): string => {
                 if (kind === 'DOM') return 'Dom';
                 if (kind === 'Bar') return 'Bar';
+                if (kind === 'Screener') return 'Screener';
                 return '';
               };
 
