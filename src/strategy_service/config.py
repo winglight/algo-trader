@@ -16,7 +16,7 @@ from scripts.env._env_shared import _parse_env_file
 from scripts.debug.pubsub_channels import resolve_account_channels
 
 __all__ = [
-    "ScannerDefaults",
+    "ScreenerDefaults",
     "PredictiveFusionDefaults",
     "PredictiveSettings",
     "StrategyServiceSettings",
@@ -26,10 +26,9 @@ __all__ = [
 
 
 @dataclass(slots=True, frozen=True)
-class ScannerDefaults:
-    """Default configuration applied to scanner strategies."""
+class ScreenerDefaults:
+    """Default configuration applied to screener strategies."""
 
-    max_children: int = 3
     scan_code: str = "TOP_PERC_GAIN"
     location_code: str = "STK.US.MAJOR"
     instrument: str = "STK"
@@ -83,10 +82,9 @@ class StrategyServiceSettings:
     market_timezone: str = "UTC"
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
-    scanner_children_channel: str = "scanner_children"
-    scanner_results_channel: str = "scanner_results"
-    scanner_metadata_cache_path: str | None = str(
-        (Path.home() / ".cache" / "algo-trader" / "scanner_metadata.json")
+    screener_results_channel: str = "strategy.screener"
+    screener_metadata_cache_path: str | None = str(
+        (Path.home() / ".cache" / "algo-trader" / "screener_metadata.json")
     )
     market_data_channel_prefix: str | None = None
     market_data_dom_channel: str | None = None
@@ -129,7 +127,7 @@ class StrategyServiceSettings:
     risk_service_name: str = "risk"
     market_data_service_name: str = "market-data"
     account_service_name: str = "account"
-    scanner_defaults: ScannerDefaults = field(default_factory=ScannerDefaults)
+    screener_defaults: ScreenerDefaults = field(default_factory=ScreenerDefaults)
     predictive: PredictiveSettings = field(default_factory=PredictiveSettings)
 
 
@@ -351,13 +349,12 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
         "STRATEGY_ACCOUNT_SERVICE_NAME": defaults.account_service_name,
-        "STRATEGY_SCANNER_MAX_CHILDREN": defaults.scanner_defaults.max_children,
-        "STRATEGY_SCANNER_SCAN_CODE": defaults.scanner_defaults.scan_code,
-        "STRATEGY_SCANNER_LOCATION_CODE": defaults.scanner_defaults.location_code,
-        "STRATEGY_SCANNER_INSTRUMENT": defaults.scanner_defaults.instrument,
-        "STRATEGY_SCANNER_SELECTION_LIMIT": (
-            defaults.scanner_defaults.selection_limit
-        ),
+        "STRATEGY_SCREENER_RESULTS_CHANNEL": defaults.screener_results_channel,
+        "STRATEGY_SCREENER_METADATA_CACHE_PATH": defaults.screener_metadata_cache_path,
+        "STRATEGY_SCREENER_SCAN_CODE": defaults.screener_defaults.scan_code,
+        "STRATEGY_SCREENER_LOCATION_CODE": defaults.screener_defaults.location_code,
+        "STRATEGY_SCREENER_INSTRUMENT": defaults.screener_defaults.instrument,
+        "STRATEGY_SCREENER_SELECTION_LIMIT": defaults.screener_defaults.selection_limit,
     }
 
     if defaults.market_data_rest_instruments:
@@ -751,40 +748,33 @@ def load_strategy_service_settings(
         "STRATEGY_ACCOUNT_SERVICE_NAME", defaults.account_service_name
     )
 
-    scanner_defaults = defaults.scanner_defaults
-    scanner_max_children = _coerce_int(
-        env_map.get("STRATEGY_SCANNER_MAX_CHILDREN"),
-        default=scanner_defaults.max_children,
+    screener_defaults = defaults.screener_defaults
+    screener_scan_code = _coerce_optional_str(
+        env_map.get("STRATEGY_SCREENER_SCAN_CODE")
+    ) or screener_defaults.scan_code
+    screener_location_code = _coerce_optional_str(
+        env_map.get("STRATEGY_SCREENER_LOCATION_CODE")
+    ) or screener_defaults.location_code
+    screener_instrument = _coerce_optional_str(
+        env_map.get("STRATEGY_SCREENER_INSTRUMENT")
+    ) or screener_defaults.instrument
+    screener_selection_limit = _coerce_int(
+        env_map.get("STRATEGY_SCREENER_SELECTION_LIMIT"),
+        default=screener_defaults.selection_limit,
     )
-    scanner_scan_code = _coerce_optional_str(
-        env_map.get("STRATEGY_SCANNER_SCAN_CODE")
-    ) or scanner_defaults.scan_code
-    scanner_location_code = _coerce_optional_str(
-        env_map.get("STRATEGY_SCANNER_LOCATION_CODE")
-    ) or scanner_defaults.location_code
-    scanner_instrument = _coerce_optional_str(
-        env_map.get("STRATEGY_SCANNER_INSTRUMENT")
-    ) or scanner_defaults.instrument
-    scanner_selection_limit = _coerce_int(
-        env_map.get("STRATEGY_SCANNER_SELECTION_LIMIT"),
-        default=scanner_defaults.selection_limit,
+    screener_results_channel = _coerce_optional_str(
+        env_map.get("STRATEGY_SCREENER_RESULTS_CHANNEL")
+    ) or defaults.screener_results_channel
+    screener_metadata_cache_path_value = _coerce_optional_str(
+        env_map.get("STRATEGY_SCREENER_METADATA_CACHE_PATH")
     )
-    scanner_children_channel = _coerce_optional_str(
-        env_map.get("STRATEGY_SCANNER_CHILDREN_CHANNEL")
-    ) or defaults.scanner_children_channel
-    scanner_results_channel = _coerce_optional_str(
-        env_map.get("STRATEGY_SCANNER_RESULTS_CHANNEL")
-    ) or defaults.scanner_results_channel
-    scanner_metadata_cache_path_value = _coerce_optional_str(
-        env_map.get("STRATEGY_SCANNER_METADATA_CACHE_PATH")
-    )
-    if scanner_metadata_cache_path_value:
-        scanner_metadata_cache_path = str(
-            Path(scanner_metadata_cache_path_value).expanduser()
+    if screener_metadata_cache_path_value:
+        screener_metadata_cache_path = str(
+            Path(screener_metadata_cache_path_value).expanduser()
         )
     else:
-        default_cache_path = defaults.scanner_metadata_cache_path
-        scanner_metadata_cache_path = (
+        default_cache_path = defaults.screener_metadata_cache_path
+        screener_metadata_cache_path = (
             str(Path(default_cache_path).expanduser())
             if default_cache_path
             else None
@@ -818,9 +808,8 @@ def load_strategy_service_settings(
         market_timezone=market_timezone,
         strategy_source_dir=strategy_source_dir,
         strategy_package=strategy_package,
-        scanner_children_channel=scanner_children_channel,
-        scanner_results_channel=scanner_results_channel,
-        scanner_metadata_cache_path=scanner_metadata_cache_path,
+        screener_results_channel=screener_results_channel,
+        screener_metadata_cache_path=screener_metadata_cache_path,
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
@@ -861,12 +850,11 @@ def load_strategy_service_settings(
         risk_service_name=risk_service_name,
         market_data_service_name=market_data_service_name,
         account_service_name=account_service_name,
-        scanner_defaults=ScannerDefaults(
-            max_children=scanner_max_children,
-            scan_code=scanner_scan_code,
-            location_code=scanner_location_code,
-            instrument=scanner_instrument,
-            selection_limit=scanner_selection_limit,
+        screener_defaults=ScreenerDefaults(
+            scan_code=screener_scan_code,
+            location_code=screener_location_code,
+            instrument=screener_instrument,
+            selection_limit=screener_selection_limit,
         ),
         predictive=predictive_settings,
     )
