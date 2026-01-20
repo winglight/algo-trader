@@ -757,17 +757,18 @@ def _get_resources(request: Request) -> StrategyServiceResources | None:
     return getattr(request.app.state, "strategy_resources", None)
 
 
-def _resolve_registry(request: Request) -> StrategyRegistry:
+def _resolve_registry(request: Request, *, refresh: bool = True) -> StrategyRegistry:
     resources = _get_resources(request)
     if resources is not None:
         global _REGISTRY_REFRESHED_AT
-        now = time.monotonic()
-        if (
-            _REGISTRY_REFRESHED_AT is None
-            or (now - _REGISTRY_REFRESHED_AT) >= _REGISTRY_REFRESH_INTERVAL_SECONDS
-        ):
-            resources.refresh_templates()
-            _REGISTRY_REFRESHED_AT = now
+        if refresh:
+            now = time.monotonic()
+            if (
+                _REGISTRY_REFRESHED_AT is None
+                or (now - _REGISTRY_REFRESHED_AT) >= _REGISTRY_REFRESH_INTERVAL_SECONDS
+            ):
+                resources.refresh_templates()
+                _REGISTRY_REFRESHED_AT = now
         return resources.registry
     return _get_registry(request)
 
@@ -1337,10 +1338,11 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     }
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, summary="Create a new strategy")
-async def create_strategy(request: Request, payload: StrategyCreatePayload) -> dict[str, Any]:
+async def _create_strategy_internal(
+    request: Request, payload: StrategyCreatePayload
+) -> dict[str, Any]:
     manager = _get_manager(request)
-    registry = _resolve_registry(request)
+    registry = _resolve_registry(request, refresh=False)
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
@@ -1356,7 +1358,6 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
             description_text = description.strip()
             if description_text:
                 config.description = description_text
-    _ensure_screener_template(registry, config.strategy_type)
     _ensure_screener_template(registry, config.strategy_type)
     try:
         strategy = registry.create_instance(config)
@@ -1389,12 +1390,25 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     )
 
 
-@router.put("/{strategy_id:int}", summary="Update an existing strategy")
-async def update_strategy(
+@router.post("", status_code=status.HTTP_201_CREATED, summary="Create a new strategy")
+async def create_strategy(request: Request, payload: StrategyCreatePayload) -> dict[str, Any]:
+    try:
+        return await _create_strategy_internal(request, payload)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        LOGGER.exception("Create strategy failed")
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Create strategy failed: {exc}",
+        ) from exc
+
+
+async def _update_strategy_internal(
     strategy_id: int, request: Request, payload: StrategyCreatePayload
 ) -> dict[str, Any]:
     manager = _get_manager(request)
-    registry = _resolve_registry(request)
+    registry = _resolve_registry(request, refresh=False)
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
@@ -1474,6 +1488,22 @@ async def update_strategy(
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
     )
+
+
+@router.put("/{strategy_id:int}", summary="Update an existing strategy")
+async def update_strategy(
+    strategy_id: int, request: Request, payload: StrategyCreatePayload
+) -> dict[str, Any]:
+    try:
+        return await _update_strategy_internal(strategy_id, request, payload)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        LOGGER.exception("Update strategy failed")
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Update strategy failed: {exc}",
+        ) from exc
 
 
 @router.post("/{strategy_id:int}/run", summary="Run screener manually")
