@@ -70,6 +70,8 @@ export interface StrategyMutationPayload {
   active?: boolean;
   tags?: string[] | null;
   filePath?: string | null;
+  screenerProfile?: Record<string, unknown> | null;
+  screenerSchedule?: Record<string, unknown> | null;
 }
 
 export interface StrategyTemplateListResponse {
@@ -117,6 +119,8 @@ export interface StrategyRecordPayload {
   trigger_count?: number | string | null;
   last_triggered_at?: string | null;
   exit_config?: Array<Record<string, unknown>> | null;
+  screener_profile?: Record<string, unknown> | null;
+  screener_schedule?: Record<string, unknown> | null;
 }
 
 export interface StrategyListResponse {
@@ -238,6 +242,8 @@ export interface StrategyConfigResponsePayload {
   last_triggered_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+  screener_profile?: Record<string, unknown> | null;
+  screener_schedule?: Record<string, unknown> | null;
 }
 
 export interface StrategyRuntimePayload {
@@ -1288,7 +1294,9 @@ const mapStrategyDetailSummary = (
     updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : null,
     parameters: payload.parameters ?? null,
     parameterDefinitions: mapParameterDefinitionsFromConfig(payload),
-    exit_config: null
+    exit_config: null,
+    screenerProfile: toRecordOrNull(payload.screener_profile),
+    screenerSchedule: toRecordOrNull(payload.screener_schedule)
   };
   if (Array.isArray(payload.exit_config) && payload.exit_config.length > 0) {
     summary.exit_config = payload.exit_config;
@@ -2318,7 +2326,9 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
         : typeof payload.updated_at === 'string'
           ? payload.updated_at
           : null,
-    exit_config: Array.isArray(payload.exit_config) ? payload.exit_config : null
+    exit_config: Array.isArray(payload.exit_config) ? payload.exit_config : null,
+    screenerProfile: toRecordOrNull(payload.screener_profile),
+    screenerSchedule: toRecordOrNull(payload.screener_schedule)
   };
 };
 
@@ -2985,7 +2995,7 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
     skip_weekends: schedule.skip_weekends,
     windows: schedule.windows,
     parameters_legacy:
-      filteredParameterList?.map((parameter) => toParameterRequest(parameter)) ?? []
+      payload.parameters?.map((parameter) => toParameterRequest(parameter)) ?? []
   };
 
   if (payload.tags && payload.tags.length) {
@@ -2993,6 +3003,13 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
   }
 
   body.filePath = filePath;
+
+  if (payload.screenerProfile !== undefined) {
+    body.screener_profile = payload.screenerProfile;
+  }
+  if (payload.screenerSchedule !== undefined) {
+    body.screener_schedule = payload.screenerSchedule;
+  }
 
   return body;
 };
@@ -3236,4 +3253,270 @@ export const saveStrategyRiskSettingsRequest = async (
 ): Promise<StrategyRiskSettings> => {
   const payload = await postStrategyRiskSettings(token, params);
   return mapRiskSettingsRecord(params.strategyId, payload.risk_settings ?? null);
+};
+
+export interface ScreenerMetadataOption {
+  value: string;
+  label: string;
+  description: string | null;
+}
+
+export interface ScreenerFilterDefinition {
+  name: string;
+  label: string;
+  type: string;
+  description: string | null;
+  options?: ScreenerMetadataOption[] | null;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+}
+
+export interface ScreenerMetadata {
+  source: string | null;
+  raw?: string | null;
+  instruments: ScreenerMetadataOption[];
+  locations: ScreenerMetadataOption[];
+  scanCodes: ScreenerMetadataOption[];
+  filters: ScreenerFilterDefinition[];
+}
+
+export interface ScreenerResultSymbol {
+  id: string;
+  symbol: string;
+  rank?: number | null;
+  metadata?: Record<string, unknown> | null;
+  openPrice?: number | null;
+  closePrice?: number | null;
+  returnRate?: number | null;
+}
+
+export interface ScreenerResultRecord {
+  id: number | string;
+  strategyId: number | string;
+  runId: string;
+  runAt?: string | null;
+  tradingDate?: string | null;
+  screenerProfile?: Record<string, unknown> | null;
+  screenerSchedule?: Record<string, unknown> | null;
+  symbols?: ScreenerResultSymbol[] | null;
+}
+
+const parseScreenerMetadataOptions = (nodes: Element[]): ScreenerMetadataOption[] => {
+  const options: ScreenerMetadataOption[] = [];
+  nodes.forEach((node) => {
+    const value =
+      node.querySelector('name')?.textContent?.trim() ||
+      node.querySelector('value')?.textContent?.trim() ||
+      node.getAttribute('name')?.trim() ||
+      '';
+    if (!value) {
+      return;
+    }
+    const label =
+      node.querySelector('displayName')?.textContent?.trim() ||
+      node.querySelector('label')?.textContent?.trim() ||
+      value;
+    const description = node.querySelector('description')?.textContent?.trim() || null;
+    options.push({ value, label, description });
+  });
+  return options;
+};
+
+const splitValueList = (value: string): string[] => {
+  if (!value) {
+    return [];
+  }
+  return value
+    .split(/[;,]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+};
+
+const toNumberOrNull = (value: string | null): number | null => {
+  if (!value) {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const parseScreenerMetadataFilters = (nodes: Element[]): ScreenerFilterDefinition[] => {
+  const filters: ScreenerFilterDefinition[] = [];
+  nodes.forEach((node) => {
+    const name =
+      node.querySelector('name')?.textContent?.trim() ||
+      node.getAttribute('name')?.trim() ||
+      '';
+    if (!name) {
+      return;
+    }
+    const label =
+      node.querySelector('displayName')?.textContent?.trim() ||
+      node.querySelector('label')?.textContent?.trim() ||
+      name;
+    const type =
+      node.querySelector('type')?.textContent?.trim() ||
+      node.getAttribute('type')?.trim() ||
+      'string';
+    const description = node.querySelector('description')?.textContent?.trim() || null;
+    const valueListRaw = node.querySelector('valueList')?.textContent?.trim() || '';
+    const options = splitValueList(valueListRaw).map((value) => ({ value, label: value, description: null }));
+    const min = toNumberOrNull(node.querySelector('minValue')?.textContent ?? null);
+    const max = toNumberOrNull(node.querySelector('maxValue')?.textContent ?? null);
+    const step = toNumberOrNull(node.querySelector('increment')?.textContent ?? null);
+    filters.push({
+      name,
+      label,
+      type,
+      description,
+      options: options.length ? options : null,
+      min,
+      max,
+      step
+    });
+  });
+  return filters;
+};
+
+const parseScreenerMetadataPayload = (
+  payload: { source?: string | null; metadata?: unknown }
+): ScreenerMetadata => {
+  const source = typeof payload.source === 'string' ? payload.source : null;
+  const raw = typeof payload.metadata === 'string' ? payload.metadata : null;
+  if (!raw) {
+    return {
+      source,
+      raw: raw ?? null,
+      instruments: [],
+      locations: [],
+      scanCodes: [],
+      filters: []
+    };
+  }
+  if (typeof DOMParser === 'undefined') {
+    return {
+      source,
+      raw,
+      instruments: [],
+      locations: [],
+      scanCodes: [],
+      filters: []
+    };
+  }
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(raw, 'application/xml');
+    const instruments = parseScreenerMetadataOptions(
+      Array.from(doc.querySelectorAll('InstrumentList > Instrument'))
+    );
+    const locations = parseScreenerMetadataOptions(
+      Array.from(doc.querySelectorAll('LocationList > Location'))
+    );
+    const scanCodes = parseScreenerMetadataOptions(
+      Array.from(doc.querySelectorAll('ScanCodeList > ScanCode'))
+    );
+    const filters = parseScreenerMetadataFilters(Array.from(doc.querySelectorAll('TagList > Tag')));
+    return {
+      source,
+      raw,
+      instruments,
+      locations,
+      scanCodes,
+      filters
+    };
+  } catch (error) {
+    return {
+      source,
+      raw,
+      instruments: [],
+      locations: [],
+      scanCodes: [],
+      filters: []
+    };
+  }
+};
+
+const createScreenerIdentifier = (): string => Math.random().toString(36).slice(2, 10);
+
+const mapScreenerResultSymbol = (payload: Record<string, unknown>): ScreenerResultSymbol => {
+  const id = toIdentifier(payload.id, payload.symbol) ?? createScreenerIdentifier();
+  return {
+    id,
+    symbol: typeof payload.symbol === 'string' ? payload.symbol : '--',
+    rank: toNumber(payload.rank),
+    metadata: toRecordOrNull(payload.metadata),
+    openPrice: toNumber(payload.open_price),
+    closePrice: toNumber(payload.close_price),
+    returnRate: toNumber(payload.return_rate)
+  };
+};
+
+const mapScreenerResultRecord = (payload: Record<string, unknown>): ScreenerResultRecord => {
+  const id =
+    (payload.id as number | string | undefined) ??
+    (typeof payload.run_id === 'string' ? payload.run_id : createScreenerIdentifier());
+  const strategyId = (payload.strategy_id ?? payload.strategyId ?? '') as number | string;
+  const runId = typeof payload.run_id === 'string' ? payload.run_id : String(payload.run_id ?? '');
+  const symbols = Array.isArray(payload.symbols)
+    ? payload.symbols.map((entry) => mapScreenerResultSymbol(entry as Record<string, unknown>))
+    : null;
+  return {
+    id,
+    strategyId,
+    runId,
+    runAt: typeof payload.run_at === 'string' ? payload.run_at : null,
+    tradingDate: typeof payload.trading_date === 'string' ? payload.trading_date : null,
+    screenerProfile: toRecordOrNull(payload.screener_profile),
+    screenerSchedule: toRecordOrNull(payload.screener_schedule),
+    symbols
+  };
+};
+
+export const fetchScreenerMetadata = async (token: string): Promise<ScreenerMetadata> => {
+  const response = await requestJson<{ source?: string | null; metadata?: unknown }>(
+    '/strategies/screener/metadata',
+    token
+  );
+  return parseScreenerMetadataPayload(response ?? {});
+};
+
+export const listScreenerResults = async (
+  token: string,
+  strategyId: string
+): Promise<ScreenerResultRecord[]> => {
+  const response = await requestJson<{ results?: Array<Record<string, unknown>> }>(
+    `/strategies/${strategyId}/screener/results`,
+    token
+  );
+  return Array.isArray(response.results)
+    ? response.results.map((entry) => mapScreenerResultRecord(entry))
+    : [];
+};
+
+export const fetchScreenerResult = async (
+  token: string,
+  strategyId: string,
+  runId: string
+): Promise<ScreenerResultRecord | null> => {
+  const response = await requestJson<{ result?: Record<string, unknown> | null }>(
+    `/strategies/${strategyId}/screener/results/${runId}`,
+    token
+  );
+  if (response.result && typeof response.result === 'object') {
+    return mapScreenerResultRecord(response.result);
+  }
+  return null;
+};
+
+export const runScreenerRequest = async (
+  token: string,
+  strategyId: string
+): Promise<Record<string, unknown> | null> => {
+  const response = await requestJson<{ run?: Record<string, unknown> | null }>(
+    `/strategies/${strategyId}/run`,
+    token,
+    { method: 'POST' }
+  );
+  return response.run ?? null;
 };

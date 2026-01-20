@@ -11,7 +11,6 @@ import type {
   StrategyRuntimeDetail,
   StrategyRuntimeSnapshotData,
   StrategyCandlesSnapshot,
-  StrategyRiskLogEntry,
   StrategyRiskLogEntry
 } from '@features/dashboard/types';
 import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
@@ -126,7 +125,9 @@ const createStrategyItem = (
   isKlineStrategy:
     typeof partial.isKlineStrategy === 'boolean' ? partial.isKlineStrategy : undefined,
   triggerCount: typeof partial.triggerCount === 'number' ? partial.triggerCount : null,
-  lastTriggeredAt: partial.lastTriggeredAt ?? null
+  lastTriggeredAt: partial.lastTriggeredAt ?? null,
+  screenerProfile: partial.screenerProfile ?? null,
+  screenerSchedule: partial.screenerSchedule ?? null
 });
 
 const toStrategyKey = (value: string | number): string =>
@@ -168,7 +169,9 @@ const updateStrategyItemFromDetail = (
     strategyOrigin: detail.strategyOrigin ?? state.items[index].strategyOrigin ?? null,
     schedule: detail.schedule ?? state.items[index].schedule ?? null,
     triggerCount: detail.triggerCount ?? state.items[index].triggerCount ?? null,
-    lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null
+    lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null,
+    screenerProfile: detail.screenerProfile ?? state.items[index].screenerProfile ?? null,
+    screenerSchedule: detail.screenerSchedule ?? state.items[index].screenerSchedule ?? null
   });
 };
 
