@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ScreenerProfileConfig,
   ScreenerScheduleConfig,
@@ -13,7 +13,7 @@ import {
   type ScreenerMetadataOption
 } from '@services/strategyApi';
 import { formatTimestamp } from './formatTimestamp';
-import ScreenerResultsPanel from './ScreenerResultsPanel';
+import ScreenerResultsPanel, { type ScreenerResultsPanelHandle } from './ScreenerResultsPanel';
 import styles from './ScreenerDetailPanel.module.css';
 
 interface ScreenerDetailPanelProps {
@@ -173,6 +173,7 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
   const token = useAppSelector((state) => state.auth.token);
   const [metadataStatus, setMetadataStatus] = useState<RequestStatus>('idle');
   const [metadataDefinitions, setMetadataDefinitions] = useState<Record<string, ScreenerFilterDefinition>>({});
+  const resultsRef = useRef<ScreenerResultsPanelHandle>(null);
 
   useEffect(() => {
     if (!token) {
@@ -223,6 +224,13 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
     null;
   const status = strategy?.status ?? 'stopped';
   const statusLabel = STATUS_LABELS[status] ?? status;
+  const handleRun = useCallback(() => {
+    resultsRef.current?.run();
+  }, []);
+
+  const handleRefresh = useCallback(() => {
+    resultsRef.current?.refresh();
+  }, []);
 
   return (
     <div className={styles.container}>
@@ -231,16 +239,26 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
           <div className={styles.title}>{name}</div>
           <div className={styles.subtitle}>模板：{template}</div>
         </div>
-        <div className={styles.statusGroup}>
-          <div className={styles.statusItem}>
-            <span className={styles.statusLabel}>最近运行</span>
-            <span className={styles.statusValue}>{formatTimestamp(lastRun)}</span>
+        <div className={styles.headerAside}>
+          <div className={styles.statusGroup}>
+            <div className={styles.statusItem}>
+              <span className={styles.statusLabel}>最近运行</span>
+              <span className={styles.statusValue}>{formatTimestamp(lastRun)}</span>
+            </div>
+            <div className={styles.statusItem}>
+              <span className={styles.statusLabel}>运行状态</span>
+              <span className={`${styles.statusBadge} ${styles[`status-${status}`] ?? ''}`}>
+                {statusLabel}
+              </span>
+            </div>
           </div>
-          <div className={styles.statusItem}>
-            <span className={styles.statusLabel}>运行状态</span>
-            <span className={`${styles.statusBadge} ${styles[`status-${status}`] ?? ''}`}>
-              {statusLabel}
-            </span>
+          <div className={styles.actions}>
+            <button type="button" className={styles.primaryButton} onClick={handleRun}>
+              手动运行
+            </button>
+            <button type="button" className={styles.secondaryButton} onClick={handleRefresh}>
+              刷新
+            </button>
           </div>
         </div>
       </header>
@@ -292,7 +310,13 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
         </section>
 
         <section className={styles.resultsCard}>
-          <ScreenerResultsPanel strategyId={strategyId} />
+          <ScreenerResultsPanel
+            ref={resultsRef}
+            strategyId={strategyId}
+            showHeader={false}
+            showActions={false}
+            variant="embedded"
+          />
         </section>
       </div>
     </div>
