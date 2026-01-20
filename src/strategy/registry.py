@@ -57,37 +57,13 @@ class StrategyConfigModel(BaseModel):
     enabled: bool = True
     parameters: dict[str, Any] = Field(default_factory=dict)
     schedule: StrategyScheduleModel | None = None
-    scanner_profile: dict[str, Any] | None = Field(
+    screener_profile: dict[str, Any] | None = Field(
         None,
-        description="Configuration payload for scanner integrations",
+        description="Configuration payload for screener integrations",
     )
-    scanner_schedule: dict[str, Any] | None = Field(
+    screener_schedule: dict[str, Any] | None = Field(
         None,
-        description="Scheduling metadata for scanner strategies",
-    )
-    scanner_filter_definitions: dict[str, Any] | None = Field(
-        None,
-        description="Metadata describing configurable scanner filters",
-    )
-    scanner_tag_filters: dict[str, Any] | None = Field(
-        None,
-        description="Current scanner tag filter overrides applied to the profile",
-    )
-    child_strategy_type: str | None = Field(
-        None,
-        description="Template identifier used when spawning child strategies",
-    )
-    child_parameters: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Default parameters applied to spawned child strategies",
-    )
-    max_children: int | None = Field(
-        None,
-        description="Maximum number of concurrently running child strategies",
-    )
-    selection_limit: int | None = Field(
-        None,
-        description="Maximum number of scanner selections to activate",
+        description="Scheduling metadata for screener strategies",
     )
     file_path: str | None = Field(
         None, description="Filesystem path of the backing strategy implementation",
@@ -275,6 +251,17 @@ class StrategyRegistry:
                 strategy.configure_exit(exit_payload)
         except Exception:
             pass
+
+        if config.screener_profile is not None:
+            try:
+                setattr(strategy, "screener_profile", dict(config.screener_profile))
+            except Exception:
+                pass
+        if config.screener_schedule is not None:
+            try:
+                setattr(strategy, "screener_schedule", dict(config.screener_schedule))
+            except Exception:
+                pass
 
         return strategy
 

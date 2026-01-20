@@ -222,13 +222,8 @@ CREATE TABLE IF NOT EXISTS strategies (
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters JSON NULL,
     schedule JSON NULL,
-    scanner_profile JSON NULL,
-    scanner_schedule JSON NULL,
-    scanner_filter_definitions TEXT NULL,
-    child_strategy_type VARCHAR(191) NULL,
-    child_parameters JSON NULL,
-    max_children INT NULL,
-    selection_limit INT NULL,
+    screener_profile JSON NULL,
+    screener_schedule JSON NULL,
     primary_symbol VARCHAR(191) NULL,
     data_source VARCHAR(191) NULL,
     trigger_count INT NOT NULL DEFAULT 0,
@@ -239,6 +234,37 @@ CREATE TABLE IF NOT EXISTS strategies (
 
 CREATE INDEX idx_strategies_enabled ON strategies (enabled);
 CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
+
+CREATE TABLE IF NOT EXISTS screener_results (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    strategy_ref_id BIGINT UNSIGNED NOT NULL,
+    run_id VARCHAR(64) NOT NULL,
+    run_at DATETIME NOT NULL,
+    trading_date DATE NOT NULL,
+    screener_profile JSON NULL,
+    screener_schedule JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_screener_results_strategy FOREIGN KEY (strategy_ref_id) REFERENCES strategies (id)
+);
+
+CREATE INDEX idx_screener_results_strategy ON screener_results (strategy_ref_id, run_at);
+
+CREATE TABLE IF NOT EXISTS screener_result_symbols (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    result_ref_id BIGINT UNSIGNED NOT NULL,
+    symbol VARCHAR(191) NOT NULL,
+    rank INT NULL,
+    metadata JSON NULL,
+    open_price DOUBLE NULL,
+    close_price DOUBLE NULL,
+    return_rate DOUBLE NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_screener_symbols_result FOREIGN KEY (result_ref_id) REFERENCES screener_results (id)
+);
+
+CREATE INDEX idx_screener_result_symbols_result ON screener_result_symbols (result_ref_id, rank);
 
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
