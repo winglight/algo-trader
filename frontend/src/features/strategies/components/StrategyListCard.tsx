@@ -12,7 +12,7 @@ import {
 } from '@features/strategies/utils/dailyStats';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import styles from './StrategyListCard.module.css';
-import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from './strategyKeywords';
+import { DOM_KEYWORDS, KLINE_KEYWORDS, SCREENER_KEYWORDS, includesKeyword } from './strategyKeywords';
 
 interface StrategyListCardProps {
   strategies: StrategyItem[];
@@ -41,7 +41,7 @@ const statusBadge = (status: StrategyItem['status']) => {
   }
 };
 
-const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | null => {
+const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | 'S' | null => {
   if (typeof strategy.isKlineStrategy === 'boolean') {
     return strategy.isKlineStrategy ? 'C' : 'D';
   }
@@ -71,6 +71,9 @@ const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | null => {
     }
     if (includesKeyword(normalized, KLINE_KEYWORDS)) {
       return 'C';
+    }
+    if (includesKeyword(normalized, SCREENER_KEYWORDS)) {
+      return 'S';
     }
   }
 
