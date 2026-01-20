@@ -261,7 +261,7 @@ CREATE TABLE IF NOT EXISTS screener_result_symbols (
     return_rate DOUBLE NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT fk_screener_symbols_result FOREIGN KEY (result_ref_id) REFERENCES screener_results (id)
+    CONSTRAINT fk_screener_symbols_result FOREIGN KEY (result_ref_id) REFERENCES screener_results (id) ON DELETE CASCADE
 );
 
 CREATE INDEX idx_screener_result_symbols_result ON screener_result_symbols (result_ref_id, rank);

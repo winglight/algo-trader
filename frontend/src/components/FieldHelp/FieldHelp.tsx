@@ -199,7 +199,15 @@ function FieldHelp({
           <div id={descriptionId} className={styles.popoverBody}>
             {description}
           </div>
-          <button type="button" className={styles.closeButton} onClick={close}>
+          <button
+            type="button"
+            className={styles.closeButton}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              close();
+            }}
+          >
             Close
           </button>
         </div>

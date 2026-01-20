@@ -1091,6 +1091,41 @@ async def list_strategy_files(
 
 
 @router.get(
+    "/screener/metadata",
+    summary="Fetch screener metadata",
+)
+async def get_screener_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.get_screener_metadata()
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 10.0) as hc:
+                resp = await hc.get("/strategies/screener/metadata")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+        else:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
+    if not isinstance(payload, Mapping):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy service returned invalid metadata")
+    return dict(payload)
+
+
+@router.get(
     "",
     response_model=StrategyListResponse,
     summary="List registered strategies",
@@ -1172,6 +1207,115 @@ async def get_strategy_detail(
         except Exception:
             pass
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
+
+
+@router.post(
+    "/{strategy_id}/run",
+    summary="Run screener manually",
+)
+async def run_screener(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.run_screener(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 10.0) as hc:
+                resp = await hc.post(f"/strategies/{strategy_id}/run")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+        else:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
+    if not isinstance(payload, Mapping):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy service returned invalid screener run payload")
+    return dict(payload)
+
+
+@router.get(
+    "/{strategy_id}/screener/results",
+    summary="List screener run history",
+)
+async def list_screener_results(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.list_screener_results(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 10.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/screener/results")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+        else:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
+    if not isinstance(payload, Mapping):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy service returned invalid screener results payload")
+    return dict(payload)
+
+
+@router.get(
+    "/{strategy_id}/screener/results/{run_id}",
+    summary="Fetch screener run details",
+)
+async def get_screener_result(
+    strategy_id: str,
+    run_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.get_screener_result(strategy_id, run_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            import httpx
+            async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 10.0) as hc:
+                resp = await hc.get(f"/strategies/{strategy_id}/screener/results/{run_id}")
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=resp.status_code, detail=None)
+                payload = resp.json()
+        else:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Strategy client unavailable") from exc
+    if not isinstance(payload, Mapping):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy service returned invalid screener result payload")
+    return dict(payload)
 
 
 @router.post(

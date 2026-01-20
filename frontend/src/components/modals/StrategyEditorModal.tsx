@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@i18n';
 import Modal from './Modal';
 import styles from './StrategyEditorModal.module.css';
@@ -13,6 +13,7 @@ import type {
 import type { SaveStrategyArgs } from '@store/thunks/strategies';
 import { useAppSelector } from '@store/hooks';
 import { fetchScreenerMetadata, type ScreenerFilterDefinition, type ScreenerMetadata } from '@services/strategyApi';
+import { FieldHelp } from '@components/FieldHelp';
 
 interface StrategyEditorModalProps {
   open: boolean;
@@ -59,6 +60,12 @@ interface ScreenerScheduleDraft {
   minute: string;
   weekday: string;
   day: string;
+}
+
+interface ComboboxOption {
+  value: string;
+  label: string;
+  description?: string | null;
 }
 
 interface FormState {
@@ -118,6 +125,113 @@ const formatParameterValue = (value: unknown): string => {
   }
   return String(value);
 };
+
+const filterComboboxOptions = (options: ComboboxOption[], query: string): ComboboxOption[] => {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) {
+    return options.slice(0, 60);
+  }
+  return options
+    .filter((option) => {
+      const haystack = `${option.value} ${option.label} ${option.description ?? ''}`.toLowerCase();
+      return haystack.includes(normalized);
+    })
+    .slice(0, 60);
+};
+
+function FilterCombobox({
+  value,
+  options,
+  placeholder,
+  onChange
+}: {
+  value: string;
+  options: ComboboxOption[];
+  placeholder?: string;
+  onChange: (nextValue: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [inputValue, setInputValue] = useState(value);
+
+  useEffect(() => {
+    setInputValue(value);
+  }, [value]);
+
+  const filteredOptions = useMemo(
+    () => filterComboboxOptions(options, inputValue),
+    [options, inputValue]
+  );
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handleClickOutside = (event: MouseEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      window.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [open]);
+
+  return (
+    <div className={styles.combobox} ref={containerRef}>
+      <input
+        className={styles.input}
+        value={inputValue}
+        placeholder={placeholder}
+        onFocus={() => setOpen(true)}
+        onChange={(event) => {
+          const nextValue = event.target.value;
+          setInputValue(nextValue);
+          setOpen(true);
+        }}
+        onBlur={() => {
+          if (!inputValue.trim()) {
+            onChange('');
+            return;
+          }
+          const normalized = inputValue.trim().toLowerCase();
+          const matched = options.find(
+            (option) =>
+              option.value.toLowerCase() === normalized ||
+              option.label.toLowerCase() === normalized
+          );
+          if (matched) {
+            onChange(matched.value);
+            setInputValue(matched.value);
+          }
+        }}
+      />
+      {open && filteredOptions.length ? (
+        <div className={styles.comboboxList}>
+          {filteredOptions.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={styles.comboboxItem}
+              onClick={() => {
+                setInputValue(option.value);
+                onChange(option.value);
+                setOpen(false);
+              }}
+            >
+              <span className={styles.comboboxLabel}>{option.label}</span>
+              <span className={styles.comboboxValue}>{option.value}</span>
+              {option.description ? (
+                <span className={styles.comboboxDescription}>{option.description}</span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 const toParameterDraft = (parameter: StrategyParameterConfig): ParameterDraft => {
   const rawValue =
@@ -379,7 +493,7 @@ const defaultFormState: FormState = {
   screenerInstrument: '',
   screenerLocation: '',
   screenerScanCode: '',
-  screenerNumberOfRows: '',
+  screenerNumberOfRows: '3',
   screenerFilters: [],
   screenerSchedule: { ...DEFAULT_SCREENER_SCHEDULE }
 };
@@ -675,7 +789,7 @@ function StrategyEditorModal({
     const screenerNumberOfRows =
       screenerProfile?.number_of_rows !== undefined && screenerProfile?.number_of_rows !== null
         ? String(screenerProfile.number_of_rows)
-        : '';
+        : defaultFormState.screenerNumberOfRows;
     const screenerFilters = screenerProfile
       ? Object.entries(screenerProfile)
           .filter(([key]) => !SCREENER_BASE_FIELDS.has(key))
@@ -942,10 +1056,11 @@ function StrategyEditorModal({
     }));
   };
 
-  const handleScreenerFilterChange = (id: string, field: keyof ScreenerFilterDraft) => (
-    event: ChangeEvent<HTMLInputElement | HTMLSelectElement>
+  const updateScreenerFilter = (
+    id: string,
+    field: keyof ScreenerFilterDraft,
+    value: string
   ) => {
-    const value = event.target.value;
     setFormState((previous) => ({
       ...previous,
       screenerFilters: previous.screenerFilters.map((filter) =>
@@ -957,6 +1072,12 @@ function StrategyEditorModal({
           : filter
       )
     }));
+  };
+
+  const handleScreenerFilterChange = (id: string, field: keyof ScreenerFilterDraft) => (
+    event: ChangeEvent<HTMLInputElement | HTMLSelectElement>
+  ) => {
+    updateScreenerFilter(id, field, event.target.value);
   };
 
   const handleAddScreenerFilter = () => {
@@ -994,15 +1115,173 @@ function StrategyEditorModal({
   }, [formState.tags]);
 
   const screenerFilterDefinitions = screenerMetadata?.filters ?? [];
-  const screenerInstrumentOptions = screenerMetadata?.instruments ?? [];
-  const screenerLocationOptions = screenerMetadata?.locations ?? [];
-  const screenerScanCodeOptions = screenerMetadata?.scanCodes ?? [];
+  const screenerFilterOptions = useMemo<ComboboxOption[]>(() => {
+    return screenerFilterDefinitions.map((definition) => ({
+      value: definition.name,
+      label: definition.label,
+      description: definition.description
+    }));
+  }, [screenerFilterDefinitions]);
+  const screenerInstrumentOptions = useMemo(() => {
+    const options = screenerMetadata?.instruments ?? [];
+    const seen = new Set<string>();
+    return options.filter((option) => {
+      const key = option.value.trim().toLowerCase();
+      if (!key || seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+  }, [screenerMetadata?.instruments]);
+  const screenerLocationOptions = useMemo(() => {
+    const options = screenerMetadata?.locations ?? [];
+    const seen = new Set<string>();
+    return options.filter((option) => {
+      const key = option.value.trim().toLowerCase();
+      if (!key || seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+  }, [screenerMetadata?.locations]);
+  const screenerScanCodeOptions = useMemo(() => {
+    const options = screenerMetadata?.scanCodes ?? [];
+    const seen = new Set<string>();
+    return options.filter((option) => {
+      const key = option.value.trim().toLowerCase();
+      if (!key || seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+  }, [screenerMetadata?.scanCodes]);
   const screenerFilterMap = useMemo(() => {
     return screenerFilterDefinitions.reduce<Record<string, ScreenerFilterDefinition>>((acc, definition) => {
       acc[definition.name] = definition;
       return acc;
     }, {});
   }, [screenerFilterDefinitions]);
+
+  const normalizedOptionText = useCallback((value: string) => value.trim().toLowerCase(), []);
+  const resolveInstrumentTokens = useCallback(
+    (rawValue: string) => {
+      const normalized = normalizedOptionText(rawValue);
+      if (!normalized) {
+        return [] as string[];
+      }
+      const matched = screenerInstrumentOptions.find(
+        (option) =>
+          normalizedOptionText(option.value) === normalized ||
+          normalizedOptionText(option.label) === normalized
+      );
+      const candidates = [
+        matched?.value ?? rawValue,
+        matched?.label ?? rawValue,
+      ].filter((value) => Boolean(value));
+      const tokens = new Set<string>();
+      candidates.forEach((candidate) => {
+        const candidateNormalized = normalizedOptionText(String(candidate));
+        if (!candidateNormalized) {
+          return;
+        }
+        tokens.add(candidateNormalized);
+        const prefix = candidateNormalized.split('.')[0]?.trim();
+        if (prefix) {
+          tokens.add(prefix);
+        }
+      });
+      return Array.from(tokens);
+    },
+    [normalizedOptionText, screenerInstrumentOptions]
+  );
+
+  const screenerInstrumentTokens = useMemo(
+    () => resolveInstrumentTokens(formState.screenerInstrument),
+    [formState.screenerInstrument, resolveInstrumentTokens]
+  );
+
+  const filteredLocationOptions = useMemo(() => {
+    if (!screenerInstrumentTokens.length) {
+      return screenerLocationOptions;
+    }
+    const filtered = screenerLocationOptions.filter((option) => {
+      const value = normalizedOptionText(option.value);
+      const label = normalizedOptionText(option.label);
+      return screenerInstrumentTokens.some((token) => {
+        return (
+          value === token ||
+          label === token ||
+          value.startsWith(`${token}.`) ||
+          value.startsWith(`${token}_`) ||
+          label.startsWith(`${token}.`) ||
+          label.startsWith(`${token} `)
+        );
+      });
+    });
+    return filtered.length ? filtered : screenerLocationOptions;
+  }, [normalizedOptionText, screenerInstrumentTokens, screenerLocationOptions]);
+
+  useEffect(() => {
+    if (!formState.screenerLocation.trim()) {
+      return;
+    }
+    if (!filteredLocationOptions.length) {
+      return;
+    }
+    const normalized = normalizedOptionText(formState.screenerLocation);
+    const matches = filteredLocationOptions.some(
+      (option) =>
+        normalizedOptionText(option.value) === normalized ||
+        normalizedOptionText(option.label) === normalized
+    );
+    if (!matches) {
+      setFormState((previous) => ({
+        ...previous,
+        screenerLocation: ''
+      }));
+    }
+  }, [filteredLocationOptions, formState.screenerLocation, normalizedOptionText]);
+
+  const scanCodeHelpDescription = useMemo(() => {
+    if (!screenerScanCodeOptions.length) {
+      return '暂无可用选项';
+    }
+    return (
+      <div className={styles.scanCodeHelpList}>
+        {screenerScanCodeOptions.map((option) => (
+          <div key={option.value} className={styles.scanCodeHelpItem}>
+            <div className={styles.scanCodeHelpTitle}>{option.label}</div>
+            <div className={styles.scanCodeHelpCode}>{option.value}</div>
+            <div className={styles.scanCodeHelpDescription}>
+              {option.description ?? '暂无描述'}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }, [screenerScanCodeOptions]);
+
+  const locationHelpDescription = useMemo(() => {
+    if (!filteredLocationOptions.length) {
+      return '暂无可用选项';
+    }
+    return (
+      <div className={styles.scanCodeHelpList}>
+        {filteredLocationOptions.map((option) => (
+          <div key={option.value} className={styles.scanCodeHelpItem}>
+            <div className={styles.scanCodeHelpTitle}>{option.label}</div>
+            <div className={styles.scanCodeHelpCode}>{option.value}</div>
+            <div className={styles.scanCodeHelpDescription}>
+              {option.description ?? '暂无描述'}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }, [filteredLocationOptions]);
 
   const selectedFileValue = formState.fileMode === 'existing' ? formState.strategyFile : '__new__';
 
@@ -1013,8 +1292,8 @@ function StrategyEditorModal({
       setValidationError('请输入策略名称');
       return;
     }
-    const resolvedSymbol = formState.symbol.trim() || (isScreenerStrategy ? formState.screenerInstrument.trim() : '');
-    if (!resolvedSymbol) {
+    const resolvedSymbol = formState.symbol.trim();
+    if (!isScreenerStrategy && !resolvedSymbol) {
       setValidationError('请输入交易合约代码');
       return;
     }
@@ -1233,61 +1512,64 @@ function StrategyEditorModal({
               <div className={styles.fieldGrid}>
                 <label className={styles.field}>
                   <span className={styles.label}>{t('modals.strategy_editor.screener.fields.instrument.label')}</span>
-                  <input
-                    className={styles.input}
+                  <select
+                    className={styles.select}
                     value={formState.screenerInstrument}
                     onChange={handleScreenerProfileChange('screenerInstrument')}
-                    placeholder={t('modals.strategy_editor.screener.fields.instrument.placeholder')}
-                    list="screener-instrument-options"
-                  />
-                  {screenerInstrumentOptions.length ? (
-                    <datalist id="screener-instrument-options">
-                      {screenerInstrumentOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </datalist>
-                  ) : null}
+                  >
+                    <option value="" disabled>
+                      请选择
+                    </option>
+                    {screenerInstrumentOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className={styles.fieldTip}>例如：STK</span>
                 </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.screener.fields.location.label')}</span>
-                  <input
-                    className={styles.input}
+                <FieldHelp
+                  className={styles.field}
+                  label={t('modals.strategy_editor.screener.fields.location.label')}
+                  description={locationHelpDescription}
+                >
+                  <select
+                    className={styles.select}
                     value={formState.screenerLocation}
                     onChange={handleScreenerProfileChange('screenerLocation')}
-                    placeholder={t('modals.strategy_editor.screener.fields.location.placeholder')}
-                    list="screener-location-options"
-                  />
-                  {screenerLocationOptions.length ? (
-                    <datalist id="screener-location-options">
-                      {screenerLocationOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </datalist>
-                  ) : null}
-                </label>
-                <label className={styles.field}>
-                  <span className={styles.label}>{t('modals.strategy_editor.screener.fields.scan_code.label')}</span>
-                  <input
-                    className={styles.input}
+                  >
+                    <option value="" disabled>
+                      请选择
+                    </option>
+                    {filteredLocationOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className={styles.fieldTip}>例如：STK.US</span>
+                </FieldHelp>
+                <FieldHelp
+                  className={styles.field}
+                  label={t('modals.strategy_editor.screener.fields.scan_code.label')}
+                  description={scanCodeHelpDescription}
+                >
+                  <select
+                    className={styles.select}
                     value={formState.screenerScanCode}
                     onChange={handleScreenerProfileChange('screenerScanCode')}
-                    placeholder={t('modals.strategy_editor.screener.fields.scan_code.placeholder')}
-                    list="screener-scan-code-options"
-                  />
-                  {screenerScanCodeOptions.length ? (
-                    <datalist id="screener-scan-code-options">
-                      {screenerScanCodeOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </datalist>
-                  ) : null}
-                </label>
+                  >
+                    <option value="" disabled>
+                      请选择
+                    </option>
+                    {screenerScanCodeOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className={styles.fieldTip}>例如：TOP_PERC_GAIN</span>
+                </FieldHelp>
                 <label className={styles.field}>
                   <span className={styles.label}>{t('modals.strategy_editor.screener.fields.number_of_rows.label')}</span>
                   <input
@@ -1335,18 +1617,12 @@ function StrategyEditorModal({
                       <div className={styles.filterGrid}>
                         <label className={styles.field}>
                           <span className={styles.label}>{t('modals.strategy_editor.screener_filters.field.label')}</span>
-                          <select
-                            className={styles.select}
+                          <FilterCombobox
                             value={filter.field}
-                            onChange={handleScreenerFilterChange(filter.id, 'field')}
-                          >
-                            <option value="">{t('modals.strategy_editor.screener_filters.field.placeholder')}</option>
-                            {screenerFilterDefinitions.map((item) => (
-                              <option key={item.name} value={item.name}>
-                                {item.label}
-                              </option>
-                            ))}
-                          </select>
+                            options={screenerFilterOptions}
+                            placeholder={t('modals.strategy_editor.screener_filters.field.placeholder')}
+                            onChange={(value) => updateScreenerFilter(filter.id, 'field', value)}
+                          />
                         </label>
                         <label className={styles.field}>
                           <span className={styles.label}>{t('modals.strategy_editor.screener_filters.value.label')}</span>
