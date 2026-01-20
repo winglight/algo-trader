@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from importlib import import_module
 import inspect
+import json
 import logging
 from pathlib import Path
 import re
@@ -169,7 +170,17 @@ def _strategy_metadata_for_module(module: ModuleType, relative_path: str) -> dic
     if not candidates:
         return None
     candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
+    return _coerce_jsonable(candidates[0][1])
+
+
+def _coerce_jsonable(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    if payload is None:
+        return None
+    try:
+        return json.loads(json.dumps(payload, default=str))
+    except (TypeError, ValueError):
+        LOGGER.debug("Failed to coerce strategy metadata to JSON-safe payload")
+        return None
 
 
 def _iter_strategy_files(root: Path) -> Iterator[_StrategyFile]:
@@ -221,6 +232,22 @@ def discover_strategy_files(directory: Path | None = None) -> StrategyFileList:
         )
         return StrategyFileList(files=[])
     entries = list(_iter_strategy_files(root))
-    return StrategyFileList(
-        files=[StrategyFileEntry(**entry.__dict__) for entry in entries]
-    )
+    files: list[StrategyFileEntry] = []
+    for entry in entries:
+        try:
+            files.append(StrategyFileEntry(**entry.__dict__))
+        except Exception:
+            LOGGER.exception("Failed to serialise strategy file metadata for %s", entry.path)
+            try:
+                files.append(
+                    StrategyFileEntry(
+                        path=entry.path,
+                        name=entry.name,
+                        module=entry.module,
+                        metadata=None,
+                    )
+                )
+            except Exception:
+                LOGGER.exception("Failed to recover strategy file entry for %s", entry.path)
+                continue
+    return StrategyFileList(files=files)

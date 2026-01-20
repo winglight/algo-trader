@@ -772,6 +772,22 @@ def _resolve_registry(request: Request) -> StrategyRegistry:
     return _get_registry(request)
 
 
+def _ensure_screener_template(registry: StrategyRegistry, strategy_type: str | None) -> None:
+    if strategy_type != "screener":
+        return
+    if registry.get_template("screener") is not None:
+        return
+    try:
+        from src.strategies.screener import ScreenerStrategy
+    except Exception:
+        LOGGER.exception("Failed to import screener strategy template")
+        return
+    try:
+        registry.register(ScreenerStrategy, identifier="screener")
+    except StrategyRegistrationError:
+        pass
+
+
 def _get_runner(request: Request) -> StrategyRunner:
     runner = getattr(request.app.state, "strategy_runner", None)
     if runner is None:
@@ -1340,6 +1356,8 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
             description_text = description.strip()
             if description_text:
                 config.description = description_text
+    _ensure_screener_template(registry, config.strategy_type)
+    _ensure_screener_template(registry, config.strategy_type)
     try:
         strategy = registry.create_instance(config)
     except StrategyRegistrationError as exc:

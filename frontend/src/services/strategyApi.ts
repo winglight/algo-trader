@@ -3308,16 +3308,23 @@ const parseScreenerMetadataOptions = (nodes: Element[]): ScreenerMetadataOption[
     const value =
       node.querySelector('name')?.textContent?.trim() ||
       node.querySelector('value')?.textContent?.trim() ||
+      node.querySelector('code')?.textContent?.trim() ||
+      node.querySelector('scanCode')?.textContent?.trim() ||
+      node.querySelector('location')?.textContent?.trim() ||
+      node.querySelector('instrument')?.textContent?.trim() ||
       node.getAttribute('name')?.trim() ||
+      node.getAttribute('value')?.trim() ||
+      node.getAttribute('code')?.trim() ||
       '';
     if (!value) {
       return;
     }
+    const description = node.querySelector('description')?.textContent?.trim() || null;
     const label =
       node.querySelector('displayName')?.textContent?.trim() ||
       node.querySelector('label')?.textContent?.trim() ||
+      description ||
       value;
-    const description = node.querySelector('description')?.textContent?.trim() || null;
     options.push({ value, label, description });
   });
   return options;
@@ -3379,11 +3386,145 @@ const parseScreenerMetadataFilters = (nodes: Element[]): ScreenerFilterDefinitio
   return filters;
 };
 
+const normalizeMetadataOption = (entry: unknown): ScreenerMetadataOption | null => {
+  if (typeof entry === 'string') {
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      return null;
+    }
+    return { value: trimmed, label: trimmed, description: null };
+  }
+  if (entry && typeof entry === 'object') {
+    const record = entry as Record<string, unknown>;
+    const rawValue = record.value ?? record.code ?? record.name ?? record.id ?? record.key ?? '';
+    const rawLabel =
+      record.label ??
+      record.displayName ??
+      record.title ??
+      record.name ??
+      record.description ??
+      rawValue;
+    const value = typeof rawValue === 'string' ? rawValue.trim() : String(rawValue ?? '').trim();
+    if (!value) {
+      return null;
+    }
+    const label = typeof rawLabel === 'string' ? rawLabel.trim() : String(rawLabel ?? '').trim();
+    const description =
+      typeof record.description === 'string' ? record.description.trim() : null;
+    return {
+      value,
+      label: label || value,
+      description: description || null
+    };
+  }
+  return null;
+};
+
+const normalizeMetadataOptions = (entries: unknown): ScreenerMetadataOption[] => {
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+  return entries
+    .map((entry) => normalizeMetadataOption(entry))
+    .filter((entry): entry is ScreenerMetadataOption => Boolean(entry));
+};
+
+const normalizeFilterDefinitions = (entries: unknown): ScreenerFilterDefinition[] => {
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+  return entries
+    .map((entry): ScreenerFilterDefinition | null => {
+      if (!entry || typeof entry !== 'object') {
+        return null;
+      }
+      const record = entry as Record<string, unknown>;
+      const name = record.name ?? record.key ?? record.id ?? '';
+      if (typeof name !== 'string' || !name.trim()) {
+        return null;
+      }
+      const label = typeof record.label === 'string' ? record.label : name;
+      const type = typeof record.type === 'string' ? record.type : 'string';
+      const description =
+        typeof record.description === 'string' ? record.description : null;
+      const options = normalizeMetadataOptions(record.options);
+      return {
+        name: name.trim(),
+        label,
+        type,
+        description,
+        options: options.length ? options : null,
+        min: typeof record.min === 'number' ? record.min : null,
+        max: typeof record.max === 'number' ? record.max : null,
+        step: typeof record.step === 'number' ? record.step : null
+      } satisfies ScreenerFilterDefinition;
+    })
+    .filter((entry): entry is ScreenerFilterDefinition => Boolean(entry));
+};
+
 const parseScreenerMetadataPayload = (
   payload: { source?: string | null; metadata?: unknown }
 ): ScreenerMetadata => {
   const source = typeof payload.source === 'string' ? payload.source : null;
   const raw = typeof payload.metadata === 'string' ? payload.metadata : null;
+  const payloadRecord = payload as Record<string, unknown>;
+  const instrumentTypes = normalizeMetadataOptions(payloadRecord.instrumentTypes);
+  const locationCodes = normalizeMetadataOptions(payloadRecord.locationCodes);
+  const scanCodesFromPayload = normalizeMetadataOptions(payloadRecord.scanCodes);
+  const filterDefinitions = normalizeFilterDefinitions(payloadRecord.filterDefinitions);
+  if (
+    instrumentTypes.length ||
+    locationCodes.length ||
+    scanCodesFromPayload.length ||
+    filterDefinitions.length
+  ) {
+    return {
+      source,
+      raw: raw ?? null,
+      instruments: instrumentTypes,
+      locations: locationCodes,
+      scanCodes: scanCodesFromPayload,
+      filters: filterDefinitions
+    };
+  }
+  const metadataObject =
+    payload.metadata && typeof payload.metadata === 'object'
+      ? (payload.metadata as Record<string, unknown>)
+      : null;
+  const rawText = raw?.trim() ?? '';
+  const jsonCandidate = rawText.startsWith('{') || rawText.startsWith('[');
+  const parsedFromRaw = (() => {
+    if (!jsonCandidate) {
+      return null;
+    }
+    try {
+      return JSON.parse(rawText) as Record<string, unknown>;
+    } catch (error) {
+      return null;
+    }
+  })();
+
+  const normalizedMetadata = metadataObject || parsedFromRaw;
+  if (normalizedMetadata) {
+    const instruments = normalizeMetadataOptions(normalizedMetadata.instruments);
+    const locations = normalizeMetadataOptions(normalizedMetadata.locations);
+    const scanCodes = normalizeMetadataOptions(
+      normalizedMetadata.scanCodes ?? normalizedMetadata.scan_codes
+    );
+    const filters = normalizeFilterDefinitions(
+      normalizedMetadata.filters ?? normalizedMetadata.filterDefinitions
+    );
+    if (instruments.length || locations.length || scanCodes.length || filters.length) {
+      return {
+        source,
+        raw: raw ?? null,
+        instruments,
+        locations,
+        scanCodes,
+        filters
+      };
+    }
+  }
   if (!raw) {
     return {
       source,

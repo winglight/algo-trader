@@ -538,6 +538,58 @@ class StrategyServiceClient:
                 pass
             raise StrategyServiceResponseError(502, "Invalid files payload") from exc
 
+    async def get_screener_metadata(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/screener/metadata",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def run_screener(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/run",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def list_screener_results(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/screener/results",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def get_screener_result(
+        self, strategy_id: StrategyIdentifier, run_id: str
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/screener/results/{quote(str(run_id), safe='')}",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
     async def list_strategies(
         self,
         *,

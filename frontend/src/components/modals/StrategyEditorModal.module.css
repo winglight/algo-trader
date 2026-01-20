@@ -50,6 +50,11 @@
   color: rgba(15, 23, 42, 0.85);
 }
 
+.fieldTip {
+  font-size: 0.72rem;
+  color: rgba(71, 85, 105, 0.85);
+}
+
 .input,
 .select,
 .textarea {
@@ -74,6 +79,58 @@
 .textarea {
   min-height: 120px;
   resize: vertical;
+}
+
+.combobox {
+  position: relative;
+}
+
+.comboboxList {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: #ffffff;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+  z-index: 20;
+  padding: 0.35rem 0;
+}
+
+.comboboxItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.45rem 0.75rem;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: #0f172a;
+  font-size: 0.78rem;
+}
+
+.comboboxItem:hover,
+.comboboxItem:focus-visible {
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.comboboxLabel {
+  font-weight: 600;
+}
+
+.comboboxValue {
+  font-size: 0.72rem;
+  color: rgba(71, 85, 105, 0.8);
+}
+
+.comboboxDescription {
+  font-size: 0.72rem;
+  color: rgba(71, 85, 105, 0.85);
 }
 
 .switchGroup {
@@ -213,6 +270,43 @@
   font-weight: 600;
   cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+.scanCodeHelpList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.scanCodeHelpItem {
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.scanCodeHelpItem:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.scanCodeHelpTitle {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: inherit;
+}
+
+.scanCodeHelpCode {
+  font-size: 0.72rem;
+  color: rgba(226, 232, 240, 0.85);
+  margin-top: 0.1rem;
+}
+
+.scanCodeHelpDescription {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.8);
+  margin-top: 0.25rem;
 }
 
 .cancelButton {

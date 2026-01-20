@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable, Mapping
@@ -24,6 +25,240 @@ LOGGER = logging.getLogger(__name__)
 _DEFAULT_MARKET_TIMEZONE = "America/New_York"
 _MARKET_OPEN_TIME = time(9, 30)
 _MARKET_CLOSE_TIME = time(16, 0)
+
+
+def _normalise_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _local_tag(tag: str) -> str:
+    if "}" in tag:
+        return tag.rsplit("}", 1)[-1]
+    return tag
+
+
+def _extract_child_text(
+    element: ET.Element,
+    tag_candidates: set[str],
+    *,
+    attribute_candidates: set[str] | None = None,
+) -> str | None:
+    for child in element:
+        tag = _local_tag(child.tag).lower()
+        if tag in tag_candidates:
+            text = _normalise_text(child.text)
+            if text:
+                return text
+    if attribute_candidates:
+        for attr in attribute_candidates:
+            for key in (attr, attr.lower(), attr.upper()):
+                text = _normalise_text(element.attrib.get(key))
+                if text:
+                    return text
+    return None
+
+
+def _iter_list_items(
+    root: ET.Element, list_tags: set[str], item_tags: set[str]
+) -> list[ET.Element]:
+    candidates: list[ET.Element] = []
+    for element in root.iter():
+        if _local_tag(element.tag).lower() in list_tags:
+            for child in list(element):
+                if _local_tag(child.tag).lower() in item_tags:
+                    candidates.append(child)
+    if candidates:
+        return candidates
+    # Fallback: item tags might appear without list wrapper.
+    return [element for element in root.iter() if _local_tag(element.tag).lower() in item_tags]
+
+
+def _parse_scanner_options(
+    root: ET.Element,
+    *,
+    list_tags: set[str],
+    item_tags: set[str],
+    value_tags: set[str],
+    label_tags: set[str],
+    description_tags: set[str],
+    attribute_tags: set[str],
+) -> list[dict[str, Any]]:
+    options: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in _iter_list_items(root, list_tags, item_tags):
+        value = _extract_child_text(item, value_tags, attribute_candidates=attribute_tags)
+        if not value:
+            continue
+        key = value.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        description = _extract_child_text(item, description_tags, attribute_candidates=attribute_tags)
+        label = _extract_child_text(item, label_tags, attribute_candidates=attribute_tags)
+        options.append(
+            {
+                "value": value,
+                "label": label or description or value,
+                "description": description,
+            }
+        )
+    return options
+
+
+def _find_child_text(element: ET.Element, *tag_names: str) -> str | None:
+    wanted = {name.lower() for name in tag_names}
+    for child in list(element):
+        tag = _local_tag(child.tag).lower()
+        if tag in wanted:
+            text = _normalise_text(child.text)
+            if text:
+                return text
+    return None
+
+
+def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
+    if not raw:
+        return {"instrumentTypes": [], "locationCodes": [], "scanCodes": []}
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return {"instrumentTypes": [], "locationCodes": [], "scanCodes": []}
+
+    instrument_types: list[dict[str, Any]] = []
+    seen_instruments: set[str] = set()
+    for element in root.iter():
+        if _local_tag(element.tag).lower() != "instrument":
+            continue
+        value = _find_child_text(element, "type", "code") or _extract_child_text(
+            element, {"type", "code"}, attribute_candidates={"type", "code"}
+        )
+        if not value:
+            continue
+        key = value.lower()
+        if key in seen_instruments:
+            continue
+        seen_instruments.add(key)
+        label = _find_child_text(element, "name", "displayName", "shortName") or value
+        description = _find_child_text(element, "group") or None
+        instrument_types.append(
+            {
+                "value": value,
+                "label": label,
+                "description": description,
+            }
+        )
+
+    location_codes: list[dict[str, Any]] = []
+    seen_locations: set[str] = set()
+    for element in root.iter():
+        if _local_tag(element.tag).lower() != "location":
+            continue
+        value = _find_child_text(element, "locationCode", "code") or _extract_child_text(
+            element, {"locationcode", "code"}, attribute_candidates={"locationCode", "code", "location"}
+        )
+        if not value:
+            continue
+        key = value.lower()
+        if key in seen_locations:
+            continue
+        seen_locations.add(key)
+        label = _find_child_text(element, "displayName", "name") or value
+        instruments = _find_child_text(element, "instruments")
+        route_exchange = _find_child_text(element, "routeExchange")
+        details = [part for part in (instruments, route_exchange) if part]
+        description = " | ".join(details) if details else None
+        location_codes.append(
+            {
+                "value": value,
+                "label": label,
+                "description": description,
+            }
+        )
+
+    scan_codes: list[dict[str, Any]] = []
+    seen_scans: set[str] = set()
+    for element in root.iter():
+        if _local_tag(element.tag).lower() != "scantype":
+            continue
+        value = _find_child_text(element, "scanCode", "code") or _extract_child_text(
+            element, {"scancode", "code"}, attribute_candidates={"scanCode", "code"}
+        )
+        if not value:
+            continue
+        key = value.lower()
+        if key in seen_scans:
+            continue
+        seen_scans.add(key)
+        label = _find_child_text(element, "searchName", "displayName", "name") or value
+        instruments = _find_child_text(element, "instruments")
+        description = _find_child_text(element, "description") or _find_child_text(
+            element, "searchName"
+        )
+        if instruments:
+            suffix = f"Applies to: {instruments}"
+            description = f"{description} | {suffix}" if description else suffix
+        scan_codes.append(
+            {
+                "value": value,
+                "label": label,
+                "description": description,
+            }
+        )
+
+    filter_definitions: list[dict[str, Any]] = []
+    seen_filters: set[str] = set()
+    for element in root.iter():
+        tag = _local_tag(element.tag).lower()
+        if tag not in {"rangefilter", "simplefilter"}:
+            continue
+        category = _find_child_text(element, "category")
+        for child in list(element):
+            if _local_tag(child.tag) != "AbstractField":
+                continue
+            code = _find_child_text(child, "code", "id") or _extract_child_text(
+                child, {"code", "id"}, attribute_candidates={"code", "id"}
+            )
+            if not code:
+                continue
+            key = code.lower()
+            if key in seen_filters:
+                continue
+            seen_filters.add(key)
+            label = _find_child_text(child, "displayName", "label", "name") or code
+            description = category or None
+
+            def _to_float(value: str | None) -> float | None:
+                if value is None:
+                    return None
+                try:
+                    return float(value)
+                except ValueError:
+                    return None
+
+            min_val = _to_float(_find_child_text(child, "minValue"))
+            max_val = _to_float(_find_child_text(child, "maxValue"))
+            step = _to_float(_find_child_text(child, "increment"))
+            filter_definitions.append(
+                {
+                    "name": code,
+                    "label": label,
+                    "type": "number",
+                    "description": description,
+                    "min": min_val,
+                    "max": max_val,
+                    "step": step,
+                }
+            )
+
+    return {
+        "instrumentTypes": instrument_types,
+        "locationCodes": location_codes,
+        "scanCodes": scan_codes,
+        "filterDefinitions": filter_definitions,
+    }
 
 
 @dataclass(slots=True)
@@ -123,12 +358,18 @@ class ScreenerService:
                 LOGGER.debug("Failed to close screener market data client", exc_info=True)
 
     async def get_metadata(self) -> dict[str, Any]:
+        def _build_payload(source: str, raw: str | None) -> dict[str, Any]:
+            parsed = _parse_scanner_metadata(raw)
+            payload = {"source": source, "metadata": raw}
+            payload.update(parsed)
+            return payload
+
         if self._metadata_cache_path:
             try:
                 with open(self._metadata_cache_path, "r", encoding="utf-8") as handle:
                     cached = handle.read()
                 if cached:
-                    return {"source": "cache", "metadata": cached}
+                    return _build_payload("cache", cached)
             except FileNotFoundError:
                 pass
             except Exception:
@@ -144,7 +385,7 @@ class ScreenerService:
                     handle.write(metadata)
             except Exception:
                 LOGGER.debug("Failed to write screener metadata cache", exc_info=True)
-        return {"source": "ib", "metadata": metadata}
+        return _build_payload("ib", metadata)
 
     async def run_screener(
         self, strategy_id: int, *, manual: bool = False
