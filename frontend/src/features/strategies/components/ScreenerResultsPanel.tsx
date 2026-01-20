@@ -22,6 +22,10 @@ interface ScreenerResultsPanelProps {
   showHeader?: boolean;
   showActions?: boolean;
   variant?: 'default' | 'embedded';
+  onSummaryChange?: (summary: {
+    lastResultCount: number | null;
+    lastError: string | null;
+  }) => void;
 }
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -46,7 +50,10 @@ const formatReturnRate = (value: number | null | undefined): string => {
 };
 
 const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResultsPanelProps>(
-  ({ strategyId, showHeader = true, showActions = true, variant = 'default' }, ref) => {
+  (
+    { strategyId, showHeader = true, showActions = true, variant = 'default', onSummaryChange },
+    ref
+  ) => {
     const isEmbedded = variant === 'embedded';
     const dispatch = useAppDispatch();
     const token = useAppSelector((state) => state.auth.token);
@@ -55,6 +62,8 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
     const [detailStatus, setDetailStatus] = useState<RequestStatus>('idle');
     const [detail, setDetail] = useState<ScreenerResultRecord | null>(null);
     const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+    const [lastResultCount, setLastResultCount] = useState<number | null>(null);
+    const [panelError, setPanelError] = useState<string | null>(null);
 
     const selectedRun = useMemo(() => {
       if (!selectedRunId) {
@@ -72,12 +81,14 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
         const results = await listScreenerResults(token, strategyId);
         setHistory(results);
         setHistoryStatus('succeeded');
+        setPanelError(null);
         if (!selectedRunId && results.length) {
           setSelectedRunId(results[0].runId);
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : '加载筛选历史失败';
         setHistoryStatus('failed');
+        setPanelError(message);
         dispatch(addToast({ message, variant: 'error', preventDuplicates: true }));
       }
     }, [dispatch, selectedRunId, strategyId, token]);
@@ -91,9 +102,12 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
         const result = await fetchScreenerResult(token, strategyId, selectedRunId);
         setDetail(result);
         setDetailStatus('succeeded');
+        setPanelError(null);
+        setLastResultCount(Array.isArray(result?.symbols) ? result?.symbols.length : null);
       } catch (error) {
         const message = error instanceof Error ? error.message : '加载筛选明细失败';
         setDetailStatus('failed');
+        setPanelError(message);
         dispatch(addToast({ message, variant: 'error', preventDuplicates: true }));
       }
     }, [dispatch, selectedRunId, strategyId, token]);
@@ -105,6 +119,7 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
       try {
         const run = await runScreenerRequest(token, strategyId);
         const runId = typeof run?.run_id === 'string' ? run.run_id : null;
+        const resultCount = typeof run?.result_count === 'number' ? run.result_count : null;
         await loadHistory();
         if (runId) {
           setSelectedRunId(runId);
@@ -112,10 +127,16 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
           const result = await fetchScreenerResult(token, strategyId, runId);
           setDetail(result);
           setDetailStatus('succeeded');
+          setLastResultCount(Array.isArray(result?.symbols) ? result?.symbols.length : null);
         }
+        if (resultCount !== null) {
+          setLastResultCount(resultCount);
+        }
+        setPanelError(null);
         dispatch(addToast({ message: '筛选任务已触发', variant: 'success', preventDuplicates: true }));
       } catch (error) {
         const message = error instanceof Error ? error.message : '触发筛选失败';
+        setPanelError(message);
         dispatch(addToast({ message, variant: 'error', preventDuplicates: true }));
       }
     }, [dispatch, loadHistory, strategyId, token]);
@@ -146,6 +167,10 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
     useEffect(() => {
       void loadDetail();
     }, [loadDetail]);
+
+    useEffect(() => {
+      onSummaryChange?.({ lastResultCount, lastError: panelError });
+    }, [lastResultCount, onSummaryChange, panelError]);
 
     return (
       <div className={`${styles.panel} ${isEmbedded ? styles.panelEmbedded : ''}`}>

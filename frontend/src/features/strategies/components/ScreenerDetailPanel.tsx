@@ -32,11 +32,11 @@ type ScreenerEntry = {
 const BASE_FIELDS = new Set(['instrument', 'location_code', 'scan_code', 'number_of_rows']);
 
 const MODE_LABELS: Record<string, string> = {
-  manual: '手动',
-  hourly: '每小时',
-  daily: '每日',
-  weekly: '每周',
-  monthly: '每月'
+  manual: '仅手动运行',
+  hourly: '每小时运行',
+  daily: '每日运行',
+  weekly: '每周运行',
+  monthly: '每月运行'
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -126,19 +126,47 @@ const formatFilterValue = (
   return formatFilterToken(value, definition);
 };
 
+const buildFilterMeta = (definition?: ScreenerFilterDefinition | null): string | null => {
+  const parts: string[] = [];
+  const valueType = definition?.type?.trim();
+  if (valueType) {
+    parts.push(`类型：${valueType}`);
+  }
+  const description = definition?.description?.trim();
+  if (description) {
+    parts.push(description);
+  }
+  return parts.length ? parts.join(' · ') : null;
+};
+
 const buildProfileEntries = (
   profile: ScreenerProfileConfig | null,
-  filterDefinitions: Record<string, ScreenerFilterDefinition>
+  filterDefinitions: Record<string, ScreenerFilterDefinition>,
+  metadataOptions: {
+    instruments: ScreenerMetadataOption[];
+    locations: ScreenerMetadataOption[];
+    scanCodes: ScreenerMetadataOption[];
+  }
 ): ScreenerEntry[] => {
   if (!profile) {
     return [];
   }
 
+  const instrumentLabel =
+    findOptionLabel(metadataOptions.instruments, profile.instrument) ??
+    formatValue(profile.instrument);
+  const locationLabel =
+    findOptionLabel(metadataOptions.locations, profile.location_code) ??
+    formatValue(profile.location_code);
+  const scanCodeLabel =
+    findOptionLabel(metadataOptions.scanCodes, profile.scan_code) ??
+    formatValue(profile.scan_code);
+
   const entries: ScreenerEntry[] = [
-    { label: 'Instrument', value: formatValue(profile.instrument) },
-    { label: 'Location', value: formatValue(profile.location_code) },
-    { label: 'Scan Code', value: formatValue(profile.scan_code) },
-    { label: 'Rows', value: formatValue(profile.number_of_rows) }
+    { label: '资产类型', value: instrumentLabel },
+    { label: '市场范围', value: locationLabel },
+    { label: '扫描代码', value: scanCodeLabel },
+    { label: '结果数量', value: formatValue(profile.number_of_rows) }
   ];
 
   Object.entries(profile)
@@ -147,7 +175,7 @@ const buildProfileEntries = (
       const definition = filterDefinitions[key];
       entries.push({
         label: definition?.label ?? key,
-        description: definition?.description ?? null,
+        description: buildFilterMeta(definition),
         value: formatFilterValue(value, definition)
       });
     });
@@ -157,14 +185,20 @@ const buildProfileEntries = (
 
 const buildScheduleEntries = (schedule: ScreenerScheduleConfig | null): ScreenerEntry[] => {
   const modeLabel = schedule?.mode ? MODE_LABELS[schedule.mode] ?? schedule.mode : '—';
+  const skipWeekendsLabel =
+    schedule?.skip_weekends === null || schedule?.skip_weekends === undefined
+      ? null
+      : schedule.skip_weekends
+        ? '跳过周末'
+        : '不跳过周末';
   return [
-    { label: 'Mode', value: formatValue(modeLabel) },
-    { label: 'Time', value: formatValue(schedule?.time) },
-    { label: 'Minute', value: formatValue(schedule?.minute) },
-    { label: 'Weekday', value: formatValue(schedule?.weekday) },
-    { label: 'Day', value: formatValue(schedule?.day) },
-    { label: 'Timezone', value: formatValue(schedule?.timezone) },
-    { label: 'Skip Weekends', value: formatValue(schedule?.skip_weekends) }
+    { label: '运行方式', value: formatValue(modeLabel) },
+    { label: '执行时间', value: formatValue(schedule?.time) },
+    { label: '分钟', value: formatValue(schedule?.minute) },
+    { label: '星期', value: formatValue(schedule?.weekday) },
+    { label: '日期', value: formatValue(schedule?.day) },
+    { label: '时区', value: formatValue(schedule?.timezone) },
+    { label: '周末处理', value: formatValue(skipWeekendsLabel) }
   ];
 };
 
@@ -173,6 +207,13 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
   const token = useAppSelector((state) => state.auth.token);
   const [metadataStatus, setMetadataStatus] = useState<RequestStatus>('idle');
   const [metadataDefinitions, setMetadataDefinitions] = useState<Record<string, ScreenerFilterDefinition>>({});
+  const [metadataOptions, setMetadataOptions] = useState<{
+    instruments: ScreenerMetadataOption[];
+    locations: ScreenerMetadataOption[];
+    scanCodes: ScreenerMetadataOption[];
+  }>({ instruments: [], locations: [], scanCodes: [] });
+  const [lastResultCount, setLastResultCount] = useState<number | null>(null);
+  const [lastErrorMessage, setLastErrorMessage] = useState<string | null>(null);
   const resultsRef = useRef<ScreenerResultsPanelHandle>(null);
 
   useEffect(() => {
@@ -193,6 +234,11 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
           {}
         );
         setMetadataDefinitions(definitionMap);
+        setMetadataOptions({
+          instruments: metadata.instruments ?? [],
+          locations: metadata.locations ?? [],
+          scanCodes: metadata.scanCodes ?? []
+        });
         setMetadataStatus('succeeded');
       })
       .catch((error: unknown) => {
@@ -207,8 +253,8 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
   const schedule = detail?.screenerSchedule ?? strategy?.screenerSchedule ?? null;
 
   const profileEntries = useMemo(
-    () => buildProfileEntries(profile, metadataDefinitions),
-    [metadataDefinitions, profile]
+    () => buildProfileEntries(profile, metadataDefinitions, metadataOptions),
+    [metadataDefinitions, metadataOptions, profile]
   );
 
   const scheduleEntries = useMemo(() => buildScheduleEntries(schedule), [schedule]);
@@ -232,6 +278,14 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
     resultsRef.current?.refresh();
   }, []);
 
+  const handleResultsSummary = useCallback(
+    (summary: { lastResultCount: number | null; lastError: string | null }) => {
+      setLastResultCount(summary.lastResultCount);
+      setLastErrorMessage(summary.lastError);
+    },
+    []
+  );
+
   return (
     <div className={styles.container}>
       <header className={styles.header}>
@@ -244,6 +298,10 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
             <div className={styles.statusItem}>
               <span className={styles.statusLabel}>最近运行</span>
               <span className={styles.statusValue}>{formatTimestamp(lastRun)}</span>
+            </div>
+            <div className={styles.statusItem}>
+              <span className={styles.statusLabel}>最后结果数量</span>
+              <span className={styles.statusValue}>{formatValue(lastResultCount)}</span>
             </div>
             <div className={styles.statusItem}>
               <span className={styles.statusLabel}>运行状态</span>
@@ -316,7 +374,11 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
             showHeader={false}
             showActions={false}
             variant="embedded"
+            onSummaryChange={handleResultsSummary}
           />
+          {lastErrorMessage ? (
+            <div className={styles.errorBanner}>{lastErrorMessage}</div>
+          ) : null}
         </section>
       </div>
     </div>
