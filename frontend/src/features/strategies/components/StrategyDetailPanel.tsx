@@ -64,7 +64,7 @@ import {
   type RuntimeLogEntry
 } from './runtimeMetrics';
 import { includesKeyword, KLINE_KEYWORDS, SCREENER_KEYWORDS } from './strategyKeywords';
-import ScreenerResultsPanel from './ScreenerResultsPanel';
+import ScreenerDetailContainer from './ScreenerDetailContainer';
 
 export { formatTimestamp } from './formatTimestamp';
 
@@ -2435,6 +2435,15 @@ function StrategyDetailPanel({
       setActiveTab('summary');
     }
   }, [activeTab, isScreenerStrategy]);
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      return;
+    }
+    if (isScreenerStrategy) {
+      setActiveTab('screener');
+    }
+  }, [isScreenerStrategy, strategy?.id]);
   const isDynamicOrbStrategy = useMemo(
     () => normalizedRuntimeTemplate.includes('dynamic_orb_breakout'),
     [normalizedRuntimeTemplate]
@@ -5014,62 +5023,67 @@ function StrategyDetailPanel({
         <div className={styles.notice}>已进入 HTTP 轮询模式，数据刷新频率可能降低。</div>
       ) : null}
 
-      <nav className={styles.tabNav}>
-        <button
-          type="button"
-          className={activeTab === 'summary' ? styles.activeTab : styles.tabButton}
-          onClick={() => setActiveTab('summary')}
-        >
-          Summary
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'risk' ? styles.activeTab : styles.tabButton}
-          onClick={() => setActiveTab('risk')}
-        >
-          Risk Control Settings
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'orders' ? styles.activeTab : styles.tabButton}
-          onClick={() => setActiveTab('orders')}
-        >
-          Orders &amp; PnL
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'visual' ? styles.activeTab : styles.tabButton}
-          onClick={() => setActiveTab('visual')}
-        >
-          Visual Metrics
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'candles' ? styles.activeTab : styles.tabButton}
-          onClick={() => setActiveTab('candles')}
-        >
-          Strategy Candles
-        </button>
-        <button
-          type="button"
-          className={activeTab === 'calendar' ? styles.activeTab : styles.tabButton}
-          onClick={() => setActiveTab('calendar')}
-        >
-          PnL Calendar
-        </button>
-        {isScreenerStrategy ? (
+      {!isScreenerStrategy ? (
+        <nav className={styles.tabNav}>
           <button
             type="button"
-            className={activeTab === 'screener' ? styles.activeTab : styles.tabButton}
-            onClick={() => setActiveTab('screener')}
+            className={activeTab === 'summary' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('summary')}
           >
-            Screener
+            Summary
           </button>
-        ) : null}
-      </nav>
+          <button
+            type="button"
+            className={activeTab === 'risk' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('risk')}
+          >
+            Risk Control Settings
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'orders' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('orders')}
+          >
+            Orders &amp; PnL
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'visual' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('visual')}
+          >
+            Visual Metrics
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'candles' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('candles')}
+          >
+            Strategy Candles
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'calendar' ? styles.activeTab : styles.tabButton}
+            onClick={() => setActiveTab('calendar')}
+          >
+            PnL Calendar
+          </button>
+        </nav>
+      ) : null}
 
       <section className={styles.tabPanel}>
-        {activeTab === 'summary' ? (
+        {isScreenerStrategy ? (
+          strategy?.id ? (
+            <ScreenerDetailContainer
+              strategyId={strategy.id}
+              profile={detail?.screenerProfile ?? strategy?.screenerProfile ?? null}
+              schedule={detail?.screenerSchedule ?? strategy?.screenerSchedule ?? null}
+              description={strategyDescription}
+            />
+          ) : (
+            <div className={styles.statusMessage}>暂无可用的筛选策略。</div>
+          )
+        ) : null}
+        {!isScreenerStrategy && activeTab === 'summary' ? (
           <div className={styles.summaryGrid}>
             <div className={styles.summaryColumn}>
               {summaryMode === 'kline' ? (
@@ -5995,7 +6009,7 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
-        {activeTab === 'risk' ? (
+        {activeTab === 'risk' && !isScreenerStrategy ? (
           <div className={styles.riskSection}>
             <div className={styles.riskForm}>
               {riskLoading ? (
@@ -6120,7 +6134,7 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
-        {activeTab === 'orders' ? (
+        {activeTab === 'orders' && !isScreenerStrategy ? (
           <div className={styles.ordersSection}>
             <div className={styles.ordersMeta}>
               <div className={styles.ordersMetaGroup}>
@@ -6261,7 +6275,7 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
-        {activeTab === 'visual' ? (
+        {activeTab === 'visual' && !isScreenerStrategy ? (
           <div className={styles.visualSection}>
             {chartsLoading && !performanceCharts ? (
               <div className={styles.statusMessage}>图表数据加载中...</div>
@@ -6298,7 +6312,7 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
-        {activeTab === 'calendar' ? (
+        {activeTab === 'calendar' && !isScreenerStrategy ? (
           <div className={styles.calendarSection}>
             {calendarLoading && !calendarData ? (
               <div className={styles.statusMessage}>日历数据加载中...</div>
@@ -6316,15 +6330,7 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
-        {activeTab === 'screener' && isScreenerStrategy ? (
-          strategy?.id ? (
-            <ScreenerResultsPanel strategyId={strategy.id} />
-          ) : (
-            <div className={styles.statusMessage}>暂无可用的筛选策略。</div>
-          )
-        ) : null}
-
-        {activeTab === 'candles' ? (
+        {activeTab === 'candles' && !isScreenerStrategy ? (
           <div className={styles.candlesSection}>
             <div className={styles.candlesControls}>
               <label htmlFor="candles-interval">Interval</label>
