@@ -64,7 +64,7 @@ import {
   type RuntimeLogEntry
 } from './runtimeMetrics';
 import { includesKeyword, KLINE_KEYWORDS, SCREENER_KEYWORDS } from './strategyKeywords';
-import ScreenerDetailContainer from './ScreenerDetailContainer';
+import ScreenerDetailPanel from './ScreenerDetailPanel';
 
 export { formatTimestamp } from './formatTimestamp';
 
@@ -5073,12 +5073,7 @@ function StrategyDetailPanel({
       <section className={styles.tabPanel}>
         {isScreenerStrategy ? (
           strategy?.id ? (
-            <ScreenerDetailContainer
-              strategyId={strategy.id}
-              profile={detail?.screenerProfile ?? strategy?.screenerProfile ?? null}
-              schedule={detail?.screenerSchedule ?? strategy?.screenerSchedule ?? null}
-              description={strategyDescription}
-            />
+            <ScreenerDetailPanel strategy={strategy} detail={detail ?? null} />
           ) : (
             <div className={styles.statusMessage}>暂无可用的筛选策略。</div>
           )
