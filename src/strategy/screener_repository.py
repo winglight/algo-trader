@@ -82,7 +82,7 @@ def _serialize_datetime(value: datetime) -> str:
         value = value.replace(tzinfo=timezone.utc)
     else:
         value = value.astimezone(timezone.utc)
-    return value.isoformat()
+    return value.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _deserialize_datetime(raw: Any) -> datetime | None:
@@ -94,7 +94,10 @@ def _deserialize_datetime(raw: Any) -> datetime | None:
     try:
         value = datetime.fromisoformat(text)
     except ValueError:
-        return None
+        try:
+            value = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)

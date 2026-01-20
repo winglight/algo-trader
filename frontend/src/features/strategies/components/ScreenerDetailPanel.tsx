@@ -32,18 +32,18 @@ type ScreenerEntry = {
 const BASE_FIELDS = new Set(['instrument', 'location_code', 'scan_code', 'number_of_rows']);
 
 const MODE_LABELS: Record<string, string> = {
-  manual: '仅手动运行',
-  hourly: '每小时运行',
-  daily: '每日运行',
-  weekly: '每周运行',
-  monthly: '每月运行'
+  manual: '仅手动筛选',
+  hourly: '每小时筛选',
+  daily: '每日筛选',
+  weekly: '每周筛选',
+  monthly: '每月筛选'
 };
 
 const STATUS_LABELS: Record<string, string> = {
-  running: '运行中',
+  running: '定时中',
   error: '异常',
-  starting: '启动中',
-  stopped: '已停止'
+  starting: '准备中',
+  stopped: '未启用'
 };
 
 const formatValue = (value: unknown): string => {
@@ -304,7 +304,7 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
               <span className={styles.statusValue}>{formatValue(lastResultCount)}</span>
             </div>
             <div className={styles.statusItem}>
-              <span className={styles.statusLabel}>运行状态</span>
+              <span className={styles.statusLabel}>定时状态</span>
               <span className={`${styles.statusBadge} ${styles[`status-${status}`] ?? ''}`}>
                 {statusLabel}
               </span>
@@ -312,7 +312,7 @@ function ScreenerDetailPanel({ strategy, detail }: ScreenerDetailPanelProps) {
           </div>
           <div className={styles.actions}>
             <button type="button" className={styles.primaryButton} onClick={handleRun}>
-              手动运行
+              手动筛选
             </button>
             <button type="button" className={styles.secondaryButton} onClick={handleRefresh}>
               刷新

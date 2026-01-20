@@ -614,6 +614,12 @@ class StrategyCreateRequest(BaseModel):
         None,
         description="Optional trading schedule configuration",
     )
+    screener_profile: dict[str, Any] | None = Field(
+        None, description="Screener profile payload for IB scanner integrations"
+    )
+    screener_schedule: dict[str, Any] | None = Field(
+        None, description="Scheduling metadata for screener runs"
+    )
     auto_start: bool = Field(False, description="Whether the strategy should start automatically")
     ignore_schedule: bool = Field(
         False,
@@ -635,6 +641,10 @@ class StrategyCreateRequest(BaseModel):
             "auto_start": self.auto_start,
             "ignore_schedule": self.ignore_schedule,
         }
+        if self.screener_profile is not None:
+            payload["screener_profile"] = self.screener_profile
+        if self.screener_schedule is not None:
+            payload["screener_schedule"] = self.screener_schedule
         if self.schedule is not None:
             payload["schedule"] = self.schedule.to_payload()
         if file_path is not None:

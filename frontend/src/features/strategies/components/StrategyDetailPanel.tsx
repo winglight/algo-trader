@@ -5000,24 +5000,28 @@ function StrategyDetailPanel({
         ) : null}
       </header>
 
-      <div className={styles.kpiGrid}>
-        {summaryCards.map((card) => (
-          <div key={card.label} className={styles.kpiCard}>
-            <span className={styles.kpiLabel}>{card.label}</span>
-            <span className={styles.kpiValue}>{card.value}</span>
+      {!isScreenerStrategy ? (
+        <>
+          <div className={styles.kpiGrid}>
+            {summaryCards.map((card) => (
+              <div key={card.label} className={styles.kpiCard}>
+                <span className={styles.kpiLabel}>{card.label}</span>
+                <span className={styles.kpiValue}>{card.value}</span>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
 
-      <div className={styles.performanceMeta}>
-        <span>数据来源：{performance?.updatedAt ? '实时统计' : '—'}</span>
-        <span>
-          更新时间：
-          {formatTimestamp(
-            performance?.updatedAt ?? metricsUpdatedAt ?? metricsLastUpdatedAt
-          )}
-        </span>
-      </div>
+          <div className={styles.performanceMeta}>
+            <span>数据来源：{performance?.updatedAt ? '实时统计' : '—'}</span>
+            <span>
+              更新时间：
+              {formatTimestamp(
+                performance?.updatedAt ?? metricsUpdatedAt ?? metricsLastUpdatedAt
+              )}
+            </span>
+          </div>
+        </>
+      ) : null}
 
       {fallbackMode === 'http-polling' ? (
         <div className={styles.notice}>已进入 HTTP 轮询模式，数据刷新频率可能降低。</div>
