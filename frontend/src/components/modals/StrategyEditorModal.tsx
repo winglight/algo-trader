@@ -12,7 +12,12 @@ import type {
 } from '@features/dashboard/types';
 import type { SaveStrategyArgs } from '@store/thunks/strategies';
 import { useAppSelector } from '@store/hooks';
-import { fetchScreenerMetadata, type ScreenerFilterDefinition, type ScreenerMetadata } from '@services/strategyApi';
+import {
+  fetchScreenerMetadata,
+  getStrategyDetailSnapshot,
+  type ScreenerFilterDefinition,
+  type ScreenerMetadata
+} from '@services/strategyApi';
 import { FieldHelp } from '@components/FieldHelp';
 
 interface StrategyEditorModalProps {
@@ -681,6 +686,31 @@ const toStrategyNameFromFile = (filePath: string): string => {
     .join('');
 };
 
+const buildScreenerDrafts = (
+  profile: Record<string, unknown> | null
+): {
+  instrument: string;
+  location: string;
+  scanCode: string;
+  numberOfRows: string;
+  filters: ScreenerFilterDraft[];
+} => {
+  const instrument = typeof profile?.instrument === 'string' ? profile.instrument : '';
+  const location = typeof profile?.location_code === 'string' ? profile.location_code : '';
+  const scanCode = typeof profile?.scan_code === 'string' ? profile.scan_code : '';
+  const numberOfRows =
+    profile?.number_of_rows !== undefined && profile?.number_of_rows !== null
+      ? String(profile.number_of_rows)
+      : defaultFormState.screenerNumberOfRows;
+  const filters = profile
+    ? Object.entries(profile)
+        .filter(([key]) => !SCREENER_BASE_FIELDS.has(key))
+        .map((entry) => toScreenerFilterDraft(entry))
+    : [];
+
+  return { instrument, location, scanCode, numberOfRows, filters };
+};
+
 function StrategyEditorModal({
   open,
   strategy,
@@ -705,6 +735,7 @@ function StrategyEditorModal({
     'idle' | 'loading' | 'succeeded' | 'failed'
   >('idle');
   const [screenerMetadataError, setScreenerMetadataError] = useState<string | null>(null);
+  const [detailLoadedFor, setDetailLoadedFor] = useState<string | null>(null);
 
   const availableTemplates = useMemo(() => {
     const merged: StrategyTemplateItem[] = [];
@@ -780,21 +811,7 @@ function StrategyEditorModal({
       : [];
 
     const screenerProfile = (strategy?.screenerProfile ?? null) as Record<string, unknown> | null;
-    const screenerInstrument =
-      typeof screenerProfile?.instrument === 'string' ? screenerProfile.instrument : '';
-    const screenerLocation =
-      typeof screenerProfile?.location_code === 'string' ? screenerProfile.location_code : '';
-    const screenerScanCode =
-      typeof screenerProfile?.scan_code === 'string' ? screenerProfile.scan_code : '';
-    const screenerNumberOfRows =
-      screenerProfile?.number_of_rows !== undefined && screenerProfile?.number_of_rows !== null
-        ? String(screenerProfile.number_of_rows)
-        : defaultFormState.screenerNumberOfRows;
-    const screenerFilters = screenerProfile
-      ? Object.entries(screenerProfile)
-          .filter(([key]) => !SCREENER_BASE_FIELDS.has(key))
-          .map((entry) => toScreenerFilterDraft(entry))
-      : [];
+    const screenerDrafts = buildScreenerDrafts(screenerProfile);
     const screenerSchedule = normalizeScreenerSchedule(
       (strategy?.screenerSchedule ?? null) as Record<string, unknown> | null
     );
@@ -821,16 +838,75 @@ function StrategyEditorModal({
       strategyFile: derivedStrategyFile,
       fileMode: derivedFileMode,
       autoGenerateFile: !normalizedExistingFilePath,
-      screenerInstrument,
-      screenerLocation,
-      screenerScanCode,
-      screenerNumberOfRows,
-      screenerFilters,
+      screenerInstrument: screenerDrafts.instrument,
+      screenerLocation: screenerDrafts.location,
+      screenerScanCode: screenerDrafts.scanCode,
+      screenerNumberOfRows: screenerDrafts.numberOfRows,
+      screenerFilters: screenerDrafts.filters,
       screenerSchedule
     });
     setValidationError(null);
     setMetadataAppliedFor(null);
+    setDetailLoadedFor(null);
   }, [open, strategy]);
+
+  useEffect(() => {
+    if (!open || !strategy?.id || !token) {
+      return;
+    }
+    if (detailLoadedFor === strategy.id) {
+      return;
+    }
+    const missingScreener =
+      !strategy.screenerProfile ||
+      Object.keys(strategy.screenerProfile as Record<string, unknown>).length === 0;
+    if (!missingScreener) {
+      setDetailLoadedFor(strategy.id);
+      return;
+    }
+    let active = true;
+    getStrategyDetailSnapshot(token, strategy.id)
+      .then(({ detail }) => {
+        if (!active || detail?.id !== strategy.id) {
+          return;
+        }
+        const profile = (detail.screenerProfile ?? null) as Record<string, unknown> | null;
+        const schedule = (detail.screenerSchedule ?? null) as Record<string, unknown> | null;
+        const screenerDrafts = buildScreenerDrafts(profile);
+        setFormState((previous) => {
+          const shouldApply =
+            !previous.screenerInstrument &&
+            !previous.screenerLocation &&
+            !previous.screenerScanCode &&
+            previous.screenerFilters.length === 0;
+          if (!shouldApply) {
+            return previous;
+          }
+          return {
+            ...previous,
+            screenerInstrument: screenerDrafts.instrument,
+            screenerLocation: screenerDrafts.location,
+            screenerScanCode: screenerDrafts.scanCode,
+            screenerNumberOfRows: screenerDrafts.numberOfRows,
+            screenerFilters: screenerDrafts.filters,
+            screenerSchedule: normalizeScreenerSchedule(schedule)
+          };
+        });
+      })
+      .catch(() => {
+        if (!active) {
+          return;
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setDetailLoadedFor(strategy.id);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [detailLoadedFor, open, strategy?.id, strategy?.screenerProfile, token]);
 
   const selectedTemplate = useMemo(
     () => availableTemplates.find((template) => template.id === formState.templateId) ?? null,

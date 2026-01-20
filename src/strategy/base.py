@@ -254,6 +254,8 @@ class BaseStrategy:
 
         applied: Dict[str, Any] = {}
         definitions = self._parameter_definitions
+        if not definitions:
+            return {}
         for key, raw_value in updates.items():
             if key not in definitions:
                 raise StrategyError(f"Parameter '{key}' is not configurable for {self.name}")

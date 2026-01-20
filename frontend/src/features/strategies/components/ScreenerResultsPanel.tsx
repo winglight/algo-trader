@@ -189,7 +189,7 @@ const ScreenerResultsPanel = forwardRef<ScreenerResultsPanelHandle, ScreenerResu
             {showActions ? (
               <div className={styles.actions}>
                 <button type="button" className={styles.primaryButton} onClick={handleRun}>
-                  手动运行
+                  手动筛选
                 </button>
                 <button type="button" className={styles.secondaryButton} onClick={handleRefresh}>
                   刷新
