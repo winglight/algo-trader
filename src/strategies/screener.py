@@ -8,7 +8,7 @@ from typing import Any, Mapping
 from src.strategy.base import BaseStrategy
 
 
-@dataclass(slots=True)
+@dataclass
 class ScreenerStrategy(BaseStrategy):
     """Strategy wrapper for IB screener configurations."""
 
