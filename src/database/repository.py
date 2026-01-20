@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping as MappingABC, Sequence
+from collections.abc import Awaitable, Callable, Mapping as MappingABC, Sequence
 from inspect import isawaitable
 from typing import Any
 
@@ -36,16 +36,19 @@ class BaseRepository:
         return await self._run(sql, parameters, commit=commit)
 
     async def fetch_all(self, sql: str, parameters: Sequence | None = None) -> list:
-        result = await self._run(sql, parameters, commit=False)
-        rows = await self._consume(result, many=True)
-        return rows
+        async def _consume_all(result: AsyncCursorResult) -> list[MappingABC[str, Any]]:
+            return await self._consume(result, many=True)
+
+        return await self._run(sql, parameters, commit=False, consumer=_consume_all)
 
     async def fetch_one(self, sql: str, parameters: Sequence | None = None):
-        result = await self._run(sql, parameters, commit=False)
-        rows = await self._consume(result, many=False)
-        if not rows:
-            return None
-        return rows[0]
+        async def _consume_one(result: AsyncCursorResult) -> MappingABC[str, Any] | None:
+            rows = await self._consume(result, many=False)
+            if not rows:
+                return None
+            return rows[0]
+
+        return await self._run(sql, parameters, commit=False, consumer=_consume_one)
 
     async def _consume(self, result, *, many: bool) -> list[MappingABC[str, Any]]:
         """Normalize DB-API rows to plain mappings."""
@@ -104,16 +107,20 @@ class BaseRepository:
         parameters: Sequence | None,
         *,
         commit: bool,
-    ) -> AsyncCursorResult:
+        consumer: Callable[[AsyncCursorResult], Awaitable[Any]] | None = None,
+    ) -> Any:
         delays = self._retry_policy.delays() or [0.0]
         attempt = 0
         while True:
             try:
                 async with self._session_factory() as session:
                     result = await session.execute(sql, tuple(parameters or ()))
+                    output: Any = result
+                    if consumer is not None:
+                        output = await consumer(result)
                     if commit:
                         await session.commit()
-                    return result
+                    return output
             except Exception:  # noqa: BLE001
                 delay = delays[min(attempt, len(delays) - 1)]
                 attempt += 1
