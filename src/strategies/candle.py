@@ -278,6 +278,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _subscription_heartbeat_interval: float = field(
         default=15.0, init=False, repr=False
     )
+    _initial_backfill_requested: bool = field(default=False, init=False, repr=False)
     _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
     _last_bar_received_at: datetime | None = field(default=None, init=False, repr=False)
     _last_bar_skip_log_at: datetime | None = field(default=None, init=False, repr=False)

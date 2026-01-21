@@ -284,6 +284,9 @@ export class StrategyRealtimeClient {
       const performanceState = this.stateProvider().strategies.performance;
       await Promise.allSettled(
         strategies.map(async (strategy) => {
+          if (isScreenerStrategy(strategy)) {
+            return;
+          }
           const existing =
             performanceState[strategy.id]?.day ??
             (strategy.performanceSnapshot?.period === 'day'

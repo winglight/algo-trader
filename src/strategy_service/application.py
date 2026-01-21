@@ -388,9 +388,9 @@ def _auto_configure_redis_manager(
         return
 
     if settings.socket_timeout is None:
-        settings.socket_timeout = 3.0
+        settings.socket_timeout = 30.0
     if settings.socket_connect_timeout is None:
-        settings.socket_connect_timeout = 3.0
+        settings.socket_connect_timeout = 10.0
 
     resources.redis_manager = RedisClientManager(settings)
     LOGGER.info("Configured RedisClientManager from %s", redis_url)

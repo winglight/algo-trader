@@ -63,7 +63,8 @@ import {
   RuntimeLogTone,
   type RuntimeLogEntry
 } from './runtimeMetrics';
-import { includesKeyword, KLINE_KEYWORDS, SCREENER_KEYWORDS } from './strategyKeywords';
+import { includesKeyword, KLINE_KEYWORDS } from './strategyKeywords';
+import { isScreenerStrategy as checkIsScreenerStrategy } from '../utils/strategyKind';
 import ScreenerDetailPanel from './ScreenerDetailPanel';
 
 export { formatTimestamp } from './formatTimestamp';
@@ -2425,9 +2426,15 @@ function StrategyDetailPanel({
   }, [explicitIsKlineStrategy, normalizedRuntimeTemplate]);
   const isScreenerStrategy = useMemo(
     () =>
-      includesKeyword(normalizedRuntimeTemplate, SCREENER_KEYWORDS) ||
-      Boolean(detail?.screenerProfile ?? strategy?.screenerProfile),
-    [normalizedRuntimeTemplate, detail?.screenerProfile, strategy?.screenerProfile]
+      checkIsScreenerStrategy(strategy) ||
+      (strategy
+        ? checkIsScreenerStrategy({
+            ...strategy,
+            templateId: normalizedRuntimeTemplate,
+            screenerProfile: detail?.screenerProfile ?? strategy.screenerProfile
+          })
+        : false),
+    [normalizedRuntimeTemplate, detail?.screenerProfile, strategy]
   );
 
   useEffect(() => {
@@ -2525,7 +2532,7 @@ function StrategyDetailPanel({
       section: StrategyPerformanceSection,
       options: { page?: number; pageSize?: number } = {}
     ) => {
-      if (!strategy?.id) {
+      if (!strategy?.id || isScreenerStrategy) {
         return;
       }
       const resolvedPage = section === 'orders' ? options.page ?? 1 : options.page;
@@ -4199,21 +4206,23 @@ function StrategyDetailPanel({
     if (!strategy?.id) return;
     if (exitModeString !== 'atr' && exitModeString !== 'trailing_atr') return;
     if (!authToken) return;
+    if (isScreenerStrategy) return;
     const symbol = candlesSymbol ?? detail?.primarySymbol ?? strategy?.symbol ?? null;
     if (!symbol) return;
     const payload: MarketSubscriptionStartPayload = { symbol, enableTicker: true, enableBars: true };
     if (clientId) payload.ownerId = `ws:${clientId}`;
     void startMarketSubscription(authToken, payload).catch(() => {});
-  }, [strategy?.id, exitModeString, authToken, clientId, candlesSymbol, detail?.primarySymbol, strategy?.symbol]);
+  }, [strategy?.id, exitModeString, authToken, clientId, candlesSymbol, detail?.primarySymbol, strategy?.symbol, isScreenerStrategy]);
 
   useEffect(() => {
     if (!strategy?.id) return;
     if (exitModeString !== 'atr' && exitModeString !== 'trailing_atr') return;
     if (candlestickBars.length) return;
+    if (isScreenerStrategy) return;
     void dispatch(
       loadStrategyCandles({ strategyId: strategy.id, interval: resolvedCandlesInterval ?? '5m' })
     );
-  }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval]);
+  }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval, isScreenerStrategy]);
 
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),
