@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from ..models import TradeLogRecord, TradeLogType
-from ..repository import TradeLogRepository
+from ..repository import OrderRepository, TradeLogRepository
+from ..services.trade_logs import compute_weekly_trade_log_metrics
 
 __all__ = ["router"]
 
@@ -23,6 +24,7 @@ WEEKLY_READONLY_FIELDS = {
     "weekly_max_win",
     "weekly_max_loss",
     "weekly_win_rate",
+    "follows_daily_limit",
 }
 
 
@@ -90,67 +92,30 @@ def _get_trade_log_repository(request: Request) -> TradeLogRepository:
     return repository
 
 
-def _extract_trade_pnl(entry: Any) -> float | None:
-    if entry is None:
-        return None
-    if isinstance(entry, (int, float)):
-        return float(entry)
-    if isinstance(entry, Mapping):
-        for key in ("pnl", "profit", "return"):
-            if key in entry and entry[key] is not None:
-                try:
-                    return float(entry[key])
-                except (TypeError, ValueError):
-                    continue
-    return None
-
-
-def _compute_weekly_metrics(associated_trades: Iterable[Any] | Mapping[str, Any] | None) -> dict[str, Any]:
-    if isinstance(associated_trades, Mapping):
-        trades_list = list(associated_trades.values())
-    else:
-        trades_list = list(associated_trades) if associated_trades else []
-    if not trades_list:
-        return {
-            "weekly_total_trades": 0,
-            "weekly_pnl_result": 0.0,
-            "weekly_max_win": None,
-            "weekly_max_loss": None,
-            "weekly_win_rate": None,
-        }
-
-    pnl_values: list[float] = []
-    for entry in trades_list:
-        pnl_value = _extract_trade_pnl(entry)
-        if pnl_value is not None:
-            pnl_values.append(pnl_value)
-
-    weekly_total = len(trades_list)
-    pnl_total = float(sum(pnl_values)) if pnl_values else 0.0
-    wins = [value for value in pnl_values if value > 0]
-    losses = [value for value in pnl_values if value < 0]
-    max_win = max(wins) if wins else None
-    max_loss = min(losses) if losses else None
-    win_rate = (len(wins) / len(pnl_values)) if pnl_values else None
-
-    return {
-        "weekly_total_trades": weekly_total,
-        "weekly_pnl_result": pnl_total,
-        "weekly_max_win": max_win,
-        "weekly_max_loss": max_loss,
-        "weekly_win_rate": win_rate,
-    }
+def _get_order_repository(request: Request) -> OrderRepository:
+    repository = getattr(request.app.state, "order_repository", None)
+    if repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Order repository unavailable",
+        )
+    return repository
 
 
 def _apply_trade_log_rules(
     payload: dict[str, Any],
     *,
     log_type: TradeLogType,
-    associated_trades: Iterable[Any] | Mapping[str, Any] | None,
+    weekly_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     normalized = dict(payload)
     if log_type == TradeLogType.WEEKLY:
-        normalized.update(_compute_weekly_metrics(associated_trades))
+        if weekly_metrics is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Weekly metrics unavailable",
+            )
+        normalized.update(weekly_metrics)
     else:
         for field in WEEKLY_READONLY_FIELDS:
             normalized[field] = None
@@ -182,10 +147,14 @@ async def list_trade_logs(
 async def create_trade_log(request: Request, payload: TradeLogPayload) -> dict[str, Any]:
     repository = _get_trade_log_repository(request)
     log_type = payload.type
+    weekly_metrics = None
+    if log_type == TradeLogType.WEEKLY:
+        order_repository = _get_order_repository(request)
+        weekly_metrics = await compute_weekly_trade_log_metrics(order_repository, payload.date)
     normalized = _apply_trade_log_rules(
         payload.model_dump(),
         log_type=log_type,
-        associated_trades=payload.associated_trades,
+        weekly_metrics=weekly_metrics,
     )
     record = TradeLogRecord(**normalized)
     created = await repository.create(record)
@@ -213,11 +182,17 @@ async def update_trade_log(
     if log_type is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="type is required")
 
-    associated_trades = update_payload.get("associated_trades", existing.associated_trades)
+    weekly_metrics = None
+    if log_type == TradeLogType.WEEKLY:
+        order_repository = _get_order_repository(request)
+        log_date = update_payload.get("date") or existing.date
+        if log_date is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="date is required")
+        weekly_metrics = await compute_weekly_trade_log_metrics(order_repository, log_date)
     update_payload = _apply_trade_log_rules(
         update_payload,
         log_type=log_type,
-        associated_trades=associated_trades,
+        weekly_metrics=weekly_metrics,
     )
     update_payload["type"] = log_type
 
