@@ -43,6 +43,7 @@ import {
   type WebSocketSubscription
 } from './websocketHub';
 import { normalizeTimestampToUtc } from '../utils/timezone.js';
+import { isScreenerStrategy } from '@features/strategies/utils/strategyKind';
 
 interface StrategyRealtimeClientOptions {
   dispatch: AppDispatch;
