@@ -40,7 +40,7 @@ from .config import (
     load_orders_example_defaults,
     load_orders_settings,
 )
-from .repository import OrderRepository
+from .repository import OrderRepository, TradeLogRepository
 from .resources import OrdersServiceResources
 from .routes import include_routes
 from .service import OrderExecutionService
@@ -340,7 +340,12 @@ def create_app(
         else:
             repository_obj = repository
 
+        trade_log_repository = resources.trade_log_repository
+        if trade_log_repository is None:
+            trade_log_repository = TradeLogRepository(repository_obj.session_factory)
+
         resources.repository = repository_obj
+        resources.trade_log_repository = trade_log_repository
         resources.publisher = publisher_obj
 
         service = OrderExecutionService(
@@ -354,6 +359,7 @@ def create_app(
 
         app.state.order_service = service
         app.state.order_repository = repository_obj
+        app.state.trade_log_repository = trade_log_repository
         app.state.resources = resources
         app.state.settings = settings
         app.state.redis_manager = resources.redis_manager

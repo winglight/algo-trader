@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 import asyncio
@@ -19,6 +19,8 @@ from .models import (
     OrderSide,
     OrderSource,
     OrderStatus,
+    TradeLogRecord,
+    TradeLogType,
 )
 
 
@@ -944,4 +946,163 @@ class OrderRepository(BaseRepository):
         return parsed
 
 
-__all__ = ["OrderRepository"]
+class TradeLogRepository(BaseRepository):
+    """Data access object handling persistence for trade logs."""
+
+    _DEFAULT_SORT = "ORDER BY `date` DESC, id DESC"
+
+    async def list(self, start: date | None = None, end: date | None = None) -> list[TradeLogRecord]:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if start is not None:
+            conditions.append("`date` >= ?")
+            params.append(start.isoformat())
+        if end is not None:
+            conditions.append("`date` <= ?")
+            params.append(end.isoformat())
+
+        sql = "SELECT * FROM trade_logs"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        sql += f" {self._DEFAULT_SORT}"
+
+        rows = await self.fetch_all(sql, params)
+        return [TradeLogRecord.from_row(row) for row in rows]
+
+    async def get_by_id(self, log_id: int) -> TradeLogRecord | None:
+        row = await self.fetch_one("SELECT * FROM trade_logs WHERE id = ?", (log_id,))
+        if row is None:
+            return None
+        return TradeLogRecord.from_row(row)
+
+    async def create(self, record: TradeLogRecord | Mapping[str, Any]) -> TradeLogRecord:
+        columns, values = self._build_trade_log_insert_columns(record)
+        if not columns:
+            raise ValueError("no persistable fields for trade logs table")
+
+        placeholders = ", ".join(["?"] * len(columns))
+        sql = f"INSERT INTO trade_logs ({', '.join(columns)}) VALUES ({placeholders})"
+
+        delays = self._retry_policy.delays() or [0.0]
+        attempt = 0
+        while True:
+            try:
+                async with self.session_factory() as session:
+                    await session.execute(sql, values)
+                    row = await self._fetch_inserted_row(session)
+                break
+            except Exception:
+                delay = delays[min(attempt, len(delays) - 1)]
+                attempt += 1
+                if attempt >= len(delays):
+                    raise
+                if delay:
+                    await asyncio.sleep(delay)
+
+        if row is None:
+            raise RuntimeError("Failed to fetch created trade log")
+        return TradeLogRecord.from_row(row)
+
+    async def update(self, log_id: int, payload: Mapping[str, Any]) -> TradeLogRecord | None:
+        assignments, params = self._build_trade_log_update_columns(payload)
+        if not assignments:
+            return await self.get_by_id(log_id)
+
+        sql = f"UPDATE trade_logs SET {', '.join(assignments)} WHERE id = ?"
+        params.append(int(log_id))
+        await self.execute(sql, params)
+        return await self.get_by_id(log_id)
+
+    async def delete(self, log_id: int) -> bool:
+        result = await self.execute("DELETE FROM trade_logs WHERE id = ?", (log_id,))
+        if hasattr(result, "rowcount"):
+            return bool(result.rowcount)
+        return True
+
+    def _build_trade_log_insert_columns(
+        self, record: TradeLogRecord | Mapping[str, Any]
+    ) -> tuple[list[str], list[Any]]:
+        payload: Mapping[str, Any] | None = None
+        if isinstance(record, Mapping):
+            payload = record
+        else:
+            dumper = getattr(record, "model_dump", None)
+            if callable(dumper):
+                payload = dumper()
+            else:
+                as_dict = getattr(record, "as_dict", None)
+                if callable(as_dict):
+                    payload = as_dict()
+        if payload is None:
+            raise AttributeError("TradeLogRecord payload cannot be serialized for insertion")
+
+        columns: list[str] = []
+        values: list[Any] = []
+        for field_name, column in TradeLogRecord._COLUMN_MAP.items():
+            value = payload.get(field_name)
+            if value is None:
+                continue
+            if isinstance(value, TradeLogType):
+                value = value.value
+            elif isinstance(value, date):
+                value = value.isoformat()
+            elif field_name == "associated_trades" and not isinstance(value, str):
+                value = json.dumps(value, default=str)
+            elif field_name == "follows_daily_limit":
+                value = int(bool(value))
+            columns.append(column)
+            values.append(value)
+        return columns, values
+
+    def _build_trade_log_update_columns(
+        self, payload: Mapping[str, Any]
+    ) -> tuple[list[str], list[Any]]:
+        assignments: list[str] = []
+        params: list[Any] = []
+        for field_name, column in TradeLogRecord._COLUMN_MAP.items():
+            if field_name not in payload:
+                continue
+            value = payload[field_name]
+            if value is None:
+                assignments.append(f"{column} = ?")
+                params.append(None)
+                continue
+            if isinstance(value, TradeLogType):
+                value = value.value
+            elif isinstance(value, date):
+                value = value.isoformat()
+            elif field_name == "associated_trades" and not isinstance(value, str):
+                value = json.dumps(value, default=str)
+            elif field_name == "follows_daily_limit":
+                value = int(bool(value))
+            assignments.append(f"{column} = ?")
+            params.append(value)
+        return assignments, params
+
+    async def _fetch_inserted_row(self, session) -> Mapping[str, Any] | None:
+        for sql in ("SELECT last_insert_rowid() AS inserted_id", "SELECT LAST_INSERT_ID() AS inserted_id"):
+            try:
+                result = await session.execute(sql)
+            except Exception:  # pragma: no cover - backend specific
+                continue
+            rows = await self._consume(result, many=False)
+            if not rows:
+                continue
+            row = rows[0]
+            inserted_id = row.get("inserted_id")
+            if inserted_id in (None, 0):
+                continue
+            result = await session.execute(
+                "SELECT * FROM trade_logs WHERE id = ?",
+                (int(inserted_id),),
+            )
+            record_rows = await self._consume(result, many=False)
+            if record_rows:
+                return record_rows[0]
+
+        result = await session.execute("SELECT * FROM trade_logs ORDER BY id DESC LIMIT 1")
+        rows = await self._consume(result, many=False)
+        return rows[0] if rows else None
+
+
+__all__ = ["OrderRepository", "TradeLogRepository"]
