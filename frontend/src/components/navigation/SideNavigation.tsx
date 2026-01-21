@@ -31,6 +31,7 @@ const LEFT_NAV: NavGroup[] = [
     title: '数据与监控',
     links: [
       { label: '风险规则', to: '/risk-rules' },
+      { label: 'PnL 日历', to: '/pnl-calendar' },
       { label: '系统日志', to: '/logs' }
     ]
   }
