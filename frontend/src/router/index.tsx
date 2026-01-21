@@ -13,6 +13,7 @@ const OptimizerPlanEditPage = lazy(() => import('@pages/OptimizerPlanEditPage'))
 const SettingsPage = lazy(() => import('@pages/SettingsPage'));
 const LogsPage = lazy(() => import('@pages/LogsPage'));
 const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
+const PnLCalendarPage = lazy(() => import('@pages/pnl-calendar'));
 const ModelOpsWorkbenchPage = lazy(() => import('@pages/ModelOpsWorkbench'));
 const NewsWorkbenchPage = lazy(() => import('@pages/NewsWorkbench'));
 
@@ -98,6 +99,11 @@ const baseRoutes: RouteObject[] = [
   {
     path: '/logs',
     element: <LogsPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/pnl-calendar',
+    element: <PnLCalendarPage />,
     errorElement: <RouteError />
   },
   {
