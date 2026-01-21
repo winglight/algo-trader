@@ -405,8 +405,24 @@ class StrategyPerformanceService:
             return timezone_name
         return "UTC"
 
-    async def update_on_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
-        await self.refresh_from_database(strategy_id)
+    async def update_on_fill(self, strategy_id: int | str, fill: FillEvent | None) -> None:
+        try:
+            await self.refresh_from_database(strategy_id)
+        except Exception:  # pragma: no cover - defensive guard
+            self._logger.exception(
+                "strategy.performance.fill_refresh_failed strategy=%s",
+                strategy_id,
+            )
+            return
+        try:
+            summary = await self.summarize(strategy_id, "day")
+            await self.publish_realtime_metrics(strategy_id, summary)
+            await self.refresh_runtime_snapshot(strategy_id)
+        except Exception:  # pragma: no cover - defensive guard
+            self._logger.exception(
+                "strategy.performance.fill_publish_failed strategy=%s",
+                strategy_id,
+            )
 
     async def clear_period_cache(self, strategy_id: int | str, period: str) -> None:
         """Clear cached metrics snapshot for a specific aggregation period.
@@ -1526,6 +1542,8 @@ class StrategyMetricsScheduler:
     async def start_realtime_metrics(
         self, strategy_id: int | str
     ) -> None:
+        if self._interval <= 0:
+            return
         key = self._task_key(strategy_id)
         if key in self._tasks:
             return

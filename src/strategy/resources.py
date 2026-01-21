@@ -5906,11 +5906,8 @@ class StrategyServiceResources:
             identifier = normalize_strategy_identifier(config.id)
         if identifier is not None:
             strategy.identifier = identifier
-        strategy_identifier: StrategyIdentifier = (
-            identifier if identifier is not None else strategy.name
-        )
-
-        await self.performance_service.refresh_from_database(strategy_identifier)
+        # Metrics updates now occur on fills to avoid periodic polling.
+        return
 
     def _ensure_dom_service(self) -> None:
         if self.dom_service is not None:

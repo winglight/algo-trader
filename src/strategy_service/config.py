@@ -77,7 +77,7 @@ class StrategyServiceSettings:
     metrics_channel: str = "strategy.metric"
     publish_status_events: bool = True
     publish_metric_events: bool = True
-    metrics_refresh_interval: float = 5.0
+    metrics_refresh_interval: float = 0.0
     performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
     market_timezone: str = "UTC"
     strategy_source_dir: str = "src/strategies"
