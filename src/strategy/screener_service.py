@@ -261,6 +261,52 @@ def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def _split_scanner_profile(
+    profile: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    core_keys = {
+        "instrument",
+        "location_code",
+        "scan_code",
+        "number_of_rows",
+        "scanCode",
+        "locationCode",
+        "numberOfRows",
+    }
+    filter_keys = {"filters", "tag_filters", "tagFilters"}
+    payload: dict[str, Any] = {}
+    tag_filters: list[dict[str, Any]] = []
+    raw_filters: list[Any] = []
+
+    for key, value in profile.items():
+        if value is None or value == "":
+            continue
+        if key in filter_keys:
+            if isinstance(value, list):
+                raw_filters.extend(value)
+            continue
+        if key in core_keys:
+            if key in {"number_of_rows", "numberOfRows"}:
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    pass
+            payload[key] = value
+            continue
+        tag_filters.append({"tag": str(key), "value": value})
+
+    for entry in raw_filters:
+        if not isinstance(entry, Mapping):
+            continue
+        tag = entry.get("tag") or entry.get("name") or entry.get("field")
+        value = entry.get("value") if "value" in entry else entry.get("tagValue")
+        if tag is None or value is None:
+            continue
+        tag_filters.append({"tag": str(tag), "value": value})
+
+    return payload, tag_filters
+
+
 @dataclass(slots=True)
 class ScreenerScheduleEntry:
     strategy_id: int
@@ -464,14 +510,31 @@ class ScreenerService:
         return updated
 
     async def _execute_scan(self, profile: Mapping[str, Any]) -> list[dict[str, Any]]:
+        payload, tag_filters = _split_scanner_profile(profile)
+        try:
+            instrument = payload.get("instrument")
+            location = payload.get("location_code") or payload.get("locationCode")
+            scan_code = payload.get("scan_code") or payload.get("scanCode")
+            number_of_rows = payload.get("number_of_rows") or payload.get("numberOfRows")
+            LOGGER.info(
+                "Executing screener scan | instrument=%s location=%s scan_code=%s rows=%s filters=%s",
+                instrument,
+                location,
+                scan_code,
+                number_of_rows,
+                len(tag_filters),
+            )
+        except Exception:
+            LOGGER.debug("Failed to log screener scan profile", exc_info=True)
         client = self._ib_client_factory()
         try:
-            results = await client.request_scanner_data(profile)
+            results = await client.request_scanner_data(payload, tag_filters=tag_filters)
         except IBMarketDataError as exc:
             LOGGER.exception("IB scanner request failed: %s", exc)
             raise
         finally:
             await client.disconnect()
+        LOGGER.info("Screener scan completed | results=%s", len(results))
         normalized: list[dict[str, Any]] = []
         for index, entry in enumerate(results):
             symbol = (

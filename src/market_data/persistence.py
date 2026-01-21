@@ -14,6 +14,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import time
 
 from .config import MarketDataPersistenceSettings, MarketDataSubscription
+from .storage import HistoricalDataProvider
 
 LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +120,7 @@ class ParquetPersistenceWorker:
         self._bar_schema: Any | None = None
         self._dom_schema: Any | None = None
         self._dom_metrics_schema: Any | None = None
+        self._bar_storage: HistoricalDataProvider | None = None
         self._started = False
         self._stopped = False
         self._error: Exception | None = None
@@ -345,6 +347,7 @@ class ParquetPersistenceWorker:
 
         self._dom_base_path = dom_path
         self._dom_metrics_base_path = dom_metrics_path
+        self._bar_storage = HistoricalDataProvider(base_path=bars_root)
 
     async def _enqueue_groups(
         self,
@@ -402,6 +405,38 @@ class ParquetPersistenceWorker:
         pending.clear()
 
         for message in messages:
+            if message.kind == "bar":
+                storage = self._bar_storage
+                if storage is None:
+                    continue
+                records = []
+                for record in message.records:
+                    timestamp = record.get("timestamp")
+                    if timestamp is None:
+                        continue
+                    records.append(
+                        {
+                            "symbol": record.get("symbol", ""),
+                            "timestamp": timestamp,
+                            "open": record.get("open"),
+                            "high": record.get("high"),
+                            "low": record.get("low"),
+                            "close": record.get("close"),
+                            "volume": record.get("volume"),
+                        }
+                    )
+                if records:
+                    try:
+                        await storage.cache_bars(
+                            str(message.partition_keys.get("symbol", "")),
+                            records,
+                            timeframe=message.timeframe or "bar_1m",
+                        )
+                    except Exception as exc:
+                        LOGGER.exception("Failed to persist bar batch to monthly cache")
+                        self._handle_flush_error(exc)
+                        break
+                continue
             writer, partitions = self._resolve_writer(message)
             if writer is None:
                 continue
