@@ -581,6 +581,14 @@ class IBAsyncClient:
         """Execute an IB scanner request and normalize the results."""
 
         subscription, tags = _build_scanner_subscription(payload, tag_filters)
+        try:
+            LOGGER.info(
+                "IB scanner request prepared | subscription=%s tags=%s",
+                subscription,
+                len(tags),
+            )
+        except Exception:
+            LOGGER.debug("Failed to log IB scanner request payload", exc_info=True)
 
         async def fetch(ib: IB) -> list[dict[str, Any]]:
             method = getattr(ib, "reqScannerDataAsync", None)

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import logging
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
@@ -27,6 +29,8 @@ except ModuleNotFoundError:  # pragma: no cover - fallback when running inside r
     from ..queue_manager.queue import TaskQueue  # type: ignore[no-redef]
 
 from src.common.market_data import aggregate_records
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "HistoricalBar",
@@ -108,27 +112,68 @@ class HistoricalDataProvider:
         dataset_dir = self._resolve_dataset_dir(data_type, symbol)
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
-        start = records[0]["timestamp"]
-        end = records[-1]["timestamp"]
-        file_path = dataset_dir / _build_filename(start, end)
+        grouped: dict[datetime, list[dict[str, object]]] = {}
+        for record in records:
+            timestamp = _ensure_utc(record["timestamp"])
+            grouped.setdefault(_month_start(timestamp), []).append(record)
 
         pa_module, pq_module = _require_pyarrow()
-        table = pa_module.Table.from_pylist(records, schema=self._schema)
-        # ``pyarrow.Table.from_pylist`` may dictionary-encode string columns when
-        # ingesting Python ``dict`` objects. This breaks subsequent writes
-        # because ``self._schema`` expects a plain ``string`` field for
-        # ``symbol``. Casting normalises the table back to the declared schema
-        # and avoids ``ArrowTypeError: ... string vs dictionary`` when writing
-        # multiple batches for the same symbol.
-        if table.schema != self._schema:
-            table = table.cast(self._schema)
+        latest_path: Path | None = None
         async with self._write_lock:
-            await asyncio.to_thread(pq_module.write_table, table, file_path)
+            for month_start, month_records in grouped.items():
+                month_records.sort(key=lambda item: item["timestamp"])
+                file_path = dataset_dir / _build_monthly_filename(
+                    symbol, data_type, month_start
+                )
+                merged = {record["timestamp"]: record for record in month_records}
+                if file_path.exists():
+                    try:
+                        existing = await asyncio.to_thread(
+                            _read_filtered_records, file_path, None, None
+                        )
+                        for record in existing:
+                            merged.setdefault(record["timestamp"], record)
+                    except Exception:
+                        LOGGER.debug(
+                            "Failed to read existing bars for %s; overwriting",
+                            file_path,
+                            exc_info=True,
+                        )
+
+                table = pa_module.Table.from_pylist(
+                    list(merged.values()),
+                    schema=self._schema,
+                )
+                # ``pyarrow.Table.from_pylist`` may dictionary-encode string columns when
+                # ingesting Python ``dict`` objects. This breaks subsequent writes
+                # because ``self._schema`` expects a plain ``string`` field for
+                # ``symbol``. Casting normalises the table back to the declared schema
+                # and avoids ``ArrowTypeError: ... string vs dictionary`` when writing
+                # multiple batches for the same symbol.
+                if table.schema != self._schema:
+                    table = table.cast(self._schema)
+                await asyncio.to_thread(pq_module.write_table, table, file_path)
+                latest_path = file_path
+
+                for legacy_file in dataset_dir.glob("*.parquet"):
+                    if legacy_file == file_path:
+                        continue
+                    legacy_start, legacy_end = _parse_time_range(legacy_file.stem)
+                    if legacy_start is None or legacy_end is None:
+                        continue
+                    if _month_start(legacy_start) != month_start:
+                        continue
+                    if _month_start(legacy_end) != month_start:
+                        continue
+                    with contextlib.suppress(OSError):
+                        legacy_file.unlink()
 
         if self._indexer is not None:
             await self._indexer.invalidate(data_type, symbol=symbol)
 
-        return file_path
+        if latest_path is None:  # pragma: no cover - defensive
+            raise RuntimeError("Failed to persist monthly bars")
+        return latest_path
 
     async def fetch_bars(
         self,
@@ -233,7 +278,12 @@ class HistoricalDataProvider:
             )
 
         records.sort(key=lambda item: item["timestamp"])
-        return records
+        deduped: dict[datetime, dict[str, object]] = {}
+        for record in records:
+            timestamp = _ensure_utc(record["timestamp"])
+            deduped[timestamp] = record
+        ordered = [deduped[key] for key in sorted(deduped.keys())]
+        return ordered
 
     async def aggregate_bars(
         self,
@@ -434,6 +484,8 @@ class LocalDataIndexer:
             entries: list[IndexedFile] = []
             for file_path in symbol_dir.rglob("*.parquet"):
                 start, end = _parse_time_range(file_path.stem)
+                if start is None or end is None:
+                    start, end = _infer_parquet_time_range(file_path)
                 stat = file_path.stat()
                 entries.append(
                     IndexedFile(
@@ -620,10 +672,59 @@ def _ensure_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _build_filename(start: datetime, end: datetime) -> str:
-    start_token = start.astimezone(UTC).strftime("%Y%m%dT%H%M%S")
-    end_token = end.astimezone(UTC).strftime("%Y%m%dT%H%M%S")
-    return f"{start_token}-{end_token}.parquet"
+def _format_timeframe_token(timeframe: str) -> str:
+    text = _normalise_timeframe(timeframe)
+    return text.replace("bar_", "")
+
+
+def _build_monthly_filename(symbol: str, timeframe: str, month_start: datetime) -> str:
+    token = month_start.astimezone(UTC).strftime("%Y%m")
+    symbol_token = _normalise_symbol_component(symbol)
+    timeframe_token = _format_timeframe_token(timeframe)
+    return f"{token}_{symbol_token}_{timeframe_token}.parquet"
+
+
+def _month_start(value: datetime) -> datetime:
+    utc = _ensure_utc(value)
+    return datetime(utc.year, utc.month, 1, tzinfo=UTC)
+
+
+def _infer_parquet_time_range(path: Path) -> tuple[datetime | None, datetime | None]:
+    try:
+        _, pq_module = _require_pyarrow()
+        parquet_file = pq_module.ParquetFile(path)
+    except Exception:
+        return None, None
+
+    try:
+        metadata = parquet_file.metadata
+        if metadata is None:
+            return None, None
+        schema = parquet_file.schema
+        try:
+            ts_index = schema.get_field_index("timestamp")
+        except Exception:
+            ts_index = -1
+        if ts_index < 0:
+            return None, None
+        min_ts = None
+        max_ts = None
+        for row_group in range(metadata.num_row_groups):
+            column = metadata.row_group(row_group).column(ts_index)
+            stats = column.statistics
+            if stats is None:
+                continue
+            group_min = stats.min
+            group_max = stats.max
+            if group_min is not None:
+                parsed = _ensure_utc(group_min)
+                min_ts = parsed if min_ts is None else min(min_ts, parsed)
+            if group_max is not None:
+                parsed = _ensure_utc(group_max)
+                max_ts = parsed if max_ts is None else max(max_ts, parsed)
+        return min_ts, max_ts
+    except Exception:
+        return None, None
 
 
 def _extract_symbol(directory_name: str) -> str:

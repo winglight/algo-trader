@@ -12,6 +12,7 @@ hub or Redis forwarding.
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import copy
 import asyncio
 import logging
@@ -469,12 +470,45 @@ def _cached_bar_count(
             continue
         file_start, file_end = _parse_cached_range(file_path.stem)
         if file_start is None or file_end is None:
-            continue
+            try:
+                parquet_file = pq.ParquetFile(file_path)
+                metadata = parquet_file.metadata
+                if metadata is None:
+                    continue
+                try:
+                    ts_index = parquet_file.schema.get_field_index("timestamp")
+                except Exception:
+                    ts_index = -1
+                if ts_index < 0:
+                    continue
+                min_ts = None
+                max_ts = None
+                for row_group in range(metadata.num_row_groups):
+                    column = metadata.row_group(row_group).column(ts_index)
+                    stats = column.statistics
+                    if stats is None:
+                        continue
+                    group_min = stats.min
+                    group_max = stats.max
+                    if group_min is not None:
+                        min_ts = group_min if min_ts is None else min(min_ts, group_min)
+                    if group_max is not None:
+                        max_ts = group_max if max_ts is None else max(max_ts, group_max)
+                if min_ts is None or max_ts is None:
+                    continue
+                file_start = min_ts
+                file_end = max_ts
+            except Exception:
+                continue
         if file_end < start or file_start > end:
             continue
         try:
-            metadata = pq.ParquetFile(file_path).metadata
-            total += int(metadata.num_rows) if metadata is not None else 0
+            table = pq.read_table(
+                file_path,
+                columns=["timestamp"],
+                filters=[("timestamp", ">=", start), ("timestamp", "<=", end)],
+            )
+            total += table.num_rows
         except Exception:
             continue
     return total
@@ -511,6 +545,7 @@ async def run_backfill(
 ) -> bool:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
+    cache_skip_ratio = 0.9
     skip_catalog_refresh = bool(args.skip_catalog_refresh)
     catalog = None if skip_catalog_refresh else MarketDataCatalog(base_path=args.output_dir)
     provider = HistoricalDataProvider(base_path=args.output_dir)
@@ -528,8 +563,7 @@ async def run_backfill(
     )
 
     client: MarketDataServiceClient | None = None
-    if args.service_url:
-        client = MarketDataServiceClient(args.service_url, timeout=timeout)
+    client = MarketDataServiceClient(args.service_url, timeout=timeout)
     ib_client: IBAsyncClient | None = None
     qualified_contract: Any | None = None
     qualified_contract_key: tuple[Any, ...] | None = None
@@ -597,7 +631,7 @@ async def run_backfill(
             if (
                 args.skip_if_cached
                 and cached_bars is not None
-                and cached_bars >= int(target_bars * args.skip_cache_min_ratio)
+                and cached_bars >= int(target_bars * cache_skip_ratio)
             ):
                 chunk_summaries.append(
                     {
@@ -866,40 +900,13 @@ async def run_backfill(
 
                 # Summarize chunk outcome
                 record_count = int(job.metadata.get("record_count", 0) or 0)
-                source_start = job.metadata.get("source_start")
-                source_end = job.metadata.get("source_end")
-                status_label = "SUCCESS"
-                missing_ranges: list[tuple[datetime, datetime]] = []
                 if record_count == 0:
                     status_label = "FAILED"
-                    missing_ranges.append((chunk_start, chunk_end))
+                    missing_recommendations.append(
+                        _build_retry_command(args, chunk_start, chunk_end)
+                    )
                 else:
-                    if isinstance(source_start, str):
-                        try:
-                            source_start_dt = parse_timestamp(source_start)
-                        except Exception:
-                            source_start_dt = None
-                    else:
-                        source_start_dt = None
-                    if isinstance(source_end, str):
-                        try:
-                            source_end_dt = parse_timestamp(source_end)
-                        except Exception:
-                            source_end_dt = None
-                    else:
-                        source_end_dt = None
-                    if source_start_dt is not None and source_start_dt > chunk_start:
-                        status_label = "PARTIAL"
-                        missing_ranges.append((chunk_start, source_start_dt))
-                    if source_end_dt is not None and source_end_dt < chunk_end:
-                        status_label = "PARTIAL"
-                        missing_ranges.append((source_end_dt, chunk_end))
-
-                if missing_ranges:
-                    for missing_start, missing_end in missing_ranges:
-                        missing_recommendations.append(
-                            _build_retry_command(args, missing_start, missing_end)
-                        )
+                    status_label = "SUCCESS"
                 chunk_summaries.append(
                     {
                         "index": index,
@@ -933,9 +940,11 @@ async def run_backfill(
                 print(f"Waiting {args.chunk_delay:.2f} seconds before the next chunk...")
                 await asyncio.sleep(args.chunk_delay)
     finally:
-        await client.aclose()
+        if client is not None:
+            await client.aclose()
         if ib_client is not None:
-            await ib_client.disconnect(reason="backfill_complete")
+            with suppress(Exception):
+                await ib_client.disconnect(reason="backfill_complete")
 
     if chunk_summaries:
         print("\nBackfill summary:")

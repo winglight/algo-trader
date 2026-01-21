@@ -3100,7 +3100,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         summary = dict(sorted(counts.items(), key=lambda item: item[0]))
         self._closed_candle_counts = {}
         try:
-            self.logger.warning(
+            self.logger.info(
                 "Closed candle summary",
                 extra={
                     "event": "strategy.candle.closed_summary",
