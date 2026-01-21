@@ -77,7 +77,7 @@ function StrategiesPage() {
   }, [dispatch, status, token]);
 
   const sortedStrategies = useMemo(() => {
-    const priority: Record<StrategyItem['status'], number> = {
+    const priority: Partial<Record<StrategyItem['status'], number>> = {
       running: 0,
       starting: 1,
       stopped: 2,
@@ -318,15 +318,13 @@ function StrategiesPage() {
           {
             label: t('strategies.actions.reload_metrics'),
             variant: 'outline',
-            disabled: !selectedId,
+            disabled: !selectedId || isScreenerStrategy(selectedStrategy),
             onClick: () => {
-              if (!selectedId) {
+              if (!selectedId || isScreenerStrategy(selectedStrategy)) {
                 return;
               }
               void dispatch(loadStrategyPerformanceSummary({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
-              if (!isScreenerStrategy(selectedStrategy)) {
-                void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
-              }
+              void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
             }
           }
         ]}

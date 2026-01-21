@@ -4,7 +4,8 @@ import { logout } from '@store/slices/authSlice';
 import { setOrdersSnapshot, upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
 import type { FetchOrdersResult } from '@store/thunks/orders';
-import { loadStrategyMetrics, loadStrategyPerformanceSummary } from '@store/thunks/strategies';
+import { loadStrategyPerformanceSummary, loadStrategyMetrics } from '@store/thunks/strategies';
+import { isScreenerStrategy } from '../features/strategies/utils/strategyKind';
 import {
   mapOrderEventToChanges,
   mapOrderRecord,
@@ -19,6 +20,7 @@ import {
 } from './websocketHub';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import type { NotificationItem } from '@features/dashboard/types';
+import { SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 
 interface OrdersRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -527,6 +529,15 @@ export class OrdersRealtimeClient {
     if (!strategyId) {
       return false;
     }
+
+    // 针对单个策略刷新
+    if (this.stateProvider) {
+      const strategy = this.stateProvider().strategies.items.find(s => s.id === strategyId);
+      if (strategy && isScreenerStrategy(strategy)) {
+        return false;
+      }
+    }
+
     if (this.strategyRefreshTimers.has(strategyId)) {
       return true;
     }
@@ -536,6 +547,15 @@ export class OrdersRealtimeClient {
       if (!token) {
         return;
       }
+
+      if (this.stateProvider) {
+        const state = this.stateProvider();
+        const strategy = state.strategies.items.find((s) => s.id === strategyId);
+      if (strategy && isScreenerStrategy(strategy)) {
+        return;
+      }
+      }
+
       this.dispatch(loadStrategyPerformanceSummary({ strategyId, period: 'day', page: 1, pageSize: 10 }));
       this.dispatch(loadStrategyMetrics({ strategyId, period: 'day' }));
     }, this.strategyRefreshDebounceMs);
@@ -553,10 +573,13 @@ export class OrdersRealtimeClient {
       if (!token || !this.stateProvider) {
         return;
       }
-      const ids = this.stateProvider().strategies.items.map((item) => item.id);
-      for (const id of ids) {
-        this.dispatch(loadStrategyPerformanceSummary({ strategyId: id, period: 'day', page: 1, pageSize: 10 }));
-        this.dispatch(loadStrategyMetrics({ strategyId: id, period: 'day' }));
+      const items = this.stateProvider().strategies.items;
+      for (const item of items) {
+        if (isScreenerStrategy(item)) {
+          continue;
+        }
+        this.dispatch(loadStrategyPerformanceSummary({ strategyId: item.id, period: 'day', page: 1, pageSize: 10 }));
+        this.dispatch(loadStrategyMetrics({ strategyId: item.id, period: 'day' }));
       }
     }, this.strategyRefreshDebounceMs);
   }

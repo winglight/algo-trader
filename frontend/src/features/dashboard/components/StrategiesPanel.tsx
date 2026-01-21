@@ -12,6 +12,7 @@ import type {
   StrategyRuntimeDetail
 } from '../types';
 import { DOM_KEYWORDS, KLINE_KEYWORDS, SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
+import { resolveStrategyKind, isScreenerStrategy } from '../../strategies/utils/strategyKind';
 import { buildDomRuntimeMetrics, buildKlineRuntimeMetrics } from '@features/strategies/components/runtimeMetrics';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -275,30 +276,6 @@ function StrategiesPanel({
     { label: '绩效', onClick: () => setPerformanceOpen(true) }
   ].filter(Boolean) as PanelAction[];
 
-  const resolveStrategyKind = (strategy: StrategyItem): 'DOM' | 'Bar' | 'AI' | 'Screener' | null => {
-    if (typeof strategy.isKlineStrategy === 'boolean') {
-      return strategy.isKlineStrategy ? 'Bar' : 'DOM';
-    }
-    const candidates: string[] = [];
-    if (typeof strategy.templateId === 'string') candidates.push(strategy.templateId);
-    if (typeof strategy.dataSource === 'string') candidates.push(strategy.dataSource);
-    if (typeof strategy.filePath === 'string') candidates.push(strategy.filePath);
-    if (Array.isArray(strategy.tags)) {
-      candidates.push(
-        ...strategy.tags.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim())
-      );
-    }
-    for (const raw of candidates) {
-      const normalized = raw.trim().toLowerCase();
-      if (!normalized) continue;
-      if (includesKeyword(normalized, DOM_KEYWORDS)) return 'DOM';
-      if (includesKeyword(normalized, KLINE_KEYWORDS)) return 'Bar';
-      if (includesKeyword(normalized, SCREENER_KEYWORDS)) return 'Screener';
-      if (normalized.includes('ai') || normalized.includes('ml') || normalized.includes('model')) return 'AI';
-    }
-    return null;
-  };
-
   const visibleStrategies = useMemo(() => {
     if (selectedFilter === '__ALL__') {
       return strategies;
@@ -366,10 +343,13 @@ function StrategiesPanel({
           {visibleStrategies.map((strategy) => {
             const statusClass = statusClassMap[strategy.status];
             const statusLabel = statusLabelMap[strategy.status];
-            const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
-              metrics: metricsById?.[strategy.id],
-              performance: performanceById?.[strategy.id]
-            });
+            const isScreener = isScreenerStrategy(strategy);
+            const { dailyPnl, dailyTrades } = isScreener
+              ? { dailyPnl: null, dailyTrades: null }
+              : getStrategyDailyStats(strategy, {
+                  metrics: metricsById?.[strategy.id],
+                  performance: performanceById?.[strategy.id]
+                });
             const pnlClass =
               dailyPnl === null
                 ? ''

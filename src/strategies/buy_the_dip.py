@@ -373,7 +373,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         
         # Active history retrieval (Backfill)
         if len(candles) < minimum_history:
-            if getattr(self, "_use_unified_data", False) and not self._initial_backfill_requested:
+            if getattr(self, "_use_unified_data", False) and not getattr(self, "_initial_backfill_requested", False):
                 try:
                     have = len(candles)
                     missing = max(minimum_history - have, 1)

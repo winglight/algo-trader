@@ -51,9 +51,39 @@ import {
   StrategyApiError
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
+import { SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 
 const normalizeStrategyId = (value: string | number): string =>
   typeof value === 'string' ? value : String(value);
+
+const isScreenerStrategy = (strategy: StrategyItem | undefined): boolean => {
+  if (!strategy) {
+    return false;
+  }
+  // 1. Explicit templateId check
+  if (strategy.templateId?.toLowerCase() === 'screener') {
+    return true;
+  }
+  // 2. Explicit profile check
+  if (strategy.screenerProfile) {
+    return true;
+  }
+  // 3. Keyword check
+  const candidates: string[] = [];
+  if (typeof strategy.templateId === 'string') candidates.push(strategy.templateId);
+  if (typeof strategy.dataSource === 'string') candidates.push(strategy.dataSource);
+  if (typeof strategy.filePath === 'string') candidates.push(strategy.filePath);
+  if (Array.isArray(strategy.tags)) {
+    candidates.push(...strategy.tags.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()));
+  }
+  
+  for (const raw of candidates) {
+    if (includesKeyword(raw, SCREENER_KEYWORDS)) {
+      return true;
+    }
+  }
+  return false;
+};
 
 const ensureAuthToken = (thunkAPI: { getState: () => RootState }, message: string): string => {
   const token = thunkAPI.getState().auth.token;
@@ -121,6 +151,13 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
   condition: (params, { getState }) => {
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
+    
+    // Check if it's a screener strategy
+    const item = state.strategies.items.find((entry) => entry.id === id);
+    if (isScreenerStrategy(item)) {
+      return false;
+    }
+
     const status = state.strategies.summaryStatus[id];
     if (status === 'loading') {
       return false;
@@ -181,6 +218,16 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
     hasNext,
     marketTimezone
   };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const id = normalizeStrategyId(params.strategyId);
+    const item = state.strategies.items.find((entry) => entry.id === id);
+    if (isScreenerStrategy(item)) {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadStrategyPerformanceCharts = createAsyncThunk<
@@ -211,6 +258,16 @@ export const loadStrategyPerformanceCharts = createAsyncThunk<
   // Use the charts data directly from the response - it should already be in the correct format
   const charts = response.charts as StrategyPerformanceSnapshot['charts'];
   return { id, period, charts };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const id = normalizeStrategyId(params.strategyId);
+    const item = state.strategies.items.find((entry) => entry.id === id);
+    if (isScreenerStrategy(item)) {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadStrategyPerformanceCalendar = createAsyncThunk<
@@ -241,6 +298,16 @@ export const loadStrategyPerformanceCalendar = createAsyncThunk<
   // Use the calendar data directly from the response - it should already be in the correct format
   const calendar = response.calendar as StrategyPerformanceSnapshot['calendar'];
   return { id, period, calendar };
+}, {
+  condition: (params, { getState }) => {
+    const state = getState();
+    const id = normalizeStrategyId(params.strategyId);
+    const item = state.strategies.items.find((entry) => entry.id === id);
+    if (isScreenerStrategy(item)) {
+      return false;
+    }
+    return true;
+  }
 });
 
 export const loadStrategyDetail = createAsyncThunk<
@@ -320,10 +387,11 @@ export const loadStrategyMetrics = createAsyncThunk<
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
     const item = state.strategies.items.find((entry) => entry.id === id);
-    const templateId = typeof item?.templateId === 'string' ? item.templateId.toLowerCase() : '';
-    if (templateId === 'screener' || item?.screenerProfile) {
+    
+    if (isScreenerStrategy(item)) {
       return false;
     }
+
     const existing = state.strategies.metrics[id];
     const periodMatches = existing?.period === params.period;
     if (periodMatches) {

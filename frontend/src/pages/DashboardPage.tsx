@@ -54,8 +54,6 @@ import {
 } from '@store/thunks/riskRules';
 import {
   loadStrategies,
-  loadStrategyMetrics,
-  loadStrategyPerformanceSummary,
   loadStrategyTemplates,
   loadStrategyFiles,
   startStrategy,
