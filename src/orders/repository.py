@@ -394,6 +394,30 @@ class OrderRepository(BaseRepository):
         )
         return [OrderFillRecord.from_row(row) for row in rows]
 
+    async def list_filled_pnl_fills(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> list[OrderFillRecord]:
+        sql = (
+            "SELECT f.* FROM order_fills f "
+            "JOIN orders o ON f.order_id = o.id "
+            "WHERE o.status = ? "
+            "AND f.realized_pnl IS NOT NULL "
+            "AND f.fill_time >= ? "
+            "AND f.fill_time < ? "
+            "ORDER BY f.fill_time ASC, f.id ASC"
+        )
+        rows = await self.fetch_all(
+            sql,
+            (
+                OrderStatus.FILLED.value,
+                self._format_datetime(start_time),
+                self._format_datetime(end_time),
+            ),
+        )
+        return [OrderFillRecord.from_row(row) for row in rows]
+
     async def insert_fill(self, fill: OrderFillRecord) -> tuple[OrderFillRecord, bool]:
         if not fill.exec_id:
             raise ValueError("exec_id is required for order fill persistence")
