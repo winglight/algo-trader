@@ -2971,7 +2971,7 @@ class MarketDataService:
             log_key = f"{handle.config.subscription_id}:{timeframe}"
             if log_key not in self._bar_publish_logged:
                 self._bar_publish_logged.add(log_key)
-                LOGGER.warning(
+                LOGGER.debug(
                     "Published bar update to redis",
                     extra={
                         "event": "market_data.bar.publish",
@@ -3322,12 +3322,12 @@ class MarketDataService:
             if ref_dt:
                 req_config.metadata["reference_date"] = ref_dt.date().isoformat()
                 req_config.metadata["include_expired"] = True
-                LOGGER.warning(f"Injecting reference_date={req_config.metadata['reference_date']} and include_expired=True for symbol={symbol}")
+                LOGGER.debug(f"Injecting reference_date={req_config.metadata['reference_date']} and include_expired=True for symbol={symbol}")
                 # Clear existing contract to force re-resolution with new metadata
                 req_config.contract = None
 
         contract = await self._resolve_contract(req_config)
-        LOGGER.warning(f"Resolved contract for historical fetch: {contract}")
+        LOGGER.debug(f"Resolved contract for historical fetch: {contract}")
         client = await self._ensure_ib_client()
         
         if client is None:
