@@ -622,11 +622,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     self._candles[interval] = deque(history, maxlen=limit)
         symbol_changed = "symbol" in applied and self.symbol != previous_symbol
         if (symbol_changed or interval_changed) and self.active and self._use_unified_data:
-            try:
-                self._teardown_unified_subscription()
-                self._ensure_unified_subscription()
-            except Exception as exc:  # pragma: no cover - defensive logging
-                self.logger.error("Failed to resubscribe after parameter change: %s", exc)
+            self._schedule_coroutine(self._resubscribe_unified(reason="parameter_change"))
         return applied
 
     def _refresh_interval_state(self) -> None:
@@ -964,7 +960,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._stop_subscription_heartbeat()
             if self._use_unified_data:
                 self._cancel_retry_thread()
-                self._teardown_unified_subscription()
+                self._schedule_coroutine(self._teardown_unified_subscription())
             else:
                 self._cancel_listener()
             self._telemetry_set_phase_status(
@@ -2112,7 +2108,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return candidate
         return None
 
-    def _fetch_history_from_market_data_service(
+    async def _fetch_history_from_market_data_service(
         self,
         *,
         symbol: str,
@@ -2128,14 +2124,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if client is None:
             return []
         try:
-            response = self._run_coro(
-                client.fetch_historical(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    start=start,
-                    end=end,
-                    force_ib=force_ib if force_ib else None,
-                )
+            response = await client.fetch_historical(
+                symbol=symbol,
+                timeframe=timeframe,
+                start=start,
+                end=end,
+                force_ib=force_ib if force_ib else None,
             )
         except Exception:
             self.logger.debug(
@@ -2167,7 +2161,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
         return records
 
-    def _load_history_records(
+    async def _load_history_records(
         self,
         *,
         request: DataSubscriptionRequest,
@@ -2199,16 +2193,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
                 else:
                     effective_request = request
-                return self._run_coro(
-                    load_history_with_backoff(
-                        manager,
-                        effective_request,
-                        start=start,
-                        end=end,
-                        interval=interval,
-                        config=config,
-                        logger=self.logger,
-                    )
+                return await load_history_with_backoff(
+                    manager,
+                    effective_request,
+                    start=start,
+                    end=end,
+                    interval=interval,
+                    config=config,
+                    logger=self.logger,
                 )
             except DataSourceError:
                 if self._resolve_market_data_client() is None and raise_on_failure:
@@ -2233,7 +2225,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             or (request.options or {}).get("interval")
             or self.interval
         )
-        records = self._fetch_history_from_market_data_service(
+        records = await self._fetch_history_from_market_data_service(
             symbol=symbol,
             timeframe=timeframe,
             start=start,
@@ -2246,7 +2238,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         raise DataSourceError("historical market data unavailable")
 
     # ------------------------------------------------------------------
-    def _ensure_unified_subscription(self) -> None:
+    async def _ensure_unified_subscription(self) -> None:
         if not self._use_unified_data:
             return
         if self._data_layer_subscriptions or self._data_layer_subscription is not None:
@@ -2308,7 +2300,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     },
                 )
                 try:
-                    history_records = self._load_history_records(
+                    history_records = await self._load_history_records(
                         request=request,
                         start=start,
                         end=now,
@@ -2433,7 +2425,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 interval=interval,
                 options={"interval": interval},
             )
-            subscription = self._run_coro(manager.subscribe(request))
+            subscription = await manager.subscribe(request)
             self._data_layer_subscriptions.append(subscription)
             pattern = self._resolve_unified_event_channel_for_interval(interval)
             token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
@@ -2466,7 +2458,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 "channels": list(self._unified_event_channels),
             },
         )
-        self._run_coro(self._check_bar_stream_health())
+        self._schedule_coroutine(self._check_bar_stream_health())
         if self._health_check_enabled:
             self._schedule_coroutine(self._schedule_periodic_health_check())
         if self._history_backfill_failed:
@@ -2483,7 +2475,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
 
     # ------------------------------------------------------------------
-    def _teardown_unified_subscription(self) -> None:
+    async def _teardown_unified_subscription(self) -> None:
         manager = self._data_layer_manager
         if manager is None:
             self._data_layer_subscription = None
@@ -2505,12 +2497,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if self._data_layer_subscriptions:
             for subscription in list(self._data_layer_subscriptions):
                 try:
-                    self._run_coro(manager.unsubscribe(subscription))
+                    await manager.unsubscribe(subscription)
                 except Exception:  # pragma: no cover - defensive logging
                     self.logger.debug("Failed to cancel candle data subscription", exc_info=True)
         elif self._data_layer_subscription is not None:
             try:
-                self._run_coro(manager.unsubscribe(self._data_layer_subscription))
+                await manager.unsubscribe(self._data_layer_subscription)
             except Exception:  # pragma: no cover - defensive logging
                 self.logger.debug("Failed to cancel candle data subscription", exc_info=True)
         self._data_layer_subscription = None
@@ -2552,6 +2544,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
             level="INFO",
             tone="neutral",
         )
+
+    async def _resubscribe_unified(self, *, reason: str) -> None:
+        try:
+            await self._teardown_unified_subscription()
+            await self._ensure_unified_subscription()
+        except Exception as exc:  # pragma: no cover - defensive logging
+            self.logger.error(
+                "Failed to resubscribe after %s: %s",
+                reason,
+                exc,
+            )
 
     # ------------------------------------------------------------------
     def _handle_candle_event(self, envelope: EventEnvelope) -> None:
@@ -3435,7 +3438,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             if manager is None or not awaiting_connection:
                 try:
-                    self._ensure_unified_subscription()
+                    self._run_coro(self._ensure_unified_subscription())
                     completed_at = datetime.now(timezone.utc)
                     self._last_retry_completed_at = completed_at
                     status_details["retry_completed_at"] = self._telemetry_format_value(
@@ -4248,9 +4251,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
         if not (self.active and self.enabled and self._use_unified_data):
             return
-        self._start_unified_subscription()
+        await self._start_unified_subscription()
 
-    def _start_unified_subscription(self) -> bool:
+    async def _start_unified_subscription(self) -> bool:
         already_connected = (
             self._data_layer_subscription is not None
             and self._subscription_connected_at is not None
@@ -4264,7 +4267,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
             if self._health_check_enabled:
                 self._schedule_coroutine(self._schedule_periodic_health_check())
-            self._ensure_unified_subscription()
+            await self._ensure_unified_subscription()
             self._cancel_retry_thread()
             if already_connected:
                 connected_at = self._subscription_connected_at or datetime.now(timezone.utc)
@@ -4550,13 +4553,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         details=details,
                     )
                 try:
-                    self._teardown_unified_subscription()
+                    await self._teardown_unified_subscription()
                 except Exception:
                     self.logger.exception(
                         "Failed to teardown unified subscription during inactivity recovery"
                     )
                 try:
-                    self._ensure_unified_subscription()
+                    await self._ensure_unified_subscription()
                 except Exception:
                     self.logger.exception(
                         "Failed to re-establish unified subscription after inactivity"
