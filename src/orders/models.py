@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, ClassVar, Mapping, MutableMapping, Sequence
 
@@ -49,6 +49,13 @@ class OrderSource(str, Enum):
     SYSTEM = "system"
 
 
+class TradeLogType(str, Enum):
+    """Supported trade log record types."""
+
+    DAILY = "daily"
+    WEEKLY = "weekly"
+
+
 def _parse_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
@@ -69,6 +76,28 @@ def _parse_datetime(value: Any) -> datetime | None:
             return None
 
 
+def _parse_date(value: Any) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        try:
+            return datetime.fromisoformat(text.replace(" ", "T", 1)).date()
+        except ValueError:
+            try:
+                return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").date()
+            except ValueError:
+                return None
+
+
 def _dump_json(value: Mapping[str, Any] | Sequence[Any] | None) -> str | None:
     if value is None:
         return None
@@ -87,6 +116,12 @@ def _format_datetime(value: datetime | None) -> str | None:
         value = value.astimezone(timezone.utc)
     naive = value.replace(tzinfo=None)
     return naive.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _format_date(value: date | None) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat()
 
 
 def _load_json(value: Any) -> Any:
@@ -382,6 +417,138 @@ class OrderQuery:
         return max(1, min(self.limit, 500))
 
 
+@dataclass(slots=True)
+class TradeLogRecord(BaseModel):
+    """Representation of a trade log row."""
+
+    user_id: int | None = None
+    account_id: int | None = None
+    date: date | None = None
+    type: TradeLogType | None = None
+    trades_count: int | None = None
+    overall_feeling: str | None = None
+    fact_record: str | None = None
+    learning_points: str | None = None
+    improvement_direction: str | None = None
+    self_affirmation: str | None = None
+    associated_trades: Mapping[str, Any] | Sequence[Any] | None = None
+    weekly_total_trades: int | None = None
+    weekly_pnl_result: float | None = None
+    weekly_max_win: float | None = None
+    weekly_max_loss: float | None = None
+    weekly_win_rate: float | None = None
+    follows_daily_limit: bool | None = None
+    success_planned_trades: int | None = None
+    mistake_violated_plans: int | None = None
+    mistake_emotional_factors: int | None = None
+    next_good_habit: str | None = None
+    next_mistake_to_avoid: str | None = None
+    next_specific_actions: str | None = None
+    weekly_affirmation: str | None = None
+
+    _COLUMN_MAP: ClassVar[dict[str, str]] = {
+        "user_id": "user_id",
+        "account_id": "account_id",
+        "date": "date",
+        "type": "type",
+        "trades_count": "trades_count",
+        "overall_feeling": "overall_feeling",
+        "fact_record": "fact_record",
+        "learning_points": "learning_points",
+        "improvement_direction": "improvement_direction",
+        "self_affirmation": "self_affirmation",
+        "associated_trades": "associated_trades",
+        "weekly_total_trades": "weekly_total_trades",
+        "weekly_pnl_result": "weekly_pnl_result",
+        "weekly_max_win": "weekly_max_win",
+        "weekly_max_loss": "weekly_max_loss",
+        "weekly_win_rate": "weekly_win_rate",
+        "follows_daily_limit": "follows_daily_limit",
+        "success_planned_trades": "success_planned_trades",
+        "mistake_violated_plans": "mistake_violated_plans",
+        "mistake_emotional_factors": "mistake_emotional_factors",
+        "next_good_habit": "next_good_habit",
+        "next_mistake_to_avoid": "next_mistake_to_avoid",
+        "next_specific_actions": "next_specific_actions",
+        "weekly_affirmation": "weekly_affirmation",
+    }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "TradeLogRecord":
+        row_map = dict(row)
+        data: MutableMapping[str, Any] = {}
+        for field_name, column in cls._COLUMN_MAP.items():
+            value = row_map.get(column)
+            if field_name == "date":
+                data[field_name] = _parse_date(value)
+            elif field_name == "type" and value is not None:
+                try:
+                    data[field_name] = TradeLogType(value)
+                except ValueError:
+                    data[field_name] = None
+            elif field_name == "associated_trades":
+                data[field_name] = _load_json(value)
+            elif field_name == "follows_daily_limit":
+                data[field_name] = None if value is None else bool(value)
+            else:
+                data[field_name] = value
+
+        base_fields = {"id", "created_at", "updated_at"}
+        for field_name in base_fields:
+            if field_name in row_map:
+                if field_name in {"created_at", "updated_at"}:
+                    data[field_name] = _parse_datetime(row_map[field_name])
+                else:
+                    data[field_name] = row_map[field_name]
+
+        return cls(**data)
+
+    def as_dict(self) -> dict[str, Any]:  # type: ignore[override]
+        payload = BaseModel.as_dict(self)
+        for field_name, column in self._COLUMN_MAP.items():
+            value = getattr(self, field_name)
+            if isinstance(value, Enum):
+                payload[column] = value.value
+            elif isinstance(value, date) and not isinstance(value, datetime):
+                payload[column] = _format_date(value)
+            elif field_name == "associated_trades":
+                if value is None:
+                    payload[column] = None
+                else:
+                    try:
+                        payload[column] = json.loads(json.dumps(value, default=str))
+                    except Exception:
+                        payload[column] = None
+            elif field_name == "follows_daily_limit":
+                payload[column] = None if value is None else bool(value)
+            else:
+                payload[column] = value
+        return payload
+
+    def to_insert_columns(self) -> tuple[list[str], list[Any]]:
+        columns: list[str] = []
+        values: list[Any] = []
+        for field_name, column in self._COLUMN_MAP.items():
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, Enum):
+                value = value.value
+            elif isinstance(value, date) and not isinstance(value, datetime):
+                value = _format_date(value)
+            elif (
+                field_name == "associated_trades"
+                and isinstance(value, (Mapping, Sequence))
+                and not isinstance(value, str)
+            ):
+                value = _dump_json(value)
+            elif field_name == "follows_daily_limit":
+                value = int(bool(value))
+            columns.append(column)
+            values.append(value)
+        return columns, values
+
+
 __all__ = [
     "OrderSide",
     "OrderType",
@@ -390,4 +557,6 @@ __all__ = [
     "OrderRecord",
     "OrderFillRecord",
     "OrderQuery",
+    "TradeLogRecord",
+    "TradeLogType",
 ]
