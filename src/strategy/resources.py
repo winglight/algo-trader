@@ -5178,6 +5178,10 @@ class StrategyServiceResources:
     def derive_subscription_target(
         self, strategy: BaseStrategy
     ) -> StrategySubscriptionDemand:
+        if getattr(strategy, "strategy_type", None) == "screener":
+            return StrategySubscriptionDemand(
+                symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
+            )
         symbol_value = getattr(strategy, "symbol", None)
         if not symbol_value and hasattr(strategy, "primary_symbol"):
             symbol_value = getattr(strategy, "primary_symbol")
@@ -5482,6 +5486,9 @@ class StrategyServiceResources:
             return
 
         async def _on_started(strategy: BaseStrategy) -> None:
+            if getattr(strategy, "strategy_type", None) == "screener":
+                await coordinator.release(strategy.name, lock_timeout=5.0)
+                return
             demand = self.derive_subscription_target(strategy)
             symbol = getattr(demand, "symbol", None)
             if not symbol:
@@ -5797,6 +5804,9 @@ class StrategyServiceResources:
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
                 continue
+            if getattr(strategy, "strategy_type", None) == "screener":
+                desired[strategy.name] = None
+                continue
             demand = self.derive_subscription_target(strategy)
             symbol = getattr(demand, "symbol", None)
             if not symbol:
@@ -6030,6 +6040,8 @@ def _normalise_channels(channels: Mapping[str, str] | None) -> Mapping[str, str]
 
 
 def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
+    if getattr(strategy, "strategy_type", None) == "screener":
+        return frozenset()
     attr_candidates = (
         "market_data_streams",
         "required_market_data_streams",
