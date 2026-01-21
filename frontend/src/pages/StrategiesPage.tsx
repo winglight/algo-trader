@@ -120,6 +120,19 @@ function StrategiesPage() {
     return null;
   };
 
+  const isScreenerStrategy = (strategy: StrategyItem | null): boolean => {
+    if (!strategy) {
+      return false;
+    }
+    if (strategy.templateId?.toLowerCase() === 'screener') {
+      return true;
+    }
+    if (strategy.screenerProfile) {
+      return true;
+    }
+    return resolveStrategyKind(strategy) === 'Screener';
+  };
+
   const visibleStrategies = useMemo(() => {
     if (selectedFilter === '__ALL__') {
       return sortedStrategies;
@@ -311,7 +324,9 @@ function StrategiesPage() {
                 return;
               }
               void dispatch(loadStrategyPerformanceSummary({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
-              void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
+              if (!isScreenerStrategy(selectedStrategy)) {
+                void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
+              }
             }
           }
         ]}

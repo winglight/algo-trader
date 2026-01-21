@@ -2402,6 +2402,11 @@ async def get_realtime_metrics(
 
     try:
         record = await _require_strategy_record(repository, strategy_id)
+        if record.strategy_type == "screener":
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                "Metrics are not available for screener strategies",
+            )
         resolved_period = (period or "day").strip()
         if not resolved_period:
             resolved_period = "day"
