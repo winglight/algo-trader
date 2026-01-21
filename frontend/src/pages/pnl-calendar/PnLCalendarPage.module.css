@@ -30,6 +30,14 @@
   color: var(--text-muted);
 }
 
+.positive {
+  color: var(--color-success, #16a34a);
+}
+
+.negative {
+  color: var(--color-danger, #dc2626);
+}
+
 .calendarCard {
   background: var(--panel-bg);
   border: 1px solid var(--border-subtle);
@@ -59,25 +67,250 @@
   color: var(--text-secondary);
 }
 
-.actionButton {
+.calendarActions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.navButton {
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   padding: 8px 18px;
   font-size: 14px;
   background: var(--panel-muted);
-  color: var(--text-muted);
-  cursor: not-allowed;
+  color: var(--text-secondary);
+  cursor: pointer;
 }
 
-.calendarPlaceholder {
+.navButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.calendarGrid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.calendarHeaderCell {
+  font-size: 12px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+  padding: 4px 6px;
+}
+
+.dayCell {
+  background: var(--panel-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 12px;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.dayCellActive {
+  cursor: pointer;
+  transition: border 0.2s ease, transform 0.2s ease;
+}
+
+.dayCellActive:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+}
+
+.dayCellInactive {
+  opacity: 0.6;
+}
+
+.emptyCell {
   border: 1px dashed var(--border-subtle);
   border-radius: 16px;
-  min-height: 220px;
+  min-height: 160px;
+  background: transparent;
+}
+
+.dayHeader {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dayNumber {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.dayBadge {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
+}
+
+.dayPnl {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dayMeta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.weekSummaryCell {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 12px;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.weekSummaryTitle {
+  font-size: 12px;
   color: var(--text-muted);
+}
+
+.weekSummaryValue {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.weekSummaryMeta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.modalNav {
+  display: flex;
+  gap: 10px;
+}
+
+.modalNavButton {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  background: var(--panel-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.modalNavButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.modalContent {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.modalSummary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  background: var(--panel-muted);
+  border-radius: 16px;
+  padding: 16px;
+}
+
+.modalSummaryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.modalSummaryItem strong {
+  font-size: 18px;
+  color: var(--text-primary);
+}
+
+.detailSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.detailHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.detailTitle {
+  margin: 0;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.detailSubtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tableWrapper {
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+}
+
+.detailTable {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 640px;
+}
+
+.detailTable th,
+.detailTable td {
+  padding: 10px 12px;
+  font-size: 13px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.detailTable th {
+  background: var(--panel-muted);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.detailTable tr:last-child td {
+  border-bottom: none;
+}
+
+.linkButton {
+  border: none;
+  background: none;
+  color: var(--color-primary);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.linkButton:hover {
+  text-decoration: underline;
+}
+
+.modalEmpty {
   font-size: 14px;
+  color: var(--text-muted);
+  padding: 20px 0;
 }
 
 @media (max-width: 768px) {
