@@ -106,10 +106,13 @@ function StrategyListCard({
             const isSelected = strategy.id === selectedId;
             const subscriptionType = resolveSubscriptionType(strategy);
             const operationErrorMessage = operationErrors[strategy.id];
-            const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
-              metrics: metricsById[strategy.id] ?? null,
-              performance: performanceById[strategy.id] ?? null
-            });
+            const isScreener = subscriptionType === 'S';
+            const { dailyPnl, dailyTrades } = isScreener
+              ? { dailyPnl: null, dailyTrades: null }
+              : getStrategyDailyStats(strategy, {
+                  metrics: metricsById[strategy.id] ?? null,
+                  performance: performanceById[strategy.id] ?? null
+                });
             const handleStartStop = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
               if (isLoading) {
@@ -159,24 +162,43 @@ function StrategyListCard({
                     <span className={badge.className}>{badge.label}</span>
                   </div>
                   <div className={styles.metrics}>
-                    <div className={styles.metricItem}>
-                      <span className={styles.metricLabel}>日内 PnL</span>
-                      <span
-                        className={`${styles.metricValue} ${
-                          dailyPnl === null
-                            ? ''
-                            : dailyPnl >= 0
-                            ? styles.valuePositive
-                            : styles.valueNegative
-                        }`}
-                      >
-                        {formatDailyPnl(dailyPnl)}
-                      </span>
-                    </div>
-                    <div className={styles.metricItem}>
-                      <span className={styles.metricLabel}>日内交易次数</span>
-                      <span className={styles.metricValue}>{formatDailyTrades(dailyTrades)}</span>
-                    </div>
+                    {isScreener ? (
+                      <>
+                        <div className={styles.metricItem}>
+                          <span className={styles.metricLabel}>扫描代码</span>
+                          <span className={styles.metricValue}>
+                            {strategy.screenerProfile?.scan_code ?? '—'}
+                          </span>
+                        </div>
+                        <div className={styles.metricItem}>
+                          <span className={styles.metricLabel}>结果数量</span>
+                          <span className={styles.metricValue}>
+                            {strategy.screenerProfile?.number_of_rows ?? '—'}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className={styles.metricItem}>
+                          <span className={styles.metricLabel}>日内 PnL</span>
+                          <span
+                            className={`${styles.metricValue} ${
+                              dailyPnl === null
+                                ? ''
+                                : dailyPnl >= 0
+                                ? styles.valuePositive
+                                : styles.valueNegative
+                            }`}
+                          >
+                            {formatDailyPnl(dailyPnl)}
+                          </span>
+                        </div>
+                        <div className={styles.metricItem}>
+                          <span className={styles.metricLabel}>日内交易次数</span>
+                          <span className={styles.metricValue}>{formatDailyTrades(dailyTrades)}</span>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className={styles.actionsSection}>

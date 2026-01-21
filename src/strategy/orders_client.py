@@ -26,7 +26,7 @@ from ..risk.strategy_manager import (
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from .base import BaseStrategy
-from .metrics import StrategyPerformanceService
+from .metrics import FillEvent, StrategyPerformanceService
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 __all__ = [
@@ -1806,11 +1806,28 @@ class OrdersEventBridge:
         metadata["metrics_owner_id"] = owner_identifier
         if strategy_name:
             metadata["strategy_name"] = strategy_name
-        await self._performance.refresh_from_database(owner_identifier)
         if price and math.isfinite(float(price)):
             metadata["avg_fill_price"] = float(price)
         if isinstance(timestamp, datetime):
             metadata["filled_at"] = timestamp.astimezone(timezone.utc).isoformat()
+        fill_event = FillEvent(
+            strategy_id=str(owner_identifier),
+            timestamp=timestamp or datetime.now(timezone.utc),
+            quantity=abs(float(quantity)),
+            price=float(price or 0.0),
+            side=str(side or "").upper() or ("SELL" if quantity < 0 else "BUY"),
+            pnl=float(
+                _extract_pnl_metric(
+                    payload,
+                    ("realized_pnl", "realizedPnl", "realizedPNL", "pnl"),
+                )
+                or 0.0
+            ),
+            order_id=str(payload.get("id")) if payload.get("id") is not None else None,
+            metadata=metadata or None,
+            strategy_name=strategy_name,
+        )
+        await self._performance.update_on_fill(owner_identifier, fill_event)
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
