@@ -319,6 +319,11 @@ export const loadStrategyMetrics = createAsyncThunk<
   condition: (params, { getState }) => {
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
+    const item = state.strategies.items.find((entry) => entry.id === id);
+    const templateId = typeof item?.templateId === 'string' ? item.templateId.toLowerCase() : '';
+    if (templateId === 'screener' || item?.screenerProfile) {
+      return false;
+    }
     const existing = state.strategies.metrics[id];
     const periodMatches = existing?.period === params.period;
     if (periodMatches) {
