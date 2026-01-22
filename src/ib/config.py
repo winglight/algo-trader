@@ -1,7 +1,5 @@
 """Configuration dataclasses for the :mod:`ib_async` integration."""
 
-from __future__ import annotations
-
 import os
 from dataclasses import dataclass
 from typing import Mapping

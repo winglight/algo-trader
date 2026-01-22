@@ -798,6 +798,20 @@ const mapMetricsSnapshot = (
   if (!metrics || typeof metrics !== 'object') {
     return null;
   }
+  
+  // Check if this is a screener strategy (identified by 'screener_profile' in payload or keywords)
+  // We should not map metrics for screener strategies as they don't have PnL/trades
+  const record = payload as StrategyRecordPayload;
+  if (record.screener_profile) {
+    return null;
+  }
+  if (record.data_source && (record.data_source.includes('screener') || record.data_source.includes('screen'))) {
+    return null;
+  }
+  if (record.template && (record.template.includes('screener') || record.template.includes('screen'))) {
+    return null;
+  }
+
   const normalized: Record<string, number | string> = {};
   for (const [key, value] of Object.entries(metrics)) {
     if (typeof value === 'number') {

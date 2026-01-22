@@ -1,7 +1,5 @@
 """Client abstraction built on top of :mod:`ib_async`."""
 
-from __future__ import annotations
-
 import asyncio
 import copy
 import inspect

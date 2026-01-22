@@ -1,7 +1,5 @@
 """Configuration helpers for the Orders service."""
 
-from __future__ import annotations
-
 import os
 from dataclasses import dataclass
 from functools import lru_cache

@@ -1,6 +1,5 @@
 """Order helpers for building contracts and results."""
 
-from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta

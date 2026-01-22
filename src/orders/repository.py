@@ -1,8 +1,7 @@
-from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Mapping, Sequence
+from typing import Any, List, Mapping, Sequence
 
 import asyncio
 import logging
@@ -53,8 +52,8 @@ class OrderRepository(BaseRepository):
             columns.append("status")
             values.append(order.status.value)
 
-        filtered_columns: list[str] = []
-        filtered_values: list[Any] = []
+        filtered_columns: List[str] = []
+        filtered_values: List[Any] = []
         for column, value in zip(columns, values):
             if column in available:
                 filtered_columns.append(column)
@@ -93,7 +92,7 @@ class OrderRepository(BaseRepository):
             raise RuntimeError("Failed to fetch created order")
         return OrderRecord.from_row(row)
 
-    def _build_order_insert_columns(self, order: OrderRecord | Mapping[str, Any]) -> tuple[list[str], list[Any]]:
+    def _build_order_insert_columns(self, order: OrderRecord | Mapping[str, Any]) -> tuple[List[str], List[Any]]:
         builder = getattr(order, "to_insert_columns", None)
         if callable(builder):
             return builder()
@@ -112,8 +111,9 @@ class OrderRepository(BaseRepository):
         if payload is None:
             raise AttributeError("OrderRecord payload cannot be serialized for insertion")
 
-        columns: list[str] = []
-        values: list[Any] = []
+
+        columns: List[str] = []
+        values: List[Any] = []
         for field_name, column in OrderRecord._COLUMN_MAP.items():
             value = payload.get(field_name)
             if value is None:
@@ -199,7 +199,8 @@ class OrderRepository(BaseRepository):
             return await self.get_by_client_order_id(client_order_id)
         return None
 
-    async def list(self, query: OrderQuery) -> list[OrderRecord]:
+
+    async def list(self, query: OrderQuery) -> List[OrderRecord]:
         where_sql, params = await self._build_filters(query)
         sql = "SELECT * FROM orders"
         if where_sql:
@@ -241,8 +242,8 @@ class OrderRepository(BaseRepository):
             if perm_value:
                 await self._release_conflicting_perm_id(order_id, perm_value)
         available = await self._get_available_columns()
-        assignments: list[str] = []
-        values: list[Any] = []
+        assignments: List[str] = []
+        values: List[Any] = []
         for column, value in fields.items():
             if column not in available:
                 continue
@@ -297,13 +298,13 @@ class OrderRepository(BaseRepository):
             return
         placeholders = ", ".join(["?"] * len(order_ids))
         now = self._format_datetime(datetime.now(timezone.utc))
-        params: list[Any] = [now, *order_ids]
+        params: List[Any] = [now, *order_ids]
         await self.execute(
             f"UPDATE orders SET is_deleted = 1, updated_at = ? WHERE id IN ({placeholders})",
             params,
         )
 
-    async def list_open_orders(self) -> list[OrderRecord]:
+    async def list_open_orders(self) -> List[OrderRecord]:
         active_statuses = [
             OrderStatus.PENDING_SUBMIT.value,
             OrderStatus.PRESUBMITTED.value,
@@ -320,7 +321,7 @@ class OrderRepository(BaseRepository):
 
     async def list_orders_missing_trade_metrics(
         self, *, tolerance: float = 1e-9
-    ) -> list[OrderRecord]:
+    ) -> List[OrderRecord]:
         available = await self._get_available_columns()
         if "filled_quantity" not in available:
             return []
@@ -332,8 +333,8 @@ class OrderRepository(BaseRepository):
             return []
 
         abs_tolerance = abs(float(tolerance))
-        metric_clauses: list[str] = []
-        params: list[Any] = []
+        metric_clauses: List[str] = []
+        params: List[Any] = []
         for column in metric_columns:
             metric_clauses.append(f"({column} IS NULL OR ABS({column}) <= ?)")
             params.append(abs_tolerance)
@@ -354,8 +355,9 @@ class OrderRepository(BaseRepository):
         if metric_clauses:
             conditions.append("(" + " OR ".join(metric_clauses) + ")")
 
+
         where_sql = " AND ".join(conditions)
-        order_by: list[str] = []
+        order_by: List[str] = []
         if "executed_at" in available:
             order_by.append("executed_at ASC")
         if "created_at" in available:
@@ -370,7 +372,7 @@ class OrderRepository(BaseRepository):
             sql += " ORDER BY " + ", ".join(order_by)
 
         # Include the filled status value parameter when available
-        params_with_status: list[Any] = list(params)
+        params_with_status: List[Any] = list(params)
         params_with_status.insert(0, OrderStatus.FILLED.value)
         rows = await self.fetch_all(sql, params_with_status)
         return [OrderRecord.from_row(row) for row in rows]
@@ -387,7 +389,8 @@ class OrderRepository(BaseRepository):
             return None
         return OrderFillRecord.from_row(row)
 
-    async def list_fills_for_order(self, order_id: int) -> list[OrderFillRecord]:
+
+    async def list_fills_for_order(self, order_id: int) -> List[OrderFillRecord]:
         rows = await self.fetch_all(
             "SELECT * FROM order_fills WHERE order_id = ? ORDER BY fill_time ASC, id ASC",
             (order_id,),
@@ -398,7 +401,7 @@ class OrderRepository(BaseRepository):
         self,
         start_time: datetime,
         end_time: datetime,
-    ) -> list[OrderFillRecord]:
+    ) -> List[OrderFillRecord]:
         sql = (
             "SELECT f.* FROM order_fills f "
             "JOIN orders o ON f.order_id = o.id "
@@ -421,10 +424,11 @@ class OrderRepository(BaseRepository):
     async def insert_fill(self, fill: OrderFillRecord) -> tuple[OrderFillRecord, bool]:
         if not fill.exec_id:
             raise ValueError("exec_id is required for order fill persistence")
+
         if fill.order_id is None:
             raise ValueError("order_id is required for order fill persistence")
-        columns: list[str] = []
-        values: list[Any] = []
+        columns: List[str] = []
+        values: List[Any] = []
         available_fill_columns = await self._get_fill_table_columns()
         if getattr(fill, "source_hash", None) and "source_hash" in available_fill_columns:
             existing = await self.get_fill_by_source_hash(fill.source_hash)  # type: ignore[arg-type]
@@ -524,9 +528,9 @@ class OrderRepository(BaseRepository):
             "last_fill_time": last_fill,
         }
 
-    async def _build_filters(self, query: OrderQuery) -> tuple[str, list[Any]]:
-        conditions: list[str] = []
-        params: list[Any] = []
+    async def _build_filters(self, query: OrderQuery) -> tuple[str, List[Any]]:
+        conditions: List[str] = []
+        params: List[Any] = []
         available = await self._get_available_columns()
 
         if not query.include_deleted and "is_deleted" in available:
@@ -538,8 +542,8 @@ class OrderRepository(BaseRepository):
             placeholders = ", ".join(["?"] * len(query.statuses))
             conditions.append(f"status IN ({placeholders})")
             params.extend([status.value for status in query.statuses])
-        identifier_conditions: list[str] = []
-        identifier_params: list[Any] = []
+        identifier_conditions: List[str] = []
+        identifier_params: List[Any] = []
         if query.strategy and "strategy" in available:
             identifier_conditions.append("strategy = ?")
             identifier_params.append(query.strategy)
@@ -628,11 +632,11 @@ class OrderRepository(BaseRepository):
         window: timedelta,
         limit: int = 50,
         include_inactive: bool = False,
-    ) -> list[OrderRecord]:
+    ) -> List[OrderRecord]:
         """Locate recently-updated orders that could match a broker execution."""
 
         available = await self._get_available_columns()
-        symbol_values: list[str] = []
+        symbol_values: List[str] = []
         if symbols:
             seen: set[str] = set()
             for symbol in symbols:
@@ -660,8 +664,8 @@ class OrderRepository(BaseRepository):
         start_fmt = self._format_datetime(start)
         end_fmt = self._format_datetime(end)
 
-        conditions: list[str] = []
-        params: list[Any] = []
+        conditions: List[str] = []
+        params: List[Any] = []
 
         if "is_deleted" in available:
             conditions.append("is_deleted = 0")
@@ -699,7 +703,7 @@ class OrderRepository(BaseRepository):
             conditions.append("side = ?")
             params.append(side.value)
 
-        time_clauses: list[str] = []
+        time_clauses: List[str] = []
         if "executed_at" in available:
             time_clauses.append("(executed_at BETWEEN ? AND ?)")
             params.extend([start_fmt, end_fmt])
@@ -720,7 +724,7 @@ class OrderRepository(BaseRepository):
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)
 
-        order_columns: list[str] = []
+        order_columns: List[str] = []
         for column in ("executed_at", "created_at", "id"):
             if column in available and column not in order_columns:
                 order_columns.append(column)
@@ -744,7 +748,7 @@ class OrderRepository(BaseRepository):
         event_time: datetime | None,
         window: timedelta,
         limit: int = 100,
-    ) -> list[OrderRecord]:
+    ) -> List[OrderRecord]:
         """Locate filled orders missing commission for manual metric backfill."""
 
         columns = await self._get_available_columns()
@@ -752,10 +756,10 @@ class OrderRepository(BaseRepository):
         if not required.issubset(columns):
             return []
 
-        conditions: list[str] = ["status = ?", "commission IS NULL"]
-        params: list[Any] = [OrderStatus.FILLED.value]
+        conditions: List[str] = ["status = ?", "commission IS NULL"]
+        params: List[Any] = [OrderStatus.FILLED.value]
 
-        symbol_values: list[str] = []
+        symbol_values: List[str] = []
         if symbols and "symbol" in columns:
             seen: set[str] = set()
             for symbol in symbols:
@@ -894,8 +898,8 @@ class OrderRepository(BaseRepository):
         if not exec_id:
             raise ValueError("exec_id is required for updating fill details")
 
-        assignments: list[str] = []
-        values: list[Any] = []
+        assignments: List[str] = []
+        values: List[Any] = []
 
         available_fill_columns = await self._get_fill_table_columns()
         for column, value in fields.items():
@@ -975,9 +979,9 @@ class TradeLogRepository(BaseRepository):
 
     _DEFAULT_SORT = "ORDER BY `date` DESC, id DESC"
 
-    async def list(self, start: date | None = None, end: date | None = None) -> list[TradeLogRecord]:
-        conditions: list[str] = []
-        params: list[Any] = []
+    async def list(self, start: date | None = None, end: date | None = None) -> List[TradeLogRecord]:
+        conditions: List[str] = []
+        params: List[Any] = []
         if start is not None:
             conditions.append("`date` >= ?")
             params.append(start.isoformat())
@@ -1045,7 +1049,7 @@ class TradeLogRepository(BaseRepository):
 
     def _build_trade_log_insert_columns(
         self, record: TradeLogRecord | Mapping[str, Any]
-    ) -> tuple[list[str], list[Any]]:
+    ) -> tuple[List[str], List[Any]]:
         payload: Mapping[str, Any] | None = None
         if isinstance(record, Mapping):
             payload = record
@@ -1060,8 +1064,8 @@ class TradeLogRepository(BaseRepository):
         if payload is None:
             raise AttributeError("TradeLogRecord payload cannot be serialized for insertion")
 
-        columns: list[str] = []
-        values: list[Any] = []
+        columns: List[str] = []
+        values: List[Any] = []
         for field_name, column in TradeLogRecord._COLUMN_MAP.items():
             value = payload.get(field_name)
             if value is None:
@@ -1080,9 +1084,9 @@ class TradeLogRepository(BaseRepository):
 
     def _build_trade_log_update_columns(
         self, payload: Mapping[str, Any]
-    ) -> tuple[list[str], list[Any]]:
-        assignments: list[str] = []
-        params: list[Any] = []
+    ) -> tuple[List[str], List[Any]]:
+        assignments: List[str] = []
+        params: List[Any] = []
         for field_name, column in TradeLogRecord._COLUMN_MAP.items():
             if field_name not in payload:
                 continue

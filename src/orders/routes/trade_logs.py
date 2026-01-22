@@ -1,9 +1,8 @@
 """Trade log CRUD routes for the Orders service."""
 
-from __future__ import annotations
 
-from datetime import date
-from typing import Any, Mapping
+import datetime
+from typing import Any, List, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -29,7 +28,7 @@ WEEKLY_READONLY_FIELDS = {
 
 
 class TradeLogPayload(BaseModel):
-    date: date = Field(..., description="Log date")
+    date: datetime.date = Field(..., description="Log date")
     type: TradeLogType = Field(..., description="daily or weekly")
     user_id: int | None = None
     account_id: int | None = None
@@ -39,7 +38,7 @@ class TradeLogPayload(BaseModel):
     learning_points: str | None = None
     improvement_direction: str | None = None
     self_affirmation: str | None = None
-    associated_trades: list[Mapping[str, Any]] | list[Any] | None = None
+    associated_trades: Any | None = None
     weekly_total_trades: int | None = None
     weekly_pnl_result: float | None = None
     weekly_max_win: float | None = None
@@ -56,7 +55,7 @@ class TradeLogPayload(BaseModel):
 
 
 class TradeLogUpdatePayload(BaseModel):
-    date: date | None = None
+    date: datetime.date | None = None
     type: TradeLogType | None = None
     user_id: int | None = None
     account_id: int | None = None
@@ -66,7 +65,7 @@ class TradeLogUpdatePayload(BaseModel):
     learning_points: str | None = None
     improvement_direction: str | None = None
     self_affirmation: str | None = None
-    associated_trades: list[Mapping[str, Any]] | list[Any] | None = None
+    associated_trades: Any | None = None
     weekly_total_trades: int | None = None
     weekly_pnl_result: float | None = None
     weekly_max_win: float | None = None
@@ -100,112 +99,3 @@ def _get_order_repository(request: Request) -> OrderRepository:
             detail="Order repository unavailable",
         )
     return repository
-
-
-def _apply_trade_log_rules(
-    payload: dict[str, Any],
-    *,
-    log_type: TradeLogType,
-    weekly_metrics: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    normalized = dict(payload)
-    if log_type == TradeLogType.WEEKLY:
-        if weekly_metrics is None:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Weekly metrics unavailable",
-            )
-        normalized.update(weekly_metrics)
-    else:
-        for field in WEEKLY_READONLY_FIELDS:
-            normalized[field] = None
-    return normalized
-
-
-@router.get("/api/trade_logs", summary="List trade logs")
-async def list_trade_logs(
-    request: Request,
-    start: date | None = Query(None, description="Start date, inclusive"),
-    end: date | None = Query(None, description="End date, inclusive"),
-) -> dict[str, Any]:
-    if start and end and start > end:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="start must be before or equal to end",
-        )
-
-    repository = _get_trade_log_repository(request)
-    records = await repository.list(start=start, end=end)
-    return {"items": [record.as_dict() for record in records]}
-
-
-@router.post(
-    "/api/trade_logs",
-    status_code=status.HTTP_201_CREATED,
-    summary="Create a trade log",
-)
-async def create_trade_log(request: Request, payload: TradeLogPayload) -> dict[str, Any]:
-    repository = _get_trade_log_repository(request)
-    log_type = payload.type
-    weekly_metrics = None
-    if log_type == TradeLogType.WEEKLY:
-        order_repository = _get_order_repository(request)
-        weekly_metrics = await compute_weekly_trade_log_metrics(order_repository, payload.date)
-    normalized = _apply_trade_log_rules(
-        payload.model_dump(),
-        log_type=log_type,
-        weekly_metrics=weekly_metrics,
-    )
-    record = TradeLogRecord(**normalized)
-    created = await repository.create(record)
-    return {"trade_log": created.as_dict()}
-
-
-@router.put("/api/trade_logs/{log_id}", summary="Update a trade log")
-async def update_trade_log(
-    log_id: int,
-    request: Request,
-    payload: TradeLogUpdatePayload,
-) -> dict[str, Any]:
-    repository = _get_trade_log_repository(request)
-    existing = await repository.get_by_id(log_id)
-    if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")
-
-    update_payload = payload.model_dump(exclude_unset=True)
-    if "date" in update_payload and update_payload["date"] is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="date cannot be null")
-    if "type" in update_payload and update_payload["type"] is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="type cannot be null")
-
-    log_type = update_payload.get("type") or existing.type
-    if log_type is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="type is required")
-
-    weekly_metrics = None
-    if log_type == TradeLogType.WEEKLY:
-        order_repository = _get_order_repository(request)
-        log_date = update_payload.get("date") or existing.date
-        if log_date is None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="date is required")
-        weekly_metrics = await compute_weekly_trade_log_metrics(order_repository, log_date)
-    update_payload = _apply_trade_log_rules(
-        update_payload,
-        log_type=log_type,
-        weekly_metrics=weekly_metrics,
-    )
-    update_payload["type"] = log_type
-
-    updated = await repository.update(log_id, update_payload)
-    if updated is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")
-    return {"trade_log": updated.as_dict()}
-
-
-@router.delete("/api/trade_logs/{log_id}", summary="Delete a trade log")
-async def delete_trade_log(log_id: int, request: Request) -> dict[str, Any]:
-    repository = _get_trade_log_repository(request)
-    deleted = await repository.delete(log_id)
-    if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")
-    return {"deleted": True}

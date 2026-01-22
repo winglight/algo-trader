@@ -392,6 +392,23 @@ export const loadStrategyMetrics = createAsyncThunk<
       return false;
     }
 
+    // Double check with details if item is missing or incomplete
+    if (!item) {
+      const detail = state.strategies.details[id];
+      if (detail) {
+        if (detail.screenerProfile) {
+          return false;
+        }
+        if (detail.dataSource && includesKeyword(detail.dataSource, SCREENER_KEYWORDS)) {
+          return false;
+        }
+      } else {
+        // If we have no info about the strategy (neither item nor detail), 
+        // we should not fetch metrics blindly to avoid 404s for potential screeners
+        return false;
+      }
+    }
+
     const existing = state.strategies.metrics[id];
     const periodMatches = existing?.period === params.period;
     if (periodMatches) {
