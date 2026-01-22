@@ -54,6 +54,12 @@ class BaseStrategy:
     @property
     def is_screener(self) -> bool:
         """Check if the strategy is a scanner/screener."""
+        # Check for explicit screener type or profile
+        if getattr(self, "strategy_type", "") == "screener":
+            return True
+        if getattr(self, "screener_profile", None) is not None:
+            return True
+        # Check for scanner spec or definitions (GenericScannerStrategy)
         return getattr(self, "scanner_spec", None) is not None or bool(self._scanner_filter_definitions)
 
     def __post_init__(self) -> None:

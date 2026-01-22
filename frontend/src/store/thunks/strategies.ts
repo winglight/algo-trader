@@ -85,6 +85,32 @@ const isScreenerStrategy = (strategy: StrategyItem | undefined): boolean => {
   return false;
 };
 
+const isScreenerOrUnknown = (id: string, state: RootState): boolean => {
+  const item = state.strategies.items.find((entry) => entry.id === id);
+  
+  if (isScreenerStrategy(item)) {
+    return true;
+  }
+
+  // Double check with details if item is missing or incomplete
+  if (!item) {
+    const detail = state.strategies.details[id];
+    if (detail) {
+      if (detail.screenerProfile) {
+        return true;
+      }
+      if (detail.dataSource && includesKeyword(detail.dataSource, SCREENER_KEYWORDS)) {
+        return true;
+      }
+    } else {
+      // If we have no info about the strategy (neither item nor detail), 
+      // we should not fetch metrics blindly to avoid 404s for potential screeners
+      return true;
+    }
+  }
+  return false;
+};
+
 const ensureAuthToken = (thunkAPI: { getState: () => RootState }, message: string): string => {
   const token = thunkAPI.getState().auth.token;
   if (!token) {
@@ -222,8 +248,8 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
   condition: (params, { getState }) => {
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
-    const item = state.strategies.items.find((entry) => entry.id === id);
-    if (isScreenerStrategy(item)) {
+    
+    if (isScreenerOrUnknown(id, state)) {
       return false;
     }
     return true;
@@ -262,8 +288,7 @@ export const loadStrategyPerformanceCharts = createAsyncThunk<
   condition: (params, { getState }) => {
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
-    const item = state.strategies.items.find((entry) => entry.id === id);
-    if (isScreenerStrategy(item)) {
+    if (isScreenerOrUnknown(id, state)) {
       return false;
     }
     return true;
@@ -386,27 +411,9 @@ export const loadStrategyMetrics = createAsyncThunk<
   condition: (params, { getState }) => {
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
-    const item = state.strategies.items.find((entry) => entry.id === id);
     
-    if (isScreenerStrategy(item)) {
+    if (isScreenerOrUnknown(id, state)) {
       return false;
-    }
-
-    // Double check with details if item is missing or incomplete
-    if (!item) {
-      const detail = state.strategies.details[id];
-      if (detail) {
-        if (detail.screenerProfile) {
-          return false;
-        }
-        if (detail.dataSource && includesKeyword(detail.dataSource, SCREENER_KEYWORDS)) {
-          return false;
-        }
-      } else {
-        // If we have no info about the strategy (neither item nor detail), 
-        // we should not fetch metrics blindly to avoid 404s for potential screeners
-        return false;
-      }
     }
 
     const existing = state.strategies.metrics[id];

@@ -927,6 +927,9 @@ case "$command" in
       service_status "$command"
       exit $?
     fi
+    if [ "${1:-}" = "start" ]; then
+      shift
+    fi
     run_service "$command" foreground "$@"
     ;;
   market-data)

@@ -4624,6 +4624,7 @@ class StrategyServiceResources:
                 store,
                 self.performance_repository,
                 market_timezone=market_timezone,
+                strategy_repository=self.repository,
             )
             self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
         else:
@@ -4641,6 +4642,7 @@ class StrategyServiceResources:
                     store,
                     metrics_repository,
                     market_timezone=market_timezone,
+                    strategy_repository=self.repository,
                 )
             if self.metrics_scheduler is None:
                 self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
