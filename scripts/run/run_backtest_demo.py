@@ -140,6 +140,7 @@ class DemoContext:
     quantity: float
     symbol: str
     initial_cash: float
+    manager: StrategyManager
 
 
 async def _initialise_schema(session_factory) -> None:
@@ -301,8 +302,14 @@ async def _run_executor(record: RunRecord, context: DemoContext) -> None:
         fill_rows = result.mappings().all()
 
     performance = await performance_repository.fetch_fills(run_id)
-    periodic = await metrics_engine.compute_periodic(run_id)
-    snapshot = await metrics_engine.get_snapshot(run_id)
+
+    strategy = context.manager.get(record.strategy_id)
+    if getattr(strategy, "is_screener", False):
+        periodic: dict[str, object] = {}
+        snapshot: dict[str, object] = {}
+    else:
+        periodic = await metrics_engine.compute_periodic(run_id)
+        snapshot = await metrics_engine.get_snapshot(run_id)
 
     fills_payload: list[dict[str, object]] = []
     events = list(performance.fills)
@@ -558,6 +565,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, object]:
         quantity=args.quantity,
         symbol=args.symbol,
         initial_cash=args.initial_cash,
+        manager=manager,
     )
 
     async def executor(record: RunRecord) -> None:

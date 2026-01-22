@@ -619,7 +619,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             
             try:
-                records = self._load_history_records(
+                records = await self._load_history_records(
                     request=request,
                     start=start_time,
                     end=now,
@@ -636,7 +636,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "need": required_history
                         }
                     )
-                    ib_records = self._load_history_records(
+                    ib_records = await self._load_history_records(
                         request=request,
                         start=start_time,
                         end=now,

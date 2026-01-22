@@ -37,6 +37,7 @@ from src.server.market_data import (
 
 if TYPE_CHECKING:  # pragma: no cover - typing import only
     from .performance_repository import StrategyPerformanceRepository
+    from .repository import StrategyRepository
 
 __all__ = [
     "FillEvent",
@@ -277,9 +278,11 @@ class StrategyPerformanceService:
         market_timezone: str | tzinfo | None = timezone.utc,
         periods: Sequence[str] | None = None,
         runtime_observer: RuntimeObserver | None = None,
+        strategy_repository: "StrategyRepository" | None = None,
     ) -> None:
         self._store = store
         self._repository = repository
+        self._strategy_repository = strategy_repository
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._periods = tuple(periods or self.DEFAULT_PERIODS)
         self._runtime_observer = runtime_observer
@@ -287,6 +290,22 @@ class StrategyPerformanceService:
         self._backfill_triggers: Dict[str, datetime] = {}
         self._kline_retry_backoff: Dict[str, Tuple[int, datetime]] = {}
         self._logger = LOGGER
+
+    async def _is_screener(self, strategy_id: int | str) -> bool:
+        """Check if the strategy is a screener."""
+        if self._strategy_repository is None:
+            return False
+        try:
+            record = await self._strategy_repository.get_record(strategy_id)
+            if record is None:
+                return False
+            # Check for screener strategy type or presence of screener profile
+            is_screener_type = str(record.strategy_type).lower() == "screener"
+            has_screener_profile = record.screener_profile is not None
+            return is_screener_type or has_screener_profile
+        except Exception:
+            self._logger.exception("Failed to check strategy type for %s", strategy_id)
+            return False
 
     def _log_repository_error(
         self,
@@ -406,6 +425,9 @@ class StrategyPerformanceService:
         return "UTC"
 
     async def update_on_fill(self, strategy_id: int | str, fill: FillEvent | None) -> None:
+        if await self._is_screener(strategy_id):
+            return
+
         try:
             await self.refresh_from_database(strategy_id)
         except Exception:  # pragma: no cover - defensive guard
@@ -460,6 +482,9 @@ class StrategyPerformanceService:
         return refreshed
 
     async def summarize(self, strategy_id: int | str, period: str) -> Mapping[str, Any]:
+        if await self._is_screener(strategy_id):
+            return {}
+
         try:
             snapshot = await self._ensure_period_snapshot(
                 strategy_id,
@@ -500,6 +525,15 @@ class StrategyPerformanceService:
         self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50,
         start_date: datetime | None = None, end_date: datetime | None = None, filled_only: bool = True
     ) -> Mapping[str, Any]:
+        if await self._is_screener(strategy_id):
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "has_next": False,
+            }
+
         # If explicit date range is provided, use it instead of period-based filtering
         if start_date is not None or end_date is not None:
             # For date-based queries, don't use caching as it's more dynamic
@@ -596,7 +630,14 @@ class StrategyPerformanceService:
     async def get_realtime_metrics(
         self, strategy_id: int | str
     ) -> Mapping[str, Any] | None:
-        return await self._store.get_realtime_metrics(strategy_id)
+        data = await self._store.get_realtime_metrics(strategy_id)
+        if data:
+            # Sanitize infinite values to ensure JSON serialization safety
+            pf = data.get("profit_factor")
+            if isinstance(pf, float) and not math.isfinite(pf):
+                data = dict(data)
+                data["profit_factor"] = 0.0
+        return data
 
     async def publish_realtime_metrics(
         self, strategy_id: int | str, metrics: Mapping[str, Any]
@@ -637,6 +678,9 @@ class StrategyPerformanceService:
         *,
         preserve_keys: Sequence[str] | None = None,
     ) -> Mapping[str, Any]:
+        if await self._is_screener(strategy_id):
+            return {}
+
         previous_snapshot = await self.get_runtime_snapshot(strategy_id)
         preserved_sections: Dict[str, Any] = {}
         if isinstance(previous_snapshot, Mapping):
@@ -914,6 +958,8 @@ class StrategyPerformanceService:
         avg_win = total_profit / win_trades if win_trades else 0.0
         avg_loss = total_loss / loss_trades if loss_trades else 0.0
         profit_factor = (total_profit / total_loss) if total_loss else (float("inf") if total_profit else 0.0)
+        if not math.isfinite(profit_factor):
+            profit_factor = 0.0
         win_rate = win_trades / trade_count if trade_count else 0.0
 
         cumulative = StrategyPerformanceService._build_cumulative_pnl(fills)

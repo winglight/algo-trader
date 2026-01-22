@@ -1854,6 +1854,11 @@ async def get_strategy_performance_summary(
     """Compatibility endpoint that returns performance summary in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
+        # Check if strategy is a screener and skip performance fetch if so
+        strategy_detail = await client.get_strategy_detail(strategy_id)
+        if strategy_detail.is_screener:
+            return {}
+
         return await client.get_performance_summary(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         try:
@@ -1974,6 +1979,11 @@ async def get_strategy_performance_calendar(
     """Compatibility endpoint that returns performance calendar in the format expected by the frontend."""
     client = _get_strategy_client(request)
     try:
+        # Check if strategy is a screener and skip performance fetch if so
+        strategy_detail = await client.get_strategy_detail(strategy_id)
+        if strategy_detail.is_screener:
+            return {}
+
         return await client.get_performance_calendar(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         try:
@@ -2009,6 +2019,11 @@ async def get_strategy_metrics(
 ) -> StrategyMetricsPayload:
     client = _get_strategy_client(request)
     try:
+        # Check if strategy is a screener and skip metrics fetch if so
+        strategy_detail = await client.get_strategy_detail(strategy_id)
+        if strategy_detail.is_screener:
+            return StrategyMetricsPayload(metrics={})
+
         return await client.get_realtime_metrics(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         try:

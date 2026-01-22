@@ -35,6 +35,7 @@ from .routes import router, get_backtest_service_dependency
 from .models import RunRecord
 from src.strategy.metrics import InMemoryMetricsStore, StrategyPerformanceService
 from .accounts import AccountLedgerRegistry, AccountEventPublisher
+from src.strategy.repository import StrategyRepository
 
 if find_spec("src.shared.metrics") is not None:
     from src.shared.metrics import ObservabilityMetrics, get_metrics
@@ -271,6 +272,7 @@ def create_app(
         await resolved_market_manager.replay_run(record.run_id, record.config)
 
     if service is None:
+        strategy_repository = StrategyRepository(session_factory, retry_policy=db_settings.retry_policy)
         service = BacktestService(
             repository,
             state_machine,
@@ -281,6 +283,7 @@ def create_app(
             observability=observability,
             run_executor=run_executor,
             orders_registry=orders_registry,
+            strategy_repository=strategy_repository,
         )
     else:
         setattr(service, "_run_executor", run_executor)

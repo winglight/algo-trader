@@ -1024,7 +1024,19 @@ def _describe_runtime_strategy(
 ) -> dict[str, Any] | None:
     if strategy is None:
         return None
-    payload = dict(strategy.describe())
+    try:
+        payload = dict(strategy.describe())
+    except Exception:
+        LOGGER.exception("Failed to describe strategy '%s'", name)
+        fallback = {
+            "name": name,
+            "active": getattr(strategy, "active", False),
+            "enabled": getattr(strategy, "enabled", False),
+            "description": getattr(strategy, "description", ""),
+        }
+        if identifier is not None:
+            fallback["id"] = identifier
+        return fallback
     payload.setdefault("name", name)
     if identifier is not None:
         payload["id"] = identifier
@@ -2199,6 +2211,11 @@ async def get_performance(
     record: StrategyRecord | None = None
     try:
         record = await _require_strategy_record(repository, strategy_id)
+        if record.strategy_type == "screener":
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                "Performance summary is not available for screener strategies",
+            )
         runtime_name = record.name
 
         # Use the available methods from StrategyPerformanceService
@@ -2256,6 +2273,11 @@ async def get_performance_orders(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
+    if record.strategy_type == "screener":
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Performance orders are not available for screener strategies",
+        )
     
     # Get orders data from the performance service with date filtering
     orders_data = await performance.list_orders(
@@ -2286,6 +2308,11 @@ async def get_performance_charts(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
+    if record.strategy_type == "screener":
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Performance charts are not available for screener strategies",
+        )
     charts = await performance.get_visual_metrics(record.id, period)
 
     return {
@@ -2309,6 +2336,11 @@ async def get_performance_calendar(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
+    if record.strategy_type == "screener":
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Calendar is not available for screener strategies",
+        )
     calendar = await performance.get_pnl_calendar(record.id, period)
 
     return {
@@ -2345,7 +2377,10 @@ async def evaluate_performance_range(
             }
 
         target_ids: set[int] = set(strategy_ids or [])
-        selected = [r for r in records if not target_ids or r.id in target_ids]
+        selected = [
+            r for r in records 
+            if (not target_ids or r.id in target_ids) and r.strategy_type != "screener"
+        ]
 
         def _tz(v: Optional[datetime]) -> Optional[datetime]:
             if v is None:

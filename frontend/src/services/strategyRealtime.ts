@@ -1360,6 +1360,9 @@ export class StrategyRealtimeClient {
     if (!id) {
       return;
     }
+    if (existing && isScreenerStrategy(existing)) {
+      return;
+    }
     const metricsPayload: StrategyMetricsResponse = {
       metrics: payload.metrics ?? null,
       period: payload.period ?? null,

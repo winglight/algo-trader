@@ -33,6 +33,7 @@ from .state import RunStateMachine, RunStatus
 from .tasks import BacktestTaskRegistry
 from .integration import StrategyControlClient
 from .orders import BacktestOrdersRegistry
+from src.strategy.repository import StrategyRepository
 
 LOGGER = logging.getLogger(__name__)
 
@@ -61,6 +62,7 @@ class BacktestService:
         run_executor: Callable[[RunRecord], Awaitable[None]] | None = None,
         observability: ObservabilityMetrics | None = None,
         orders_registry: BacktestOrdersRegistry | None = None,
+        strategy_repository: "StrategyRepository" | None = None,
     ) -> None:
         self._repository = repository
         self._state_machine = state_machine
@@ -74,6 +76,7 @@ class BacktestService:
         self._run_executor = run_executor or _default_run_executor
         self._observability = observability or get_metrics()
         self._orders_registry = orders_registry
+        self._strategy_repository = strategy_repository
         if hasattr(self._task_registry, "attach_observability"):
             self._task_registry.attach_observability(self._observability)
 
@@ -290,6 +293,13 @@ class BacktestService:
         record = await self._repository.fetch(run_id)
         if record is None:
             raise RunNotFoundError(f"Run {run_id!r} was not found")
+        
+        if self._strategy_repository:
+            strategy = await self._strategy_repository.fetch(int(record.strategy_id))
+            if strategy and strategy.strategy_type == "screener":
+                # Metrics are not supported for screener strategies
+                return {}
+
         if self._metrics is None:
             raise RuntimeError("Metrics engine has not been configured")
         return await self._metrics.compute_periodic(run_id, periods=periods)
@@ -300,6 +310,18 @@ class BacktestService:
         record = await self._repository.fetch(run_id)
         if record is None:
             raise RunNotFoundError(f"Run {run_id!r} was not found")
+        
+        if self._strategy_repository:
+            strategy = await self._strategy_repository.fetch(int(record.strategy_id))
+            if strategy and strategy.strategy_type == "screener":
+                # Metrics are not supported for screener strategies
+                return {
+                    "type": "snapshot",
+                    "run_id": run_id,
+                    "period": period or "all",
+                    "data": {},
+                }
+
         if self._metrics is None:
             raise RuntimeError("Metrics engine has not been configured")
         return await self._metrics.get_snapshot(run_id, period=period)
@@ -310,6 +332,13 @@ class BacktestService:
         record = await self._repository.fetch(run_id)
         if record is None:
             raise RunNotFoundError(f"Run {run_id!r} was not found")
+        
+        if self._strategy_repository:
+            strategy = await self._strategy_repository.fetch(int(record.strategy_id))
+            if strategy and strategy.strategy_type == "screener":
+                # Metrics are not supported for screener strategies
+                return
+
         if self._metrics is None:
             raise RuntimeError("Metrics engine has not been configured")
         async for payload in self._metrics.stream_updates(run_id):
