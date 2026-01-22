@@ -1,9 +1,8 @@
 """Resource container for the Orders service."""
 
-from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Optional
 
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
@@ -24,9 +23,9 @@ class OrdersServiceResources:
 
     logging_config: LoggingConfig | None = None
     redis_manager: RedisClientManager | None = None
-    database_factory: Callable[[], "AsyncEngine"] | None = None
-    ib_client_factory: Callable[[], "IBAsyncClient"] | None = None
+    database_factory: Optional[Callable[[], "AsyncEngine"]] = None
+    ib_client_factory: Optional[Callable[[], "IBAsyncClient"]] = None
     ib_client_supervisor: IBClientSupervisor | None = None
     repository: OrderRepository | None = None
     trade_log_repository: TradeLogRepository | None = None
-    publisher: "PubSubChannel" | None = None
+    publisher: Optional["PubSubChannel"] = None

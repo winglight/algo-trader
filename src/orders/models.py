@@ -1,10 +1,8 @@
-from __future__ import annotations
-
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
-from typing import Any, ClassVar, Mapping, MutableMapping, Sequence
+from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
 from ..database import BaseModel
 
@@ -226,7 +224,7 @@ class OrderRecord(BaseModel):
     }
 
     @classmethod
-    def from_row(cls, row: Mapping[str, Any]) -> "OrderRecord":
+    def from_row(cls, row: Mapping[str, Any]):
         row_map = dict(row)
         data: MutableMapping[str, Any] = {}
         for field_name, column in cls._COLUMN_MAP.items():
@@ -359,7 +357,7 @@ class OrderFillRecord(BaseModel):
     }
 
     @classmethod
-    def from_row(cls, row: Mapping[str, Any]) -> "OrderFillRecord":
+    def from_row(cls, row: Mapping[str, Any]):
         row_map = dict(row)
         data: MutableMapping[str, Any] = {}
         for field_name, column in cls._COLUMN_MAP.items():
@@ -417,13 +415,13 @@ class OrderQuery:
         return max(1, min(self.limit, 500))
 
 
-@dataclass(slots=True)
+
 class TradeLogRecord(BaseModel):
     """Representation of a trade log row."""
 
     user_id: int | None = None
     account_id: int | None = None
-    date: date | None = None
+    date: Optional[date] = None
     type: TradeLogType | None = None
     trades_count: int | None = None
     overall_feeling: str | None = None
@@ -474,7 +472,7 @@ class TradeLogRecord(BaseModel):
     }
 
     @classmethod
-    def from_row(cls, row: Mapping[str, Any]) -> "TradeLogRecord":
+    def from_row(cls, row: Mapping[str, Any]):
         row_map = dict(row)
         data: MutableMapping[str, Any] = {}
         for field_name, column in cls._COLUMN_MAP.items():

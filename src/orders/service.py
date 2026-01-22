@@ -1,6 +1,5 @@
 """Order submission and execution coordination for the Orders service."""
 
-from __future__ import annotations
 
 import asyncio
 import logging
@@ -411,7 +410,7 @@ class OrderExecutionService:
     def _is_trade_update_stale(
         self,
         update: TradeUpdate,
-        context: "_TradeMatchContext" | None = None,
+        context: _TradeMatchContext | None = None,
     ) -> tuple[bool, datetime | None, datetime | None]:
         window = getattr(self, "_max_unmatched_update_window", None)
         if window is None or window <= timedelta(0):

@@ -1,6 +1,5 @@
 """Lifecycle manager for :class:`IBAsyncClient` instances."""
 
-from __future__ import annotations
 
 import asyncio
 import logging

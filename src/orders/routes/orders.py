@@ -1,8 +1,7 @@
 """Order management API routes for the Orders service."""
 
-from __future__ import annotations
 
-from typing import Any
+from typing import Any, List
 
 from datetime import datetime, timezone, timedelta
 
@@ -83,6 +82,7 @@ class OrderSubmissionPayload(BaseModel):
         return OrderSubmission(**submission_data)
 
 
+
 class CancelAllPayload(BaseModel):
     reason: str | None = None
 
@@ -94,7 +94,7 @@ class CancelOrderPayload(BaseModel):
     reason: str | None = None
 
     @model_validator(mode="after")
-    def _validate_identifier(cls, values: "CancelOrderPayload") -> "CancelOrderPayload":
+    def _validate_identifier(cls, values: Any) -> Any:
         if not any((values.id, values.ib_order_id, values.client_order_id)):
             raise ValueError("at least one identifier must be provided")
         return values
@@ -120,7 +120,7 @@ def _get_repository(request: Request) -> OrderRepository:
     return repository
 
 
-def _combine_status_filters(request: Request, initial: list[OrderStatus]) -> list[OrderStatus]:
+def _combine_status_filters(request: Request, initial: List[OrderStatus]) -> List[OrderStatus]:
     filters = list(initial)
     for key in ("status", "statuses"):
         for value in request.query_params.getlist(key):
@@ -140,7 +140,7 @@ def _combine_status_filters(request: Request, initial: list[OrderStatus]) -> lis
 async def list_orders(
     request: Request,
     symbol: str | None = Query(None, description="Filter by symbol"),
-    status: list[OrderStatus] = Query(default_factory=list, description="Filter by status"),
+    status: List[OrderStatus] = Query(default_factory=list, description="Filter by status"),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
     metrics_owner_id: str | None = Query(
         None, description="Filter by metrics owner identifier"
@@ -240,6 +240,7 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
             pass
         return {"order": record.as_dict()}
     return {"order": record.as_dict()}
+
 
 
 @router.delete(
