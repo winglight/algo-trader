@@ -534,6 +534,11 @@ export class OrdersRealtimeClient {
     if (this.stateProvider) {
       const strategy = this.stateProvider().strategies.items.find(s => s.id === strategyId);
       if (strategy && isScreenerStrategy(strategy)) {
+        return true;
+      }
+      // 如果找不到策略，可能是因为策略列表还没加载完成，或者策略ID无效
+      // 在这种情况下，我们保守起见，不进行刷新，避免对 screener 策略或其他无效ID发起请求
+      if (!strategy) {
         return false;
       }
     }
@@ -551,9 +556,13 @@ export class OrdersRealtimeClient {
       if (this.stateProvider) {
         const state = this.stateProvider();
         const strategy = state.strategies.items.find((s) => s.id === strategyId);
-      if (strategy && isScreenerStrategy(strategy)) {
-        return;
-      }
+        if (strategy && isScreenerStrategy(strategy)) {
+          return;
+        }
+        // Double check: if strategy is still missing, don't refresh
+        if (!strategy) {
+          return;
+        }
       }
 
       this.dispatch(loadStrategyPerformanceSummary({ strategyId, period: 'day', page: 1, pageSize: 10 }));

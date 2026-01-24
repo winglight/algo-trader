@@ -51,44 +51,16 @@ import {
   StrategyApiError
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
+import { isScreenerStrategy } from '@features/strategies/utils/strategyKind';
 import { SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 
 const normalizeStrategyId = (value: string | number): string =>
   typeof value === 'string' ? value : String(value);
 
-const isScreenerStrategy = (strategy: StrategyItem | undefined): boolean => {
-  if (!strategy) {
-    return false;
-  }
-  // 1. Explicit templateId check
-  if (strategy.templateId?.toLowerCase() === 'screener') {
-    return true;
-  }
-  // 2. Explicit profile check
-  if (strategy.screenerProfile) {
-    return true;
-  }
-  // 3. Keyword check
-  const candidates: string[] = [];
-  if (typeof strategy.templateId === 'string') candidates.push(strategy.templateId);
-  if (typeof strategy.dataSource === 'string') candidates.push(strategy.dataSource);
-  if (typeof strategy.filePath === 'string') candidates.push(strategy.filePath);
-  if (Array.isArray(strategy.tags)) {
-    candidates.push(...strategy.tags.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()));
-  }
-  
-  for (const raw of candidates) {
-    if (includesKeyword(raw, SCREENER_KEYWORDS)) {
-      return true;
-    }
-  }
-  return false;
-};
-
 const isScreenerOrUnknown = (id: string, state: RootState): boolean => {
   const item = state.strategies.items.find((entry) => entry.id === id);
   
-  if (isScreenerStrategy(item)) {
+  if (isScreenerStrategy(item ?? null)) {
     return true;
   }
 
@@ -180,7 +152,7 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
     
     // Check if it's a screener strategy
     const item = state.strategies.items.find((entry) => entry.id === id);
-    if (isScreenerStrategy(item)) {
+    if (isScreenerStrategy(item ?? null)) {
       return false;
     }
 
@@ -328,7 +300,7 @@ export const loadStrategyPerformanceCalendar = createAsyncThunk<
     const state = getState();
     const id = normalizeStrategyId(params.strategyId);
     const item = state.strategies.items.find((entry) => entry.id === id);
-    if (isScreenerStrategy(item)) {
+    if (isScreenerStrategy(item ?? null)) {
       return false;
     }
     return true;

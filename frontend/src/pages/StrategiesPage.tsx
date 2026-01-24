@@ -351,6 +351,7 @@ function StrategiesPage() {
           metrics={selectedMetrics}
           performance={selectedPerformance}
           fallbackMode={fallbackMode}
+          active={false}
         />
       </div>
       <StrategyEditorModal

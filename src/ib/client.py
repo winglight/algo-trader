@@ -2184,26 +2184,33 @@ class IBAsyncClient:
                 await asyncio.sleep(self._ping_interval)
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 return
+
             if not self._connected.is_set():
+                LOGGER.debug("IB client disconnected in ping loop; triggering reconnect")
+                await self._schedule_reconnect(reason="ping_loop_retry")
                 continue
+
             ib = self._ib
             if ib is None:
                 continue
             try:
-                method = getattr(ib, "reqCurrentTimeAsync", None)
-                if callable(method):
-                    await method()
-                else:
-                    sync_method = getattr(ib, "reqCurrentTime", None)
-                    if callable(sync_method):
-                        await self._run_in_sync_executor(lambda client: client.reqCurrentTime(), ib)
+                # Wrap the entire ping logic in a timeout to detect hanging connections
+                ping_timeout = self._settings.connect_timeout + 5.0
+                async with asyncio.timeout(ping_timeout):
+                    method = getattr(ib, "reqCurrentTimeAsync", None)
+                    if callable(method):
+                        await method()
                     else:
-                        # Fallback: perform a lightweight wait on updates
-                        wait_async = getattr(ib, "waitOnUpdateAsync", None)
-                        if callable(wait_async):
-                            await asyncio.wait_for(wait_async(timeout=self._settings.connect_timeout), timeout=self._settings.connect_timeout + 1.0)
+                        sync_method = getattr(ib, "reqCurrentTime", None)
+                        if callable(sync_method):
+                            await self._run_in_sync_executor(lambda client: client.reqCurrentTime(), ib)
                         else:
-                            LOGGER.debug("No suitable keepalive method available on IB client")
+                            # Fallback: perform a lightweight wait on updates
+                            wait_async = getattr(ib, "waitOnUpdateAsync", None)
+                            if callable(wait_async):
+                                await wait_async(timeout=self._settings.connect_timeout)
+                            else:
+                                LOGGER.debug("No suitable keepalive method available on IB client")
             except Exception as exc:  # pragma: no cover - network failure
                 LOGGER.warning("IB keepalive ping failed: %r; scheduling reconnect", exc)
                 await self._schedule_reconnect(reason="keepalive_ping_failed")

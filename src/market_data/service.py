@@ -1203,8 +1203,8 @@ class _SubscriptionHandle:
         if task is None:
             return
         task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+            await asyncio.wait_for(task, timeout=5.0)
         self.bar_task = None
 
     async def stop_dom_stream(self) -> None:
@@ -1212,8 +1212,8 @@ class _SubscriptionHandle:
         if task is None:
             return
         task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+            await asyncio.wait_for(task, timeout=5.0)
         self.dom_task = None
 
     async def stop_ticker_stream(self) -> None:
@@ -1221,8 +1221,8 @@ class _SubscriptionHandle:
         if task is None:
             return
         task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+            await asyncio.wait_for(task, timeout=5.0)
         self.ticker_task = None
 
     async def start(self) -> None:
@@ -1258,8 +1258,8 @@ class _SubscriptionHandle:
         for task in tasks:
             task.cancel()
         for task in tasks:
-            with suppress(asyncio.CancelledError):
-                await task
+            with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(task, timeout=5.0)
         duration = None
         if self.started_at is not None:
             duration = monotonic() - self.started_at
