@@ -1075,7 +1075,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             continue
                         if event.get("is_closed") is False:
                             continue
-                        self._invoke_candle_handlers(event)
+                        await self._invoke_candle_handlers(event)
                     backoff = 1.0
                 except asyncio.CancelledError:
                     raise
@@ -1870,8 +1870,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             return False
 
+        is_replay = getattr(self, "_history_replay_in_progress", False)
+
         cooldown = max(0.0, float(self.cooldown_seconds))
-        if cooldown > 0.0 and now_monotonic < self._cooldown_until and not is_exit_like:
+        if not is_replay and cooldown > 0.0 and now_monotonic < self._cooldown_until and not is_exit_like:
             remaining = max(0.0, self._cooldown_until - now_monotonic)
             self.logger.debug(
                 "Order suppressed by cooldown guard for strategy %s (remaining=%.2fs)",
@@ -1893,7 +1895,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         frequency = max(0.0, float(self.signal_frequency_seconds))
         now_wall: float | None = None
         last_wall = self._last_signal_wall
-        if frequency > 0.0 and last_wall is not None and not is_exit_like:
+        if not is_replay and frequency > 0.0 and last_wall is not None and not is_exit_like:
             now_wall = self._wall_clock_now()
             elapsed = now_wall - last_wall
             if elapsed < frequency:
@@ -3020,7 +3022,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return None
 
     # ------------------------------------------------------------------
-    def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
+    async def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
         snapshot = dict(candle)
         interval = _normalize_interval_token(snapshot.get("interval")) or self.interval
         start = self._maybe_parse_timestamp(
@@ -3041,7 +3043,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 return
         self._record_last_processed(interval, start=start, end=end)
         try:
-            self.on_candle(dict(snapshot))
+            res = self.on_candle(dict(snapshot))
+            if asyncio.iscoroutine(res):
+                await res
             self._telemetry_set_phase_status(
                 self._PHASE_SIGNALS,
                 status="active",

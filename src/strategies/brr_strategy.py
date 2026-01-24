@@ -59,16 +59,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     entry_timeframe: str = "1m"
     cooldown_seconds: float = 120.0
     level_lookback: int = 20
-    breakout_body_ratio: float = 0.65
+    breakout_body_ratio: float = 0.5
     breakout_buffer_pct: float = 0.0008
     trend_tolerance: float = 0.0005
-    retest_window: int = 5
-    rejection_window: int = 3
-    retest_tolerance_pct: float = 0.001
-    weak_pullback_body_ratio: float = 0.35
-    rejection_body_ratio: float = 0.55
-    rejection_wick_ratio: float = 0.35
-    use_fibonacci_confirmation: bool = True
+    retest_window: int = 10
+    rejection_window: int = 5
+    retest_tolerance_pct: float = 0.002
+    weak_pullback_body_ratio: float = 0.5
+    rejection_body_ratio: float = 0.4
+    rejection_wick_ratio: float = 0.2
+    use_fibonacci_confirmation: bool = False
     fib_tolerance_ratio: float = 0.2
     stop_buffer_pct: float = 0.0006
     risk_reward_ratio: float = 2.0
@@ -1501,14 +1501,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return result
 
     def _execute_entry(
-
         self,
         state: BRRPatternState,
         timeframe: str,
         candle: Mapping[str, Any],
     ) -> None:
-        if getattr(self, "_history_replay_in_progress", False):
-            return
         last_bar = getattr(self, "_last_signal_bar", None)
         try:
             ts = candle.get("end")
@@ -1526,7 +1523,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             current_key = (ts, state.direction)
             if last_key == current_key:
                 return
-        if not self._check_cooldown():
+        if not self._check_cooldown(candle):
             self._telemetry_log_signal_waiting(
                 step="BRR冷却",
                 reason="等待冷却计时结束以触发新的BRR入场信号",
@@ -1587,11 +1584,38 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             extra_tags=extra,
         )
 
-    def _check_cooldown(self) -> bool:
+    def _check_cooldown(self, candle: Optional[Mapping[str, Any]] = None) -> bool:
         if self.cooldown_seconds <= 0:
             return True
+            
+        # Use candle time if available (essential for simulation)
+        if candle is not None:
+            current_ts = candle.get("end")
+            if isinstance(current_ts, str):
+                current_ts = parse_timestamp(current_ts)
+            
+            last_ts = getattr(self, "_last_signal_ts", None)
+            if current_ts and last_ts:
+                if isinstance(last_ts, str):
+                    last_ts = parse_timestamp(last_ts)
+                # Ensure we compare timezone-aware or both naive
+                if getattr(current_ts, "tzinfo", None) and not getattr(last_ts, "tzinfo", None):
+                     last_ts = last_ts.replace(tzinfo=current_ts.tzinfo)
+                elif not getattr(current_ts, "tzinfo", None) and getattr(last_ts, "tzinfo", None):
+                     current_ts = current_ts.replace(tzinfo=last_ts.tzinfo)
+                     
+                delta = (current_ts - last_ts).total_seconds()
+                if delta < self.cooldown_seconds:
+                    return False
+                return True
+            elif current_ts and not last_ts:
+                # First trade or no last signal timestamp recorded yet
+                return True
+
+        # Fallback to monotonic time for live trading if candle not provided
         now = time.monotonic()
-        if now - self._last_signal_monotonic < self.cooldown_seconds:
+        last_monotonic = getattr(self, "_last_signal_monotonic", 0)
+        if now - last_monotonic < self.cooldown_seconds:
             return False
         return True
 
@@ -1673,6 +1697,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         ts = candle.get("end")
         self._last_signal_bar = ts
+        self._last_signal_ts = ts
         direction = (extra_tags or {}).get("direction", side)
         if ts is not None:
             self._last_signal_key = (ts, direction)
