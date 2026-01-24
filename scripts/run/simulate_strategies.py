@@ -6,8 +6,9 @@ import math
 import os
 import sys
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
+from pathlib import Path
 
 # Add project root to path
 sys.path.insert(0, os.getcwd())
@@ -15,6 +16,13 @@ sys.path.insert(0, os.getcwd())
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("Simulation")
+
+
+def json_serial(obj):
+    """JSON serializer for objects not serializable by default json code"""
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    raise TypeError(f"Type {type(obj)} not serializable")
 
 from scripts.data.run_backfill import (
     _parse_timeframe_interval,
@@ -123,6 +131,10 @@ def _build_backfill_args(args: argparse.Namespace, timeframe: str) -> argparse.N
         max_span_days=max_span_days,
         retry_attempts=_DEFAULT_RETRY_ATTEMPTS,
         retry_delay=_DEFAULT_RETRY_DELAY,
+        skip_catalog_refresh=False,
+        direct_ib=False,
+        ib_verbose=False,
+        skip_if_cached=False,
     )
 
 
@@ -208,12 +220,21 @@ async def _ensure_market_data(
     start: datetime,
     end: datetime,
 ) -> None:
+    # Resolve source intervals (map 5m -> 1m etc.)
+    source_intervals = set()
+    for token in intervals:
+        normalized = normalize_interval_token(token) or token
+        if normalized in _BASE_INTERVALS:
+            source_intervals.add(normalized)
+        else:
+            source_intervals.add("1m")
+
     # First, check local storage to avoid unnecessary service calls/backfills
     # if the user has already downloaded the data.
     try:
         provider = HistoricalDataProvider(base_path=args.data_root)
         all_present = True
-        for interval_token in intervals:
+        for interval_token in source_intervals:
             timeframe = _timeframe_for_interval(interval_token)
             try:
                 # Attempt to fetch data from local storage
@@ -267,7 +288,7 @@ async def _ensure_market_data(
 
     client = MarketDataServiceClient(args.market_data_url)
     try:
-        for interval_token in intervals:
+        for interval_token in source_intervals:
             timeframe = _timeframe_for_interval(interval_token)
             availability = await client.fetch_availability(
                 symbol=args.symbol,
@@ -668,7 +689,9 @@ class CandleReplayEngine:
     async def replay(self) -> Dict[str, Any]:
         timeline = self._build_timeline()
         for candle in timeline:
-            self.strategy.on_candle(candle)
+            res = self.strategy.on_candle(candle)
+            if asyncio.iscoroutine(res):
+                await res
             orders = await self.strategy.generate_orders()
             for order in orders:
                 self._apply_order(order, candle)
@@ -1037,6 +1060,12 @@ def main() -> None:
         default=None,
         help="Fixed RR risk amount override when evaluating exits.",
     )
+    parser.add_argument(
+        "--warmup-days",
+        type=int,
+        default=2,
+        help="Days of historical data to pre-load for strategy warmup (default: 2).",
+    )
     args = parser.parse_args()
 
     start = parse_timestamp(args.start)
@@ -1051,7 +1080,8 @@ def main() -> None:
 
     try:
         async def _run() -> None:
-            await _ensure_market_data(args, intervals, start, end)
+            warmup_start = start - timedelta(days=args.warmup_days)
+            await _ensure_market_data(args, intervals, warmup_start, end)
             if args.replay:
                 strategy_map = {
                     "mean_reversion": MeanReversionStrategy,
@@ -1071,24 +1101,63 @@ def main() -> None:
                 elif args.strategy == "brr":
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
                     setattr(strategy, "symbol", args.symbol)
+                    # Tell strategy we are replaying history to prevent auto-backfill
+                    setattr(strategy, "_history_replay_in_progress", True)
+                elif args.strategy == "momentum":
+                    strategy = strategy_cls(
+                        name=f"replay_{args.strategy}",
+                        interval=intervals[0]
+                    )
+                    setattr(strategy, "symbol", args.symbol)
+                    setattr(strategy, "_history_replay_in_progress", True)
                 else:
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
                     setattr(strategy, "symbol", args.symbol)
+                    # Tell strategy we are replaying history to prevent auto-backfill
+                    setattr(strategy, "_history_replay_in_progress", True)
                 client = MarketDataServiceClient(args.market_data_url)
                 try:
-                    candles_by_interval: dict[str, List[Dict[str, Any]]] = {}
+                    # Fetch data including warmup period
+                    all_candles_by_interval: dict[str, List[Dict[str, Any]]] = {}
                     for interval in intervals:
-                        candles_by_interval[interval] = await _fetch_interval_candles(
+                        all_candles_by_interval[interval] = await _fetch_interval_candles(
                             client,
                             symbol=args.symbol,
                             interval=interval,
-                            start=start,
+                            start=warmup_start,
                             end=end,
                             data_root=args.data_root,
                         )
+
+                    # Split into warmup and simulation sets
+                    warmup_candles: List[Dict[str, Any]] = []
+                    sim_candles_by_interval: dict[str, List[Dict[str, Any]]] = {}
+
+                    for interval, candles in all_candles_by_interval.items():
+                        sim_subset = []
+                        for candle in candles:
+                            c_start = candle.get("start")
+                            if c_start is None:
+                                continue
+                            if c_start < start:
+                                warmup_candles.append(candle)
+                            else:
+                                sim_subset.append(candle)
+                        sim_candles_by_interval[interval] = sim_subset
+
+                    # Sort warmup candles by time to feed them in order
+                    warmup_candles.sort(key=lambda c: c.get("start"))
+
+                    logger.info(f"Warming up strategy with {len(warmup_candles)} candles from {warmup_start} to {start}...")
+                    for candle in warmup_candles:
+                        res = strategy.on_candle(candle)
+                        if asyncio.iscoroutine(res):
+                            await res
+                    logger.info("Warmup complete.")
+
                     engine = CandleReplayEngine(
                         strategy,
-                        candles_by_interval,
+                        sim_candles_by_interval,
                         rr_ratio=args.rr_ratio,
                         risk_amount=args.risk_amount,
                     )
@@ -1096,17 +1165,70 @@ def main() -> None:
                     trades = results["trades"]
                     summary = _compute_trade_metrics(trades)
                     _log_metrics_table(summary)
+
+                    # Prepare report data
+                    cmd_line = " ".join(sys.argv)
+                    timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
+                    start_str = start.strftime('%Y%m%d')
+                    end_str = end.strftime('%Y%m%d')
+
                     report = {
+                        "meta": {
+                            "command": cmd_line,
+                            "timestamp": datetime.now().isoformat(),
+                            "strategy": args.strategy,
+                            "symbol": args.symbol,
+                            "intervals": intervals,
+                            "start": start.isoformat(),
+                            "end": end.isoformat(),
+                        },
+                        "summary": {k: v for k, v in summary.items() if k != "equity_curve"},
+                        "equity_curve": summary.get("equity_curve", []),
+                        "trades": [trade.as_dict() for trade in trades],
+                        "candles": sim_candles_by_interval,
+                    }
+
+                    # Ensure reports directory exists
+                    reports_dir = Path("reports")
+                    reports_dir.mkdir(exist_ok=True)
+
+                    # Save report to JSON file
+                    filename = f"{args.strategy}_{args.symbol}_{start_str}_{end_str}_{timestamp_str}.json"
+                    report_path = reports_dir / filename
+
+                    with open(report_path, "w", encoding="utf-8") as f:
+                        json.dump(report, f, default=json_serial, indent=2, ensure_ascii=False)
+
+                    logger.info(f"Simulation report saved to {report_path}")
+
+                    # Update manifest.json
+                    manifest_path = reports_dir / "manifest.json"
+                    manifest_entry = {
+                        "id": filename,
                         "strategy": args.strategy,
                         "symbol": args.symbol,
                         "intervals": intervals,
                         "start": start.isoformat(),
                         "end": end.isoformat(),
-                        "summary": {k: v for k, v in summary.items() if k != "equity_curve"},
-                        "equity_curve": summary.get("equity_curve", []),
-                        "trades": [trade.as_dict() for trade in trades],
+                        "timestamp": datetime.now().isoformat(),
+                        "summary": report["summary"],
+                        "command": cmd_line
                     }
-                    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+                    manifest = []
+                    if manifest_path.exists():
+                        try:
+                            with open(manifest_path, "r", encoding="utf-8") as f:
+                                manifest = json.load(f)
+                        except Exception as e:
+                            logger.warning(f"Failed to load existing manifest: {e}")
+
+                    # Prepend new entry
+                    manifest.insert(0, manifest_entry)
+
+                    with open(manifest_path, "w", encoding="utf-8") as f:
+                        json.dump(manifest, f, indent=2, ensure_ascii=False)
+
                     logger.info(
                         "Replay complete: %d orders, %d exits",
                         len(results["orders"]),
