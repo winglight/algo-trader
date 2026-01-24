@@ -260,6 +260,7 @@ interface StrategyDetailPanelProps {
   selectedPeriod?: string;
   onSelectedPeriodChange?: (value: string) => void;
   headerExpanded?: boolean;
+  active?: boolean;
 }
 
 export const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
@@ -1873,7 +1874,8 @@ function StrategyDetailPanel({
   initialTab = 'summary',
   selectedPeriod: selectedPeriodProp,
   onSelectedPeriodChange,
-  headerExpanded: headerExpandedProp
+  headerExpanded: headerExpandedProp,
+  active = true
 }: StrategyDetailPanelProps) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
@@ -1888,6 +1890,7 @@ function StrategyDetailPanel({
   const lastLoadedOrdersPageRef = useRef<number | null>(null);
   const resubscribeStrategyIdRef = useRef<string | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
+  const [loadedRuntime, setLoadedRuntime] = useState<boolean>(false);
   const [loadedSections, setLoadedSections] = useState<
     Partial<Record<StrategyPerformanceSection, boolean>>
   >({});
@@ -2030,14 +2033,15 @@ function StrategyDetailPanel({
   }, [dispatch, strategy?.id]);
 
   useEffect(() => {
-    if (activeTab === 'risk' && strategy?.id) {
-      const shouldFetch =
-        riskLogsStatus === 'idle' || riskLogsStatus === 'failed' || !riskLogs;
-      if (shouldFetch) {
-        refreshRiskLogs();
-      }
+    if (!active || activeTab !== 'risk' || !strategy?.id) {
+      return;
     }
-  }, [activeTab, refreshRiskLogs, strategy?.id, riskLogsStatus]);
+    const shouldFetch =
+      riskLogsStatus === 'idle' || riskLogsStatus === 'failed' || !riskLogs;
+    if (shouldFetch) {
+      refreshRiskLogs();
+    }
+  }, [active, activeTab, refreshRiskLogs, strategy?.id, riskLogsStatus, riskLogs]);
   const candlesSnapshot: StrategyCandlesSnapshot | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.candles[strategy.id] ?? null : null
   );
@@ -2514,6 +2518,7 @@ function StrategyDetailPanel({
     lastLoadedOrdersPageRef.current = null;
     setOrdersPage(1);
     setLoadedRisk(false);
+    setLoadedRuntime(false);
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
@@ -2629,7 +2634,7 @@ function StrategyDetailPanel({
 
   const detailRequestingRef = useRef<boolean>(false);
   useEffect(() => {
-    if (!strategy?.id) {
+    if (!active || !strategy?.id) {
       return;
     }
     if (detailRequestingRef.current) {
@@ -2640,10 +2645,14 @@ function StrategyDetailPanel({
       .finally(() => {
         detailRequestingRef.current = false;
       });
-  }, [dispatch, strategy?.id]);
+  }, [dispatch, strategy?.id, active]);
 
   useEffect(() => {
+    setLoadedRisk(false);
+    setLoadedRuntime(false);
     setLoadedSections({});
+    setSectionLoading({});
+    setSectionErrors({});
   }, [strategy?.id]);
 
   useEffect(() => {
@@ -2676,14 +2685,14 @@ function StrategyDetailPanel({
 
 
   useEffect(() => {
-    if (!strategy?.id || activeTab !== 'summary' || loadedSections.summary || summaryLoading) {
+    if (!active || !strategy?.id || activeTab !== 'summary' || loadedSections.summary || summaryLoading) {
       return;
     }
     void requestPerformanceSection('summary');
-  }, [strategy?.id, activeTab, loadedSections.summary, summaryLoading, requestPerformanceSection]);
+  }, [strategy?.id, activeTab, loadedSections.summary, summaryLoading, requestPerformanceSection, active]);
 
   useEffect(() => {
-    if (!strategy?.id || activeTab !== 'orders') {
+    if (!active || !strategy?.id || activeTab !== 'orders') {
       return;
     }
     if (ordersSectionLoading) {
@@ -2741,7 +2750,7 @@ function StrategyDetailPanel({
   }, [ordersSectionError]);
 
   useEffect(() => {
-    if (!strategy?.id) {
+    if (!active || !strategy?.id) {
       return;
     }
     if (activeTab === 'visual' && !loadedSections.charts && !chartsLoading) {
@@ -2757,42 +2766,39 @@ function StrategyDetailPanel({
     loadedSections.calendar,
     chartsLoading,
     calendarLoading,
-    requestPerformanceSection
+    requestPerformanceSection,
+    active
   ]);
 
   useEffect(() => {
-    if (!strategy?.id || activeTab !== 'risk' || loadedRisk) {
+    if (!active || !strategy?.id || activeTab !== 'risk' || loadedRisk) {
       return;
     }
     setLoadedRisk(true);
-    void dispatch(loadStrategyRiskSettings({ strategyId: strategy.id }))
-      .unwrap()
-      .catch(() => {
-        setLoadedRisk(false);
-      });
-  }, [dispatch, strategy?.id, activeTab, loadedRisk]);
-
-  // REMOVED: This effect was causing infinite loops
-  // The ordersPage should only be updated by user interaction or explicit pagination
-  // useEffect(() => {
-  //   if (!performancePage || ordersSectionLoading) {
-  //     return;
-  //   }
-  //   const pendingPage = pendingOrdersPageRef.current;
-  //   if (pendingPage != null) {
-  //     if (performancePage === pendingPage) {
-  //       pendingOrdersPageRef.current = null;
-  //     } else {
-  //       return;
-  //     }
-  //   }
-  //   if (performancePage !== ordersPage && pendingPage === null) {
-  //     setOrdersPage(performancePage);
-  //   }
-  // }, [performancePage, ordersPage, ordersSectionLoading]);
+    void dispatch(loadStrategyRiskSettings({ strategyId: strategy.id }));
+  }, [dispatch, strategy?.id, activeTab, loadedRisk, active]);
 
   useEffect(() => {
-    if (!strategy?.id || activeTab !== 'candles') {
+    const strategyId = strategy?.id;
+    const strategyStatus = strategy?.status;
+
+    if (!active || !strategyId) {
+      return;
+    }
+    const shouldLoad = (strategyStatus === 'running' || strategyStatus === 'starting') && !loadedRuntime;
+    if (shouldLoad) {
+      setLoadedRuntime(true);
+      void dispatch(
+        loadStrategyRuntime({
+          strategyId: strategyId,
+          refresh: true
+        })
+      );
+    }
+  }, [dispatch, strategy?.id, strategy?.status, active, loadedRuntime]);
+
+  useEffect(() => {
+    if (!active || !strategy?.id || activeTab !== 'candles') {
       return;
     }
     void dispatch(
@@ -2805,7 +2811,8 @@ function StrategyDetailPanel({
     dispatch,
     strategy?.id,
     activeTab,
-    candlesInterval
+    candlesInterval,
+    active
   ]);
 
   const domRuntimeMetrics = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
@@ -3420,57 +3427,6 @@ function StrategyDetailPanel({
       })
     );
   }, [dispatch, strategy?.id]);
-
-
-  const handleRetryChildSubscription = useCallback(
-    async () => {
-      if (!strategyKey) {
-        throw new Error('缺少策略 ID，无法重试订阅');
-      }
-      try {
-        const result = await dispatch(
-          resyncStrategySubscription({ strategyId: strategyKey })
-        ).unwrap();
-        const strategyName = strategy?.name ?? '策略';
-        if (result.refreshed) {
-          dispatch(
-            addToast({
-              message: result.message ?? `${strategyName}订阅已重新同步`,
-              variant: 'success',
-              preventDuplicates: true
-            })
-          );
-        } else {
-          const message =
-            result.message ?? `${strategyName}订阅状态未更新，请稍后重试`;
-          dispatch(
-            addToast({
-              message,
-              variant: 'error',
-              preventDuplicates: true
-            })
-          );
-        }
-      } catch (error) {
-        const strategyName = strategy?.name ?? '策略';
-        const message =
-          typeof error === 'string'
-            ? error
-            : error instanceof Error && error.message
-              ? error.message
-              : `${strategyName}订阅重新同步失败`;
-        dispatch(
-          addToast({
-            message,
-            variant: 'error',
-            preventDuplicates: true
-          })
-        );
-        throw error instanceof Error ? error : new Error(message);
-      }
-    },
-    [dispatch, strategyKey, strategy?.name]
-  );
 
 
   const summaryCards = useMemo(
@@ -4203,7 +4159,7 @@ function StrategyDetailPanel({
   const effectiveTakeProfitPrice = (computedFixedRrTargets.tp ?? computedAtrTargets.tp) ?? domRuntimeMetrics.takeProfitPrice;
 
   useEffect(() => {
-    if (!strategy?.id) return;
+    if (!active || !strategy?.id) return;
     if (exitModeString !== 'atr' && exitModeString !== 'trailing_atr') return;
     if (!authToken) return;
     if (isScreenerStrategy) return;
@@ -4212,17 +4168,17 @@ function StrategyDetailPanel({
     const payload: MarketSubscriptionStartPayload = { symbol, enableTicker: true, enableBars: true };
     if (clientId) payload.ownerId = `ws:${clientId}`;
     void startMarketSubscription(authToken, payload).catch(() => {});
-  }, [strategy?.id, exitModeString, authToken, clientId, candlesSymbol, detail?.primarySymbol, strategy?.symbol, isScreenerStrategy]);
+  }, [strategy?.id, exitModeString, authToken, clientId, candlesSymbol, detail?.primarySymbol, strategy?.symbol, isScreenerStrategy, active]);
 
   useEffect(() => {
-    if (!strategy?.id) return;
+    if (!active || !strategy?.id) return;
     if (exitModeString !== 'atr' && exitModeString !== 'trailing_atr') return;
     if (candlestickBars.length) return;
     if (isScreenerStrategy) return;
     void dispatch(
       loadStrategyCandles({ strategyId: strategy.id, interval: resolvedCandlesInterval ?? '5m' })
     );
-  }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval, isScreenerStrategy]);
+  }, [dispatch, strategy?.id, exitModeString, candlestickBars.length, resolvedCandlesInterval, isScreenerStrategy, active]);
 
   const klineIntervalOptions = useMemo(
     () => buildKlineOptions(klineIntervalInfo, DEFAULT_KLINE_INTERVAL_OPTIONS),

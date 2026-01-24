@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import Modal from '../../../components/modals/Modal';
 import styles from './StrategyPerformanceModal.module.css';
-import { useAppDispatch, useAppSelector } from '@store/hooks';
-import { loadStrategyPerformanceOrders } from '@store/thunks/strategies';
+import { useAppSelector } from '@store/hooks';
 import { fetchStrategiesPerformanceEvaluate } from '@services/strategyApi';
 import type { StrategyItem, StrategyOrderItem } from '@features/dashboard/types';
 import { buildZonedDate, formatDateKey, getLocalTimezone, getZonedDateParts } from '../utils/dateAggregation';
+import { isScreenerStrategy } from '../utils/strategyKind';
 
 interface StrategyPerformanceModalProps {
   open: boolean;
@@ -32,74 +32,6 @@ interface AggregatedMetrics {
 
 const toIsoDate = (d: Date | string, timezone: string) => formatDateKey(d, timezone);
 
-const orderPnl = (o: StrategyOrderItem): number => {
-  const v = o.realizedPnl ?? o.pnl ?? null;
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-};
-
-const orderCommission = (o: StrategyOrderItem): number => {
-  const v = o.commission ?? null;
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-};
-
-const aggregateMetricsFromOrders = (orders: StrategyOrderItem[]): Omit<AggregatedMetrics, 'id' | 'name' | 'symbol'> => {
-  const byTime = [...orders].sort((a, b) => {
-    const ta = (a.executedAt ?? a.timestamp ?? '') as string;
-    const tb = (b.executedAt ?? b.timestamp ?? '') as string;
-    return ta.localeCompare(tb);
-  });
-  let pnlSum = 0;
-  let commissionSum = 0;
-  let wins = 0;
-  const returns: number[] = [];
-  let peak = 0;
-  let trough = 0;
-  let maxDd = 0;
-  let prevTs: number | null = null;
-  let durationSum = 0;
-  let durationCount = 0;
-  byTime.forEach((o) => {
-    const pnl = orderPnl(o);
-    pnlSum += pnl;
-    commissionSum += orderCommission(o);
-    if (pnl > 0) wins += 1;
-    returns.push(pnl);
-    const equity = pnlSum;
-    if (equity > peak) {
-      peak = equity;
-      trough = equity;
-    } else if (equity < trough) {
-      trough = equity;
-      maxDd = Math.max(maxDd, peak - trough);
-    }
-    const tsStr = (o.executedAt ?? o.timestamp ?? null) as string | null;
-    const ts = tsStr ? Date.parse(tsStr) : null;
-    if (prevTs !== null && ts !== null) {
-      durationSum += Math.max(0, (ts - prevTs) / 1000);
-      durationCount += 1;
-    }
-    prevTs = ts;
-  });
-  const trades = orders.length;
-  const winRate = trades ? wins / trades : 0;
-  const mean = returns.length ? returns.reduce((a, b) => a + b, 0) / returns.length : 0;
-  const variance = returns.length
-    ? returns.reduce((acc, r) => acc + (r - mean) * (r - mean), 0) / returns.length
-    : 0;
-  const std = Math.sqrt(Math.max(variance, 0));
-  const sharpe = std > 0 ? mean / std : 0;
-  const avgDurationSeconds = durationCount ? Math.round(durationSum / durationCount) : null;
-  return {
-    pnl: pnlSum,
-    commission: commissionSum,
-    trades,
-    winRate,
-    maxDrawdown: Math.round(maxDd * 100) / 100,
-    sharpe: Math.round(sharpe * 100) / 100,
-    avgDurationSeconds
-  };
-};
-
 const formatDuration = (value: number | null | undefined): string => {
   if (value === null || value === undefined) {
     return '—';
@@ -122,11 +54,16 @@ const formatDuration = (value: number | null | undefined): string => {
   return parts.join(' ');
 };
 
-export default function StrategyPerformanceModal({ open, onClose, anchorStrategy }: StrategyPerformanceModalProps) {
-  const dispatch = useAppDispatch();
-  const strategies = useAppSelector((s) => s.strategies.items);
-  const authToken = useAppSelector((s) => s.auth.token);
+export default function StrategyPerformanceModal({
+  open,
+  onClose,
+  anchorStrategy
+}: StrategyPerformanceModalProps) {
+  const strategies = useAppSelector((state) => state.strategies.items);
+  const authToken = useAppSelector((state) => state.auth.token);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const localTimezone = useMemo(() => getLocalTimezone(), []);
+
   const [startDate, setStartDate] = useState<string>(() => toIsoDate(new Date(), localTimezone));
   const [endDate, setEndDate] = useState<string>(() => toIsoDate(new Date(), localTimezone));
   const [view, setView] = useState<ViewMode>('table');
@@ -203,7 +140,15 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
   const evaluate = useCallback(async () => {
     setLoading(true);
     try {
-      const ids = visibleStrategies.map((s) => s.id);
+      const ids = visibleStrategies
+        .filter((s) => !isScreenerStrategy(s))
+        .map((s) => s.id);
+
+      if (ids.length === 0) {
+        setLoading(false);
+        return;
+      }
+
       const payload = await fetchStrategiesPerformanceEvaluate(
         authToken as string,
         {
@@ -219,6 +164,7 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
         const name = s?.name ?? (entry.name ?? id);
         const symbol = s?.symbol ?? (entry.symbol ?? '');
         const summary = entry.summary || {};
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const toNum = (v: any): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
         next[id] = {
           id,
@@ -235,8 +181,10 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
       }
       setMetrics(next);
     } catch (e) {
+      void e;
       const next: Record<string, AggregatedMetrics> = {};
       for (const s of visibleStrategies) {
+        if (isScreenerStrategy(s)) continue;
         next[s.id] = {
           id: s.id,
           name: s.name,
@@ -258,8 +206,10 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
   const rows = useMemo(() => {
     const list = Object.values(metrics);
     const sorted = list.sort((a, b) => {
-      const va = a[sortKey] ?? 0;
-      const vb = b[sortKey] ?? 0;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const va = (a as any)[sortKey] ?? 0;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const vb = (b as any)[sortKey] ?? 0;
       const na = typeof va === 'number' ? va : 0;
       const nb = typeof vb === 'number' ? vb : 0;
       return sortDir === 'asc' ? na - nb : nb - na;
@@ -274,6 +224,9 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
       return typeof v === 'number' ? v : 0;
     }), 0);
     return {
+      id: 0,
+      name: 0,
+      symbol: 0,
       pnl: pick('pnl'),
       commission: pick('commission'),
       winRate: pick('winRate'),
@@ -281,18 +234,20 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
       sharpe: pick('sharpe'),
       trades: pick('trades'),
       avgDurationSeconds: pick('avgDurationSeconds'),
-    } as Record<keyof AggregatedMetrics, number>;
+    } as unknown as Record<keyof AggregatedMetrics, number>;
   }, [metrics]);
 
   const maxForChart = useMemo(() => {
     const list = Object.values(metrics);
-    const values = list.map((m) => (typeof m[chartKey] === 'number' ? (m[chartKey] as number) : 0));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const values = list.map((m) => (typeof (m as any)[chartKey] === 'number' ? ((m as any)[chartKey] as number) : 0));
     return Math.max(...values, 0);
   }, [metrics, chartKey]);
 
   const minForChart = useMemo(() => {
     const list = Object.values(metrics);
-    const values = list.map((m) => (typeof m[chartKey] === 'number' ? (m[chartKey] as number) : 0));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const values = list.map((m) => (typeof (m as any)[chartKey] === 'number' ? ((m as any)[chartKey] as number) : 0));
     return Math.min(...values, 0);
   }, [metrics, chartKey]);
 
@@ -335,7 +290,8 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
       avgDurationSeconds: 0
     };
     for (const key of currentGroup.keys) {
-      const arr = values.map((m) => (typeof m[key] === 'number' ? (m[key] as number) : 0));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const arr = values.map((m) => (typeof (m as any)[key] === 'number' ? ((m as any)[key] as number) : 0));
       maxByKey[key] = Math.max(...arr, 0);
       minByKey[key] = Math.min(...arr, 0);
     }
@@ -490,92 +446,79 @@ export default function StrategyPerformanceModal({ open, onClose, anchorStrategy
                                 return (
                                   <g key={`bars-${String(k)}`}>
                                     {items.map((m, idx) => {
-                                      const val = typeof m[k] === 'number' ? (m[k] as number) : 0;
-                                      const cx = xForIndex(idx) + si * (barWidth + seriesGap);
-                                      const y = scaleY(Math.max(val, 0));
-                                      const y0 = scaleY(0);
-                                      const h = Math.max(1, y0 - y);
+                                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                                      const val = typeof (m as any)[k] === 'number' ? ((m as any)[k] as number) : 0;
+                                      const x = xForIndex(idx) + si * (barWidth + seriesGap);
+                                      const y = scaleY(val);
+                                      const zeroY = scaleY(0);
+                                      const h = Math.abs(y - zeroY);
+                                      const finalY = val >= 0 ? y : zeroY;
                                       return (
-                                        <g key={`bar-${m.id}-${String(k)}`}>
-                                          <rect x={cx} y={y} width={barWidth} height={h} style={{ fill: color }} rx={4} />
-                                          <text x={cx + barWidth / 2} y={y - 6} className={styles.valueText} textAnchor="middle">{formatValue(Math.round(val * 100) / 100)}</text>
-                                        </g>
+                                        <rect key={`${m.id}-${k}`} x={x} y={finalY} width={barWidth} height={h || 1} fill={color} opacity={0.9} rx={2} />
                                       );
                                     })}
                                   </g>
                                 );
                               })}
-                              {items.map((m, idx) => (
-                                <text key={`x-${m.id}`} x={xForIndex(idx) + (currentGroup.keys.length * (barWidth + seriesGap)) / 2} y={padding.top + innerHeight + 18} className={styles.tickLabel} textAnchor="middle">{m.name}</text>
-                              ))}
                             </g>
                           );
                         })()
                       ) : (
                         (() => {
-                          const scaleX = (i: number) => padding.left + (items.length > 1 ? (innerWidth / (items.length - 1)) * i : innerWidth / 2);
                           const seriesColors = ['#2563eb', '#f97316', '#10b981', '#ef4444', '#7c3aed', '#0ea5e9'];
-                          const axisArea = { width: padding.right - 40 };
-                          const axisSpacing = 44;
+                          const xForIndex = (i: number) => padding.left + i * (innerWidth / (items.length - 1 || 1));
+                          const scaleYForKey = (k: MetricKey) => {
+                            const min = Math.min(0, groupStats.minByKey[k]);
+                            const max = groupStats.maxByKey[k];
+                            return (v: number) => {
+                              const safeV = typeof v === 'number' ? v : 0;
+                              if (max === min) return padding.top + innerHeight / 2;
+                              const t = (safeV - min) / (max - min);
+                              return padding.top + innerHeight - t * innerHeight;
+                            };
+                          };
                           return (
                             <g>
-                              {[0.25, 0.5, 0.75].map((p) => (
-                                <line key={`grid-${p}`} x1={padding.left} x2={padding.left + innerWidth} y1={padding.top + innerHeight * p} y2={padding.top + innerHeight * p} className={styles.gridLine} />
-                              ))}
                               <line x1={padding.left} x2={padding.left + innerWidth} y1={padding.top + innerHeight} y2={padding.top + innerHeight} className={styles.axis} />
                               {currentGroup.keys.map((k, si) => {
-                                const min = groupStats.minByKey[k as MetricKey] || 0;
-                                const max = groupStats.maxByKey[k as MetricKey] || 0;
                                 const color = seriesColors[si % seriesColors.length];
-                                const scaleY = (v: number) => {
-                                  if (max === min) return padding.top + innerHeight / 2;
-                                  const t = (v - min) / (max - min);
-                                  return padding.top + innerHeight - t * innerHeight;
-                                };
-                                const points = items.map((m, i) => {
-                                  const v = typeof m[k] === 'number' ? (m[k] as number) : 0;
-                                  return `${scaleX(i)},${scaleY(v)}`;
+                                const scaleY = scaleYForKey(k as MetricKey);
+                                const points = items.map((m, idx) => {
+                                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                                  const val = typeof (m as any)[k] === 'number' ? ((m as any)[k] as number) : 0;
+                                  return `${xForIndex(idx)},${scaleY(val)}`;
                                 }).join(' ');
                                 return (
-                                  <g key={`series-${String(k)}`}>
-                                    <polyline points={points} fill="none" style={{ stroke: color, strokeWidth: 2 }} />
-                                    {items.map((m, i) => {
-                                      const v = typeof m[k] === 'number' ? (m[k] as number) : 0;
-                                      const cx = scaleX(i);
-                                      const cy = scaleY(v);
-                                      return (
-                                        <g key={`pt-${m.id}-${String(k)}`}>
-                                          <circle cx={cx} cy={cy} r={3.5} style={{ fill: color }} />
-                                          <text x={cx} y={cy - 8} className={styles.valueText} textAnchor="middle">{formatValue(Math.round(v * 100) / 100)}</text>
-                                        </g>
-                                      );
-                                    })}
-                                    {(() => {
-                                      const axisX = padding.left + innerWidth + 16 + si * axisSpacing;
-                                      const ticks = [min, min + (max - min) * 0.25, min + (max - min) * 0.5, min + (max - min) * 0.75, max].map((v) => Math.round(v * 100) / 100);
-                                      return (
-                                        <g>
-                                          <line x1={axisX} x2={axisX} y1={padding.top} y2={padding.top + innerHeight} style={{ stroke: color, strokeWidth: 1.5 }} />
-                                          {ticks.map((t) => (
-                                            <g key={`tick-${String(k)}-${t}`}>
-                                              <line x1={axisX - 4} x2={axisX + 4} y1={scaleY(t)} y2={scaleY(t)} style={{ stroke: color, strokeWidth: 1.5 }} />
-                                              <text x={axisX + 8} y={scaleY(t) + 4} className={styles.tickLabel} style={{ fill: color }}>{formatValue(t)}</text>
-                                            </g>
-                                          ))}
-                                          <text x={axisX} y={padding.top - 8} className={styles.legendLabel} style={{ fill: color }} textAnchor="middle">{metricLabels[k as MetricKey]}</text>
-                                        </g>
-                                      );
-                                    })()}
-                                  </g>
+                                  <polyline key={`line-${String(k)}`} points={points} fill="none" stroke={color} strokeWidth={2} opacity={0.9} />
                                 );
                               })}
-                              {items.map((m, i) => (
-                                <text key={`x-${m.id}`} x={scaleX(i)} y={padding.top + innerHeight + 20} className={styles.tickLabel} textAnchor="middle">{m.name}</text>
-                              ))}
                             </g>
                           );
                         })()
                       )}
+                      {/* Axis Labels */}
+                      <g className={styles.axisLabels}>
+                        {ticks.map((t, i) => {
+                          const min = Math.min(0, minForChart);
+                          const max = Math.max(0, maxForChart);
+                          const y = padding.top + innerHeight - ((t - min) / (max - min || 1)) * innerHeight;
+                          return (
+                            <text key={`tick-${i}`} x={padding.left - 8} y={y} textAnchor="end" alignmentBaseline="middle" fontSize={10} fill="#64748b">
+                              {formatValue(t)}
+                            </text>
+                          );
+                        })}
+                      </g>
+                      <g className={styles.axisLabels}>
+                        {items.map((m, i) => {
+                          const x = padding.left + i * (innerWidth / (items.length || 1)) + (innerWidth / (items.length || 1)) / 2;
+                          return (
+                            <text key={`lbl-${m.id}`} x={x} y={padding.top + innerHeight + 16} textAnchor="middle" fontSize={10} fill="#64748b">
+                              {m.name.substring(0, 6)}
+                            </text>
+                          );
+                        })}
+                      </g>
                     </svg>
                   </div>
                 </div>

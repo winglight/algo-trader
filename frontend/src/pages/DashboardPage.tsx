@@ -61,7 +61,6 @@ import {
   deleteStrategy,
   createStrategy,
   updateStrategy,
-  loadStrategyRuntime,
   type SaveStrategyArgs
 } from '@store/thunks/strategies';
 import styles from './DashboardPage.module.css';
@@ -525,22 +524,6 @@ function DashboardPage() {
       }
     };
   }, [dispatch, store, strategiesStatus, token]);
-
-  useEffect(() => {
-    if (strategiesStatus === 'succeeded' && strategies.length > 0 && token) {
-      strategies.forEach((strategy) => {
-        const shouldLoad = strategy.status === 'running' || strategy.status === 'starting';
-        if (shouldLoad && !initialRuntimeLoadRef.current.has(strategy.id)) {
-          initialRuntimeLoadRef.current.add(strategy.id);
-          void dispatch(
-            loadStrategyRuntime({
-              strategyId: strategy.id
-            })
-          );
-        }
-      });
-    }
-  }, [dispatch, strategies, strategiesStatus, token]);
 
   useEffect(() => {
     if (!monitorActive || !selectedSymbol || !chartTimeframe || !token) {

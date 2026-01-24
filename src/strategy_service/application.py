@@ -486,35 +486,6 @@ def create_app(
 
         _set_runner_status(False, "initialising strategy order runner")
 
-        async def _call_lifecycle(target: Any | None, *method_names: str) -> None:
-            if target is None:
-                return
-            for name in method_names:
-                method = getattr(target, name, None)
-                if method is None or not callable(method):
-                    continue
-                try:
-                    result = method()
-                except Exception:
-                    LOGGER.debug(
-                        "Failed to invoke lifecycle hook %s on %s",
-                        name,
-                        target,
-                        exc_info=True,
-                    )
-                    continue
-                if inspect.isawaitable(result):
-                    try:
-                        await result
-                    except Exception:
-                        LOGGER.debug(
-                            "Lifecycle hook %s on %s failed",
-                            name,
-                            target,
-                            exc_info=True,
-                        )
-                return
-
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
@@ -1552,7 +1523,6 @@ def create_app(
                     LOGGER.exception("Failed to stop account snapshot listener")
             if resources.subscription_coordinator is not None:
                 await resources.subscription_coordinator.release_all()
-            await _call_lifecycle(child_controller, "shutdown", "close", "stop")
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:

@@ -131,14 +131,15 @@ function StrategyDetailModal({
       >
         <div className={styles.content}>
           <StrategyDetailPanel
-            strategy={strategy}
-            metrics={metrics}
-            performance={performance}
-            fallbackMode={fallbackMode}
-            selectedPeriod={selectedPeriod}
-            onSelectedPeriodChange={setSelectedPeriod}
-            headerExpanded={headerExpanded}
-          />
+        strategy={strategy}
+        metrics={metrics}
+        performance={performance}
+        fallbackMode={fallbackMode}
+        selectedPeriod={selectedPeriod}
+        onSelectedPeriodChange={setSelectedPeriod}
+        headerExpanded={headerExpanded}
+        active={open}
+      />
         </div>
       </Modal>
       <StrategyPerformanceModal
