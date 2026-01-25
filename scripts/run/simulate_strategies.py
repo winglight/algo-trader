@@ -848,10 +848,16 @@ def _build_benchmark_curve(candles: Sequence[Mapping[str, Any]]) -> List[Dict[st
     return curve
 
 
-def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
+def _compute_trade_metrics(
+    trades: Sequence[Trade],
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+) -> Dict[str, Any]:
     if not trades:
         return {
             "trade_count": 0,
+            "win_count": 0,
+            "loss_count": 0,
             "total_pnl": 0.0,
             "gross_profit": 0.0,
             "gross_loss": 0.0,
@@ -860,12 +866,16 @@ def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
             "profit_factor": 0.0,
             "max_drawdown": 0.0,
             "sharpe_ratio": 0.0,
+            "avg_holding_time": "0s",
+            "avg_daily_trades": 0.0,
             "equity_curve": [],
         }
 
     total_pnl = sum(trade.pnl for trade in trades)
     wins = [trade for trade in trades if trade.pnl > 0]
     losses = [trade for trade in trades if trade.pnl < 0]
+    win_count = len(wins)
+    loss_count = len(losses)
     gross_profit = sum(trade.pnl for trade in wins)
     gross_loss = -sum(trade.pnl for trade in losses)
     trade_count = len(trades)
@@ -881,8 +891,38 @@ def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
     max_drawdown = _calculate_max_drawdown(equity_curve)
     sharpe_ratio = _calculate_sharpe_ratio([trade.pnl for trade in trades])
 
+    # Avg Holding Time
+    holding_times = [(trade.exit_time - trade.entry_time).total_seconds() for trade in trades]
+    avg_holding_seconds = sum(holding_times) / len(holding_times) if holding_times else 0.0
+    
+    def format_duration(seconds: float) -> str:
+        if seconds < 60:
+            return f"{int(seconds)}s"
+        elif seconds < 3600:
+            return f"{int(seconds // 60)}m {int(seconds % 60)}s"
+        else:
+            return f"{int(seconds // 3600)}h {int((seconds % 3600) // 60)}m"
+            
+    avg_holding_time_str = format_duration(avg_holding_seconds)
+
+    # Avg Daily Trades
+    avg_daily_trades = 0.0
+    days_span = 0.0
+    
+    if start_time and end_time:
+        days_span = (end_time - start_time).total_seconds() / 86400.0
+    elif trades:
+        min_entry = min(t.entry_time for t in trades)
+        max_exit = max(t.exit_time for t in trades)
+        days_span = (max_exit - min_entry).total_seconds() / 86400.0
+        
+    if days_span > 0:
+        avg_daily_trades = trade_count / days_span
+
     return {
         "trade_count": trade_count,
+        "win_count": win_count,
+        "loss_count": loss_count,
         "total_pnl": total_pnl,
         "gross_profit": gross_profit,
         "gross_loss": gross_loss,
@@ -891,6 +931,8 @@ def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
         "profit_factor": profit_factor,
         "max_drawdown": max_drawdown,
         "sharpe_ratio": sharpe_ratio,
+        "avg_holding_time": avg_holding_time_str,
+        "avg_daily_trades": avg_daily_trades,
         "equity_curve": equity_curve,
     }
 
@@ -1404,7 +1446,7 @@ def main() -> None:
                         strategy.log_statistics()
                         
                     trades = results["trades"]
-                    summary = _compute_trade_metrics(trades)
+                    summary = _compute_trade_metrics(trades, start_time=start, end_time=end)
                     _log_metrics_table(summary)
 
                     # Prepare report data
