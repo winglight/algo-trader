@@ -5,6 +5,8 @@ import { listPnLCalendarTrades, type PnLCalendarTrade } from '@services/pnlCalen
 import { useAppSelector } from '@store/hooks';
 import layoutStyles from '../PageLayout.module.css';
 import styles from './PnLCalendarPage.module.css';
+import StatsCards from './StatsCards';
+import ChartsSection from './ChartsSection';
 import Modal from '@components/modals/Modal';
 import { formatDateKey, getMonthLayout } from '@features/strategies/utils/dateAggregation';
 import { extractBaseSymbol } from '@utils/symbols';
@@ -157,6 +159,8 @@ const startOfQuarter = (value: Date): Date => {
 };
 
 const startOfYear = (value: Date): Date => new Date(value.getFullYear(), 0, 1);
+
+const formatChartLabel = (value: string): string => value.slice(5);
 
 const resolveStrategyLabel = (trade: PnLCalendarTrade): string => {
   const label = trade.StrategyName || trade.Strategy || '';
@@ -403,6 +407,208 @@ function PnLCalendarPage() {
 
   const selectedDay = selectedDate ? dayMap.get(selectedDate) : null;
 
+  const stats = useMemo(() => {
+    const totalTrades = filteredTrades.length;
+    let netPnl = 0;
+    let winCount = 0;
+    let lossCount = 0;
+    let totalWin = 0;
+    let totalLoss = 0;
+    let durationSum = 0;
+    let durationCount = 0;
+
+    filteredTrades.forEach((trade) => {
+      const pnl = trade.FifoPnlRealized ?? 0;
+      netPnl += pnl;
+      if (pnl > 0) {
+        winCount += 1;
+        totalWin += pnl;
+      } else if (pnl < 0) {
+        lossCount += 1;
+        totalLoss += pnl;
+      }
+
+      if (trade.OpenDateTime && trade.DateTime) {
+        const openTime = new Date(trade.OpenDateTime).valueOf();
+        const closeTime = new Date(trade.DateTime).valueOf();
+        if (!Number.isNaN(openTime) && !Number.isNaN(closeTime) && closeTime >= openTime) {
+          durationSum += (closeTime - openTime) / 60000;
+          durationCount += 1;
+        }
+      }
+    });
+
+    let cumulative = 0;
+    let peak = 0;
+    let maxDrawdown = 0;
+
+    tradeDates.forEach((date) => {
+      const day = dayMap.get(date);
+      if (!day) {
+        return;
+      }
+      cumulative += day.netPnl;
+      if (cumulative > peak) {
+        peak = cumulative;
+      }
+      const drawdown = cumulative - peak;
+      if (drawdown < maxDrawdown) {
+        maxDrawdown = drawdown;
+      }
+    });
+
+    return {
+      netPnl,
+      totalTrades,
+      winRate: totalTrades ? winCount / totalTrades : null,
+      avgTradePnl: totalTrades ? netPnl / totalTrades : null,
+      profitFactor: totalLoss ? totalWin / Math.abs(totalLoss) : null,
+      maxDrawdown: tradeDates.length ? maxDrawdown : null,
+      avgDurationMinutes: durationCount ? durationSum / durationCount : null,
+      avgDailyPnl: tradeDates.length ? netPnl / tradeDates.length : null,
+      winCount,
+      lossCount
+    };
+  }, [dayMap, filteredTrades, tradeDates]);
+
+  const chartsData = useMemo(() => {
+    const dailyLabels = tradeDates.map(formatChartLabel);
+    const dailyNetValues = tradeDates.map((date) => dayMap.get(date)?.netPnl ?? 0);
+    const dailyCumulative = [];
+    const dailyDrawdown = [];
+    let cumulative = 0;
+    let peak = 0;
+
+    for (const net of dailyNetValues) {
+      cumulative += net;
+      dailyCumulative.push(cumulative);
+      if (cumulative > peak) {
+        peak = cumulative;
+      }
+      dailyDrawdown.push(cumulative - peak);
+    }
+
+    const durationBuckets = [
+      { label: '0-15m', min: 0, max: 15 },
+      { label: '15-30m', min: 15, max: 30 },
+      { label: '30-60m', min: 30, max: 60 },
+      { label: '1-2h', min: 60, max: 120 },
+      { label: '2-4h', min: 120, max: 240 },
+      { label: '4h+', min: 240, max: Infinity }
+    ];
+    const durationStats = durationBuckets.map(() => ({
+      net: 0,
+      trades: 0,
+      wins: 0
+    }));
+
+    const hourStats = Array.from({ length: 24 }, () => ({
+      net: 0,
+      trades: 0,
+      wins: 0
+    }));
+
+    const symbolMap = new Map<string, number>();
+    const weekMap = new Map<
+      string,
+      { net: number; trades: number; wins: number; losses: number }
+    >();
+
+    filteredTrades.forEach((trade) => {
+      const pnl = trade.FifoPnlRealized ?? 0;
+      if (trade.OpenDateTime && trade.DateTime) {
+        const openTime = new Date(trade.OpenDateTime).valueOf();
+        const closeTime = new Date(trade.DateTime).valueOf();
+        if (!Number.isNaN(openTime) && !Number.isNaN(closeTime) && closeTime >= openTime) {
+          const duration = (closeTime - openTime) / 60000;
+          const bucketIndex = durationBuckets.findIndex((bucket) => duration >= bucket.min && duration < bucket.max);
+          if (bucketIndex >= 0) {
+            durationStats[bucketIndex].net += pnl;
+            durationStats[bucketIndex].trades += 1;
+            if (pnl > 0) {
+              durationStats[bucketIndex].wins += 1;
+            }
+          }
+        }
+      }
+
+      if (trade.DateTime) {
+        const tradeTime = new Date(trade.DateTime);
+        if (!Number.isNaN(tradeTime.valueOf())) {
+          const hour = tradeTime.getHours();
+          hourStats[hour].net += pnl;
+          hourStats[hour].trades += 1;
+          if (pnl > 0) {
+            hourStats[hour].wins += 1;
+          }
+        }
+      }
+
+      const symbol = extractBaseSymbol(trade.Symbol || '—');
+      symbolMap.set(symbol, (symbolMap.get(symbol) ?? 0) + pnl);
+
+      if (trade.TradeDate) {
+        const parsed = new Date(`${trade.TradeDate}T00:00:00`);
+        if (!Number.isNaN(parsed.valueOf())) {
+          const weekStart = startOfWeek(parsed);
+          const weekKey = formatDateKey(weekStart);
+          if (!weekMap.has(weekKey)) {
+            weekMap.set(weekKey, { net: 0, trades: 0, wins: 0, losses: 0 });
+          }
+          const entry = weekMap.get(weekKey);
+          if (entry) {
+            entry.net += pnl;
+            entry.trades += 1;
+            if (pnl > 0) {
+              entry.wins += 1;
+            } else if (pnl < 0) {
+              entry.losses += 1;
+            }
+          }
+        }
+      }
+    });
+
+    const durationLabels = durationBuckets.map((bucket) => bucket.label);
+    const durationNet = durationStats.map((item) => item.net);
+    const durationWinRate = durationStats.map((item) => (item.trades ? item.wins / item.trades : 0));
+
+    const timeLabels = hourStats.map((_, hour) => `${String(hour).padStart(2, '0')}:00`);
+    const timeNet = hourStats.map((item) => item.net);
+    const timeWinRate = hourStats.map((item) => (item.trades ? item.wins / item.trades : 0));
+
+    const symbolEntries = Array.from(symbolMap.entries());
+    const topProfit = symbolEntries.filter(([, pnl]) => pnl > 0).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const topLoss = symbolEntries.filter(([, pnl]) => pnl < 0).sort((a, b) => a[1] - b[1]).slice(0, 5);
+    const symbolLabels = [...topProfit, ...topLoss].map(([symbol]) => symbol);
+    const symbolNet = [...topProfit, ...topLoss].map(([, pnl]) => pnl);
+
+    const weeklyEntries = Array.from(weekMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    const weeklyLabels = weeklyEntries.map(([week]) => formatChartLabel(week));
+    const weeklyNet = weeklyEntries.map(([, value]) => value.net);
+    const weeklyTradeCount = weeklyEntries.map(([, value]) => value.trades);
+    const weeklyWinRate = weeklyEntries.map(([, value]) => (value.trades ? value.wins / value.trades : 0));
+    const weeklyWins = weeklyEntries.map(([, value]) => value.wins);
+    const weeklyLosses = weeklyEntries.map(([, value]) => value.losses);
+
+    return {
+      dailyNet: { labels: dailyLabels, data: dailyNetValues },
+      dailyCumulative: { labels: dailyLabels, data: dailyCumulative },
+      drawdown: { labels: dailyLabels, data: dailyDrawdown },
+      durationPerformance: { labels: durationLabels, net: durationNet, winRate: durationWinRate },
+      timePerformance: { labels: timeLabels, net: timeNet, winRate: timeWinRate },
+      symbolPerformance: { labels: symbolLabels, data: symbolNet },
+      weeklyStats: {
+        labels: weeklyLabels,
+        net: weeklyNet,
+        tradeCount: weeklyTradeCount,
+        winRate: weeklyWinRate,
+        wins: weeklyWins,
+        losses: weeklyLosses
+      }
+    };
+  }, [dayMap, filteredTrades, tradeDates]);
+
   const selectedGroup = useMemo(() => {
     if (!detailGroupKey || !selectedDay) {
       return null;
@@ -576,6 +782,25 @@ function PnLCalendarPage() {
           <span className={styles.summaryFootnote}>净盈亏 / 总波动</span>
         </article>
       </section>
+      <StatsCards
+        netPnl={stats.netPnl}
+        totalTrades={stats.totalTrades}
+        winRate={stats.winRate}
+        avgTradePnl={stats.avgTradePnl}
+        profitFactor={stats.profitFactor}
+        maxDrawdown={stats.maxDrawdown}
+        avgDurationMinutes={stats.avgDurationMinutes}
+        avgDailyPnl={stats.avgDailyPnl}
+      />
+      <ChartsSection
+        dailyNet={chartsData.dailyNet}
+        dailyCumulative={chartsData.dailyCumulative}
+        drawdown={chartsData.drawdown}
+        durationPerformance={chartsData.durationPerformance}
+        timePerformance={chartsData.timePerformance}
+        symbolPerformance={chartsData.symbolPerformance}
+        weeklyStats={chartsData.weeklyStats}
+      />
       <section className={styles.calendarCard}>
         <div className={styles.calendarHeader}>
           <div>
