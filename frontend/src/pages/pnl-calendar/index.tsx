@@ -8,8 +8,19 @@ import styles from './PnLCalendarPage.module.css';
 import StatsCards from './StatsCards';
 import ChartsSection from './ChartsSection';
 import Modal from '@components/modals/Modal';
+import LogSidebar from './LogSidebar';
+import LogModal from './LogModal';
 import { formatDateKey, getMonthLayout } from '@features/strategies/utils/dateAggregation';
 import { extractBaseSymbol } from '@utils/symbols';
+import {
+  createTradeLog,
+  deleteTradeLog,
+  listTradeLogs,
+  updateTradeLog,
+  type TradeLogPayload,
+  type TradeLogRecord,
+  type TradeLogType
+} from '@services/tradeLogsApi';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -167,6 +178,31 @@ const resolveStrategyLabel = (trade: PnLCalendarTrade): string => {
   return typeof label === 'string' ? label.trim() : '';
 };
 
+const deriveOverallFeeling = (netPnl: number, tradeCount: number): string => {
+  if (tradeCount === 0) {
+    return '无交易';
+  }
+  if (netPnl > 0) {
+    return '表现不错';
+  }
+  if (netPnl < 0) {
+    return '需要调整';
+  }
+  return '保持稳定';
+};
+
+const sortTradeLogs = (logs: TradeLogRecord[]): TradeLogRecord[] =>
+  [...logs].sort((a, b) => {
+    const dateCompare = b.date.localeCompare(a.date);
+    if (dateCompare !== 0) {
+      return dateCompare;
+    }
+    if (a.id !== undefined && b.id !== undefined) {
+      return b.id - a.id;
+    }
+    return 0;
+  });
+
 function PnLCalendarPage() {
   const token = useAppSelector((state) => state.auth.token);
   const [allTrades, setAllTrades] = useState<PnLCalendarTrade[]>([]);
@@ -178,6 +214,12 @@ function PnLCalendarPage() {
   const [detailGroupKey, setDetailGroupKey] = useState<string | null>(null);
   const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
   const monthLockedRef = useRef(false);
+  const [tradeLogs, setTradeLogs] = useState<TradeLogRecord[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logModalOpen, setLogModalOpen] = useState(false);
+  const [logModalMode, setLogModalMode] = useState<'create' | 'view' | 'edit'>('create');
+  const [activeLog, setActiveLog] = useState<TradeLogRecord | null>(null);
+  const [logDate, setLogDate] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -373,6 +415,49 @@ function PnLCalendarPage() {
     }
   }, [dayMap, selectedDate]);
 
+  const logRange = useMemo(() => {
+    const monthStart = formatDateKey(new Date(monthAnchor.getFullYear(), monthAnchor.getMonth(), 1));
+    const monthEnd = formatDateKey(new Date(monthAnchor.getFullYear(), monthAnchor.getMonth() + 1, 0));
+    return {
+      start: dateRange.start || monthStart,
+      end: dateRange.end || monthEnd
+    };
+  }, [dateRange.end, dateRange.start, monthAnchor]);
+
+  useEffect(() => {
+    let active = true;
+    if (!token) {
+      setTradeLogs([]);
+      return () => {
+        active = false;
+      };
+    }
+    setLogsLoading(true);
+    listTradeLogs(token, logRange)
+      .then((logs) => {
+        if (!active) {
+          return;
+        }
+        setTradeLogs(sortTradeLogs(logs));
+      })
+      .catch(() => {
+        if (!active) {
+          return;
+        }
+        setTradeLogs([]);
+      })
+      .finally(() => {
+        if (!active) {
+          return;
+        }
+        setLogsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [logRange, token]);
+
   const monthYear = monthAnchor.getFullYear();
   const monthIndex = monthAnchor.getMonth();
   const monthLabel = `${monthYear}-${String(monthIndex + 1).padStart(2, '0')}`;
@@ -406,6 +491,38 @@ function PnLCalendarPage() {
   }, [dayMap, monthLabel]);
 
   const selectedDay = selectedDate ? dayMap.get(selectedDate) : null;
+  const logDay = logDate ? dayMap.get(logDate) : null;
+  const logWeekTradeIds = useMemo(() => {
+    if (!logDate) {
+      return [];
+    }
+    const parsed = parseDateKey(logDate);
+    if (!parsed) {
+      return [];
+    }
+    const weekStart = startOfWeek(parsed);
+    const weekStartKey = formatDateKey(weekStart);
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    const weekEndKey = formatDateKey(weekEnd);
+    return filteredTrades
+      .filter((trade) => trade.TradeDate && trade.TradeDate >= weekStartKey && trade.TradeDate <= weekEndKey)
+      .map((trade) => trade.TransactionID);
+  }, [filteredTrades, logDate]);
+
+  const dailyDefaults = useMemo(() => {
+    const tradeCount = logDay?.tradeCount ?? 0;
+    const netPnl = logDay?.netPnl ?? 0;
+    const associatedTrades = logDay?.trades.map((trade) => trade.TransactionID) ?? [];
+    return {
+      date: logDate ?? formatDateKey(new Date()),
+      tradesCount: tradeCount,
+      overallFeeling: deriveOverallFeeling(netPnl, tradeCount),
+      associatedTrades
+    };
+  }, [logDate, logDay]);
+
+  const weeklyDefaults = useMemo(() => ({ associatedTrades: logWeekTradeIds }), [logWeekTradeIds]);
 
   const stats = useMemo(() => {
     const totalTrades = filteredTrades.length;
@@ -625,9 +742,87 @@ function PnLCalendarPage() {
     setDetailGroupKey(null);
   };
 
+  const resolveLogForDate = (date: string, type: TradeLogType) =>
+    tradeLogs.find((log) => log.date === date && log.type === type) ?? null;
+
+  const handleOpenLogForDate = (date: string) => {
+    const existing = resolveLogForDate(date, 'daily');
+    setLogDate(date);
+    setActiveLog(existing);
+    setLogModalMode(existing ? 'view' : 'create');
+    setLogModalOpen(true);
+  };
+
+  const handleOpenLog = (log: TradeLogRecord) => {
+    setLogDate(log.date);
+    setActiveLog(log);
+    setLogModalMode('view');
+    setLogModalOpen(true);
+  };
+
+  const handleEditLog = (log: TradeLogRecord) => {
+    setLogDate(log.date);
+    setActiveLog(log);
+    setLogModalMode('edit');
+    setLogModalOpen(true);
+  };
+
+  const handleCreateLog = () => {
+    const targetDate = logDate ?? selectedDate ?? formatDateKey(new Date());
+    setLogDate(targetDate);
+    setActiveLog(null);
+    setLogModalMode('create');
+    setLogModalOpen(true);
+  };
+
+  const handleDeleteLog = (log: TradeLogRecord) => {
+    if (!token || log.id === undefined) {
+      return;
+    }
+    const confirmed = window.confirm(`确定删除 ${log.date} 的${log.type === 'weekly' ? '周' : '日'}日志吗？`);
+    if (!confirmed) {
+      return;
+    }
+    deleteTradeLog(token, log.id)
+      .then(() => {
+        setTradeLogs((prev) => sortTradeLogs(prev.filter((entry) => entry.id !== log.id)));
+      })
+      .catch(() => {
+        // ignore errors
+      });
+  };
+
+  const handleSaveLog = (payload: TradeLogPayload, logId?: number) => {
+    if (!token) {
+      return;
+    }
+    const request = logModalMode === 'edit' && logId
+      ? updateTradeLog(token, logId, payload)
+      : createTradeLog(token, payload);
+
+    request
+      .then((saved) => {
+        setTradeLogs((prev) => {
+          const next = prev.filter((entry) => entry.id !== saved.id);
+          next.push(saved);
+          return sortTradeLogs(next);
+        });
+        setLogModalOpen(false);
+        setActiveLog(null);
+      })
+      .catch(() => {
+        // ignore errors
+      });
+  };
+
   const handleCloseModal = () => {
     setSelectedDate(null);
     setDetailGroupKey(null);
+  };
+
+  const handleCloseLogModal = () => {
+    setLogModalOpen(false);
+    setActiveLog(null);
   };
 
   const handleDateInputChange = (key: 'start' | 'end') => (event: ChangeEvent<HTMLInputElement>) => {
@@ -801,98 +996,128 @@ function PnLCalendarPage() {
         symbolPerformance={chartsData.symbolPerformance}
         weeklyStats={chartsData.weeklyStats}
       />
-      <section className={styles.calendarCard}>
-        <div className={styles.calendarHeader}>
-          <div>
-            <h2 className={styles.calendarTitle}>日历视图</h2>
-            <p className={styles.calendarSubtitle}>展示盈亏强弱与交易事件分布。</p>
-          </div>
-          <div className={styles.calendarActions}>
-            <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(-1)}>
-              ← 上个月
-            </button>
-            <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(1)}>
-              下个月 →
-            </button>
-          </div>
-        </div>
-        <div className={styles.calendarGrid} role="grid">
-          {WEEKDAYS.map((day) => (
-            <div key={day} className={styles.calendarHeaderCell} role="columnheader">
-              {day}
+      <section className={styles.calendarLayout}>
+        <div className={styles.calendarCard}>
+          <div className={styles.calendarHeader}>
+            <div>
+              <h2 className={styles.calendarTitle}>日历视图</h2>
+              <p className={styles.calendarSubtitle}>展示盈亏强弱与交易事件分布。</p>
             </div>
-          ))}
-          <div className={styles.calendarHeaderCell} role="columnheader">
-            周汇总
+            <div className={styles.calendarActions}>
+              <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(-1)}>
+                ← 上个月
+              </button>
+              <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(1)}>
+                下个月 →
+              </button>
+            </div>
           </div>
-          {monthWeeks.map((week, weekIndex) => {
-            const summary = buildWeekSummary(week, dayMap);
-            return (
-              <Fragment key={`week-${weekIndex}`}>
-                {week.map((date, dayIndex) => {
-                  if (!date) {
-                    return <div key={`empty-${weekIndex}-${dayIndex}`} className={styles.emptyCell} />;
-                  }
-                  const dayData = dayMap.get(date);
-                  const dayNumber = Number(date.slice(-2));
-                  const hasTrades = Boolean(dayData && dayData.tradeCount > 0);
-                  const cellContent = (
-                    <>
-                      <div className={styles.dayHeader}>
-                        <span className={styles.dayNumber}>{dayNumber}</span>
-                        {hasTrades ? <span className={styles.dayBadge}>有交易</span> : null}
-                      </div>
-                      <div
-                        className={clsx(styles.dayPnl, {
-                          [styles.positive]: dayData && dayData.netPnl > 0,
-                          [styles.negative]: dayData && dayData.netPnl < 0
-                        })}
-                      >
-                        {dayData ? formatPnlValue(dayData.netPnl) : '—'}
-                      </div>
-                      <div className={styles.dayMeta}>笔数 / 标的：{dayData ? `${dayData.tradeCount} / ${dayData.symbolCount}` : '—'}</div>
-                      <div className={styles.dayMeta}>胜率：{dayData ? formatPercent(dayData.winRate) : '—'}</div>
-                      <div className={styles.dayMeta}>ROI：{dayData ? formatPercent(dayData.roi) : '—'}</div>
-                    </>
-                  );
+          <div className={styles.calendarGrid} role="grid">
+            {WEEKDAYS.map((day) => (
+              <div key={day} className={styles.calendarHeaderCell} role="columnheader">
+                {day}
+              </div>
+            ))}
+            <div className={styles.calendarHeaderCell} role="columnheader">
+              周汇总
+            </div>
+            {monthWeeks.map((week, weekIndex) => {
+              const summary = buildWeekSummary(week, dayMap);
+              return (
+                <Fragment key={`week-${weekIndex}`}>
+                  {week.map((date, dayIndex) => {
+                    if (!date) {
+                      return <div key={`empty-${weekIndex}-${dayIndex}`} className={styles.emptyCell} />;
+                    }
+                    const dayData = dayMap.get(date);
+                    const dayNumber = Number(date.slice(-2));
+                    const hasTrades = Boolean(dayData && dayData.tradeCount > 0);
+                    const cellContent = (
+                      <>
+                        <div className={styles.dayHeader}>
+                          <span className={styles.dayNumber}>{dayNumber}</span>
+                          <div className={styles.dayHeaderActions}>
+                            {hasTrades ? <span className={styles.dayBadge}>有交易</span> : null}
+                            <button
+                              type="button"
+                              className={styles.logButton}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleOpenLogForDate(date);
+                              }}
+                            >
+                              日志
+                            </button>
+                          </div>
+                        </div>
+                        <div
+                          className={clsx(styles.dayPnl, {
+                            [styles.positive]: dayData && dayData.netPnl > 0,
+                            [styles.negative]: dayData && dayData.netPnl < 0
+                          })}
+                        >
+                          {dayData ? formatPnlValue(dayData.netPnl) : '—'}
+                        </div>
+                        <div className={styles.dayMeta}>笔数 / 标的：{dayData ? `${dayData.tradeCount} / ${dayData.symbolCount}` : '—'}</div>
+                        <div className={styles.dayMeta}>胜率：{dayData ? formatPercent(dayData.winRate) : '—'}</div>
+                        <div className={styles.dayMeta}>ROI：{dayData ? formatPercent(dayData.roi) : '—'}</div>
+                      </>
+                    );
 
-                  if (!hasTrades) {
+                    if (!hasTrades) {
+                      return (
+                        <div key={date} className={clsx(styles.dayCell, styles.dayCellInactive)}>
+                          {cellContent}
+                        </div>
+                      );
+                    }
+
                     return (
-                      <div key={date} className={clsx(styles.dayCell, styles.dayCellInactive)}>
+                      <div
+                        key={date}
+                        role="button"
+                        tabIndex={0}
+                        className={clsx(styles.dayCell, styles.dayCellActive)}
+                        onClick={() => handleSelectDate(date)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            handleSelectDate(date);
+                          }
+                        }}
+                      >
                         {cellContent}
                       </div>
                     );
-                  }
-
-                  return (
-                    <button
-                      key={date}
-                      type="button"
-                      className={clsx(styles.dayCell, styles.dayCellActive)}
-                      onClick={() => handleSelectDate(date)}
+                  })}
+                  <div className={styles.weekSummaryCell}>
+                    <div className={styles.weekSummaryTitle}>周汇总</div>
+                    <div
+                      className={clsx(styles.weekSummaryValue, {
+                        [styles.positive]: summary.netPnl > 0,
+                        [styles.negative]: summary.netPnl < 0
+                      })}
                     >
-                      {cellContent}
-                    </button>
-                  );
-                })}
-                <div className={styles.weekSummaryCell}>
-                  <div className={styles.weekSummaryTitle}>周汇总</div>
-                  <div
-                    className={clsx(styles.weekSummaryValue, {
-                      [styles.positive]: summary.netPnl > 0,
-                      [styles.negative]: summary.netPnl < 0
-                    })}
-                  >
-                    {summary.tradeCount ? formatPnlValue(summary.netPnl) : '—'}
+                      {summary.tradeCount ? formatPnlValue(summary.netPnl) : '—'}
+                    </div>
+                    <div className={styles.weekSummaryMeta}>笔数 / 标的：{summary.tradeCount ? `${summary.tradeCount} / ${summary.symbolCount}` : '—'}</div>
+                    <div className={styles.weekSummaryMeta}>胜率：{summary.tradeCount ? formatPercent(summary.winRate) : '—'}</div>
+                    <div className={styles.weekSummaryMeta}>ROI：{summary.tradeCount ? formatPercent(summary.roi) : '—'}</div>
                   </div>
-                  <div className={styles.weekSummaryMeta}>笔数 / 标的：{summary.tradeCount ? `${summary.tradeCount} / ${summary.symbolCount}` : '—'}</div>
-                  <div className={styles.weekSummaryMeta}>胜率：{summary.tradeCount ? formatPercent(summary.winRate) : '—'}</div>
-                  <div className={styles.weekSummaryMeta}>ROI：{summary.tradeCount ? formatPercent(summary.roi) : '—'}</div>
-                </div>
-              </Fragment>
-            );
-          })}
+                </Fragment>
+              );
+            })}
+          </div>
         </div>
+        <LogSidebar
+          logs={tradeLogs}
+          loading={logsLoading}
+          activeLogId={activeLog?.id ?? null}
+          onOpen={handleOpenLog}
+          onEdit={handleEditLog}
+          onDelete={handleDeleteLog}
+          onCreate={handleCreateLog}
+        />
       </section>
       <Modal
         open={Boolean(selectedDate)}
@@ -1048,6 +1273,17 @@ function PnLCalendarPage() {
           <div className={styles.modalEmpty}>暂无交易明细。</div>
         )}
       </Modal>
+      <LogModal
+        open={logModalOpen}
+        mode={logModalMode}
+        log={activeLog}
+        date={logDate}
+        dailyDefaults={dailyDefaults}
+        weeklyDefaults={weeklyDefaults}
+        onClose={handleCloseLogModal}
+        onSave={handleSaveLog}
+        onEdit={() => setLogModalMode('edit')}
+      />
     </div>
   );
 }
