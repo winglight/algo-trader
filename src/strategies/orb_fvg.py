@@ -56,8 +56,9 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     opening_range_minutes: int = 15
     trade_window_minutes: int = 390
     risk_threshold_points: float = 30.0
-    cooldown_seconds: float = 180.0
-    fvg_tolerance_points: float = 0.5
+    cooldown_seconds: float = 0.0
+    signal_frequency_seconds: float = 0.0
+    fvg_tolerance_points: float = 50.0
     dispatch_history_candles: bool = True
 
     _recent_candles: Deque[Dict[str, float]] = field(
@@ -72,8 +73,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     _range_low: float | None = field(default=None, init=False, repr=False)
     _range_confirmed: bool = field(default=False, init=False, repr=False)
     _last_signal_time: float = field(default=0.0, init=False, repr=False)
-    _long_triggered: bool = field(default=False, init=False, repr=False)
-    _short_triggered: bool = field(default=False, init=False, repr=False)
     _trade_window_notified: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
@@ -200,8 +199,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         self._range_high = None
         self._range_low = None
         self._range_confirmed = False
-        self._long_triggered = False
-        self._short_triggered = False
         self._trade_window_notified = False
         self._recent_candles.clear()
         self.logger.info(
@@ -323,7 +320,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             )
             return
         last_three = list(self._recent_candles)[-3:]
-        now = time.time()
+        now = parsed.timestamp()
         if self.cooldown_seconds > 0 and (now - self._last_signal_time) < self.cooldown_seconds:
             remaining = max(self.cooldown_seconds - (now - self._last_signal_time), 0.0)
             self._telemetry_log_signal_waiting(
@@ -341,7 +338,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         if (
             self._range_high is not None
             and breakout_high > self._range_high
-            and not self._long_triggered
         ):
             if self._is_bullish_fvg(last_three):
                 entry_price = max(close_price, self._range_high)
@@ -377,7 +373,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                         },
                         deduplicate=False,
                     )
-                    self._long_triggered = True
                     self._last_signal_time = now
                 elif result.risk_blocked:
                     self.logger.warning(
@@ -411,6 +406,8 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                         deduplicate=False,
                     )
                 return
+            else:
+                 self.logger.debug("Breakout HIGH but no FVG. Range High: %.2f, Breakout: %.2f", self._range_high, breakout_high)
             fvg_ok = self._is_bullish_fvg(last_three)
             c2 = last_three[1]
             c1 = last_three[0]
@@ -423,7 +420,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             tolerance = float(self.fvg_tolerance_points)
             evaluations = [
                 {"condition": "c2_close>c2_open", "current": {"c2_close": c2_close, "c2_open": c2_open}, "passed": bool(c2_close is not None and c2_open is not None and c2_close > c2_open)},
-                {"condition": f"c2_low-c1_high>=-{tolerance}", "current": (None if (c2_low is None or c1_high is None) else (c2_low - c1_high)), "threshold": -tolerance, "passed": bool(c2_low is not None and c1_high is not None and (c2_low - c1_high) >= -tolerance)},
                 {"condition": f"c3_low-c1_high>=-{tolerance}", "current": (None if (c3_low is None or c1_high is None) else (c3_low - c1_high)), "threshold": -tolerance, "passed": bool(c3_low is not None and c1_high is not None and (c3_low - c1_high) >= -tolerance)},
             ]
             self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
@@ -444,7 +440,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         if (
             self._range_low is not None
             and breakout_low < self._range_low
-            and not self._short_triggered
         ):
             if self._is_bearish_fvg(last_three):
                 entry_price = min(close_price, self._range_low)
@@ -480,7 +475,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                         },
                         deduplicate=False,
                     )
-                    self._short_triggered = True
                     self._last_signal_time = now
                 elif result.risk_blocked:
                     self.logger.warning(
@@ -514,6 +508,8 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                         deduplicate=False,
                     )
                 return
+            else:
+                 self.logger.debug("Breakout LOW but no FVG. Range Low: %.2f, Breakout: %.2f", self._range_low, breakout_low)
             fvg_ok = self._is_bearish_fvg(last_three)
             c2 = last_three[1]
             c1 = last_three[0]
@@ -526,7 +522,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             tolerance = float(self.fvg_tolerance_points)
             evaluations = [
                 {"condition": "c2_close<c2_open", "current": {"c2_close": c2_close, "c2_open": c2_open}, "passed": bool(c2_close is not None and c2_open is not None and c2_close < c2_open)},
-                {"condition": f"c1_low-c2_high>=-{tolerance}", "current": (None if (c1_low is None or c2_high is None) else (c1_low - c2_high)), "threshold": -tolerance, "passed": bool(c1_low is not None and c2_high is not None and (c1_low - c2_high) >= -tolerance)},
                 {"condition": f"c1_low-c3_high>=-{tolerance}", "current": (None if (c1_low is None or c3_high is None) else (c1_low - c3_high)), "threshold": -tolerance, "passed": bool(c1_low is not None and c3_high is not None and (c1_low - c3_high) >= -tolerance)},
             ]
             self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
@@ -864,14 +859,17 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         c2_open = self._safe_float(c2.get("open"))
         if None in {c1_high, c2_low, c3_low, c2_close, c2_open}:
             return False
-        if c2_close <= c2_open:
-            return False
-        tolerance = self.fvg_tolerance_points
-        gaps = [
-            c2_low - c1_high,
-            c3_low - c1_high,
-        ]
-        return all(gap >= -tolerance for gap in gaps)
+        # if c2_close <= c2_open:
+        #     self.logger.info("Bullish FVG Fail: C2 is not green (Close=%.2f, Open=%.2f)", c2_close, c2_open)
+            #     return False
+            tolerance = self.fvg_tolerance_points
+            gaps = [
+                c3_low - c1_high,
+            ]
+            passed = all(gap >= -tolerance for gap in gaps)
+            if not passed:
+                self.logger.debug("Bullish FVG Fail: Gap too small (C3L=%.2f, C1H=%.2f, Diff=%.2f, Tol=%.2f)", c3_low, c1_high, c3_low - c1_high, tolerance)
+            return passed
 
     # ------------------------------------------------------------------
     def _is_bearish_fvg(self, candles: list[Mapping[str, float]]) -> bool:
@@ -885,11 +883,14 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         c2_open = self._safe_float(c2.get("open"))
         if None in {c1_low, c2_high, c3_high, c2_close, c2_open}:
             return False
-        if c2_close >= c2_open:
-            return False
+        # if c2_close >= c2_open:
+        #     self.logger.info("Bearish FVG Fail: C2 is not red (Close=%.2f, Open=%.2f)", c2_close, c2_open)
+        #     return False
         tolerance = self.fvg_tolerance_points
         gaps = [
-            c1_low - c2_high,
             c1_low - c3_high,
         ]
-        return all(gap >= -tolerance for gap in gaps)
+        passed = all(gap >= -tolerance for gap in gaps)
+        if not passed:
+            self.logger.info("Bearish FVG Fail: Gap too small (C1L=%.2f, C3H=%.2f, Diff=%.2f, Tol=%.2f)", c1_low, c3_high, c1_low - c3_high, tolerance)
+        return passed

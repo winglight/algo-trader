@@ -571,8 +571,10 @@ class MinuteBarAggregator:
             return []
         timestamp = normalized["timestamp"]
         bucket_start = floor_timestamp(timestamp, self.interval)
-        if timestamp == bucket_start:
-            bucket_start = bucket_start - self.interval
+        # Fix: Do not shift bucket back if timestamp matches start.
+        # This was causing start-time based bars (e.g. 10:00) to be assigned to previous bucket (09:45).
+        # if timestamp == bucket_start:
+        #    bucket_start = bucket_start - self.interval
         if self._bucket_start is not None and bucket_start < self._bucket_start:
             return []
 
