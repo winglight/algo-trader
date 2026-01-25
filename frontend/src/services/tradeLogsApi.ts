@@ -51,6 +51,11 @@ export interface TradeLogPayload {
   weekly_affirmation?: string | null;
 }
 
+export interface TradeLogIdentity {
+  userId?: string | number | null;
+  accountId?: string | number | null;
+}
+
 export class TradeLogsApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -58,15 +63,31 @@ export class TradeLogsApiError extends Error {
   }
 }
 
+const resolveIdentityHeaders = (identity?: TradeLogIdentity): Record<string, string> => {
+  if (!identity) {
+    return {};
+  }
+  const headers: Record<string, string> = {};
+  if (identity.userId !== null && identity.userId !== undefined && `${identity.userId}`.trim()) {
+    headers['X-User-Id'] = `${identity.userId}`.trim();
+  }
+  if (identity.accountId !== null && identity.accountId !== undefined && `${identity.accountId}`.trim()) {
+    headers['X-Account-Id'] = `${identity.accountId}`.trim();
+  }
+  return headers;
+};
+
 const requestJson = async <T>(
   path: string,
   token: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  identity?: TradeLogIdentity
 ): Promise<T> => {
   const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
+    ...resolveIdentityHeaders(identity),
     ...(init.headers ?? {})
   };
   if (init.body && !(headers as Record<string, string>)['Content-Type']) {
@@ -203,7 +224,8 @@ const normalizeTradeLogs = (payload: unknown): TradeLogRecord[] => {
 
 export const listTradeLogs = async (
   token: string,
-  params: { start?: string; end?: string } = {}
+  params: { start?: string; end?: string } = {},
+  identity?: TradeLogIdentity
 ): Promise<TradeLogRecord[]> => {
   const search = new URLSearchParams();
   if (params.start) {
@@ -213,18 +235,24 @@ export const listTradeLogs = async (
     search.set('end', params.end);
   }
   const query = search.toString();
-  const payload = await requestJson<unknown>(`/trade_logs${query ? `?${query}` : ''}`, token);
+  const payload = await requestJson<unknown>(
+    `/trade_logs${query ? `?${query}` : ''}`,
+    token,
+    {},
+    identity
+  );
   return normalizeTradeLogs(payload);
 };
 
 export const createTradeLog = async (
   token: string,
-  payload: TradeLogPayload
+  payload: TradeLogPayload,
+  identity?: TradeLogIdentity
 ): Promise<TradeLogRecord> => {
   const response = await requestJson<unknown>('/trade_logs', token, {
     method: 'POST',
     body: JSON.stringify(payload)
-  });
+  }, identity);
   const normalized = normalizeTradeLog(response);
   if (!normalized) {
     throw new TradeLogsApiError('解析交易日志响应失败');
@@ -235,12 +263,13 @@ export const createTradeLog = async (
 export const updateTradeLog = async (
   token: string,
   logId: number,
-  payload: Partial<TradeLogPayload>
+  payload: Partial<TradeLogPayload>,
+  identity?: TradeLogIdentity
 ): Promise<TradeLogRecord> => {
   const response = await requestJson<unknown>(`/trade_logs/${logId}`, token, {
     method: 'PATCH',
     body: JSON.stringify(payload)
-  });
+  }, identity);
   const normalized = normalizeTradeLog(response);
   if (!normalized) {
     throw new TradeLogsApiError('解析交易日志响应失败');
@@ -248,6 +277,10 @@ export const updateTradeLog = async (
   return normalized;
 };
 
-export const deleteTradeLog = async (token: string, logId: number): Promise<void> => {
-  await requestJson<unknown>(`/trade_logs/${logId}`, token, { method: 'DELETE' });
+export const deleteTradeLog = async (
+  token: string,
+  logId: number,
+  identity?: TradeLogIdentity
+): Promise<void> => {
+  await requestJson<unknown>(`/trade_logs/${logId}`, token, { method: 'DELETE' }, identity);
 };
