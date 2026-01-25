@@ -4,6 +4,7 @@ import type { BacktestFormValues, BacktestHistoryPayload, BacktestRunSummary } f
 import {
   cancelBacktestRun,
   createBacktestRun,
+  deleteBacktestRun,
   downloadBacktestArtifact,
   fetchBacktestHistory,
   fetchBacktestRun,
@@ -67,6 +68,15 @@ export const cancelBacktestRunThunk = createAsyncThunk<BacktestRunSummary, strin
   async (runId, { getState }) => {
     const token = resolveAuthToken(getState());
     return cancelBacktestRun(token, runId);
+  }
+);
+
+export const deleteBacktestRunThunk = createAsyncThunk<string, string, { state: RootState }>(
+  'backtest/deleteRun',
+  async (runId, { getState }) => {
+    const token = resolveAuthToken(getState());
+    await deleteBacktestRun(token, runId);
+    return runId;
   }
 );
 

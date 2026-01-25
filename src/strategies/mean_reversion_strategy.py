@@ -27,6 +27,11 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "default": "ES",
             "description": "Symbol to subscribe for candle updates.",
         },
+        "interval": {
+            "type": "str",
+            "default": "5m",
+            "description": "Candle interval (e.g., 1m, 5m, 1h).",
+        },
         "lookback": {
             "type": "int",
             "default": 20,
@@ -55,6 +60,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     }
     default_parameters = {
         "symbol": "ES",
+        "interval": "5m",
         "lookback": 20,
         "entry_zscore": 1.5,
         "exit_zscore": 0.5,
@@ -62,7 +68,8 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     }
 
     def __post_init__(self) -> None:
-        self.interval = "5m"
+        if not hasattr(self, "interval") or not self.interval:
+            self.interval = "5m"
         super().__post_init__()
         self.intervals = [self.interval]
         self._history: Deque[float] = deque(maxlen=int(getattr(self, "lookback", 20)))

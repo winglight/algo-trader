@@ -624,29 +624,58 @@
 }
 
 .runListItem {
-  margin: 0;
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.runListItem:last-child {
+  border-bottom: none;
+}
+
+.runListItemContent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
 }
 
 .runListButton {
-  width: 100%;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 4px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 12px;
-  background: rgba(15, 23, 42, 0.36);
-  color: inherit;
-  padding: 12px;
+  padding: 12px 16px;
+  background: none;
+  border: none;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+  color: inherit;
+  width: 100%;
+}
+
+.runListDeleteButton {
+  margin-right: 12px;
+  padding: 4px 8px;
+  background-color: transparent;
+  border: 1px solid var(--danger-color, #ff4d4f);
+  color: var(--danger-color, #ff4d4f);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.8;
+  transition: all 0.2s;
+  flex-shrink: 0;
+}
+
+.runListDeleteButton:hover {
+  background-color: var(--danger-color, #ff4d4f);
+  color: white;
+  opacity: 1;
 }
 
 .runListButton:hover {
-  border-color: rgba(148, 163, 184, 0.36);
-  background: rgba(30, 41, 59, 0.76);
-  transform: translateY(-1px);
+  background-color: var(--hover-bg);
 }
 
 .runListButtonActive {

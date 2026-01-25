@@ -102,6 +102,17 @@ async def list_backtest_artifacts(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
+@router.delete("/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_backtest(
+    run_id: str,
+    service: BacktestService = Depends(get_backtest_service_dependency),
+) -> None:
+    try:
+        await service.delete_run(run_id)
+    except RunNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
 @router.websocket("/{run_id}/stream")
 async def stream_backtest(
     websocket: WebSocket,

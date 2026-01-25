@@ -148,6 +148,14 @@ class RunRepository(BaseRepository):
             return None
         return await self.fetch(run_id)
 
+    async def delete(self, run_id: str) -> bool:
+        async with self.session_factory() as session:
+            # Delete config first (if not cascading)
+            await session.execute("DELETE FROM run_configs WHERE run_id = ?", (run_id,))
+            result = await session.execute("DELETE FROM runs WHERE run_id = ?", (run_id,))
+            rowcount = getattr(result, "rowcount", 0)
+            return rowcount > 0
+
     def _row_to_record(self, row: Mapping[str, object]) -> RunRecord:
         payload_raw = row.get("payload")
         config: dict[str, object]
