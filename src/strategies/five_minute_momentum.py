@@ -1277,8 +1277,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         else:
             cond_cooldown = self._check_cooldown(current_time)
             
-        stop_price = self._compute_long_stop(candle, ema21, ema50, ema200)
-        cond_stop_ok = stop_price is not None and (entry_price - (stop_price or 0.0)) > 0
+        # Original logic calculates Long Stop (below entry)
+        original_stop = self._compute_long_stop(candle, ema21, ema50, ema200)
+        cond_stop_ok = original_stop is not None and (entry_price - (original_stop or 0.0)) > 0
         all_pass = (
             cond_touch
             and cond_rsi
@@ -1344,10 +1345,19 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         )
         if not all_pass or not allow_order:
             return
-        risk = entry_price - (stop_price or 0.0)
-        take_profit = (
+            
+        # Swap Logic:
+        # Original: Buy @ Entry, Stop @ original_stop (Low), Target @ Entry + Risk*RR
+        # New: Sell @ Entry, Stop @ Target, Target @ Stop
+        risk = entry_price - (original_stop or 0.0)
+        original_target = (
             entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
         )
+        
+        # New Sell Order
+        new_stop = original_target
+        new_target = original_stop
+
         metrics = {
             "ema21": ema21,
             "ema50": ema50,
@@ -1357,12 +1367,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "push": push,
         }
         self._submit_order(
-            side="BUY",
+            side="SELL",
             entry=entry_price,
-            stop=stop_price,
-            target=take_profit,
+            stop=new_stop,
+            target=new_target,
             candle=candle,
-            reason="five_minute_momentum_long",
+            reason="five_minute_momentum_long_swapped",
             metrics=metrics,
             extra_tags={"hourly_bias": self._hourly_bias_value or "neutral"},
         )
@@ -1398,8 +1408,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         else:
             cond_cooldown = self._check_cooldown(current_time)
 
-        stop_price = self._compute_short_stop(candle, ema21, ema50, ema200)
-        cond_stop_ok = stop_price is not None and ((stop_price or 0.0) - entry_price) > 0
+        # Original logic calculates Short Stop (above entry)
+        original_stop = self._compute_short_stop(candle, ema21, ema50, ema200)
+        cond_stop_ok = original_stop is not None and ((original_stop or 0.0) - entry_price) > 0
         all_pass = (
             cond_touch
             and cond_rsi
@@ -1465,10 +1476,19 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         )
         if not all_pass or not allow_order:
             return
-        risk = (stop_price or 0.0) - entry_price
-        take_profit = (
+            
+        # Swap Logic:
+        # Original: Sell @ Entry, Stop @ original_stop (High), Target @ Entry - Risk*RR
+        # New: Buy @ Entry, Stop @ Target, Target @ Stop
+        risk = (original_stop or 0.0) - entry_price
+        original_target = (
             entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
         )
+        
+        # New Buy Order
+        new_stop = original_target
+        new_target = original_stop
+
         metrics = {
             "ema21": ema21,
             "ema50": ema50,
@@ -1478,12 +1498,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "push": push,
         }
         self._submit_order(
-            side="SELL",
+            side="BUY",
             entry=entry_price,
-            stop=stop_price,
-            target=take_profit,
+            stop=new_stop,
+            target=new_target,
             candle=candle,
-            reason="five_minute_momentum_short",
+            reason="five_minute_momentum_short_swapped",
             metrics=metrics,
             extra_tags={"hourly_bias": self._hourly_bias_value or "neutral"},
         )
