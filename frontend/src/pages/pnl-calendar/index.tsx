@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import clsx from 'clsx';
 import PageHeader from '../components/PageHeader';
 import { listPnLCalendarTrades, type PnLCalendarTrade } from '@services/pnlCalendarApi';
@@ -7,6 +7,7 @@ import layoutStyles from '../PageLayout.module.css';
 import styles from './PnLCalendarPage.module.css';
 import Modal from '@components/modals/Modal';
 import { formatDateKey, getMonthLayout } from '@features/strategies/utils/dateAggregation';
+import { extractBaseSymbol } from '@utils/symbols';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -40,6 +41,14 @@ interface WeekSummary {
   winRate: number | null;
   roi: number | null;
 }
+
+const QUICK_RANGES = [
+  { key: 'week', label: '本周' },
+  { key: 'month', label: '本月' },
+  { key: 'last30', label: '近30天' },
+  { key: 'quarter', label: '本季度' },
+  { key: 'ytd', label: 'YTD' }
+];
 
 const formatPnlValue = (value: number): string => {
   const formatter = new Intl.NumberFormat('zh-CN', {
@@ -129,10 +138,38 @@ const buildWeekSummary = (dates: (string | null)[], dayMap: Map<string, DayAggre
   };
 };
 
+const formatDateInput = (value: Date): string => formatDateKey(value);
+
+const startOfWeek = (value: Date): Date => {
+  const day = value.getDay();
+  const offset = (day + 6) % 7;
+  const start = new Date(value);
+  start.setDate(value.getDate() - offset);
+  start.setHours(0, 0, 0, 0);
+  return start;
+};
+
+const startOfMonth = (value: Date): Date => new Date(value.getFullYear(), value.getMonth(), 1);
+
+const startOfQuarter = (value: Date): Date => {
+  const quarterStartMonth = Math.floor(value.getMonth() / 3) * 3;
+  return new Date(value.getFullYear(), quarterStartMonth, 1);
+};
+
+const startOfYear = (value: Date): Date => new Date(value.getFullYear(), 0, 1);
+
+const resolveStrategyLabel = (trade: PnLCalendarTrade): string => {
+  const label = trade.StrategyName || trade.Strategy || '';
+  return typeof label === 'string' ? label.trim() : '';
+};
+
 function PnLCalendarPage() {
   const token = useAppSelector((state) => state.auth.token);
   const [allTrades, setAllTrades] = useState<PnLCalendarTrade[]>([]);
-  const [filteredTrades, setFilteredTrades] = useState<PnLCalendarTrade[]>([]);
+  const [dateRange, setDateRange] = useState({ start: '', end: '' });
+  const [symbolFilter, setSymbolFilter] = useState('');
+  const [strategyFilter, setStrategyFilter] = useState('all');
+  const [activeRangeKey, setActiveRangeKey] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [detailGroupKey, setDetailGroupKey] = useState<string | null>(null);
   const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
@@ -143,7 +180,6 @@ function PnLCalendarPage() {
 
     if (!token) {
       setAllTrades([]);
-      setFilteredTrades([]);
       return () => {
         active = false;
       };
@@ -155,20 +191,68 @@ function PnLCalendarPage() {
           return;
         }
         setAllTrades(trades);
-        setFilteredTrades(trades);
       })
       .catch(() => {
         if (!active) {
           return;
         }
         setAllTrades([]);
-        setFilteredTrades([]);
       });
 
     return () => {
       active = false;
     };
   }, [token]);
+
+  const strategyOptions = useMemo(() => {
+    const strategies = new Set<string>();
+    allTrades.forEach((trade) => {
+      const label = resolveStrategyLabel(trade);
+      if (label) {
+        strategies.add(label);
+      }
+    });
+    return Array.from(strategies).sort((a, b) => a.localeCompare(b));
+  }, [allTrades]);
+
+  const filteredTrades = useMemo(() => {
+    const trimmedSymbol = symbolFilter.trim().toUpperCase();
+    const isPrefix = trimmedSymbol.endsWith('*');
+    const symbolQuery = isPrefix ? trimmedSymbol.slice(0, -1) : trimmedSymbol;
+
+    return allTrades.filter((trade) => {
+      const date = trade.TradeDate;
+      if ((dateRange.start || dateRange.end) && !date) {
+        return false;
+      }
+      if (dateRange.start && date && date < dateRange.start) {
+        return false;
+      }
+      if (dateRange.end && date && date > dateRange.end) {
+        return false;
+      }
+
+      if (symbolQuery) {
+        const base = extractBaseSymbol(trade.Symbol);
+        if (isPrefix) {
+          if (!base.startsWith(symbolQuery)) {
+            return false;
+          }
+        } else if (base !== symbolQuery) {
+          return false;
+        }
+      }
+
+      if (strategyFilter !== 'all') {
+        const label = resolveStrategyLabel(trade);
+        if (!label || label !== strategyFilter) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [allTrades, dateRange.end, dateRange.start, strategyFilter, symbolFilter]);
 
   const { dayMap, tradeDates } = useMemo(() => {
     const groupMap = new Map<string, MergedTradeGroup>();
@@ -278,6 +362,13 @@ function PnLCalendarPage() {
     }
   }, [tradeDates]);
 
+  useEffect(() => {
+    if (selectedDate && !dayMap.has(selectedDate)) {
+      setSelectedDate(null);
+      setDetailGroupKey(null);
+    }
+  }, [dayMap, selectedDate]);
+
   const monthYear = monthAnchor.getFullYear();
   const monthIndex = monthAnchor.getMonth();
   const monthLabel = `${monthYear}-${String(monthIndex + 1).padStart(2, '0')}`;
@@ -333,6 +424,46 @@ function PnLCalendarPage() {
     setDetailGroupKey(null);
   };
 
+  const handleDateInputChange = (key: 'start' | 'end') => (event: ChangeEvent<HTMLInputElement>) => {
+    setDateRange((prev) => ({ ...prev, [key]: event.target.value }));
+    setActiveRangeKey(null);
+  };
+
+  const handleQuickRangeSelect = (key: string) => {
+    const today = new Date();
+    const end = new Date(today);
+    end.setHours(0, 0, 0, 0);
+    let start = new Date(today);
+
+    switch (key) {
+      case 'week':
+        start = startOfWeek(today);
+        break;
+      case 'month':
+        start = startOfMonth(today);
+        break;
+      case 'last30':
+        start = new Date(today);
+        start.setDate(today.getDate() - 29);
+        break;
+      case 'quarter':
+        start = startOfQuarter(today);
+        break;
+      case 'ytd':
+        start = startOfYear(today);
+        break;
+      default:
+        start = today;
+        break;
+    }
+
+    setDateRange({
+      start: formatDateInput(start),
+      end: formatDateInput(end)
+    });
+    setActiveRangeKey(key);
+  };
+
   const handleNavigateMonth = (offset: number) => {
     const newDate = new Date(monthYear, monthIndex + offset, 1);
     setMonthAnchor(newDate);
@@ -345,6 +476,75 @@ function PnLCalendarPage() {
         title="PnL 日历"
         description="按日聚合展示账户与策略的盈亏表现，支持查看波动区间与关键标注。"
       />
+      <section className={styles.filterToolbar}>
+        <div className={styles.filterRow}>
+          <div className={styles.filterField}>
+            <label className={styles.filterLabel}>日期范围</label>
+            <div className={styles.dateInputs}>
+              <input
+                id="pnl-date-start"
+                type="date"
+                className={styles.filterInput}
+                value={dateRange.start}
+                onChange={handleDateInputChange('start')}
+              />
+              <span className={styles.dateSeparator}>至</span>
+              <input
+                id="pnl-date-end"
+                type="date"
+                className={styles.filterInput}
+                value={dateRange.end}
+                onChange={handleDateInputChange('end')}
+              />
+            </div>
+            <div className={styles.quickRanges}>
+              {QUICK_RANGES.map((range) => (
+                <button
+                  key={range.key}
+                  type="button"
+                  className={clsx(styles.quickButton, {
+                    [styles.quickButtonActive]: activeRangeKey === range.key
+                  })}
+                  onClick={() => handleQuickRangeSelect(range.key)}
+                >
+                  {range.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={styles.filterField}>
+            <label className={styles.filterLabel} htmlFor="pnl-symbol-filter">
+              Symbol 基础名称
+            </label>
+            <input
+              id="pnl-symbol-filter"
+              type="search"
+              className={styles.filterInput}
+              placeholder="例如 MNQ 或 MNQ*"
+              value={symbolFilter}
+              onChange={(event) => setSymbolFilter(event.target.value)}
+            />
+          </div>
+          <div className={styles.filterField}>
+            <label className={styles.filterLabel} htmlFor="pnl-strategy-filter">
+              策略
+            </label>
+            <select
+              id="pnl-strategy-filter"
+              className={styles.filterSelect}
+              value={strategyFilter}
+              onChange={(event) => setStrategyFilter(event.target.value)}
+            >
+              <option value="all">全部策略</option>
+              {strategyOptions.map((strategy) => (
+                <option key={strategy} value={strategy}>
+                  {strategy}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </section>
       <section className={styles.summaryGrid}>
         <article className={styles.summaryCard}>
           <span className={styles.summaryLabel}>月份净盈亏</span>

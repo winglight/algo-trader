@@ -4,6 +4,90 @@
   gap: var(--spacing-xl);
 }
 
+.filterToolbar {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.filterLabel {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.filterInput,
+.filterSelect {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--panel-muted);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.filterInput:focus,
+.filterSelect:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.dateInputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dateSeparator {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.quickRanges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quickButton {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  background: var(--panel-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.quickButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.quickButtonActive {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
+  border-color: var(--color-primary);
+}
+
 .summaryCard {
   background: var(--panel-bg);
   border: 1px solid var(--border-subtle);

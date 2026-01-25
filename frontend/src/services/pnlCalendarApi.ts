@@ -10,6 +10,8 @@ export interface PnLCalendarTrade {
   FifoPnlRealized: number;
   'Buy/Sell': 'Buy' | 'Sell';
   OpenDateTime: string | null;
+  Strategy?: string | null;
+  StrategyName?: string | null;
 }
 
 const resolveDateTime = (value?: string | null): string | null => {
@@ -83,6 +85,35 @@ const resolveRawOpenDateTime = (order: OrderItem): string | null => {
   return null;
 };
 
+const resolveRawStrategy = (order: OrderItem): { strategy: string | null; strategyName: string | null } => {
+  const raw = order.raw;
+  if (!raw || typeof raw !== 'object') {
+    return { strategy: order.strategy ?? null, strategyName: order.strategyName ?? null };
+  }
+
+  const candidates = ['strategy', 'strategy_name', 'strategyName'];
+  const resolved: { strategy: string | null; strategyName: string | null } = {
+    strategy: order.strategy ?? null,
+    strategyName: order.strategyName ?? null
+  };
+
+  for (const key of candidates) {
+    if (!(key in raw)) {
+      continue;
+    }
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value === 'string') {
+      if (key === 'strategy' || key === 'strategy_name') {
+        resolved.strategy = value;
+      } else {
+        resolved.strategyName = value;
+      }
+    }
+  }
+
+  return resolved;
+};
+
 const buildSymbolTimeline = (orders: OrderItem[]): Map<string, OrderItem[]> => {
   const timeline = new Map<string, OrderItem[]>();
   for (const order of orders) {
@@ -153,6 +184,7 @@ export const mapPnLCalendarTrades = (orders: OrderItem[]): PnLCalendarTrade[] =>
     .filter((order) => order.realizedPnl !== null && order.realizedPnl !== undefined)
     .map((order) => {
       const dateTime = resolveOrderDateTime(order);
+      const { strategy, strategyName } = resolveRawStrategy(order);
       return {
         TransactionID: order.id,
         Symbol: order.symbol,
@@ -161,7 +193,9 @@ export const mapPnLCalendarTrades = (orders: OrderItem[]): PnLCalendarTrade[] =>
         Quantity: order.filled || order.quantity,
         FifoPnlRealized: order.realizedPnl ?? 0,
         'Buy/Sell': order.side === 'sell' ? 'Sell' : 'Buy',
-        OpenDateTime: inferOpenDateTime(order, dateTime, timeline)
+        OpenDateTime: inferOpenDateTime(order, dateTime, timeline),
+        Strategy: strategy,
+        StrategyName: strategyName
       };
     });
 };
