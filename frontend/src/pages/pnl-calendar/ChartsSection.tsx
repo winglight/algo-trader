@@ -1,0 +1,482 @@
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  PointElement,
+  LineElement,
+  Tooltip,
+  Legend,
+  Filler,
+  type ChartData,
+  type ChartOptions
+} from 'chart.js';
+import { Bar, Chart, Line } from 'react-chartjs-2';
+import styles from './PnLCalendarPage.module.css';
+
+ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, Tooltip, Legend, Filler);
+
+interface SeriesData {
+  labels: string[];
+  data: number[];
+}
+
+interface DualSeriesData {
+  labels: string[];
+  net: number[];
+  winRate: number[];
+}
+
+interface WeeklySeriesData {
+  labels: string[];
+  net: number[];
+  tradeCount: number[];
+  winRate: number[];
+  wins: number[];
+  losses: number[];
+}
+
+interface ChartsSectionProps {
+  dailyNet: SeriesData;
+  dailyCumulative: SeriesData;
+  drawdown: SeriesData;
+  durationPerformance: DualSeriesData;
+  timePerformance: DualSeriesData;
+  symbolPerformance: SeriesData;
+  weeklyStats: WeeklySeriesData;
+}
+
+const baseLineOptions: ChartOptions<'line'> = {
+  responsive: true,
+  maintainAspectRatio: false,
+  plugins: {
+    legend: {
+      position: 'bottom'
+    },
+    tooltip: {
+      mode: 'index',
+      intersect: false
+    }
+  },
+  scales: {
+    x: {
+      grid: {
+        display: false
+      }
+    }
+  }
+};
+
+const baseBarOptions: ChartOptions<'bar'> = {
+  responsive: true,
+  maintainAspectRatio: false,
+  plugins: {
+    legend: {
+      position: 'bottom'
+    },
+    tooltip: {
+      mode: 'index',
+      intersect: false
+    }
+  },
+  scales: {
+    x: {
+      grid: {
+        display: false
+      }
+    }
+  }
+};
+
+const ChartsSection = ({
+  dailyNet,
+  dailyCumulative,
+  drawdown,
+  durationPerformance,
+  timePerformance,
+  symbolPerformance,
+  weeklyStats
+}: ChartsSectionProps) => {
+  const isEmpty =
+    dailyNet.labels.length === 0 &&
+    durationPerformance.labels.length === 0 &&
+    timePerformance.labels.length === 0 &&
+    symbolPerformance.labels.length === 0 &&
+    weeklyStats.labels.length === 0;
+
+  const durationData: ChartData<'bar' | 'line'> = {
+    labels: durationPerformance.labels,
+    datasets: [
+      {
+        label: '净盈亏',
+        data: durationPerformance.net,
+        backgroundColor: 'rgba(59, 130, 246, 0.6)',
+        borderColor: 'rgba(59, 130, 246, 1)',
+        borderWidth: 1,
+        yAxisID: 'y'
+      },
+      {
+        label: '胜率',
+        data: durationPerformance.winRate,
+        type: 'line',
+        borderColor: '#f59e0b',
+        backgroundColor: 'rgba(245, 158, 11, 0.25)',
+        tension: 0.3,
+        yAxisID: 'y1'
+      }
+    ]
+  };
+
+  const timeData: ChartData<'bar' | 'line'> = {
+    labels: timePerformance.labels,
+    datasets: [
+      {
+        label: '净盈亏',
+        data: timePerformance.net,
+        backgroundColor: 'rgba(14, 165, 233, 0.6)',
+        borderColor: 'rgba(14, 165, 233, 1)',
+        borderWidth: 1,
+        yAxisID: 'y'
+      },
+      {
+        label: '胜率',
+        data: timePerformance.winRate,
+        type: 'line',
+        borderColor: '#f97316',
+        backgroundColor: 'rgba(249, 115, 22, 0.25)',
+        tension: 0.3,
+        yAxisID: 'y1'
+      }
+    ]
+  };
+
+  const weeklyStatsData: ChartData<'bar' | 'line'> = {
+    labels: weeklyStats.labels,
+    datasets: [
+      {
+        label: '净盈亏',
+        data: weeklyStats.net,
+        backgroundColor: 'rgba(99, 102, 241, 0.6)',
+        borderColor: 'rgba(99, 102, 241, 1)',
+        borderWidth: 1,
+        yAxisID: 'y'
+      },
+      {
+        label: '胜率',
+        data: weeklyStats.winRate,
+        type: 'line',
+        borderColor: '#10b981',
+        backgroundColor: 'rgba(16, 185, 129, 0.25)',
+        tension: 0.3,
+        yAxisID: 'y1'
+      }
+    ]
+  };
+
+  return (
+    <section className={styles.chartsSection}>
+      <div className={styles.sectionHeader}>
+        <div>
+          <h2 className={styles.sectionTitle}>绩效图表</h2>
+          <p className={styles.sectionSubtitle}>通过时间、交易维度与风控视角拆解盈亏结构。</p>
+        </div>
+      </div>
+      {isEmpty ? (
+        <div className={styles.emptyState}>暂无足够数据绘制图表，请调整筛选条件。</div>
+      ) : (
+        <div className={styles.chartsGrid}>
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Daily Net Cumulative P&amp;L</h3>
+                <p className={styles.chartSubtitle}>累计净盈亏走势与资金曲线。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Line
+                options={baseLineOptions}
+                data={{
+                  labels: dailyCumulative.labels,
+                  datasets: [
+                    {
+                      label: '累计净盈亏',
+                      data: dailyCumulative.data,
+                      borderColor: '#2563eb',
+                      backgroundColor: 'rgba(37, 99, 235, 0.2)',
+                      tension: 0.3,
+                      fill: true
+                    }
+                  ]
+                }}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Net Daily P&amp;L</h3>
+                <p className={styles.chartSubtitle}>每日净盈亏分布。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Bar
+                options={baseBarOptions}
+                data={{
+                  labels: dailyNet.labels,
+                  datasets: [
+                    {
+                      label: '每日净盈亏',
+                      data: dailyNet.data,
+                      backgroundColor: dailyNet.data.map((value) =>
+                        value >= 0 ? 'rgba(34, 197, 94, 0.6)' : 'rgba(239, 68, 68, 0.6)'
+                      ),
+                      borderColor: dailyNet.data.map((value) =>
+                        value >= 0 ? 'rgba(34, 197, 94, 1)' : 'rgba(239, 68, 68, 1)'
+                      ),
+                      borderWidth: 1
+                    }
+                  ]
+                }}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Trade Duration Performance</h3>
+                <p className={styles.chartSubtitle}>持仓时间分段的盈亏与胜率表现（双轴）。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Chart
+                options={{
+                  ...baseBarOptions,
+                  scales: {
+                    x: baseBarOptions.scales?.x,
+                    y: {
+                      title: {
+                        display: true,
+                        text: '净盈亏'
+                      }
+                    },
+                    y1: {
+                      position: 'right',
+                      grid: {
+                        drawOnChartArea: false
+                      },
+                      min: 0,
+                      max: 1,
+                      ticks: {
+                        callback: (value) => `${Number(value) * 100}%`
+                      },
+                      title: {
+                        display: true,
+                        text: '胜率'
+                      }
+                    }
+                  }
+                }}
+                type="bar"
+                data={durationData}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Trade Time Performance</h3>
+                <p className={styles.chartSubtitle}>不同交易时间段的盈亏与胜率（双轴）。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Chart
+                options={{
+                  ...baseBarOptions,
+                  scales: {
+                    x: baseBarOptions.scales?.x,
+                    y: {
+                      title: {
+                        display: true,
+                        text: '净盈亏'
+                      }
+                    },
+                    y1: {
+                      position: 'right',
+                      grid: {
+                        drawOnChartArea: false
+                      },
+                      min: 0,
+                      max: 1,
+                      ticks: {
+                        callback: (value) => `${Number(value) * 100}%`
+                      },
+                      title: {
+                        display: true,
+                        text: '胜率'
+                      }
+                    }
+                  }
+                }}
+                type="bar"
+                data={timeData}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Drawdown</h3>
+                <p className={styles.chartSubtitle}>累计净值回撤深度。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Line
+                options={{
+                  ...baseLineOptions,
+                  scales: {
+                    x: baseLineOptions.scales?.x,
+                    y: {
+                      ticks: {
+                        callback: (value) => `${Number(value).toFixed(0)}`
+                      }
+                    }
+                  }
+                }}
+                data={{
+                  labels: drawdown.labels,
+                  datasets: [
+                    {
+                      label: '回撤',
+                      data: drawdown.data,
+                      borderColor: '#ef4444',
+                      backgroundColor: 'rgba(239, 68, 68, 0.2)',
+                      tension: 0.3,
+                      fill: true
+                    }
+                  ]
+                }}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Top Profitable / Most Loss Symbols</h3>
+                <p className={styles.chartSubtitle}>盈亏贡献最高与最低的标的。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Bar
+                options={baseBarOptions}
+                data={{
+                  labels: symbolPerformance.labels,
+                  datasets: [
+                    {
+                      label: '净盈亏',
+                      data: symbolPerformance.data,
+                      backgroundColor: symbolPerformance.data.map((value) =>
+                        value >= 0 ? 'rgba(34, 197, 94, 0.6)' : 'rgba(239, 68, 68, 0.6)'
+                      ),
+                      borderColor: symbolPerformance.data.map((value) =>
+                        value >= 0 ? 'rgba(34, 197, 94, 1)' : 'rgba(239, 68, 68, 1)'
+                      ),
+                      borderWidth: 1
+                    }
+                  ]
+                }}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCardWide}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Weekly Statistics</h3>
+                <p className={styles.chartSubtitle}>周度净盈亏与交易胜率概览。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Chart
+                options={{
+                  ...baseBarOptions,
+                  scales: {
+                    x: baseBarOptions.scales?.x,
+                    y: {
+                      title: {
+                        display: true,
+                        text: '净盈亏'
+                      }
+                    },
+                    y1: {
+                      position: 'right',
+                      grid: {
+                        drawOnChartArea: false
+                      },
+                      min: 0,
+                      max: 1,
+                      ticks: {
+                        callback: (value) => `${Number(value) * 100}%`
+                      },
+                      title: {
+                        display: true,
+                        text: '胜率'
+                      }
+                    }
+                  }
+                }}
+                type="bar"
+                data={weeklyStatsData}
+              />
+            </div>
+          </article>
+
+          <article className={styles.chartCardWide}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Weekly Win/Loss Analysis</h3>
+                <p className={styles.chartSubtitle}>周度胜负笔数分布。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              <Bar
+                options={{
+                  ...baseBarOptions,
+                  scales: {
+                    x: baseBarOptions.scales?.x,
+                    y: {
+                      stacked: true
+                    }
+                  }
+                }}
+                data={{
+                  labels: weeklyStats.labels,
+                  datasets: [
+                    {
+                      label: '盈利笔数',
+                      data: weeklyStats.wins,
+                      backgroundColor: 'rgba(34, 197, 94, 0.7)',
+                      stack: 'winloss'
+                    },
+                    {
+                      label: '亏损笔数',
+                      data: weeklyStats.losses,
+                      backgroundColor: 'rgba(239, 68, 68, 0.7)',
+                      stack: 'winloss'
+                    }
+                  ]
+                }}
+              />
+            </div>
+          </article>
+        </div>
+      )}
+    </section>
+  );
+};
+
+export default ChartsSection;
