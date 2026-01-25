@@ -562,16 +562,15 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
+        # Configure exit settings
         exit_config = getattr(self, "exit_config", None)
-        if exit_config is None:
-            return
-        if exit_config.mode == ExitMode.NONE:
-            exit_config.mode = ExitMode.ATR
-        exit_config.atr_length = max(1, int(self.atr_length))
-        exit_config.atr_multiplier = float(self.atr_multiplier)
-
-    def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
-        super().__post_init__()
+        if exit_config is not None:
+            if exit_config.mode == ExitMode.NONE:
+                exit_config.mode = ExitMode.ATR
+            exit_config.atr_length = max(1, int(self.atr_length))
+            exit_config.atr_multiplier = float(self.atr_multiplier)
+        
+        # Configure strategy settings
         self.intervals = [self.interval]
         self._base_interval_minutes = _interval_to_minutes(self.interval)
         self._configure_session()
@@ -824,48 +823,63 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     def _stage_order_sequence_valid(self) -> bool:
-        ordered_stage_names = [
+        # Only check sequence for stages that have actually signaled
+        signaled_stages = [
             name
             for name, _, _ in STAGE_CONFIG
-            if (stage := self._stage_cache.get(name)) is not None and stage.enabled
+            if name in self._stage_signal_events
         ]
-        if not ordered_stage_names:
-            return False
-        try:
-            sequence = [
-                (name, self._stage_signal_events[name]) for name in ordered_stage_names
-            ]
-        except KeyError:
-            return False
-        if any(timestamp is None for _, timestamp in sequence):
-            return False
+        
+        if not signaled_stages:
+            return True
+            
+        sequence = [
+            (name, self._stage_signal_events[name]) for name in signaled_stages
+        ]
+        
+        # Sort by timestamp
         ordered_by_time = sorted(sequence, key=lambda pair: pair[1])
-        return [name for name, _ in ordered_by_time] == ordered_stage_names
+        actual_order = [name for name, _ in ordered_by_time]
+        
+        # Expected order is the relative order of these stages in STAGE_CONFIG
+        config_order_map = {name: i for i, (name, _, _) in enumerate(STAGE_CONFIG)}
+        expected_order = sorted(signaled_stages, key=lambda name: config_order_map.get(name, 999))
+        
+        return actual_order == expected_order
 
     # ------------------------------------------------------------------
     def _stage_ready_for_order(
         self, stage: ORBStageState, close_time: datetime
     ) -> bool:
         if not self.enable_auto_stage_orders:
+            self.logger.debug(f"Stage {stage.name} ready check failed: auto_stage_orders disabled")
             return False
-        for cached in self._stage_cache.values():
-            if cached.enabled and not cached.complete:
-                return False
+
+        # Do NOT block based on other stages being incomplete. 
+        # Independent stages should be able to trade as soon as they are ready.
+
         if not self._stage_order_sequence_valid():
+            self.logger.debug(f"Stage {stage.name} blocked by invalid sequence")
             return False
+
         if self._last_ordered_at is not None:
             elapsed = (close_time - self._last_ordered_at).total_seconds()
             if elapsed < self.cooldown_seconds:
+                self.logger.debug(f"Stage {stage.name} blocked by cooldown: {elapsed} < {self.cooldown_seconds}")
                 return False
+
         if self._last_ordered_stage:
             ordered_stage_names = [name for name, _, _ in STAGE_CONFIG]
             try:
                 last_index = ordered_stage_names.index(self._last_ordered_stage)
                 current_index = ordered_stage_names.index(stage.name)
                 if current_index <= last_index:
+                    self.logger.debug(f"Stage {stage.name} blocked by stage order: {current_index} <= {last_index}")
                     return False
             except ValueError:
                 pass
+        
+        self.logger.debug(f"Stage {stage.name} IS READY for order")
         return True
 
     def _check_volume_condition(self, volume: float, avg_volume: float | None) -> bool:
@@ -889,14 +903,34 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        close_time_debug = candle.get('close_time') or candle.get('timestamp') or candle.get('end')
+        # self.logger.debug(f"DEBUG: on_candle called with {close_time_debug}")
         if not bool(candle.get("is_closed", True)):
             return
+        
         close_time = _parse_timestamp(
             candle.get("close_time")
             or candle.get("timestamp")
             or candle.get("end")
             or candle.get("time")
         )
+
+        if close_time:
+             self._ensure_session(close_time)
+             
+        # Debug logging for session and stages
+        if hasattr(self, "_current_session"):
+            session_str = f"Session: {self._current_session}"
+        else:
+            session_str = "Session: None"
+        
+        stages_str = ""
+        if hasattr(self, "_stage_cache"):
+            stages_str = ", ".join([f"{k}:En={v.enabled}/Cmp={v.complete}/{v.range_high}/{v.range_low}/BO={v.active_breakout}" for k, v in self._stage_cache.items()])
+            
+        close_price_debug = candle.get("close")
+        self.logger.debug(f"ORB Debug: {close_time_debug} | {session_str} | Stages: {stages_str} | Close: {close_price_debug}")
+
         if close_time is None:
             return
 
@@ -972,6 +1006,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         close_price: float,
         candle: Mapping[str, Any],
     ) -> None:
+        status_code = None
         payload = stage.log_payload()
         snapshot_for_log = dict(payload)
         previous_snapshot = stage.last_log_snapshot
@@ -1042,11 +1077,26 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             stage.last_log_snapshot = snapshot_for_log
             stage.last_position_open = position_open
+            
+            # Debugging condition for order dispatch
+            dispatch_event_exists = self._dispatch_event is not None
+            replay_flag = getattr(self, "_history_replay_in_progress", False)
+            self.logger.debug(f"ORB Dispatch Check: dispatch_exists={dispatch_event_exists}, pos_open={position_open}, status={status_code}, replay={replay_flag}")
+
+            # Debug logging for order dispatch conditions
+            replay_flag = getattr(self, "_history_replay_in_progress", False)
+            if status_code in {"breakout_up", "breakout_down"}:
+                self.logger.info(
+                    f"ORB Breakout Detected: status={status_code}, "
+                    f"pos_open={position_open}, "
+                    f"replay={replay_flag}, "
+                    f"dispatch_exists={self._dispatch_event is not None}"
+                )
+
             if (
-                self._dispatch_event is not None
-                and not position_open
+                not position_open
                 and status_code in {"breakout_up", "breakout_down"}
-                and not getattr(self, "_history_replay_in_progress", False)
+                and not replay_flag
             ):
                 if self._stage_ready_for_order(stage, close_time):
                     side = "BUY" if status_code == "breakout_up" else "SELL"

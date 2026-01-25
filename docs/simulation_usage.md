@@ -111,6 +111,36 @@ python scripts/simulate_strategies.py \
   --rr-ratio 1.5
 ```
 
+### 4. Dynamic ORB Breakout Strategy
+
+Simulate Dynamic ORB Breakout on `MNQ`:
+
+```bash
+python scripts/simulate_strategies.py \
+  --symbol MNQ \
+  --intervals 5m \
+  --start 2024-01-01T00:00:00Z \
+  --end 2024-01-31T23:59:59Z \
+  --market-data-url http://localhost:8102 \
+  --strategy dynamic_orb_breakout \
+  --replay
+```
+
+### 5. Buy The Dip Strategy
+
+Simulate Buy The Dip on `MNQ`:
+
+```bash
+python scripts/simulate_strategies.py \
+  --symbol MNQ \
+  --intervals 5m \
+  --start 2024-01-01T00:00:00Z \
+  --end 2024-01-31T23:59:59Z \
+  --market-data-url http://localhost:8102 \
+  --strategy buy_the_dip \
+  --replay
+```
+
 ## Output
 
 The script provides two types of output:
