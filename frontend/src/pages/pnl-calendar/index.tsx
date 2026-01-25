@@ -205,6 +205,8 @@ const sortTradeLogs = (logs: TradeLogRecord[]): TradeLogRecord[] =>
 
 function PnLCalendarPage() {
   const token = useAppSelector((state) => state.auth.token);
+  const authUser = useAppSelector((state) => state.auth.user);
+  const accountSummary = useAppSelector((state) => state.account.summary);
   const [allTrades, setAllTrades] = useState<PnLCalendarTrade[]>([]);
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
   const [symbolFilter, setSymbolFilter] = useState('');
@@ -424,6 +426,14 @@ function PnLCalendarPage() {
     };
   }, [dateRange.end, dateRange.start, monthAnchor]);
 
+  const tradeLogIdentity = useMemo(
+    () => ({
+      userId: authUser?.username,
+      accountId: accountSummary?.accountId
+    }),
+    [accountSummary?.accountId, authUser?.username]
+  );
+
   useEffect(() => {
     let active = true;
     if (!token) {
@@ -433,7 +443,7 @@ function PnLCalendarPage() {
       };
     }
     setLogsLoading(true);
-    listTradeLogs(token, logRange)
+    listTradeLogs(token, logRange, tradeLogIdentity)
       .then((logs) => {
         if (!active) {
           return;
@@ -456,7 +466,7 @@ function PnLCalendarPage() {
     return () => {
       active = false;
     };
-  }, [logRange, token]);
+  }, [logRange, token, tradeLogIdentity]);
 
   const monthYear = monthAnchor.getFullYear();
   const monthIndex = monthAnchor.getMonth();
@@ -783,7 +793,7 @@ function PnLCalendarPage() {
     if (!confirmed) {
       return;
     }
-    deleteTradeLog(token, log.id)
+    deleteTradeLog(token, log.id, tradeLogIdentity)
       .then(() => {
         setTradeLogs((prev) => sortTradeLogs(prev.filter((entry) => entry.id !== log.id)));
       })
@@ -797,8 +807,8 @@ function PnLCalendarPage() {
       return;
     }
     const request = logModalMode === 'edit' && logId
-      ? updateTradeLog(token, logId, payload)
-      : createTradeLog(token, payload);
+      ? updateTradeLog(token, logId, payload, tradeLogIdentity)
+      : createTradeLog(token, payload, tradeLogIdentity);
 
     request
       .then((saved) => {
