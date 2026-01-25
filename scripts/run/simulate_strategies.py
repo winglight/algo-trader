@@ -661,6 +661,12 @@ class CandleReplayEngine:
     def _check_exit(self, candle: Mapping[str, Any]) -> None:
         if abs(self.position_state.size) <= 1e-9:
             return
+        
+        # Avoid checking exit on the same candle we entered
+        candle_end = ensure_utc_datetime(candle.get("end"))
+        if self.position_state.entry_time and candle_end and self.position_state.entry_time >= candle_end:
+            return
+
         stop_loss = self.position_state.stop_loss
         take_profit = self.position_state.take_profit
         if stop_loss is None and take_profit is None:
@@ -1189,6 +1195,12 @@ def main() -> None:
 
                     # Sort warmup candles by time to feed them in order
                     warmup_candles.sort(key=lambda c: c.get("start"))
+
+                    # Initialize strategy lifecycle
+                    if hasattr(strategy, "on_start"):
+                        res = strategy.on_start()
+                        if asyncio.iscoroutine(res):
+                            await res
 
                     logger.info(f"Warming up strategy with {len(warmup_candles)} candles from {warmup_start} to {start}...")
                     for candle in warmup_candles:

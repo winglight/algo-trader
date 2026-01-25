@@ -1875,7 +1875,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         cooldown = max(0.0, float(self.cooldown_seconds))
         if not is_replay and cooldown > 0.0 and now_monotonic < self._cooldown_until and not is_exit_like:
             remaining = max(0.0, self._cooldown_until - now_monotonic)
-            self.logger.debug(
+            self.logger.warning(
                 "Order suppressed by cooldown guard for strategy %s (remaining=%.2fs)",
                 self.name,
                 remaining,
@@ -1900,7 +1900,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             elapsed = now_wall - last_wall
             if elapsed < frequency:
                 remaining = max(0.0, frequency - elapsed)
-                self.logger.debug(
+                self.logger.warning(
                     "Order suppressed by frequency guard for strategy %s (remaining=%.2fs)",
                     self.name,
                     remaining,
@@ -1919,6 +1919,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
         normalised = self._normalise_order_payload(order)
         if normalised is None:
+            self.logger.warning(
+                "Order rejected during normalization for strategy %s. Payload: %s",
+                self.name,
+                order
+            )
+            self._record_order_block(
+                "normalization_failed",
+                message="Order normalization failed",
+                details={"original_payload": str(order)},
+            )
             return False
 
         with self._pending_orders_lock:

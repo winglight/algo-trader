@@ -58,23 +58,24 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     history_limit: int = 6000
     default_quantity: int = 1
     entry_timeframe: str = "1m"
-    cooldown_seconds: float = 120.0
-    level_lookback: int = 40
-    breakout_body_ratio: float = 0.4
+    cooldown_seconds: float = 0.0
+    level_lookback: int = 10
+    breakout_body_ratio: float = 0.2
     breakout_buffer_pct: float = 0.0
-    trend_tolerance: float = 0.0005
-    retest_window: int = 15
-    rejection_window: int = 8
-    retest_tolerance_pct: float = 0.003
-    weak_pullback_body_ratio: float = 0.6
-    rejection_body_ratio: float = 0.3
-    rejection_wick_ratio: float = 0.2
+    trend_tolerance: float = 0.0001
+    retest_window: int = 30
+    rejection_window: int = 20
+    retest_tolerance_pct: float = 0.005
+    weak_pullback_body_ratio: float = 0.7
+    rejection_body_ratio: float = 0.05
+    rejection_wick_ratio: float = 0.0
     use_fibonacci_confirmation: bool = False
     fib_tolerance_ratio: float = 0.2
     stop_buffer_pct: float = 0.001
     risk_reward_ratio: float = 1.5
-    max_stop_loss_pct: float = 0.004
-    debug: bool = False
+    max_stop_loss_pct: float = 0.015
+    debug: bool = True
+    signal_frequency_seconds: float = 0.0  # Disable frequency check for scalping
 
     _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
     _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
@@ -123,14 +124,14 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.entry_timeframe = "1m"
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.level_lookback = max(5, int(self.level_lookback))
-        self.breakout_body_ratio = max(0.2, min(0.95, float(self.breakout_body_ratio)))
+        self.breakout_body_ratio = max(0.0, min(0.95, float(self.breakout_body_ratio)))
         self.breakout_buffer_pct = max(0.0, float(self.breakout_buffer_pct))
         self.trend_tolerance = max(0.0, float(self.trend_tolerance))
         self.retest_window = max(1, int(self.retest_window))
         self.rejection_window = max(1, int(self.rejection_window))
         self.retest_tolerance_pct = max(0.0, float(self.retest_tolerance_pct))
         self.weak_pullback_body_ratio = max(0.0, min(0.9, float(self.weak_pullback_body_ratio)))
-        self.rejection_body_ratio = max(0.2, min(0.95, float(self.rejection_body_ratio)))
+        self.rejection_body_ratio = max(0.0, min(0.95, float(self.rejection_body_ratio)))
         self.rejection_wick_ratio = max(0.0, min(0.9, float(self.rejection_wick_ratio)))
         self.use_fibonacci_confirmation = bool(self.use_fibonacci_confirmation)
         self.fib_tolerance_ratio = max(0.0, float(self.fib_tolerance_ratio))
@@ -381,6 +382,15 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._last_signal_bar = None
         self._entry_backfill_next_attempt = {"1m": 0.0, "5m": 0.0}
 
+    def log_statistics(self) -> None:
+        """Log internal statistics for debugging."""
+        if not hasattr(self, "_stats"):
+            return
+        self.logger.info("=== BRR Strategy Internal Statistics ===")
+        for key, value in self._stats.items():
+            self.logger.info(f"  {key}: {value}")
+        self.logger.info("========================================")
+
     def _register_parameters(self) -> None:
         symbol_default = (self.symbol or "").upper()
         definitions: Dict[str, Dict[str, Any]] = {
@@ -539,11 +549,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if interval == entry_interval:
             self._history[entry_interval].append(normalized)
             self._handle_entry_candle(entry_interval, normalized)
-            return
-        if interval == trend_interval:
+            # Continue to aggregation
+        elif interval == trend_interval:
             self._history[trend_interval].append(normalized)
             self._update_trend(trend_interval, normalized)
-            return
+            # Continue to aggregation (though usually not needed for trend interval)
 
         # Handle aggregation for 1m source data
         closed = self._update_aggregations(normalized)
@@ -595,6 +605,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "volume": candle["volume"],
         }
         closed: Dict[str, List[Dict[str, Any]]] = {}
+        # self.logger.info(f"DEBUG: Aggregators keys: {list(self._aggregators.keys())}")
         for token, aggregator in self._aggregators.items():
             buckets = aggregator.push(record, close_hint=True)
             if not buckets:
@@ -603,6 +614,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             for bucket in buckets:
                 formatted.append(self._format_bucket(bucket, token))
             closed[token] = formatted
+            if token == "15m":
+                 self.logger.debug(f"Closed candle for {token}: {formatted[-1]['start']} - {formatted[-1]['end']}")
         return closed
 
     def _format_bucket(self, bucket: Mapping[str, Any], interval: str) -> Dict[str, Any]:
@@ -624,7 +637,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
 
     def _update_trend(self, timeframe: str, candle: Mapping[str, Any]) -> None:
-        self.logger.info(f"_update_trend called for {timeframe}")
+        self.logger.debug(f"_update_trend called for {timeframe}")
         trackers = self._trend_trackers.get(timeframe)
         if not trackers:
             self.logger.warning(f"No trackers found for {timeframe}")
@@ -638,7 +651,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         tolerance = abs(ema50) * self.trend_tolerance
         
-        self.logger.info(f"Trend Check {timeframe}: EMA21={ema21:.2f}, EMA50={ema50:.2f}, Tol={tolerance:.2f}, Close={close_price:.2f}")
+        self.logger.debug(f"Trend Check {timeframe}: EMA21={ema21:.2f}, EMA50={ema50:.2f}, Tol={tolerance:.2f}, Close={close_price:.2f}")
 
         if ema21 - ema50 > tolerance: # and close_price > ema50:
             self._trend_bias[timeframe] = "long"
@@ -738,6 +751,12 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     )
             except Exception:
                 pass
+            
+            # Fix: Do not reset pattern state if we are just warming up trend data
+            # If we have less than 90% of required bars, we assume we are still backfilling/warming up.
+            if have_bars < required * 0.9:
+                return
+
             for state in self._pattern_state.values():
                 state.reset()
             return
@@ -1248,7 +1267,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             cond_body_ratio = body_ratio is not None and body_ratio >= self.breakout_body_ratio
             cond_body_sign = body > 0
             cond_body = cond_body_ratio and cond_body_sign
-            cond_strength = range_size > 0 and close_price >= high_price - range_size * 0.3
+            cond_strength = range_size > 0 and close_price >= high_price - range_size * 0.5
             passed = cond_breakout and cond_body and cond_strength
             
             self._stats["breakout_candidates"] += 1
@@ -1326,7 +1345,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         cond_body_ratio = body_ratio is not None and body_ratio >= self.breakout_body_ratio
         cond_body_sign = body < 0
         cond_body = cond_body_ratio and cond_body_sign
-        cond_strength = range_size > 0 and close_price <= low_price + range_size * 0.3
+        cond_strength = range_size > 0 and close_price <= low_price + range_size * 0.5
         passed = cond_breakout and cond_body and cond_strength
 
         self._stats["breakout_candidates"] += 1
@@ -1340,7 +1359,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 self._stats["reject_breakout_body"] += 1
             if not cond_strength:
                 self._stats["reject_breakout_strength"] += 1
-            self.logger.debug(f"Breakout candidate rejected (Short): Level={level}, Close={close_price}, BodyRatio={body_ratio:.2f}(req {self.breakout_body_ratio}), Strength={cond_strength}")
+            self.logger.info(f"Breakout candidate rejected (Short): Level={level}, Close={close_price}, BodyRatio={body_ratio:.2f}(req {self.breakout_body_ratio}), Strength={cond_strength}")
 
         try:
             tag = f"breakout_eval.{timeframe}.short"
@@ -1516,6 +1535,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         level = state.level
         if level is None:
             return False
+        
+        # Use tolerance similar to retest
+        tolerance = max(abs(level) * self.retest_tolerance_pct, 1e-9)
+        
         close_price = candle["close"]
         open_price = candle["open"]
         high = candle["high"]
@@ -1530,7 +1553,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         
         if state.direction == "long":
             cond_body_pos = body > 0
-            cond_close_above = close_price > level
+            # Relaxed close condition
+            cond_close_above = close_price >= level - tolerance
             lower_wick = min(open_price, close_price) - low
             cond_wick = (lower_wick / range_size) if range_size > 0 else 0.0
             cond_wick_ok = cond_wick >= self.rejection_wick_ratio
@@ -1542,7 +1566,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             result = cond_range and cond_body_ratio and cond_sign_or_strong_wick and cond_close_above and cond_wick_ok
         else:
             cond_body_neg = body < 0
-            cond_close_below = close_price < level
+            # Relaxed close condition
+            cond_close_below = close_price <= level + tolerance
             upper_wick = high - max(open_price, close_price)
             cond_wick = (upper_wick / range_size) if range_size > 0 else 0.0
             cond_wick_ok = cond_wick >= self.rejection_wick_ratio
@@ -1564,6 +1589,14 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 if not cond_sign_or_strong_wick: self._stats["reject_rejection_sign"] += 1
                 if not cond_close_below: self._stats["reject_rejection_close"] += 1
             if not cond_wick_ok: self._stats["reject_rejection_wick"] += 1
+            
+            # Detailed rejection logging
+            self.logger.info(
+                f"Rejection failed ({state.direction}): Level={level:.2f}, Close={close_price:.2f}, "
+                f"Range={range_size:.2f}, BodyRatio={body_ratio:.2f}(>={self.rejection_body_ratio}), "
+                f"WickRatio={cond_wick if 'cond_wick' in locals() else 0.0:.2f}(>={self.rejection_wick_ratio}), "
+                f"Result: R={cond_range}, B={cond_body_ratio}, S={cond_sign_or_strong_wick}, C={cond_close_above if state.direction == 'long' else cond_close_below}, W={cond_wick_ok}"
+            )
 
         if not result:
             self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
@@ -1630,6 +1663,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if last_key == current_key:
                 return
         if not self._check_cooldown(candle):
+            self.logger.info(f"Entry skipped: Cooldown active. Seconds: {float(self.cooldown_seconds)}")
             self._telemetry_log_signal_waiting(
                 step="BRR冷却",
                 reason="等待冷却计时结束以触发新的BRR入场信号",
@@ -1642,6 +1676,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         entry_price = candle["close"]
         if entry_price <= 0:
+            self.logger.info("Entry skipped: Price <= 0")
             return
         level = state.level or entry_price
         buffer = entry_price * self.stop_buffer_pct
@@ -1654,8 +1689,14 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             stop_price = anchor_low - buffer
             risk = entry_price - stop_price
             if risk <= 0:
+                self.logger.info("Entry skipped: Risk <= 0")
                 return
             if risk / entry_price > self.max_stop_loss_pct:
+                self.logger.info(
+                    f"⚠️ Entry skipped (Long): Stop loss too wide ({risk/entry_price:.2%}). "
+                    f"Max allowed: {self.max_stop_loss_pct:.2%}. "
+                    f"Risk: {risk:.2f}, Price: {entry_price:.2f}"
+                )
                 if self.debug:
                     self.logger.info(
                         f"⚠️ Entry skipped: Stop loss too wide ({risk/entry_price:.2%}). "
@@ -1675,8 +1716,14 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             stop_price = anchor_high + buffer
             risk = stop_price - entry_price
             if risk <= 0:
+                self.logger.info("Entry skipped: Risk <= 0")
                 return
             if risk / entry_price > self.max_stop_loss_pct:
+                self.logger.info(
+                    f"⚠️ Entry skipped (Short): Stop loss too wide ({risk/entry_price:.2%}). "
+                    f"Max allowed: {self.max_stop_loss_pct:.2%}. "
+                    f"Risk: {risk:.2f}, Price: {entry_price:.2f}"
+                )
                 if self.debug:
                     self.logger.info(
                         f"⚠️ Entry skipped: Stop loss too wide ({risk/entry_price:.2%}). "
@@ -1687,6 +1734,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         self._stats["skipped_max_stop"] = self._stats.get("skipped_max_stop", 0) + 1
                 return
             take_profit = entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
+        
+        self.logger.info(f"Submitting Order: {state.direction} at {entry_price}")
         metrics = {
             "level": state.level or level,
             "fib50": state.fib50 if state.fib50 is not None else None,
