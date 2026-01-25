@@ -246,6 +246,13 @@
   gap: 20px;
 }
 
+.calendarLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 20px;
+  align-items: start;
+}
+
 .calendarHeader {
   display: flex;
   align-items: center;
@@ -340,6 +347,12 @@
   gap: 8px;
 }
 
+.dayHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .dayNumber {
   font-size: 16px;
   font-weight: 600;
@@ -351,6 +364,21 @@
   border-radius: 999px;
   background: var(--color-primary-soft);
   color: var(--color-primary-dark);
+}
+
+.logButton {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.logButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .dayPnl {
@@ -387,6 +415,245 @@
 .weekSummaryMeta {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.logSidebar {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.logHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.logTitle {
+  margin: 0 0 4px;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.logSubtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.logItems {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.logItem {
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel-muted);
+}
+
+.logItemActive {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary-soft);
+}
+
+.logItemHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.logMeta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logSummary {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.logTypeBadge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  height: fit-content;
+}
+
+.logActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.logActionButton,
+.logActionButtonDanger,
+.logPrimaryButton,
+.logSecondaryButton {
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+}
+
+.logActionButton:hover,
+.logSecondaryButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.logActionButtonDanger {
+  color: var(--color-danger, #dc2626);
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.logActionButtonDanger:hover {
+  border-color: rgba(220, 38, 38, 0.6);
+}
+
+.logPrimaryButton {
+  background: var(--color-primary);
+  color: #fff;
+  border-color: transparent;
+}
+
+.logPrimaryButton:hover {
+  filter: brightness(0.95);
+}
+
+.logPrimaryButtonDisabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.logSecondaryButton {
+  background: var(--panel-muted);
+}
+
+.logEmpty {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding: 8px 0;
+}
+
+.logForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.logFormRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.logFormGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.logFormGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.logFormLabel {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logFormInput,
+.logFormSelect,
+.logFormTextarea {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--panel-muted);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.logFormTextarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+.logFormHint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.logFormActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.logSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--panel-muted);
+}
+
+.logSectionTitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.logMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.logMetricItem {
+  background: var(--panel-bg);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logMetricItem strong {
+  font-size: 14px;
+  color: var(--text-primary);
 }
 
 .modalNav {
@@ -515,6 +782,12 @@
   .calendarHeader {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 1200px) {
+  .calendarLayout {
+    grid-template-columns: 1fr;
   }
 }
 
