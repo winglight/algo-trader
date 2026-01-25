@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import sys
+import inspect
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, date
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
@@ -13,8 +14,10 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, os.getcwd())
 
+from src.common.pricing_defaults import resolve_index_future_point_value
+
 # Setup logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("Simulation")
 
 
@@ -73,8 +76,10 @@ from src.server.market_data import MarketDataServiceClient
 from src.strategy.exit import ExitMode
 from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
+from src.strategies.orb_dynamic import DynamicORBStrategy
 from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
+from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.market_data.storage import HistoricalDataProvider, DataUnavailableError
 
 _DEFAULT_TIMEOUT = 20.0
@@ -493,6 +498,7 @@ class CandleReplayEngine:
         self.orders: list[Mapping[str, Any]] = []
         self.exit_events: list[Dict[str, Any]] = []
         self.trades: list[Trade] = []
+        self.point_value = resolve_index_future_point_value(getattr(strategy, "symbol", None)) or 1.0
         self.strategy.set_dependencies(position_provider=self._current_position)
 
     def _current_position(self, _: str) -> float:
@@ -507,6 +513,7 @@ class CandleReplayEngine:
                 if start_time is None:
                     continue
                 normalized = dict(candle)
+                normalized["is_closed"] = True
                 normalized["start"] = start_time
                 normalized["end"] = ensure_utc_datetime(normalized.get("end")) or (
                     start_time + spec.duration
@@ -591,6 +598,8 @@ class CandleReplayEngine:
         meta_sl = metadata.get("stop_loss") if isinstance(metadata, Mapping) else None
         meta_tp = metadata.get("take_profit") if isinstance(metadata, Mapping) else None
         
+        logging.getLogger("Simulation").debug(f"Applying order: meta_sl={meta_sl}, meta_tp={meta_tp}")
+
         explicit_exit_set = False
         if meta_sl is not None or meta_tp is not None:
             if meta_sl is not None:
@@ -611,12 +620,21 @@ class CandleReplayEngine:
             if exit_targets is not None:
                 self.position_state.stop_loss = exit_targets.stop_loss
                 self.position_state.take_profit = exit_targets.take_profit
+        
+        logging.getLogger("Simulation").debug(f"Position state after apply: SL={self.position_state.stop_loss}, TP={self.position_state.take_profit}")
 
     def _reset_position(self) -> None:
         self.position_state = ReplayPositionState()
 
     def _record_exit(self, *, candle: Mapping[str, Any], exit_price: float, reason: str) -> None:
         self._record_trade(candle=candle, exit_price=exit_price, reason=reason)
+
+        # Synchronize position with strategy (clear position)
+        if hasattr(self.strategy, "_position"):
+            setattr(self.strategy, "_position", 0)
+        if hasattr(self.strategy, "_entry_price"):
+            setattr(self.strategy, "_entry_price", None)
+
         self.exit_events.append(
             {
                 "start": candle.get("start"),
@@ -642,7 +660,7 @@ class CandleReplayEngine:
             (exit_price - entry_price) * quantity
             if self.position_state.size > 0
             else (entry_price - exit_price) * quantity
-        )
+        ) * self.point_value
         self.trades.append(
             Trade(
                 entry_time=entry_time,
@@ -665,10 +683,14 @@ class CandleReplayEngine:
         # Avoid checking exit on the same candle we entered
         candle_end = ensure_utc_datetime(candle.get("end"))
         if self.position_state.entry_time and candle_end and self.position_state.entry_time >= candle_end:
+            # logging.getLogger("Simulation").debug(f"Skipping exit check: entry_time={self.position_state.entry_time} >= candle_end={candle_end}")
             return
 
         stop_loss = self.position_state.stop_loss
         take_profit = self.position_state.take_profit
+        
+        # logging.getLogger("Simulation").debug(f"Checking exit: SL={stop_loss}, TP={take_profit}, High={candle.get('high')}, Low={candle.get('low')}")
+
         if stop_loss is None and take_profit is None:
             return
         high = float(candle.get("high") or 0.0)
@@ -692,13 +714,73 @@ class CandleReplayEngine:
                 self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
                 self._reset_position()
 
-    async def replay(self) -> Dict[str, Any]:
+    async def replay(self, simulation_start: datetime | None = None) -> Dict[str, Any]:
         timeline = self._build_timeline()
+
+        # Patch strategy time providers to use simulation time
+        current_sim_timestamp: float = 0.0
+
+        def mock_monotonic() -> float:
+            return current_sim_timestamp
+
+        def mock_wall_clock() -> float:
+            return current_sim_timestamp
+
+        # Patch the methods on the strategy instance
+        self.strategy._monotonic_now = mock_monotonic
+        self.strategy._wall_clock_now = mock_wall_clock
+        
+        # Disable replay mode flag to allow order generation during simulation
+        self.strategy._history_replay_in_progress = False
+
+        # Reset strategy time guards to avoid "future" timestamps from initialization/warmup blocking simulation
+        self.strategy._cooldown_until = 0.0
+        self.strategy._last_signal_monotonic = 0.0
+        self.strategy._last_signal_wall = None
+        if hasattr(self.strategy, "_frequency_limit_reset"):
+            self.strategy._frequency_limit_reset = 0.0
+
+        warmup_logged = False
+
         for candle in timeline:
-            res = self.strategy.on_candle(candle)
-            if asyncio.iscoroutine(res):
-                await res
+            # Update simulation time based on candle start
+            start_dt = candle.get("start")
+            if start_dt:
+                current_sim_timestamp = start_dt.timestamp()
+
+            # Check if we are in warmup period
+            is_warmup = False
+            if simulation_start and start_dt:
+                # Ensure timezone awareness compatibility
+                sim_start_tz = simulation_start.replace(tzinfo=timezone.utc) if simulation_start.tzinfo is None else simulation_start
+                start_dt_tz = start_dt.replace(tzinfo=timezone.utc) if start_dt.tzinfo is None else start_dt
+                if start_dt_tz < sim_start_tz:
+                    is_warmup = True
+                    if not warmup_logged:
+                        logging.info(f"Processing warmup data starting from {start_dt_tz}...")
+                        warmup_logged = True
+
+            if hasattr(self.strategy, "_handle_runner_bar_payload"):
+                # Wrap in "bar" key to mimic event payload
+                res = self.strategy._handle_runner_bar_payload({"bar": candle})
+                if asyncio.iscoroutine(res):
+                    await res
+            elif hasattr(self.strategy, "_ingest_bar_payload"):
+                self.strategy._ingest_bar_payload(candle)
+                res = self.strategy.on_candle(candle)
+                if asyncio.iscoroutine(res):
+                    await res
+            else:
+                res = self.strategy.on_candle(candle)
+                if asyncio.iscoroutine(res):
+                    await res
+            
+            if is_warmup:
+                continue
+
             orders = await self.strategy.generate_orders()
+            if orders:
+                logging.debug(f"Generated {len(orders)} orders at {candle.get('start')}")
             for order in orders:
                 self._apply_order(order, candle)
             self._check_exit(candle)
@@ -787,7 +869,7 @@ def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
     gross_profit = sum(trade.pnl for trade in wins)
     gross_loss = -sum(trade.pnl for trade in losses)
     trade_count = len(trades)
-    win_rate = len(wins) / trade_count if trade_count else 0.0
+    win_rate = (len(wins) / trade_count * 100) if trade_count else 0.0
     avg_pnl = total_pnl / trade_count if trade_count else 0.0
     profit_factor = (
         (gross_profit / gross_loss)
@@ -819,7 +901,7 @@ def _log_metrics_table(metrics: Mapping[str, Any]) -> None:
         ("Total PnL", f"{metrics.get('total_pnl', 0.0):.2f}"),
         ("Gross Profit", f"{metrics.get('gross_profit', 0.0):.2f}"),
         ("Gross Loss", f"{metrics.get('gross_loss', 0.0):.2f}"),
-        ("Win Rate", f"{metrics.get('win_rate', 0.0) * 100:.2f}%"),
+        ("Win Rate", f"{metrics.get('win_rate', 0.0):.2f}%"),
         ("Avg PnL", f"{metrics.get('avg_pnl', 0.0):.2f}"),
         ("Profit Factor", f"{metrics.get('profit_factor', 0.0):.2f}"),
         ("Max Drawdown", f"{metrics.get('max_drawdown', 0.0):.2f}"),
@@ -1033,6 +1115,31 @@ def simulate_momentum():
     
     logger.info("Simulation Momentum finished.")
 
+
+def _parse_params(params_list: List[str] | None) -> Dict[str, Any]:
+    params = {}
+    if not params_list:
+        return params
+    for p in params_list:
+        if "=" not in p:
+            continue
+        key, value = p.split("=", 1)
+        if value.lower() == "true":
+            value = True
+        elif value.lower() == "false":
+            value = False
+        else:
+            try:
+                value = int(value)
+            except ValueError:
+                try:
+                    value = float(value)
+                except ValueError:
+                    pass
+        params[key] = value
+    return params
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Simulate strategies with market data checks.")
     parser.add_argument("--symbol", required=True, help="Instrument symbol (e.g. ES).")
@@ -1069,7 +1176,7 @@ def main() -> None:
     parser.add_argument(
         "--strategy",
         default="mean_reversion",
-        choices=("mean_reversion", "orb_fvg", "brr", "momentum"),
+        choices=("mean_reversion", "orb_fvg", "brr", "momentum", "dynamic_orb_breakout", "buy_the_dip"),
         help="Strategy to replay over historical candles.",
     )
     parser.add_argument(
@@ -1095,6 +1202,11 @@ def main() -> None:
         default=2,
         help="Days of historical data to pre-load for strategy warmup (default: 2).",
     )
+    parser.add_argument(
+        "--param",
+        action="append",
+        help="Strategy parameter in key=value format (e.g., stop_loss_atr_multiple=2.0). Can be used multiple times.",
+    )
     args = parser.parse_args()
 
     start = parse_timestamp(args.start)
@@ -1112,20 +1224,27 @@ def main() -> None:
             warmup_start = start - timedelta(days=args.warmup_days)
             await _ensure_market_data(args, intervals, warmup_start, end)
             if args.replay:
+                params = _parse_params(args.param)
                 strategy_map = {
                     "mean_reversion": MeanReversionStrategy,
                     "orb_fvg": OpeningRangeBreakoutStrategy,
                     "brr": BRRStrategy,
                     "momentum": FiveMinuteMomentumStrategy,
+                    "dynamic_orb_breakout": DynamicORBStrategy,
+                    "buy_the_dip": BuyTheDipStrategy,
                 }
                 strategy_cls = strategy_map[args.strategy]
+                
+                # Filter valid params for this strategy class
+                sig = inspect.signature(strategy_cls)
+                valid_params = {k: v for k, v in params.items() if k in sig.parameters}
+                
                 if args.strategy == "orb_fvg":
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
                         session_open_time="09:30",
                         opening_range_minutes=15,
                         symbol=args.symbol,
-                        session_timezone="UTC",
                     )
                 elif args.strategy == "brr":
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
@@ -1157,6 +1276,28 @@ def main() -> None:
                         interval=intervals[0]
                     )
                     setattr(strategy, "symbol", args.symbol)
+                    setattr(strategy, "_history_replay_in_progress", True)
+                elif args.strategy == "dynamic_orb_breakout":
+                    # Set defaults but allow override from params
+                    if "session_mode" not in valid_params:
+                        valid_params["session_mode"] = "New-York"
+                    if "enable_auto_stage_orders" not in valid_params:
+                        valid_params["enable_auto_stage_orders"] = True
+                        
+                    strategy = strategy_cls(
+                        name=f"replay_{args.strategy}",
+                        interval=intervals[0],
+                        symbol=args.symbol,
+                        **valid_params,
+                    )
+                    setattr(strategy, "_history_replay_in_progress", True)
+                elif args.strategy == "buy_the_dip":
+                    strategy = strategy_cls(
+                        name=f"replay_{args.strategy}",
+                        interval=intervals[0],
+                        symbol=args.symbol,
+                        **valid_params,
+                    )
                     setattr(strategy, "_history_replay_in_progress", True)
                 else:
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
@@ -1203,10 +1344,48 @@ def main() -> None:
                             await res
 
                     logger.info(f"Warming up strategy with {len(warmup_candles)} candles from {warmup_start} to {start}...")
-                    for candle in warmup_candles:
+                    
+                    # Temporarily disable replay flag to allow state updates during warmup
+                    # (Most strategies return early in on_candle if this flag is set)
+                    was_replay = getattr(strategy, "_history_replay_in_progress", False)
+                    if was_replay:
+                        setattr(strategy, "_history_replay_in_progress", False)
+                        
+                    for i, candle in enumerate(warmup_candles):
+                        candle["is_closed"] = True
+                        if i % 100 == 0:
+                            logger.debug(f"Warmup candle {i}: {candle.get('close_time') or candle.get('end')}")
+                        
+                        # Crucial: Manually ingest the candle first to update strategy state (indicators, history)
+                        # _handle_runner_bar_payload is the standard entry point for CandleSubscriptionStrategy
+                        if hasattr(strategy, "_handle_runner_bar_payload"):
+                            # Wrap in "bar" key to mimic event payload, as _handle_runner_bar_payload
+                            # might not ingest flat payloads into history storage automatically
+                            res = strategy._handle_runner_bar_payload({"bar": candle})
+                            if asyncio.iscoroutine(res):
+                                await res
+                        elif hasattr(strategy, "_ingest_bar_payload"):
+                            strategy._ingest_bar_payload(candle)
+                            
                         res = strategy.on_candle(candle)
                         if asyncio.iscoroutine(res):
                             await res
+                            
+                    # Restore flag (although it will be disabled shortly for simulation)
+                    if was_replay:
+                        setattr(strategy, "_history_replay_in_progress", True)
+                        
+                    # Clear any orders generated during warmup
+                    if hasattr(strategy, "_pending_orders") and isinstance(strategy._pending_orders, list):
+                        strategy._pending_orders.clear()
+                    
+                    # Reset DynamicORB specific state
+                    if args.strategy == "dynamic_orb_breakout":
+                        if hasattr(strategy, "_last_ordered_at"):
+                            setattr(strategy, "_last_ordered_at", None)
+                        if hasattr(strategy, "_last_ordered_stage"):
+                            setattr(strategy, "_last_ordered_stage", None)
+                        
                     logger.info("Warmup complete.")
 
                     # Enable trading for simulation

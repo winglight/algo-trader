@@ -63,7 +63,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.rsi_overbought = float(self.rsi_overbought)
         self.ma_fast_period = max(2, int(self.ma_fast_period))
         self.ma_slow_period = max(self.ma_fast_period + 1, int(self.ma_slow_period))
-        self.dip_threshold = max(0.0, float(self.dip_threshold))
+        self.dip_threshold = float(self.dip_threshold)  # Allow negative for testing
         self.cvd_window = max(5, int(self.cvd_window))
         self.cvd_z_entry = float(self.cvd_z_entry)
         self.cvd_z_entry_short = float(self.cvd_z_entry_short)
@@ -339,7 +339,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return super().apply_parameter_updates(updates)
 
     # ------------------------------------------------------------------
-    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+    async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         # Add immediate heartbeat to confirm data reception
         ts = self._extract_candle_end(candle)
         self._telemetry_set_phase_status(
@@ -359,10 +359,21 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except (TypeError, ValueError):
             bar_close = None
         if getattr(self, "_history_replay_in_progress", False):
+            self.logger.debug("Skipping on_candle: history replay in progress")
             return
         if isinstance(bar_end_dt, datetime):
-            now = datetime.now(timezone.utc)
-            if now - bar_end_dt > self._interval_delta:
+            # Use wall clock time (simulation-aware) instead of system time
+            try:
+                now_ts = self._wall_clock_now()
+                now = datetime.fromtimestamp(now_ts, tz=timezone.utc)
+            except Exception:
+                now = datetime.now(timezone.utc)
+            
+            # Debug logging for time check
+            time_diff = (now - bar_end_dt).total_seconds()
+            delta_seconds = self._interval_delta.total_seconds()
+            if time_diff > delta_seconds:
+                self.logger.debug(f"Skipping stale candle: time_diff={time_diff}s > delta={delta_seconds}s. Now={now}, Bar={bar_end_dt}")
                 return
         candles = [
             item
@@ -370,6 +381,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if bool(item.get("is_closed", True))
         ]
         minimum_history = max(self.ma_slow_period, self.cvd_window) + 5
+        self.logger.debug(f"on_candle: have {len(candles)} candles, need {minimum_history}")
         
         # Active history retrieval (Backfill)
         if len(candles) < minimum_history:
@@ -378,7 +390,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     have = len(candles)
                     missing = max(minimum_history - have, 1)
                     delta = self._interval_delta
-                    now = datetime.now(timezone.utc)
+                    
+                    try:
+                        now_ts = self._wall_clock_now()
+                        now = datetime.fromtimestamp(now_ts, tz=timezone.utc)
+                    except Exception:
+                        now = datetime.now(timezone.utc)
+                        
                     start = _floor_timestamp(now - (delta * missing), delta)
                     request = DataSubscriptionRequest(
                         channel=self._resolve_bar_channel(),
@@ -391,7 +409,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         },
                     )
                     # Use base class loader which handles backoff and data source fallback
-                    records = self._load_history_records(
+                    records = await self._load_history_records(
                         request=request,
                         start=start,
                         end=now,
@@ -401,15 +419,16 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     
                     self._reset_unified_bucket()
                     ingested_count = 0
-                    for item in records:
-                        if not item:
-                            continue
-                        # Ingest into base class logic
-                        closed = self._ingest_bar_payload(item)
-                        if closed:
-                             with self._candles_lock:
-                                 self._candles[self.interval].append(closed)
-                             ingested_count += 1
+                    if records:
+                        for item in records:
+                            if not item:
+                                continue
+                            # Ingest into base class logic
+                            closed = self._ingest_bar_payload(item)
+                            if closed:
+                                 with self._candles_lock:
+                                     self._candles[self.interval].append(closed)
+                                 ingested_count += 1
                     
                     self.logger.info(
                         "BuyTheDip backfilled history",
@@ -476,6 +495,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 continue
             processed.append({"close": close, "open": open_, "volume": volume})
         if len(processed) < minimum_history:
+            self.logger.debug(f"Insufficient processed candles: {len(processed)} < {minimum_history}")
             self._telemetry_set_phase_status(
                 self._PHASE_SIGNALS,
                 status="running",
@@ -518,6 +538,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         fast = ma_fast_series[-1]
         slow = ma_slow_series[-1]
         if fast is None or slow is None or fast <= 0 or slow <= 0:
+            self.logger.debug(f"Invalid MAs: fast={fast}, slow={slow}")
             self.logger.debug(
                 "Buy-the-dip filtered: invalid moving averages",
                 extra={
@@ -532,6 +553,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         rsi_series = self._compute_rsi(closes, self.rsi_period)
         rsi_value = rsi_series[-1]
         if rsi_value is None or math.isnan(rsi_value):
+            self.logger.debug(f"Invalid RSI: {rsi_value}")
             self._telemetry_log_signal_waiting(
                 step="RSI计算",
                 reason="RSI尚未计算完成，等待更多数据",
@@ -566,6 +588,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "cvd_ok": bool(cvd_ok),
             "trend_ok": bool(trend_ok),
         }
+
         short_gates = {
             "dip_ok": bool(short_gap_ok),
             "rsi_ok": bool(short_rsi_ok),
@@ -575,6 +598,10 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         long_pass = all(long_gates.values())
         short_pass = all(short_gates.values())
+        
+        self.logger.debug(f"Conditions: long={long_pass} {long_gates}, short={short_pass} {short_gates}")
+        self.logger.debug(f"Metrics: dip={ma_gap} vs {-self.dip_threshold}, rsi={rsi_value} vs {self.rsi_oversold}, cvd={z_cvd} vs {self.cvd_z_entry}, trend={fast} vs {slow*(1-self.trend_tolerance)}")
+
         ma_threshold = float(slow) * (1 - self.trend_tolerance)
         ma_threshold_short = float(slow) * (1 + self.trend_tolerance)
         timestamp = bar_end_dt
@@ -769,9 +796,9 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             take_profit = exit_targets.take_profit
             metadata["exit_mode"] = exit_targets.mode.value
             if stop_price is not None:
-                metadata["evaluated_stop_loss"] = float(stop_price)
+                metadata["stop_loss"] = float(stop_price)
             if take_profit is not None:
-                metadata["evaluated_take_profit"] = float(take_profit)
+                metadata["take_profit"] = float(take_profit)
 
         order_payload: Dict[str, Any] = {
             "side": "BUY",
@@ -925,9 +952,9 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             take_profit = exit_targets.take_profit
             metadata["exit_mode"] = exit_targets.mode.value
             if stop_price is not None:
-                metadata["evaluated_stop_loss"] = float(stop_price)
+                metadata["stop_loss"] = float(stop_price)
             if take_profit is not None:
-                metadata["evaluated_take_profit"] = float(take_profit)
+                metadata["take_profit"] = float(take_profit)
 
         order_payload: Dict[str, Any] = {
             "side": "SELL",

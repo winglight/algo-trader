@@ -2597,7 +2597,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
 
     # ------------------------------------------------------------------
-    def _handle_runner_bar_payload(
+    async def _handle_runner_bar_payload(
         self,
         payload: Mapping[str, Any],
         *,
@@ -2956,7 +2956,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 timestamp=end_ts,
             )
             self._record_closed_candle_summary(interval_hint, end_ts)
-            self._invoke_candle_handlers(normalised)
+            await self._invoke_candle_handlers(normalised)
 
     # ------------------------------------------------------------------
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
@@ -3021,7 +3021,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if bar_payload is not None and bar_payload.get("is_closed") is False:
             return
 
-        self._handle_runner_bar_payload(event or {})
+        await self._handle_runner_bar_payload(event or {})
 
     # ------------------------------------------------------------------
     def _format_unified_candle_log(
