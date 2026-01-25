@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import {
   cancelBacktestRunThunk,
+  deleteBacktestRunThunk,
   downloadBacktestArtifactThunk,
   fetchBacktestHistoryThunk,
   loadBacktestRuns,
@@ -1125,6 +1126,14 @@ const backtestSlice = createSlice({
       })
       .addCase(cancelBacktestRunThunk.fulfilled, (state, action) => {
         ensureRun(state, action.payload);
+      })
+      .addCase(deleteBacktestRunThunk.fulfilled, (state, action) => {
+        const runId = action.payload;
+        state.runs = state.runs.filter((run) => run.id !== runId);
+        if (state.selectedRunId === runId) {
+          state.selectedRunId = null;
+          resetStreamSelection(state);
+        }
       })
       .addCase(downloadBacktestArtifactThunk.fulfilled, (state, action) => {
         const artifact = action.payload;

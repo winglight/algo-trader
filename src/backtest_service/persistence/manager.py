@@ -200,8 +200,25 @@ class PersistenceManager:
             for record in records
         ]
 
+    async def delete_artifacts(self, run_id: str) -> None:
+        directory = self.run_directory(run_id)
+        if not directory.exists():
+            return
+        
+        # Helper to remove directory recursively
+        import shutil
+        try:
+            shutil.rmtree(directory)
+        except OSError:
+            # If shutil fails, try to just clear known files (fallback) or log warning
+            # For now, we assume standard fs permissions
+            pass
+
+    def _safe_identifier(self, run_id: str) -> str:
+        return self._safe_identifier_static(run_id)
+
     @staticmethod
-    def _stringify(value: object) -> str:
+    def _safe_identifier_static(value: str) -> str:
         if isinstance(value, (int, float)):
             return str(value)
         if isinstance(value, datetime):

@@ -1,4 +1,6 @@
 import styles from './BacktestDashboard.module.css';
+import { useAppDispatch } from '@store/hooks';
+import { deleteBacktestRunThunk } from '@store/thunks/backtest';
 import type { BacktestRunSummary } from '../types';
 
 export interface BacktestRunListProps {
@@ -17,6 +19,15 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export function BacktestRunList({ runs, selectedRunId, onSelect }: BacktestRunListProps) {
+  const dispatch = useAppDispatch();
+
+  const handleDelete = async (e: React.MouseEvent, runId: string) => {
+    e.stopPropagation();
+    if (window.confirm('确定要删除该回测任务及其所有产物吗？此操作不可恢复。')) {
+      await dispatch(deleteBacktestRunThunk(runId));
+    }
+  };
+
   return (
     <div className={styles.runListPanel} data-testid="backtest-run-list">
       <div className={styles.runListHeader}>
@@ -29,19 +40,32 @@ export function BacktestRunList({ runs, selectedRunId, onSelect }: BacktestRunLi
             const isActive = run.id === selectedRunId;
             return (
               <li key={run.id} className={styles.runListItem}>
-                <button
-                  type="button"
-                  onClick={() => onSelect(run.id)}
-                  aria-pressed={isActive}
-                  className={isActive ? `${styles.runListButton} ${styles.runListButtonActive}` : styles.runListButton}
-                  data-testid={`backtest-run-${run.id}`}
-                >
-                  <span className={styles.runListTitle}>{run.name || run.id}</span>
-                  <span className={styles.runListMeta}>
-                    {STATUS_LABEL[run.status] ?? run.status} ·{' '}
-                    {new Date(run.updatedAt).toLocaleString('zh-CN')}
-                  </span>
-                </button>
+                <div className={styles.runListItemContent}>
+                  <button
+                    type="button"
+                    onClick={() => onSelect(run.id)}
+                    aria-pressed={isActive}
+                    className={isActive ? `${styles.runListButton} ${styles.runListButtonActive}` : styles.runListButton}
+                    data-testid={`backtest-run-${run.id}`}
+                  >
+                    <span className={styles.runListTitle}>{run.name || run.id}</span>
+                    <span className={styles.runListMeta}>
+                      {STATUS_LABEL[run.status] ?? run.status} ·{' '}
+                      {new Date(run.updatedAt).toLocaleString('zh-CN')}
+                    </span>
+                  </button>
+                  {isActive && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleDelete(e, run.id)}
+                      className={styles.runListDeleteButton}
+                      title="删除回测"
+                      data-testid={`delete-run-${run.id}`}
+                    >
+                      删除
+                    </button>
+                  )}
+                </div>
               </li>
             );
           })}

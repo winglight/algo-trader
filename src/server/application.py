@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 if find_spec("app_logging") is not None:
     from app_logging.environment import build_logging_config
@@ -2109,6 +2110,11 @@ def create_app(
             allow_methods=allow_methods,
             allow_headers=allow_headers,
         )
+
+    # Mount reports directory for static access (e.g. for viewing simulation results)
+    reports_dir = os.path.join(os.getcwd(), "reports")
+    if os.path.isdir(reports_dir):
+        app.mount("/reports", StaticFiles(directory=reports_dir), name="reports")
 
     include_routes(app)
 

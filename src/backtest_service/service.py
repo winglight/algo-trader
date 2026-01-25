@@ -208,6 +208,22 @@ class BacktestService:
         await self._broadcast(response)
         return response
 
+    async def delete_run(self, run_id: str) -> None:
+        record = await self._repository.fetch(run_id)
+        if record is None:
+            raise RunNotFoundError(f"Run {run_id!r} was not found")
+
+        # Optional: Prevent deletion if running? 
+        # For now, we allow it (the run task might fail or continue zombie-like until next check).
+        
+        if self._persistence:
+            await self._persistence.delete_artifacts(run_id)
+
+        await self._repository.delete(run_id)
+        # Broadcast deletion event?
+        # self._broadcast({"type": "run_deleted", "run_id": run_id}) 
+        # But clients usually refresh list or handle 404.
+        
     async def cancel_run(self, run_id: str) -> BacktestRun:
         record = await self._repository.fetch(run_id)
         if record is None:

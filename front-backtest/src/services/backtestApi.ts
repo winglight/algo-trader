@@ -132,6 +132,9 @@ const requestJson = async <T>(path: string, token: string, init?: RequestInit): 
   if (!response.ok) {
     throw new Error('BACKTEST_API_REQUEST_FAILED');
   }
+  if (response.status === 204) {
+    return {} as T;
+  }
   const text = await response.text();
   if (!text) {
     throw new Error('BACKTEST_API_EMPTY_RESPONSE');
@@ -143,6 +146,12 @@ export const listBacktestRuns = async (token: string): Promise<BacktestRunSummar
   const json = await requestJson<BacktestRunListResponse>('/backtests', token);
   const runs = json.runs ?? json.items ?? json.data ?? [];
   return runs.map(mapBacktestRunPayload);
+};
+
+export const deleteBacktestRun = async (token: string, runId: string): Promise<void> => {
+  await requestJson<void>(`/backtests/${runId}`, token, {
+    method: 'DELETE'
+  });
 };
 
 export const createBacktestRun = async (

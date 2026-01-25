@@ -211,7 +211,7 @@ def _log_missing_ranges(
         if chunk_ranges:
             logger.info("Backfill chunks for %s (%d):", timeframe, len(chunk_ranges))
             for chunk_start, chunk_end in chunk_ranges:
-                logger.info("  %s -> %s", chunk_start.isoformat(), chunk_end.isoformat())
+                logger.debug("  %s -> %s", chunk_start.isoformat(), chunk_end.isoformat())
 
 
 async def _ensure_market_data(
@@ -737,6 +737,29 @@ def _calculate_sharpe_ratio(pnls: Sequence[float]) -> float:
     return (mean / std_dev) * math.sqrt(len(pnls))
 
 
+def _build_benchmark_curve(candles: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    if not candles:
+        return []
+    
+    sorted_candles = sorted(candles, key=lambda c: c['start'])
+    if not sorted_candles:
+        return []
+        
+    # Use open if available, else close, else 0.0
+    initial_open = float(sorted_candles[0].get('open') or sorted_candles[0].get('close') or 0.0)
+    curve = []
+    
+    for c in sorted_candles:
+        close = float(c.get('close', 0.0))
+        pnl = close - initial_open
+        end_time = c.get('end')
+        if isinstance(end_time, datetime):
+            end_time = end_time.isoformat()
+        curve.append({'timestamp': end_time, 'value': pnl})
+        
+    return curve
+
+
 def _compute_trade_metrics(trades: Sequence[Trade]) -> Dict[str, Any]:
     if not trades:
         return {
@@ -1103,7 +1126,26 @@ def main() -> None:
                     setattr(strategy, "symbol", args.symbol)
                     # Tell strategy we are replaying history to prevent auto-backfill
                     setattr(strategy, "_history_replay_in_progress", True)
+                    # Set entry_timeframe to match the first interval provided
+                    setattr(strategy, "entry_timeframe", intervals[0])
+                    
+                    # Force update of internal interval state including trend trackers
+                    if hasattr(strategy, "_setup_state"):
+                        strategy._setup_state()
+                        # Also update intervals list for the strategy base class
+                        strategy.intervals = [strategy._entry_interval, strategy._trend_interval]
+                    elif hasattr(strategy, "_resolve_mode_intervals"):
+                        strategy._entry_interval, strategy._trend_interval = strategy._resolve_mode_intervals()
+                        strategy.intervals = [strategy._entry_interval, strategy._trend_interval]
+                        strategy._refresh_interval_state()
                 elif args.strategy == "momentum":
+                    strategy = strategy_cls(
+                        name=f"replay_{args.strategy}",
+                        interval=intervals[0]
+                    )
+                    setattr(strategy, "symbol", args.symbol)
+                    setattr(strategy, "_history_replay_in_progress", True)
+                elif args.strategy == "mean_reversion":
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
                         interval=intervals[0]
@@ -1155,6 +1197,10 @@ def main() -> None:
                             await res
                     logger.info("Warmup complete.")
 
+                    # Enable trading for simulation
+                    if hasattr(strategy, "_history_replay_in_progress"):
+                        setattr(strategy, "_history_replay_in_progress", False)
+
                     engine = CandleReplayEngine(
                         strategy,
                         sim_candles_by_interval,
@@ -1162,6 +1208,10 @@ def main() -> None:
                         risk_amount=args.risk_amount,
                     )
                     results = await engine.replay()
+                    
+                    if hasattr(strategy, "log_statistics"):
+                        strategy.log_statistics()
+                        
                     trades = results["trades"]
                     summary = _compute_trade_metrics(trades)
                     _log_metrics_table(summary)
@@ -1171,6 +1221,24 @@ def main() -> None:
                     timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
                     start_str = start.strftime('%Y%m%d')
                     end_str = end.strftime('%Y%m%d')
+                    
+                    # Compute Benchmark Curve (Buy and Hold)
+                    benchmark_curve = []
+                    if intervals and intervals[0] in sim_candles_by_interval:
+                        benchmark_curve = _build_benchmark_curve(sim_candles_by_interval[intervals[0]])
+
+                    # Convert candles to serializable format (dates to strings)
+                    serializable_candles = {}
+                    for interval, candles in sim_candles_by_interval.items():
+                         # Limit candle data size if needed, but user asked for full data
+                         serializable_candles[interval] = []
+                         for c in candles:
+                             sc = c.copy()
+                             if isinstance(sc.get("start"), datetime):
+                                 sc["start"] = sc["start"].isoformat()
+                             if isinstance(sc.get("end"), datetime):
+                                 sc["end"] = sc["end"].isoformat()
+                             serializable_candles[interval].append(sc)
 
                     report = {
                         "meta": {
@@ -1184,51 +1252,57 @@ def main() -> None:
                         },
                         "summary": {k: v for k, v in summary.items() if k != "equity_curve"},
                         "equity_curve": summary.get("equity_curve", []),
+                        "benchmark_curve": benchmark_curve,
                         "trades": [trade.as_dict() for trade in trades],
-                        "candles": sim_candles_by_interval,
+                        "candles": serializable_candles,
                     }
-
+                    
                     # Ensure reports directory exists
                     reports_dir = Path("reports")
                     reports_dir.mkdir(exist_ok=True)
-
+                    
                     # Save report to JSON file
                     filename = f"{args.strategy}_{args.symbol}_{start_str}_{end_str}_{timestamp_str}.json"
                     report_path = reports_dir / filename
-
+                    
                     with open(report_path, "w", encoding="utf-8") as f:
-                        json.dump(report, f, default=json_serial, indent=2, ensure_ascii=False)
+                        json.dump(report, f, ensure_ascii=False, indent=2)
+                        
+                    # Also save as JSONP/JS file for easier local loading
+                    js_filename = f"data_{filename}.js"
+                    js_path = reports_dir / js_filename
+                    with open(js_path, "w", encoding="utf-8") as f:
+                        f.write(f"window.reportData = {json.dumps(report, ensure_ascii=False)};")
 
-                    logger.info(f"Simulation report saved to {report_path}")
-
-                    # Update manifest.json
-                    manifest_path = reports_dir / "manifest.json"
+                    # Update manifest.js
+                    manifest_path = reports_dir / "data_manifest.js"
                     manifest_entry = {
                         "id": filename,
-                        "strategy": args.strategy,
-                        "symbol": args.symbol,
-                        "intervals": intervals,
-                        "start": start.isoformat(),
-                        "end": end.isoformat(),
-                        "timestamp": datetime.now().isoformat(),
-                        "summary": report["summary"],
-                        "command": cmd_line
+                        "js_file": js_filename,
+                        "meta": report["meta"],
+                        "summary": report["summary"]
                     }
-
+                    
                     manifest = []
+                    # Try to read existing manifest from the JS file
                     if manifest_path.exists():
                         try:
                             with open(manifest_path, "r", encoding="utf-8") as f:
-                                manifest = json.load(f)
+                                content = f.read()
+                                # Extract JSON part: window.reportManifest = [...];
+                                if content.startswith("window.reportManifest = ") and content.strip().endswith(";"):
+                                    json_part = content[len("window.reportManifest = "):-1]
+                                    manifest = json.loads(json_part)
                         except Exception as e:
                             logger.warning(f"Failed to load existing manifest: {e}")
-
+                    
                     # Prepend new entry
                     manifest.insert(0, manifest_entry)
-
+                    
                     with open(manifest_path, "w", encoding="utf-8") as f:
-                        json.dump(manifest, f, indent=2, ensure_ascii=False)
+                        f.write(f"window.reportManifest = {json.dumps(manifest, ensure_ascii=False, indent=2)};")
 
+                    logger.info(f"Simulation report saved to {report_path}")
                     logger.info(
                         "Replay complete: %d orders, %d exits",
                         len(results["orders"]),
