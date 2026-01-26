@@ -4,6 +4,230 @@
   gap: var(--spacing-xl);
 }
 
+.statsSection,
+.chartsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sectionTitle {
+  margin: 0 0 4px;
+  font-size: 18px;
+  color: var(--text-primary);
+}
+
+.sectionSubtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.statsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+
+.statsCard {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 112px;
+}
+
+.statsLabel {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.statsValue {
+  font-size: 20px;
+  color: var(--text-primary);
+}
+
+.statsFootnote {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.chartsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.chartCard,
+.chartCardWide {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 320px;
+}
+
+.chartCardWide {
+  grid-column: 1 / -1;
+}
+
+.chartHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chartTitle {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.chartSubtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.chartBody {
+  flex: 1;
+  min-height: 220px;
+}
+
+.emptyState {
+  padding: 32px;
+  border-radius: 16px;
+  border: 1px dashed var(--border-subtle);
+  color: var(--text-muted);
+  background: var(--panel-muted);
+  text-align: center;
+  font-size: 14px;
+}
+
+.filterToolbar {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.toolbarActions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.toolbarButton {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 13px;
+  background: var(--panel-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.toolbarButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.toolbarButtonActive {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
+  border-color: var(--color-primary);
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.filterLabel {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.filterInput,
+.filterSelect {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--panel-muted);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.filterInput:focus,
+.filterSelect:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.dateInputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dateSeparator {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.quickRanges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quickButton {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  background: var(--panel-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.quickButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.quickButtonActive {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
+  border-color: var(--color-primary);
+}
+
 .summaryCard {
   background: var(--panel-bg);
   border: 1px solid var(--border-subtle);
@@ -46,6 +270,17 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.calendarLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 20px;
+  align-items: start;
+}
+
+.calendarLayoutExpanded {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .calendarHeader {
@@ -142,6 +377,12 @@
   gap: 8px;
 }
 
+.dayHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .dayNumber {
   font-size: 16px;
   font-weight: 600;
@@ -153,6 +394,21 @@
   border-radius: 999px;
   background: var(--color-primary-soft);
   color: var(--color-primary-dark);
+}
+
+.logButton {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.logButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .dayPnl {
@@ -189,6 +445,263 @@
 .weekSummaryMeta {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.logSidebar {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.logHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.logTitle {
+  margin: 0 0 4px;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.logSubtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logSidebarWrapper {
+  position: relative;
+  z-index: 10;
+}
+
+.logSidebarHidden {
+  display: none;
+}
+
+.logSidebarBackdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  border: none;
+  background: rgba(15, 23, 42, 0.35);
+  z-index: 8;
+}
+
+.logList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.logItems {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.logItem {
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel-muted);
+}
+
+.logItemActive {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary-soft);
+}
+
+.logItemHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.logMeta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logSummary {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.logTypeBadge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  height: fit-content;
+}
+
+.logActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.logActionButton,
+.logActionButtonDanger,
+.logPrimaryButton,
+.logSecondaryButton {
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+}
+
+.logActionButton:hover,
+.logSecondaryButton:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.logActionButtonDanger {
+  color: var(--color-danger, #dc2626);
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.logActionButtonDanger:hover {
+  border-color: rgba(220, 38, 38, 0.6);
+}
+
+.logPrimaryButton {
+  background: var(--color-primary);
+  color: #fff;
+  border-color: transparent;
+}
+
+.logPrimaryButton:hover {
+  filter: brightness(0.95);
+}
+
+.logPrimaryButtonDisabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.logSecondaryButton {
+  background: var(--panel-muted);
+}
+
+.logEmpty {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding: 8px 0;
+}
+
+.logForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.logFormRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.logFormGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.logFormGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.logFormLabel {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logFormInput,
+.logFormSelect,
+.logFormTextarea {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--panel-muted);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.logFormTextarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+.logFormHint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.logFormActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.logSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--panel-muted);
+}
+
+.logSectionTitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.logMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.logMetricItem {
+  background: var(--panel-bg);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.logMetricItem strong {
+  font-size: 14px;
+  color: var(--text-primary);
 }
 
 .modalNav {
@@ -317,5 +830,51 @@
   .calendarHeader {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 1200px) {
+  .calendarLayout {
+    grid-template-columns: 1fr;
+  }
+
+  .calendarLayoutExpanded {
+    grid-template-columns: 1fr;
+  }
+
+  .logSidebarWrapper {
+    position: fixed;
+    top: 0;
+    right: 0;
+    width: min(360px, 90vw);
+    height: 100%;
+    box-shadow: -12px 0 32px rgba(15, 23, 42, 0.2);
+    transform: translateX(100%);
+    transition: transform 0.2s ease;
+  }
+
+  .logSidebarBackdrop {
+    display: block;
+  }
+
+  .logSidebarWrapper .logSidebar {
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+  }
+
+  .logSidebarHidden {
+    display: block;
+    pointer-events: none;
+  }
+
+  .logSidebarWrapper:not(.logSidebarHidden) {
+    transform: translateX(0);
+  }
+}
+
+@media (max-width: 960px) {
+  .chartCardWide {
+    grid-column: auto;
   }
 }

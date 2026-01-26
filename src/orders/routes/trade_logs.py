@@ -2,6 +2,7 @@
 
 
 import datetime
+import hashlib
 from typing import Any, List, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -45,9 +46,9 @@ class TradeLogPayload(BaseModel):
     weekly_max_loss: float | None = None
     weekly_win_rate: float | None = None
     follows_daily_limit: bool | None = None
-    success_planned_trades: int | None = None
-    mistake_violated_plans: int | None = None
-    mistake_emotional_factors: int | None = None
+    success_planned_trades: list[str] | str | None = None
+    mistake_violated_plans: list[str] | str | None = None
+    mistake_emotional_factors: list[str] | str | None = None
     next_good_habit: str | None = None
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
@@ -72,9 +73,9 @@ class TradeLogUpdatePayload(BaseModel):
     weekly_max_loss: float | None = None
     weekly_win_rate: float | None = None
     follows_daily_limit: bool | None = None
-    success_planned_trades: int | None = None
-    mistake_violated_plans: int | None = None
-    mistake_emotional_factors: int | None = None
+    success_planned_trades: list[str] | str | None = None
+    mistake_violated_plans: list[str] | str | None = None
+    mistake_emotional_factors: list[str] | str | None = None
     next_good_habit: str | None = None
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
@@ -99,3 +100,188 @@ def _get_order_repository(request: Request) -> OrderRepository:
             detail="Order repository unavailable",
         )
     return repository
+
+
+def _hash_identity_value(value: str) -> int:
+    digest = hashlib.sha256(value.encode("utf-8")).digest()[:8]
+    return int.from_bytes(digest, "big", signed=False)
+
+
+def _parse_identity_value(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return _hash_identity_value(text)
+
+
+def _resolve_identity(
+    request: Request,
+    user_id: int | None,
+    account_id: int | None,
+) -> tuple[int | None, int | None]:
+    resolved_user_id = user_id
+    resolved_account_id = account_id
+    if resolved_user_id is None:
+        resolved_user_id = _parse_identity_value(request.headers.get("X-User-Id"))
+    if resolved_account_id is None:
+        resolved_account_id = _parse_identity_value(request.headers.get("X-Account-Id"))
+    if resolved_user_id is None and resolved_account_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing trade log identity",
+        )
+    return resolved_user_id, resolved_account_id
+
+
+def _ensure_identity_matches(payload: Mapping[str, Any], user_id: int | None, account_id: int | None) -> None:
+    if user_id is not None and payload.get("user_id") not in (None, user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Trade log user mismatch",
+        )
+    if account_id is not None and payload.get("account_id") not in (None, account_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Trade log account mismatch",
+        )
+
+
+def _apply_identity(payload: dict[str, Any], user_id: int | None, account_id: int | None) -> None:
+    if user_id is not None:
+        payload["user_id"] = user_id
+    if account_id is not None:
+        payload["account_id"] = account_id
+
+
+async def _apply_weekly_metrics(
+    payload: dict[str, Any],
+    request: Request,
+    target_date: datetime.date,
+) -> None:
+    order_repository = _get_order_repository(request)
+    metrics = await compute_weekly_trade_log_metrics(order_repository, target_date)
+    for field in WEEKLY_READONLY_FIELDS:
+        if field in metrics:
+            payload[field] = metrics[field]
+
+
+@router.get("/trade_logs", summary="List trade logs")
+async def list_trade_logs(
+    request: Request,
+    start: datetime.date | None = Query(None, description="Filter logs after this date"),
+    end: datetime.date | None = Query(None, description="Filter logs before this date"),
+    user_id: int | None = Query(None, description="Filter by user identifier"),
+    account_id: int | None = Query(None, description="Filter by account identifier"),
+) -> List[dict[str, Any]]:
+    repository = _get_trade_log_repository(request)
+    resolved_user_id, resolved_account_id = _resolve_identity(request, user_id, account_id)
+    records = await repository.list(
+        start=start,
+        end=end,
+        user_id=resolved_user_id,
+        account_id=resolved_account_id,
+    )
+    return [record.as_dict() for record in records]
+
+
+@router.get("/trade_logs/{log_id}", summary="Get trade log by id")
+async def get_trade_log(
+    request: Request,
+    log_id: int,
+    user_id: int | None = Query(None, description="User identifier"),
+    account_id: int | None = Query(None, description="Account identifier"),
+) -> dict[str, Any]:
+    repository = _get_trade_log_repository(request)
+    resolved_user_id, resolved_account_id = _resolve_identity(request, user_id, account_id)
+    record = await repository.get_by_id_for_owner(
+        log_id,
+        user_id=resolved_user_id,
+        account_id=resolved_account_id,
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")
+    return record.as_dict()
+
+
+@router.post("/trade_logs", status_code=status.HTTP_201_CREATED, summary="Create trade log")
+async def create_trade_log(
+    request: Request,
+    payload: TradeLogPayload,
+    user_id: int | None = Query(None, description="User identifier"),
+    account_id: int | None = Query(None, description="Account identifier"),
+) -> dict[str, Any]:
+    repository = _get_trade_log_repository(request)
+    resolved_user_id, resolved_account_id = _resolve_identity(request, user_id, account_id)
+    payload_dict = payload.model_dump()
+    _ensure_identity_matches(payload_dict, resolved_user_id, resolved_account_id)
+    _apply_identity(payload_dict, resolved_user_id, resolved_account_id)
+
+    if payload.type == TradeLogType.weekly and payload.date is not None:
+        await _apply_weekly_metrics(payload_dict, request, payload.date)
+
+    record = await repository.create(payload_dict)
+    return record.as_dict()
+
+
+@router.patch("/trade_logs/{log_id}", summary="Update trade log")
+async def update_trade_log(
+    request: Request,
+    log_id: int,
+    payload: TradeLogUpdatePayload,
+    user_id: int | None = Query(None, description="User identifier"),
+    account_id: int | None = Query(None, description="Account identifier"),
+) -> dict[str, Any]:
+    repository = _get_trade_log_repository(request)
+    resolved_user_id, resolved_account_id = _resolve_identity(request, user_id, account_id)
+    existing = await repository.get_by_id_for_owner(
+        log_id,
+        user_id=resolved_user_id,
+        account_id=resolved_account_id,
+    )
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")
+
+    payload_dict = payload.model_dump(exclude_unset=True)
+    _ensure_identity_matches(payload_dict, resolved_user_id, resolved_account_id)
+    _apply_identity(payload_dict, resolved_user_id, resolved_account_id)
+
+    target_type = payload_dict.get("type", existing.type)
+    target_date = payload_dict.get("date", existing.date)
+    if target_type == TradeLogType.weekly and target_date is not None:
+        await _apply_weekly_metrics(payload_dict, request, target_date)
+    elif target_type == TradeLogType.weekly:
+        for field in WEEKLY_READONLY_FIELDS:
+            payload_dict.pop(field, None)
+
+    record = await repository.update_for_owner(
+        log_id,
+        payload_dict,
+        user_id=resolved_user_id,
+        account_id=resolved_account_id,
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")
+    return record.as_dict()
+
+
+@router.delete("/trade_logs/{log_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete trade log")
+async def delete_trade_log(
+    request: Request,
+    log_id: int,
+    user_id: int | None = Query(None, description="User identifier"),
+    account_id: int | None = Query(None, description="Account identifier"),
+) -> None:
+    repository = _get_trade_log_repository(request)
+    resolved_user_id, resolved_account_id = _resolve_identity(request, user_id, account_id)
+    deleted = await repository.delete_for_owner(
+        log_id,
+        user_id=resolved_user_id,
+        account_id=resolved_account_id,
+    )
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade log not found")

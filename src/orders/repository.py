@@ -979,7 +979,13 @@ class TradeLogRepository(BaseRepository):
 
     _DEFAULT_SORT = "ORDER BY `date` DESC, id DESC"
 
-    async def list(self, start: date | None = None, end: date | None = None) -> List[TradeLogRecord]:
+    async def list(
+        self,
+        start: date | None = None,
+        end: date | None = None,
+        user_id: int | None = None,
+        account_id: int | None = None,
+    ) -> List[TradeLogRecord]:
         conditions: List[str] = []
         params: List[Any] = []
         if start is not None:
@@ -988,6 +994,12 @@ class TradeLogRepository(BaseRepository):
         if end is not None:
             conditions.append("`date` <= ?")
             params.append(end.isoformat())
+        if user_id is not None:
+            conditions.append("user_id = ?")
+            params.append(int(user_id))
+        if account_id is not None:
+            conditions.append("account_id = ?")
+            params.append(int(account_id))
 
         sql = "SELECT * FROM trade_logs"
         if conditions:
@@ -997,8 +1009,32 @@ class TradeLogRepository(BaseRepository):
         rows = await self.fetch_all(sql, params)
         return [TradeLogRecord.from_row(row) for row in rows]
 
-    async def get_by_id(self, log_id: int) -> TradeLogRecord | None:
+    async def get_by_id(
+        self,
+        log_id: int,
+    ) -> TradeLogRecord | None:
         row = await self.fetch_one("SELECT * FROM trade_logs WHERE id = ?", (log_id,))
+        if row is None:
+            return None
+        return TradeLogRecord.from_row(row)
+
+    async def get_by_id_for_owner(
+        self,
+        log_id: int,
+        user_id: int | None = None,
+        account_id: int | None = None,
+    ) -> TradeLogRecord | None:
+        conditions = ["id = ?"]
+        params: List[Any] = [int(log_id)]
+        if user_id is not None:
+            conditions.append("user_id = ?")
+            params.append(int(user_id))
+        if account_id is not None:
+            conditions.append("account_id = ?")
+            params.append(int(account_id))
+
+        sql = "SELECT * FROM trade_logs WHERE " + " AND ".join(conditions)
+        row = await self.fetch_one(sql, params)
         if row is None:
             return None
         return TradeLogRecord.from_row(row)
@@ -1041,8 +1077,60 @@ class TradeLogRepository(BaseRepository):
         await self.execute(sql, params)
         return await self.get_by_id(log_id)
 
+    async def update_for_owner(
+        self,
+        log_id: int,
+        payload: Mapping[str, Any],
+        user_id: int | None = None,
+        account_id: int | None = None,
+    ) -> TradeLogRecord | None:
+        assignments, params = self._build_trade_log_update_columns(payload)
+        if not assignments:
+            return await self.get_by_id_for_owner(
+                log_id,
+                user_id=user_id,
+                account_id=account_id,
+            )
+
+        conditions = ["id = ?"]
+        params.append(int(log_id))
+        if user_id is not None:
+            conditions.append("user_id = ?")
+            params.append(int(user_id))
+        if account_id is not None:
+            conditions.append("account_id = ?")
+            params.append(int(account_id))
+
+        sql = f"UPDATE trade_logs SET {', '.join(assignments)} WHERE " + " AND ".join(conditions)
+        await self.execute(sql, params)
+        return await self.get_by_id_for_owner(
+            log_id,
+            user_id=user_id,
+            account_id=account_id,
+        )
+
     async def delete(self, log_id: int) -> bool:
         result = await self.execute("DELETE FROM trade_logs WHERE id = ?", (log_id,))
+        if hasattr(result, "rowcount"):
+            return bool(result.rowcount)
+        return True
+
+    async def delete_for_owner(
+        self,
+        log_id: int,
+        user_id: int | None = None,
+        account_id: int | None = None,
+    ) -> bool:
+        conditions = ["id = ?"]
+        params: List[Any] = [int(log_id)]
+        if user_id is not None:
+            conditions.append("user_id = ?")
+            params.append(int(user_id))
+        if account_id is not None:
+            conditions.append("account_id = ?")
+            params.append(int(account_id))
+        sql = "DELETE FROM trade_logs WHERE " + " AND ".join(conditions)
+        result = await self.execute(sql, params)
         if hasattr(result, "rowcount"):
             return bool(result.rowcount)
         return True
@@ -1076,6 +1164,15 @@ class TradeLogRepository(BaseRepository):
                 value = value.isoformat()
             elif field_name == "associated_trades" and not isinstance(value, str):
                 value = json.dumps(value, default=str)
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                if isinstance(value, str):
+                    value = json.dumps(value)
+                else:
+                    value = json.dumps(value, default=str)
             elif field_name == "follows_daily_limit":
                 value = int(bool(value))
             columns.append(column)
@@ -1101,6 +1198,15 @@ class TradeLogRepository(BaseRepository):
                 value = value.isoformat()
             elif field_name == "associated_trades" and not isinstance(value, str):
                 value = json.dumps(value, default=str)
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                if isinstance(value, str):
+                    value = json.dumps(value)
+                else:
+                    value = json.dumps(value, default=str)
             elif field_name == "follows_daily_limit":
                 value = int(bool(value))
             assignments.append(f"{column} = ?")
