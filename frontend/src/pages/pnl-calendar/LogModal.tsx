@@ -77,6 +77,24 @@ const parseAssociatedTrades = (value: string): string[] | null => {
   return parts.length ? parts : null;
 };
 
+const formatMultiSelect = (value: unknown): string => {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item)).join('\n');
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  return '';
+};
+
+const parseMultiSelect = (value: string): string[] | null => {
+  const parts = value
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return parts.length ? parts : null;
+};
+
 const resolveNumber = (value: string): number | null => {
   if (!value) {
     return null;
@@ -127,9 +145,9 @@ const getInitialFormState = (
     weeklyMaxLoss: resolveInputValue(log?.weekly_max_loss),
     weeklyWinRate: resolveInputValue(log?.weekly_win_rate),
     followsDailyLimit: log?.follows_daily_limit ?? null,
-    successPlannedTrades: resolveInputValue(log?.success_planned_trades),
-    mistakeViolatedPlans: resolveInputValue(log?.mistake_violated_plans),
-    mistakeEmotionalFactors: resolveInputValue(log?.mistake_emotional_factors),
+    successPlannedTrades: formatMultiSelect(log?.success_planned_trades),
+    mistakeViolatedPlans: formatMultiSelect(log?.mistake_violated_plans),
+    mistakeEmotionalFactors: formatMultiSelect(log?.mistake_emotional_factors),
     nextGoodHabit: log?.next_good_habit ?? '',
     nextMistakeToAvoid: log?.next_mistake_to_avoid ?? '',
     nextSpecificActions: log?.next_specific_actions ?? '',
@@ -211,9 +229,9 @@ function LogModal({
       payload.improvement_direction = form.improvementDirection || null;
       payload.self_affirmation = form.selfAffirmation || null;
     } else {
-      payload.success_planned_trades = resolveNumber(form.successPlannedTrades);
-      payload.mistake_violated_plans = resolveNumber(form.mistakeViolatedPlans);
-      payload.mistake_emotional_factors = resolveNumber(form.mistakeEmotionalFactors);
+      payload.success_planned_trades = parseMultiSelect(form.successPlannedTrades);
+      payload.mistake_violated_plans = parseMultiSelect(form.mistakeViolatedPlans);
+      payload.mistake_emotional_factors = parseMultiSelect(form.mistakeEmotionalFactors);
       payload.next_good_habit = form.nextGoodHabit || null;
       payload.next_mistake_to_avoid = form.nextMistakeToAvoid || null;
       payload.next_specific_actions = form.nextSpecificActions || null;
@@ -318,13 +336,12 @@ function LogModal({
                 <label className={styles.logFormLabel} htmlFor="trade-log-success">
                   按计划执行
                 </label>
-                <input
+                <textarea
                   id="trade-log-success"
-                  type="number"
-                  min={0}
-                  className={styles.logFormInput}
+                  className={styles.logFormTextarea}
                   value={form.successPlannedTrades}
                   onChange={handleFieldChange('successPlannedTrades')}
+                  placeholder="每行一项或用逗号分隔"
                   disabled={readOnly}
                 />
               </div>
@@ -332,13 +349,12 @@ function LogModal({
                 <label className={styles.logFormLabel} htmlFor="trade-log-violated">
                   违规次数
                 </label>
-                <input
+                <textarea
                   id="trade-log-violated"
-                  type="number"
-                  min={0}
-                  className={styles.logFormInput}
+                  className={styles.logFormTextarea}
                   value={form.mistakeViolatedPlans}
                   onChange={handleFieldChange('mistakeViolatedPlans')}
+                  placeholder="每行一项或用逗号分隔"
                   disabled={readOnly}
                 />
               </div>
@@ -346,13 +362,12 @@ function LogModal({
                 <label className={styles.logFormLabel} htmlFor="trade-log-emotional">
                   情绪失控次数
                 </label>
-                <input
+                <textarea
                   id="trade-log-emotional"
-                  type="number"
-                  min={0}
-                  className={styles.logFormInput}
+                  className={styles.logFormTextarea}
                   value={form.mistakeEmotionalFactors}
                   onChange={handleFieldChange('mistakeEmotionalFactors')}
+                  placeholder="每行一项或用逗号分隔"
                   disabled={readOnly}
                 />
               </div>

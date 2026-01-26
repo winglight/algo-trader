@@ -436,9 +436,9 @@ class TradeLogRecord(BaseModel):
     weekly_max_loss: float | None = None
     weekly_win_rate: float | None = None
     follows_daily_limit: bool | None = None
-    success_planned_trades: int | None = None
-    mistake_violated_plans: int | None = None
-    mistake_emotional_factors: int | None = None
+    success_planned_trades: Sequence[str] | str | None = None
+    mistake_violated_plans: Sequence[str] | str | None = None
+    mistake_emotional_factors: Sequence[str] | str | None = None
     next_good_habit: str | None = None
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
@@ -486,6 +486,15 @@ class TradeLogRecord(BaseModel):
                     data[field_name] = None
             elif field_name == "associated_trades":
                 data[field_name] = _load_json(value)
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                parsed = _load_json(value)
+                if parsed is None and isinstance(value, str):
+                    parsed = value
+                data[field_name] = parsed
             elif field_name == "follows_daily_limit":
                 data[field_name] = None if value is None else bool(value)
             else:
@@ -517,6 +526,20 @@ class TradeLogRecord(BaseModel):
                         payload[column] = json.loads(json.dumps(value, default=str))
                     except Exception:
                         payload[column] = None
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                if value is None:
+                    payload[column] = None
+                elif isinstance(value, str):
+                    payload[column] = value
+                else:
+                    try:
+                        payload[column] = json.loads(json.dumps(value, default=str))
+                    except Exception:
+                        payload[column] = None
             elif field_name == "follows_daily_limit":
                 payload[column] = None if value is None else bool(value)
             else:
@@ -540,6 +563,15 @@ class TradeLogRecord(BaseModel):
                 and not isinstance(value, str)
             ):
                 value = _dump_json(value)
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                if isinstance(value, str):
+                    value = json.dumps(value)
+                elif isinstance(value, (Mapping, Sequence)) and not isinstance(value, str):
+                    value = _dump_json(value)
             elif field_name == "follows_daily_limit":
                 value = int(bool(value))
             columns.append(column)
