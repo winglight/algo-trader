@@ -235,7 +235,7 @@ const normalizeLogTone = (value: string | null | undefined): RuntimeLogTone => {
   if (['warn', 'warning', 'caution'].includes(normalized)) {
     return 'warning';
   }
-  if (['success', 'ok', 'passed', 'pass', 'positive'].includes(normalized)) {
+  if (['success', 'ok', 'passed', 'pass', 'positive', 'active', 'running', 'connected'].includes(normalized)) {
     return 'success';
   }
   if (['debug', 'trace', 'verbose'].includes(normalized)) {

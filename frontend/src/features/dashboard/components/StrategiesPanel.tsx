@@ -430,12 +430,16 @@ function StrategiesPanel({
               }
 
               if (klineMetrics) {
-                const sub = klineMetrics.phases.find((p) => p.key === 'subscription');
-                const tone = sub?.statusTone ?? null;
+                const phases = klineMetrics.phases || [];
+                // Check if all phases are in a healthy state (success tone)
+                // We treat "active", "running", "connected" as success (mapped in runtimeMetrics)
+                const allSuccess = phases.length > 0 && phases.every((p) => p.statusTone === 'success');
+                const anyError = phases.some((p) => p.statusTone === 'error' || p.statusTone === 'warning');
+
                 let status: 'On' | 'Off' | 'Linking';
-                if (tone === 'success') {
+                if (allSuccess) {
                   status = 'On';
-                } else if (tone === 'error' || tone === 'warning') {
+                } else if (anyError) {
                   status = 'Off';
                 } else {
                   status = 'Linking';

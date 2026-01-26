@@ -1291,10 +1291,10 @@ class StrategyMarketDataCoordinator:
         channel: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> bool:
-        LOGGER.warning(f"DEBUG: ensure_bar_subscription called for {strategy_id}, {symbol}, {timeframe}")
+        LOGGER.debug(f"DEBUG: ensure_bar_subscription called for {strategy_id}, {symbol}, {timeframe}")
         symbol_value = _normalise_symbol(symbol)
         if not symbol_value:
-            LOGGER.warning(f"DEBUG: ensure_bar_subscription failed - empty symbol for {strategy_id}")
+            LOGGER.debug(f"DEBUG: ensure_bar_subscription failed - empty symbol for {strategy_id}")
             return False
         resolved_timeframe = _normalise_timeframe(timeframe)
         channels: Mapping[str, str] = {}
@@ -1307,12 +1307,12 @@ class StrategyMarketDataCoordinator:
             channels=channels,
         )
         outcome = await self.ensure(strategy_id, demand, metadata=metadata)
-        LOGGER.warning(f"DEBUG: ensure_bar_subscription outcome for {strategy_id}: {outcome}")
+        LOGGER.debug(f"DEBUG: ensure_bar_subscription outcome for {strategy_id}: {outcome}")
         return bool(getattr(outcome, "success", False))
 
     async def market_data_ready(self, strategy_id: str | None = None) -> tuple[bool, str | None]:
         now = time.monotonic()
-        LOGGER.warning(f"DEBUG: market_data_ready called for {strategy_id}")
+        LOGGER.debug(f"DEBUG: market_data_ready called for {strategy_id}")
         
         if (
             self._market_data_health_checked_at is not None
@@ -1322,7 +1322,7 @@ class StrategyMarketDataCoordinator:
             if not self._market_data_health_ready:
                 LOGGER.warning(f"Market data health check cached failure for {strategy_id}: {self._market_data_health_reason}")
             else:
-                LOGGER.warning(f"DEBUG: Market data health check cached success for {strategy_id}")
+                LOGGER.debug(f"DEBUG: Market data health check cached success for {strategy_id}")
             return self._market_data_health_ready, self._market_data_health_reason
 
         client = self._reconciliation_client
@@ -1331,7 +1331,7 @@ class StrategyMarketDataCoordinator:
             if isinstance(bootstrap_client, MarketDataServiceClient):
                 client = bootstrap_client
             else:
-                 LOGGER.warning(f"DEBUG: bootstrap_client is not MarketDataServiceClient: {type(bootstrap_client)}")
+                 LOGGER.debug(f"DEBUG: bootstrap_client is not MarketDataServiceClient: {type(bootstrap_client)}")
 
         if client is None:
             self._market_data_health_checked_at = now
@@ -1341,9 +1341,9 @@ class StrategyMarketDataCoordinator:
             return False, self._market_data_health_reason
 
         try:
-            LOGGER.warning(f"DEBUG: calling client.healthz() for {strategy_id}")
+            LOGGER.debug(f"DEBUG: calling client.healthz() for {strategy_id}")
             payload = await client.healthz()
-            LOGGER.warning(f"DEBUG: client.healthz() returned {payload} for {strategy_id}")
+            LOGGER.debug(f"DEBUG: client.healthz() returned {payload} for {strategy_id}")
             status = None
             if isinstance(payload, Mapping):
                 status = payload.get("status")
@@ -1359,7 +1359,7 @@ class StrategyMarketDataCoordinator:
         self._market_data_health_checked_at = now
         self._market_data_health_ready = ready
         self._market_data_health_reason = reason
-        LOGGER.warning(f"DEBUG: market_data_ready result for {strategy_id}: {ready}, {reason}")
+        LOGGER.debug(f"DEBUG: market_data_ready result for {strategy_id}: {ready}, {reason}")
         return ready, reason
 
     async def refresh_subscription(

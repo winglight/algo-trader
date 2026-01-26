@@ -305,9 +305,9 @@ const ChartsSection = ({
               </div>
             </header>
             <div className={styles.chartBody}>
-              <Chart
+              <Chart<'bar' | 'line'>
                 options={{
-                  ...baseBarOptions,
+                  ...(baseBarOptions as ChartOptions<'bar' | 'line'>),
                   scales: {
                     x: baseBarOptions.scales?.x,
                     y: {
@@ -324,7 +324,7 @@ const ChartsSection = ({
                       min: 0,
                       max: 1,
                       ticks: {
-                        callback: (value) => `${Number(value) * 100}%`
+                        callback: (value: string | number) => `${Number(value) * 100}%`
                       },
                       title: {
                         display: true,
@@ -347,9 +347,9 @@ const ChartsSection = ({
               </div>
             </header>
             <div className={styles.chartBody}>
-              <Chart
+              <Chart<'bar' | 'line'>
                 options={{
-                  ...baseBarOptions,
+                  ...(baseBarOptions as ChartOptions<'bar' | 'line'>),
                   scales: {
                     x: baseBarOptions.scales?.x,
                     y: {
@@ -366,7 +366,7 @@ const ChartsSection = ({
                       min: 0,
                       max: 1,
                       ticks: {
-                        callback: (value) => `${Number(value) * 100}%`
+                        callback: (value: string | number) => `${Number(value) * 100}%`
                       },
                       title: {
                         display: true,
@@ -396,7 +396,7 @@ const ChartsSection = ({
                     x: baseLineOptions.scales?.x,
                     y: {
                       ticks: {
-                        callback: (value) => `${Number(value).toFixed(0)}`
+                        callback: (value: string | number) => `${Number(value).toFixed(0)}`
                       }
                     }
                   }
@@ -558,9 +558,9 @@ const ChartsSection = ({
               </div>
             </header>
             <div className={styles.chartBody}>
-              <Chart
+              <Chart<'bar' | 'line'>
                 options={{
-                  ...baseBarOptions,
+                  ...(baseBarOptions as ChartOptions<'bar' | 'line'>),
                   scales: {
                     x: baseBarOptions.scales?.x,
                     y: {
@@ -577,7 +577,7 @@ const ChartsSection = ({
                       min: 0,
                       max: 1,
                       ticks: {
-                        callback: (value) => `${Number(value) * 100}%`
+                        callback: (value: string | number) => `${Number(value) * 100}%`
                       },
                       title: {
                         display: true,
@@ -600,9 +600,9 @@ const ChartsSection = ({
               </div>
             </header>
             <div className={styles.chartBody}>
-              <Chart
+              <Chart<'bar' | 'line'>
                 options={{
-                  ...baseBarOptions,
+                  ...(baseBarOptions as ChartOptions<'bar' | 'line'>),
                   scales: {
                     x: baseBarOptions.scales?.x,
                     y: {

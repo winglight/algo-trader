@@ -205,6 +205,13 @@ def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
                 "value": value,
                 "label": label,
                 "description": description,
+                "instruments": [
+                    item.strip()
+                    for item in instruments.split(",")
+                    if item.strip()
+                ]
+                if instruments
+                else [],
             }
         )
 
@@ -446,6 +453,20 @@ class ScreenerService:
         schedule_payload = config.screener_schedule or {}
         run_at = datetime.now(timezone.utc)
         trading_date = self._resolve_trading_date(run_at, schedule_payload)
+        try:
+            local_tz = ZoneInfo(schedule_payload.get("timezone") or self._market_timezone)
+            local_run = run_at.astimezone(local_tz)
+            LOGGER.warning(
+                "Screener run started | id=%s strategy=%s run_at=%s local_run=%s trading_date=%s manual=%s",
+                record.id,
+                record.title,
+                run_at.isoformat(),
+                local_run.isoformat(),
+                trading_date.isoformat(),
+                manual,
+            )
+        except Exception:
+            LOGGER.debug("Failed to log screener run timing", exc_info=True)
         symbols = await self._execute_scan(profile)
         run_id = uuid4().hex
 
@@ -466,6 +487,15 @@ class ScreenerService:
             result_count=len(symbols),
             symbols=symbols,
         )
+        if not symbols:
+            LOGGER.warning(
+                "Screener run produced no symbols | id=%s strategy=%s run_id=%s trading_date=%s profile=%s",
+                record.id,
+                record.title,
+                run_id,
+                trading_date.isoformat(),
+                profile,
+            )
         await self._publish_event(
             "screener_run_completed",
             {
@@ -528,15 +558,30 @@ class ScreenerService:
             LOGGER.debug("Failed to log screener scan profile", exc_info=True)
         client = self._ib_client_factory()
         try:
-            results = await client.request_scanner_data(payload, tag_filters=tag_filters)
+            results = await client.request_scanner_data(
+                payload,
+                tag_filters=tag_filters,
+                stream_seconds=10.0,
+            )
         except IBMarketDataError as exc:
             LOGGER.exception("IB scanner request failed: %s", exc)
             raise
         finally:
             await client.disconnect()
+        if not results:
+            LOGGER.warning(
+                "IB scanner returned 0 results | payload=%s tag_filters=%s",
+                payload,
+                tag_filters,
+            )
         LOGGER.info("Screener scan completed | results=%s", len(results))
         normalized: list[dict[str, Any]] = []
         for index, entry in enumerate(results):
+            if index == 0:
+                try:
+                    LOGGER.warning("IB scanner sample entry | raw=%s", entry)
+                except Exception:
+                    LOGGER.debug("Failed to log IB scanner sample entry", exc_info=True)
             symbol = (
                 entry.get("symbol")
                 or entry.get("localSymbol")
@@ -552,6 +597,21 @@ class ScreenerService:
                     "rank": entry.get("rank", index + 1),
                     "metadata": entry,
                 }
+            )
+        try:
+            if normalized:
+                LOGGER.warning(
+                    "Screener normalized symbols | count=%s sample=%s",
+                    len(normalized),
+                    normalized[0],
+                )
+        except Exception:
+            LOGGER.debug("Failed to log normalized screener symbols", exc_info=True)
+        if results and not normalized:
+            LOGGER.warning(
+                "IB scanner results lacked symbols | payload=%s sample=%s",
+                payload,
+                results[0] if results else None,
             )
         return normalized
 
@@ -601,10 +661,10 @@ class ScreenerService:
         timezone_name = schedule_payload.get("timezone") or self._market_timezone
         local = moment.astimezone(ZoneInfo(str(timezone_name)))
         if local.weekday() >= 5:
-            return self._previous_business_day(local.date())
+            return self._next_business_day(local.date())
         if local.time() < _MARKET_OPEN_TIME:
-            return self._previous_business_day(local.date())
-        return local.date()
+            return local.date()
+        return self._next_business_day(local.date())
 
     def _market_closed(self, moment: datetime, trading_date: date) -> bool:
         local = moment.astimezone(ZoneInfo(self._market_timezone))
@@ -619,6 +679,12 @@ class ScreenerService:
         while prior.weekday() >= 5:
             prior -= timedelta(days=1)
         return prior
+
+    def _next_business_day(self, current: date) -> date:
+        nxt = current + timedelta(days=1)
+        while nxt.weekday() >= 5:
+            nxt += timedelta(days=1)
+        return nxt
 
     async def _fetch_daily_prices(
         self, symbol: str, trading_date: date

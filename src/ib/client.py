@@ -575,6 +575,7 @@ class IBAsyncClient:
         payload: Mapping[str, Any],
         *,
         tag_filters: Iterable[Mapping[str, Any]] | None = None,
+        stream_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
         """Execute an IB scanner request and normalize the results."""
 
@@ -589,11 +590,70 @@ class IBAsyncClient:
             LOGGER.debug("Failed to log IB scanner request payload", exc_info=True)
 
         async def fetch(ib: IB) -> list[dict[str, Any]]:
+            req_stream = getattr(ib, "reqScannerSubscription", None)
             method = getattr(ib, "reqScannerDataAsync", None)
-            if method is None:
+            if method is None and not callable(req_stream):
                 raise IBMarketDataError("IB client does not support scanner data requests")
+            if callable(req_stream):
+                try:
+                    sig = inspect.signature(req_stream)
+                except (TypeError, ValueError):
+                    sig = None
+                kwargs: dict[str, Any] = {}
+                if sig is not None:
+                    params = sig.parameters
+                    if "scannerSubscriptionFilterOptions" in params:
+                        kwargs["scannerSubscriptionFilterOptions"] = tags
+                    elif "filterOptions" in params:
+                        kwargs["filterOptions"] = tags
+                scan_data = req_stream(subscription, **kwargs)  # type: ignore[misc]
+                cancel = getattr(ib, "cancelScannerSubscription", None)
+                try:
+                    wait_for = float(stream_seconds) if stream_seconds is not None else 5.0
+                    if wait_for > 0:
+                        await asyncio.sleep(wait_for)
+                    data = list(scan_data)
+                    if data:
+                        try:
+                            sample = data[0]
+                            details = getattr(sample, "contractDetails", None)
+                            contract = getattr(details, "contract", None) if details is not None else None
+                            LOGGER.warning(
+                                "IB scanner raw sample | entry=%s contractDetails=%s contract=%s",
+                                sample,
+                                details,
+                                contract,
+                            )
+                        except Exception:
+                            LOGGER.debug("Failed to log IB scanner raw sample", exc_info=True)
+                    return [_scanner_data_to_dict(entry) for entry in data]
+                finally:
+                    if callable(cancel):
+                        with suppress(Exception):
+                            cancel(scan_data)
+                return []
             try:
-                data = await method(subscription, tags)  # type: ignore[misc]
+                data = None
+                try:
+                    sig = inspect.signature(method)
+                except (TypeError, ValueError):
+                    sig = None
+                if sig is not None:
+                    parameters = sig.parameters
+                    kwargs: dict[str, Any] = {}
+                    if "scannerSubscriptionFilterOptions" in parameters:
+                        kwargs["scannerSubscriptionFilterOptions"] = tags
+                    elif "filterOptions" in parameters:
+                        kwargs["filterOptions"] = tags
+                    elif "scannerSubscriptionOptions" in parameters:
+                        # IB uses misc options for manual-only; avoid sending filters there.
+                        kwargs = {}
+                    if kwargs:
+                        data = await method(subscription, **kwargs)  # type: ignore[misc]
+                    else:
+                        data = await method(subscription)  # type: ignore[misc]
+                else:
+                    data = await method(subscription, tags)  # type: ignore[misc]
             except TypeError:
                 data = await method(subscription)  # type: ignore[misc]
             return [_scanner_data_to_dict(entry) for entry in (data or [])]
@@ -3248,11 +3308,26 @@ def _scanner_data_to_dict(entry: Any) -> dict[str, Any]:
         payload["rank"] = rank
     contract = getattr(entry, "contractDetails", None) or getattr(entry, "contract", None)
     if contract is not None:
-        payload["symbol"] = getattr(contract, "symbol", None)
-        payload["localSymbol"] = getattr(contract, "localSymbol", None)
-        payload["exchange"] = getattr(contract, "exchange", None)
-        payload["primaryExchange"] = getattr(contract, "primaryExchange", None)
-        payload["currency"] = getattr(contract, "currency", None)
+        base_contract = getattr(contract, "contract", None) or contract
+        raw_symbol = getattr(base_contract, "symbol", None)
+        local_symbol = getattr(base_contract, "localSymbol", None)
+        payload["symbol_raw"] = raw_symbol
+        payload["localSymbol"] = local_symbol
+        payload["symbol"] = local_symbol or raw_symbol
+        payload["exchange"] = getattr(base_contract, "exchange", None)
+        payload["primaryExchange"] = getattr(base_contract, "primaryExchange", None)
+        payload["currency"] = getattr(base_contract, "currency", None)
+        payload["secType"] = getattr(base_contract, "secType", None)
+        payload["conId"] = getattr(base_contract, "conId", None)
+        if not payload.get("symbol"):
+            try:
+                LOGGER.warning(
+                    "Scanner entry missing symbol | contractDetails=%s base_contract=%s",
+                    contract,
+                    base_contract,
+                )
+            except Exception:
+                LOGGER.debug("Failed to log scanner contractDetails snapshot", exc_info=True)
     else:
         payload["symbol"] = getattr(entry, "symbol", None)
     if hasattr(entry, "details") and not contract:

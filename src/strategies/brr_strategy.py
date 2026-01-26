@@ -110,12 +110,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     file_path: str = field(default="src/strategies/brr_strategy.py", init=False)
 
     def __post_init__(self) -> None:
-        super().__post_init__()
         self.entry_timeframe = (self.entry_timeframe or "1m").lower()
         if self.entry_timeframe not in {"1m", "5m"}:
             self.entry_timeframe = "1m"
         self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
         self.intervals = [self._entry_interval, self._trend_interval]
+        
+        super().__post_init__()
         self._refresh_interval_state()
         
         self.default_quantity = max(1, int(self.default_quantity))
@@ -1105,8 +1106,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     if not item:
                         continue
                     closed = self._ingest_bar_payload(item)
-                    if closed is not None:
-                        aggregated.append(closed)
+                    if closed:
+                        # Handle list return from _ingest_bar_payload
+                        closed_events = closed if isinstance(closed, list) else [closed]
+                        aggregated.extend(closed_events)
                 leftovers = self._flush_unified_bucket(close_partial=True)
                 if leftovers:
                     aggregated.extend(leftovers)

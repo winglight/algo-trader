@@ -29,15 +29,18 @@ frontend_dir="${project_root}/frontend"
 
 run_install() {
   ensure_npm
-  cd "$frontend_dir"
+  if [ ! -f "${frontend_dir}/package.json" ]; then
+    echo "frontend/package.json not found under ${frontend_dir}" >&2
+    exit 1
+  fi
   if [ -d node_modules ]; then
     return
   fi
 
   if [ -f package-lock.json ]; then
-    npm ci || npm install
+    npm --prefix "$frontend_dir" ci || npm --prefix "$frontend_dir" install
   else
-    npm install
+    npm --prefix "$frontend_dir" install
   fi
 }
 
@@ -45,9 +48,12 @@ run_npm_script() {
   local script="$1"
   shift || true
   ensure_npm
-  cd "$frontend_dir"
+  if [ ! -f "${frontend_dir}/package.json" ]; then
+    echo "frontend/package.json not found under ${frontend_dir}" >&2
+    exit 1
+  fi
   run_install
-  npm run "$script" -- "$@"
+  npm --prefix "$frontend_dir" run "$script" -- "$@"
 }
 
 command="${1:-}"

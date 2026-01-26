@@ -416,6 +416,9 @@ const buildScreenerProfile = (
     if (!key) {
       return;
     }
+    if (!definitionMap[key]) {
+      return;
+    }
     const value = parseScreenerFilterValue(filter.value, definitionMap[key] ?? null);
     if (value === null || value === undefined || value === '') {
       return;
@@ -1198,6 +1201,17 @@ function StrategyEditorModal({
       description: definition.description
     }));
   }, [screenerFilterDefinitions]);
+  const screenerFilterNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const definition of screenerFilterDefinitions) {
+      if (!definition.name) continue;
+      map.set(definition.name.toLowerCase(), definition.name);
+      if (definition.label) {
+        map.set(definition.label.toLowerCase(), definition.name);
+      }
+    }
+    return map;
+  }, [screenerFilterDefinitions]);
   const screenerInstrumentOptions = useMemo(() => {
     const options = screenerMetadata?.instruments ?? [];
     const seen = new Set<string>();
@@ -1222,24 +1236,6 @@ function StrategyEditorModal({
       return true;
     });
   }, [screenerMetadata?.locations]);
-  const screenerScanCodeOptions = useMemo(() => {
-    const options = screenerMetadata?.scanCodes ?? [];
-    const seen = new Set<string>();
-    return options.filter((option) => {
-      const key = option.value.trim().toLowerCase();
-      if (!key || seen.has(key)) {
-        return false;
-      }
-      seen.add(key);
-      return true;
-    });
-  }, [screenerMetadata?.scanCodes]);
-  const screenerFilterMap = useMemo(() => {
-    return screenerFilterDefinitions.reduce<Record<string, ScreenerFilterDefinition>>((acc, definition) => {
-      acc[definition.name] = definition;
-      return acc;
-    }, {});
-  }, [screenerFilterDefinitions]);
 
   const normalizedOptionText = useCallback((value: string) => value.trim().toLowerCase(), []);
   const resolveInstrumentTokens = useCallback(
@@ -1273,6 +1269,38 @@ function StrategyEditorModal({
     },
     [normalizedOptionText, screenerInstrumentOptions]
   );
+
+  const screenerScanCodeOptions = useMemo(() => {
+    const options = screenerMetadata?.scanCodes ?? [];
+    const seen = new Set<string>();
+    const filtered = options.filter((option) => {
+      const key = option.value.trim().toLowerCase();
+      if (!key || seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+    const instrumentTokens = resolveInstrumentTokens(formState.screenerInstrument);
+    if (!instrumentTokens.length) {
+      return filtered;
+    }
+    return filtered.filter((option) => {
+      const instruments = option.instruments ?? [];
+      if (!instruments.length) {
+        return true;
+      }
+      return instruments.some((entry) =>
+        instrumentTokens.includes(entry.trim().toUpperCase())
+      );
+    });
+  }, [formState.screenerInstrument, screenerMetadata?.scanCodes, resolveInstrumentTokens]);
+  const screenerFilterMap = useMemo(() => {
+    return screenerFilterDefinitions.reduce<Record<string, ScreenerFilterDefinition>>((acc, definition) => {
+      acc[definition.name] = definition;
+      return acc;
+    }, {});
+  }, [screenerFilterDefinitions]);
 
   const screenerInstrumentTokens = useMemo(
     () => resolveInstrumentTokens(formState.screenerInstrument),
@@ -1388,6 +1416,15 @@ function StrategyEditorModal({
       }
       if (!formState.screenerNumberOfRows.trim()) {
         setValidationError('请输入 Number of Rows');
+        return;
+      }
+      const validFilterNames = new Set(screenerFilterDefinitions.map((def) => def.name));
+      const invalidFilter = formState.screenerFilters.find((filter) => {
+        const key = filter.field.trim();
+        return key && !validFilterNames.has(key);
+      });
+      if (invalidFilter) {
+        setValidationError('筛选字段无效，请从列表中选择有效字段');
         return;
       }
     }
@@ -1697,7 +1734,13 @@ function StrategyEditorModal({
                             value={filter.field}
                             options={screenerFilterOptions}
                             placeholder={t('modals.strategy_editor.screener_filters.field.placeholder')}
-                            onChange={(value) => updateScreenerFilter(filter.id, 'field', value)}
+                            onChange={(value) => {
+                              const normalized = value.trim().toLowerCase();
+                              const canonical = normalized
+                                ? screenerFilterNameMap.get(normalized)
+                                : undefined;
+                              updateScreenerFilter(filter.id, 'field', canonical ?? value);
+                            }}
                           />
                         </label>
                         <label className={styles.field}>
