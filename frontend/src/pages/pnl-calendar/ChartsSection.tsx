@@ -12,6 +12,7 @@ import {
   type ChartOptions
 } from 'chart.js';
 import { Bar, Chart, Line } from 'react-chartjs-2';
+import clsx from 'clsx';
 import styles from './PnLCalendarPage.module.css';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, Tooltip, Legend, Filler);
@@ -37,6 +38,13 @@ interface WeeklySeriesData {
   avgWinLossRatio: Array<number | null>;
 }
 
+interface SymbolPerformanceRow {
+  symbol: string;
+  profit: number;
+  loss: number;
+  trades: number;
+}
+
 interface ChartsSectionProps {
   dailyNet: SeriesData;
   dailyCumulative: SeriesData;
@@ -44,6 +52,8 @@ interface ChartsSectionProps {
   durationPerformance: DualSeriesData;
   timePerformance: DualSeriesData;
   symbolPerformance: SeriesData;
+  topProfitableSymbols: SymbolPerformanceRow[];
+  mostLossSymbols: SymbolPerformanceRow[];
   weeklyStats: WeeklySeriesData;
 }
 
@@ -89,6 +99,15 @@ const baseBarOptions: ChartOptions<'bar'> = {
   }
 };
 
+const formatPnlValue = (value: number): string => {
+  const formatter = new Intl.NumberFormat('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${formatter.format(value)}`;
+};
+
 const ChartsSection = ({
   dailyNet,
   dailyCumulative,
@@ -96,6 +115,8 @@ const ChartsSection = ({
   durationPerformance,
   timePerformance,
   symbolPerformance,
+  topProfitableSymbols,
+  mostLossSymbols,
   weeklyStats
 }: ChartsSectionProps) => {
   const isEmpty =
@@ -103,6 +124,8 @@ const ChartsSection = ({
     durationPerformance.labels.length === 0 &&
     timePerformance.labels.length === 0 &&
     symbolPerformance.labels.length === 0 &&
+    topProfitableSymbols.length === 0 &&
+    mostLossSymbols.length === 0 &&
     weeklyStats.labels.length === 0;
 
   const durationData: ChartData<'bar' | 'line'> = {
@@ -422,6 +445,108 @@ const ChartsSection = ({
                   ]
                 }}
               />
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Top Profitable</h3>
+                <p className={styles.chartSubtitle}>盈利贡献最高的标的明细。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              {topProfitableSymbols.length ? (
+                <div className={styles.tableWrapper}>
+                  <table className={styles.detailTable}>
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Profit</th>
+                        <th>Loss</th>
+                        <th>Trades</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {topProfitableSymbols.map((row) => (
+                        <tr key={`profit-${row.symbol}`}>
+                          <td>{row.symbol}</td>
+                          <td
+                            className={clsx({
+                              [styles.positive]: row.profit > 0,
+                              [styles.negative]: row.profit < 0
+                            })}
+                          >
+                            {formatPnlValue(row.profit)}
+                          </td>
+                          <td
+                            className={clsx({
+                              [styles.positive]: row.loss > 0,
+                              [styles.negative]: row.loss < 0
+                            })}
+                          >
+                            {formatPnlValue(row.loss)}
+                          </td>
+                          <td>{row.trades}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className={styles.emptyState}>暂无可展示的盈利标的。</div>
+              )}
+            </div>
+          </article>
+
+          <article className={styles.chartCard}>
+            <header className={styles.chartHeader}>
+              <div>
+                <h3 className={styles.chartTitle}>Most Loss</h3>
+                <p className={styles.chartSubtitle}>亏损贡献最高的标的明细。</p>
+              </div>
+            </header>
+            <div className={styles.chartBody}>
+              {mostLossSymbols.length ? (
+                <div className={styles.tableWrapper}>
+                  <table className={styles.detailTable}>
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Profit</th>
+                        <th>Loss</th>
+                        <th>Trades</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mostLossSymbols.map((row) => (
+                        <tr key={`loss-${row.symbol}`}>
+                          <td>{row.symbol}</td>
+                          <td
+                            className={clsx({
+                              [styles.positive]: row.profit > 0,
+                              [styles.negative]: row.profit < 0
+                            })}
+                          >
+                            {formatPnlValue(row.profit)}
+                          </td>
+                          <td
+                            className={clsx({
+                              [styles.positive]: row.loss > 0,
+                              [styles.negative]: row.loss < 0
+                            })}
+                          >
+                            {formatPnlValue(row.loss)}
+                          </td>
+                          <td>{row.trades}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className={styles.emptyState}>暂无可展示的亏损标的。</div>
+              )}
             </div>
           </article>
 
