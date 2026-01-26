@@ -742,7 +742,7 @@ function PnLCalendarPage() {
     const symbolMap = new Map<string, number>();
     const weekMap = new Map<
       string,
-      { net: number; trades: number; wins: number; losses: number }
+      { net: number; trades: number; wins: number; losses: number; profitAmount: number; lossAmount: number }
     >();
 
     filteredTrades.forEach((trade) => {
@@ -784,7 +784,7 @@ function PnLCalendarPage() {
           const weekStart = startOfWeek(parsed);
           const weekKey = formatDateKey(weekStart);
           if (!weekMap.has(weekKey)) {
-            weekMap.set(weekKey, { net: 0, trades: 0, wins: 0, losses: 0 });
+            weekMap.set(weekKey, { net: 0, trades: 0, wins: 0, losses: 0, profitAmount: 0, lossAmount: 0 });
           }
           const entry = weekMap.get(weekKey);
           if (entry) {
@@ -792,8 +792,10 @@ function PnLCalendarPage() {
             entry.trades += 1;
             if (pnl > 0) {
               entry.wins += 1;
+              entry.profitAmount += pnl;
             } else if (pnl < 0) {
               entry.losses += 1;
+              entry.lossAmount += Math.abs(pnl);
             }
           }
         }
@@ -819,8 +821,16 @@ function PnLCalendarPage() {
     const weeklyNet = weeklyEntries.map(([, value]) => value.net);
     const weeklyTradeCount = weeklyEntries.map(([, value]) => value.trades);
     const weeklyWinRate = weeklyEntries.map(([, value]) => (value.trades ? value.wins / value.trades : 0));
-    const weeklyWins = weeklyEntries.map(([, value]) => value.wins);
-    const weeklyLosses = weeklyEntries.map(([, value]) => value.losses);
+    const weeklyProfitAmount = weeklyEntries.map(([, value]) => value.profitAmount);
+    const weeklyLossAmount = weeklyEntries.map(([, value]) => value.lossAmount);
+    const weeklyAvgWinLossRatio = weeklyEntries.map(([, value]) => {
+      if (!value.wins || !value.losses) {
+        return null;
+      }
+      const avgWin = value.profitAmount / value.wins;
+      const avgLoss = value.lossAmount / value.losses;
+      return avgLoss ? avgWin / avgLoss : null;
+    });
 
     return {
       dailyNet: { labels: dailyLabels, data: dailyNetValues },
@@ -834,8 +844,9 @@ function PnLCalendarPage() {
         net: weeklyNet,
         tradeCount: weeklyTradeCount,
         winRate: weeklyWinRate,
-        wins: weeklyWins,
-        losses: weeklyLosses
+        profitAmount: weeklyProfitAmount,
+        lossAmount: weeklyLossAmount,
+        avgWinLossRatio: weeklyAvgWinLossRatio
       }
     };
   }, [dayMap, filteredTrades, tradeDates]);
