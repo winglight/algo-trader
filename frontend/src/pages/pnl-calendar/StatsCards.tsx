@@ -5,11 +5,19 @@ interface StatsCardsProps {
   netPnl: number;
   totalTrades: number;
   winRate: number | null;
+  winCount: number;
+  lossCount: number;
+  flatCount: number;
   avgTradePnl: number | null;
   profitFactor: number | null;
+  avgWinLossRatio: number | null;
   maxDrawdown: number | null;
   avgDurationMinutes: number | null;
   avgDailyPnl: number | null;
+  profitDayRate: number | null;
+  dayWinCount: number;
+  dayLossCount: number;
+  dayFlatCount: number;
 }
 
 const formatPnlValue = (value: number | null): string => {
@@ -57,11 +65,19 @@ const StatsCards = ({
   netPnl,
   totalTrades,
   winRate,
+  winCount,
+  lossCount,
+  flatCount,
   avgTradePnl,
   profitFactor,
+  avgWinLossRatio,
   maxDrawdown,
   avgDurationMinutes,
-  avgDailyPnl
+  avgDailyPnl,
+  profitDayRate,
+  dayWinCount,
+  dayLossCount,
+  dayFlatCount
 }: StatsCardsProps) => {
   const cards = [
     {
@@ -78,7 +94,12 @@ const StatsCards = ({
     {
       label: '胜率',
       value: formatPercent(winRate),
-      footnote: '正收益订单占比'
+      footnote: `胜/平/负：${winCount}/${flatCount}/${lossCount}`
+    },
+    {
+      label: '盈利日率',
+      value: formatPercent(profitDayRate),
+      footnote: `胜/平/负：${dayWinCount}/${dayFlatCount}/${dayLossCount}`
     },
     {
       label: '平均单笔盈亏',
@@ -90,6 +111,11 @@ const StatsCards = ({
       label: 'Profit Factor',
       value: formatRatio(profitFactor),
       footnote: '总盈利 / 总亏损'
+    },
+    {
+      label: '平均盈利/亏损比',
+      value: formatRatio(avgWinLossRatio),
+      footnote: '平均盈利 / 平均亏损'
     },
     {
       label: '最大回撤',
