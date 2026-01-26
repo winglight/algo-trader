@@ -240,6 +240,20 @@ export const mapPnLCalendarTrades = (orders: OrderItem[]): PnLCalendarTrade[] =>
 };
 
 export const listPnLCalendarTrades = async (token: string): Promise<PnLCalendarTrade[]> => {
-  const orders = await listOrders(token, { status: ['Filled'] });
-  return mapPnLCalendarTrades(orders.items);
+  const pageSize = 500;
+  let page = 1;
+  let hasNext = true;
+  const items: OrderItem[] = [];
+
+  while (hasNext) {
+    const orders = await listOrders(token, { status: ['Filled'], page, pageSize });
+    items.push(...orders.items);
+    hasNext = orders.hasNext;
+    page += 1;
+    if (!orders.hasNext || orders.items.length === 0) {
+      break;
+    }
+  }
+
+  return mapPnLCalendarTrades(items);
 };
