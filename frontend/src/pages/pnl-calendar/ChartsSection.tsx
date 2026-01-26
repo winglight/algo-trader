@@ -32,8 +32,9 @@ interface WeeklySeriesData {
   net: number[];
   tradeCount: number[];
   winRate: number[];
-  wins: number[];
-  losses: number[];
+  profitAmount: number[];
+  lossAmount: number[];
+  avgWinLossRatio: Array<number | null>;
 }
 
 interface ChartsSectionProps {
@@ -167,6 +168,37 @@ const ChartsSection = ({
         type: 'line',
         borderColor: '#10b981',
         backgroundColor: 'rgba(16, 185, 129, 0.25)',
+        tension: 0.3,
+        yAxisID: 'y1'
+      }
+    ]
+  };
+
+  const weeklyWinLossAmountData: ChartData<'bar' | 'line'> = {
+    labels: weeklyStats.labels,
+    datasets: [
+      {
+        label: '盈利金额',
+        data: weeklyStats.profitAmount,
+        backgroundColor: 'rgba(34, 197, 94, 0.7)',
+        borderColor: 'rgba(34, 197, 94, 1)',
+        borderWidth: 1,
+        stack: 'amount'
+      },
+      {
+        label: '亏损金额',
+        data: weeklyStats.lossAmount,
+        backgroundColor: 'rgba(239, 68, 68, 0.7)',
+        borderColor: 'rgba(239, 68, 68, 1)',
+        borderWidth: 1,
+        stack: 'amount'
+      },
+      {
+        label: '平均盈亏比',
+        data: weeklyStats.avgWinLossRatio,
+        type: 'line',
+        borderColor: '#8b5cf6',
+        backgroundColor: 'rgba(139, 92, 246, 0.2)',
         tension: 0.3,
         yAxisID: 'y1'
       }
@@ -439,37 +471,36 @@ const ChartsSection = ({
             <header className={styles.chartHeader}>
               <div>
                 <h3 className={styles.chartTitle}>Weekly Win/Loss Analysis</h3>
-                <p className={styles.chartSubtitle}>周度胜负笔数分布。</p>
+                <p className={styles.chartSubtitle}>盈利金额/亏损金额堆叠柱 + 平均盈亏比折线。</p>
               </div>
             </header>
             <div className={styles.chartBody}>
-              <Bar
+              <Chart
                 options={{
                   ...baseBarOptions,
                   scales: {
                     x: baseBarOptions.scales?.x,
                     y: {
-                      stacked: true
+                      stacked: true,
+                      title: {
+                        display: true,
+                        text: '金额'
+                      }
+                    },
+                    y1: {
+                      position: 'right',
+                      grid: {
+                        drawOnChartArea: false
+                      },
+                      title: {
+                        display: true,
+                        text: '平均盈亏比'
+                      }
                     }
                   }
                 }}
-                data={{
-                  labels: weeklyStats.labels,
-                  datasets: [
-                    {
-                      label: '盈利笔数',
-                      data: weeklyStats.wins,
-                      backgroundColor: 'rgba(34, 197, 94, 0.7)',
-                      stack: 'winloss'
-                    },
-                    {
-                      label: '亏损笔数',
-                      data: weeklyStats.losses,
-                      backgroundColor: 'rgba(239, 68, 68, 0.7)',
-                      stack: 'winloss'
-                    }
-                  ]
-                }}
+                type="bar"
+                data={weeklyWinLossAmountData}
               />
             </div>
           </article>
