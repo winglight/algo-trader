@@ -228,6 +228,73 @@ class OrderServiceClient:
         payload = await self._request("POST", "/orders/sync", timeout=timeout)
         return OrderSyncResponse.model_validate(payload)
 
+    async def list_trade_logs(
+        self,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Fetch trade logs from the downstream service."""
+
+        return await self._request("GET", "/trade_logs", params=params, headers=headers)
+
+    async def get_trade_log(
+        self,
+        log_id: int,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Fetch a single trade log from the downstream service."""
+
+        return await self._request("GET", f"/trade_logs/{log_id}", params=params, headers=headers)
+
+    async def create_trade_log(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Create a trade log in the downstream service."""
+
+        return await self._request(
+            "POST",
+            "/trade_logs",
+            params=params,
+            json=dict(payload),
+            headers=headers,
+        )
+
+    async def update_trade_log(
+        self,
+        log_id: int,
+        payload: Mapping[str, Any],
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Update a trade log in the downstream service."""
+
+        return await self._request(
+            "PATCH",
+            f"/trade_logs/{log_id}",
+            params=params,
+            json=dict(payload),
+            headers=headers,
+        )
+
+    async def delete_trade_log(
+        self,
+        log_id: int,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        """Delete a trade log in the downstream service."""
+
+        await self._request("DELETE", f"/trade_logs/{log_id}", params=params, headers=headers)
+
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
@@ -244,6 +311,7 @@ class OrderServiceClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
     ) -> Any:
         client = await self._ensure_client()
@@ -253,6 +321,8 @@ class OrderServiceClient:
                 request_kwargs["params"] = params
             if json:
                 request_kwargs["json"] = json
+            if headers:
+                request_kwargs["headers"] = headers
             if timeout is not None:
                 request_kwargs["timeout"] = timeout
             response = await client.request(method, path, **request_kwargs)
@@ -262,6 +332,9 @@ class OrderServiceClient:
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
             raise OrderServiceResponseError(response.status_code, detail)
+
+        if response.status_code == 204 or not response.content:
+            return None
 
         try:
             data = response.json()

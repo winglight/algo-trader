@@ -437,9 +437,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
-        self.logger.debug("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
+        self.logger.warning("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
+            self.logger.warning("DEBUG_STRATEGY: on_candle normalized is None")
             return
         interval = normalize_interval_token(candle.get("interval")) or "1m"
         
@@ -535,10 +536,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _update_aggregations(self, candle: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
         if not hasattr(self, "_debug_agg_count"):
              self._debug_agg_count = 0
-             self.logger.debug("DEBUG_STRATEGY: Aggregators keys: %s", list(self._aggregators.keys()))
+             self.logger.warning("DEBUG_STRATEGY: Aggregators keys: %s", list(self._aggregators.keys()))
         self._debug_agg_count += 1
-        if self._debug_agg_count % 1000 == 0:
-             self.logger.debug("DEBUG_STRATEGY: Aggregating candle %s. Time=%s", self._debug_agg_count, candle.get('start'))
+        if self._debug_agg_count % 10 == 0:
+             self.logger.warning("DEBUG_STRATEGY: Aggregating candle %s. Time=%s", self._debug_agg_count, candle.get('start'))
 
         timestamp = candle.get("start")
         if not isinstance(timestamp, datetime):
@@ -649,9 +650,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             continue
                         closed = self._update_aggregations(normalized)
                         for hourly in closed.get("1h", []):
-                            self._process_hourly(hourly)
+                            await self._process_hourly(hourly)
                         for five in closed.get("5m", []):
-                            self._process_five_minute(five)
+                            await self._process_five_minute(five)
                         continue
                     try:
                         start_ts = parse_timestamp(item.get("timestamp") or item.get("start"))
@@ -672,9 +673,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     }
                     self._history[timeframe].append(bucket)
                     if timeframe == "1h":
-                        self._process_hourly(bucket)
+                        await self._process_hourly(bucket)
                     elif timeframe == "5m":
-                        self._process_five_minute(bucket)
+                        await self._process_five_minute(bucket)
             finally:
                 self._history_replay_in_progress = previous_replay_state
             return len(self._history.get(timeframe, [])) > ingested_before
@@ -765,7 +766,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     async def _process_hourly(self, candle: Mapping[str, Any]) -> None:
         close_price = candle["close"]
-        self.logger.info("DEBUG_STRATEGY: Processing hourly bar. Count=%s", len(self._history.get('1h', [])))
+        required_hourly = self._required_hourly_bars()
+        current_hourly_len = len(self._history.get('1h', []))
+        self.logger.warning("DEBUG_STRATEGY: Processing hourly bar. Count=%s, Required=%s, Close=%s", current_hourly_len, required_hourly, close_price)
+        
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
         ts = None
@@ -777,9 +781,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if len(self._history.get("1h", [])) < required_hourly:
             if self._history_replay_in_progress:
                 if len(self._history.get("1h", [])) % 10 == 0:
-                     self.logger.info("DEBUG_STRATEGY: Not enough hourly bars yet. Have %s, Need %s", len(self._history.get('1h', [])), required_hourly)
+                     self.logger.warning("DEBUG_STRATEGY: Not enough hourly bars yet. Have %s, Need %s", len(self._history.get('1h', [])), required_hourly)
                 self._hourly_bias_value = None
                 return
+            self.logger.warning("DEBUG_STRATEGY: Insufficient hourly bars. Have %s, Need %s. Waiting for backfill.", len(self._history.get("1h", [])), required_hourly)
             self._telemetry_log_signal_waiting(
                 step="小时级别EMA",
                 reason="等待足够的1小时K线以确定趋势偏向",
@@ -804,6 +809,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     backfilled = await self._backfill_history_with_fallback(
                         timeframe="1h", min_bars=required_hourly, minutes_per_bar=60
                     )
+                    self.logger.warning("DEBUG_STRATEGY: Backfill result: %s", backfilled)
                 finally:
                     self._hourly_backfill_requested = False
                 if backfilled:
@@ -895,11 +901,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             ts = None
         self._maybe_exit(candle)
         if ema21 is None or ema50 is None or ema200 is None:
+            self.logger.warning("DEBUG_STRATEGY: Missing 5m EMAs. 21=%s, 50=%s, 200=%s", ema21, ema50, ema200)
             return
         self._update_touch_counters(candle, ema21, ema50, ema200)
         if len(self._history.get("5m", [])) < self.min_five_bars:
             if self._history_replay_in_progress:
                 return
+            self.logger.warning("DEBUG_STRATEGY: Insufficient 5m bars. Have %s, Need %s", len(self._history.get("5m", [])), self.min_five_bars)
             self._telemetry_log_signal_waiting(
                 step="五分钟历史",
                 reason="等待足够的5分钟K线以计算RSI/EMA",

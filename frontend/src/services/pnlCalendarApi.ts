@@ -27,7 +27,7 @@ const resolveDateTime = (value?: string | null): string | null => {
 };
 
 const resolveOrderDateTime = (order: OrderItem): string | null => {
-  const candidates = [order.executedAt, order.updatedAt, order.createdAt];
+  const candidates = [order.executedAt, order.updatedAt, order.createdAt, resolveRawDateTime(order)];
   for (const candidate of candidates) {
     const resolved = resolveDateTime(candidate);
     if (resolved) {
@@ -74,6 +74,52 @@ const resolveRawOpenDateTime = (order: OrderItem): string | null => {
         return resolved;
       }
       continue;
+    }
+    if (typeof value === 'number') {
+      const date = new Date(value);
+      if (!Number.isNaN(date.valueOf())) {
+        return date.toISOString();
+      }
+    }
+  }
+
+  return null;
+};
+
+const resolveRawDateTime = (order: OrderItem): string | null => {
+  const raw = order.raw;
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+
+  const candidates = [
+    'executed_at',
+    'executedAt',
+    'filled_at',
+    'filledAt',
+    'fill_time',
+    'fillTime',
+    'last_fill_time',
+    'lastFillTime',
+    'trade_time',
+    'tradeTime',
+    'timestamp',
+    'created_at',
+    'createdAt',
+    'updated_at',
+    'updatedAt'
+  ];
+
+  for (const key of candidates) {
+    if (!(key in raw)) {
+      continue;
+    }
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value === 'string') {
+      const resolved = resolveDateTime(value);
+      if (resolved) {
+        return resolved;
+      }
     }
     if (typeof value === 'number') {
       const date = new Date(value);
@@ -219,17 +265,22 @@ export const mapPnLCalendarTrades = (orders: OrderItem[]): PnLCalendarTrade[] =>
   const timeline = buildSymbolTimeline(orders);
 
   return orders
-    .filter((order) => order.realizedPnl !== null && order.realizedPnl !== undefined)
+    .filter((order) => {
+      const realizedPresent = order.realizedPnl !== null && order.realizedPnl !== undefined;
+      const pnlPresent = order.pnl !== null && order.pnl !== undefined;
+      return realizedPresent || pnlPresent;
+    })
     .map((order) => {
       const dateTime = resolveOrderDateTime(order);
       const { strategy, strategyName } = resolveRawStrategy(order);
+      const realized = order.realizedPnl ?? order.pnl ?? 0;
       return {
         TransactionID: order.id,
         Symbol: order.symbol,
         TradeDate: resolveTradeDate(dateTime),
         DateTime: dateTime ?? '',
         Quantity: order.filled || order.quantity,
-        FifoPnlRealized: order.realizedPnl ?? 0,
+        FifoPnlRealized: realized,
         'Buy/Sell': order.side === 'sell' ? 'Sell' : 'Buy',
         OpenDateTime: inferOpenDateTime(order, dateTime, timeline),
         Instrument: resolveRawInstrument(order),
@@ -246,7 +297,7 @@ export const listPnLCalendarTrades = async (token: string): Promise<PnLCalendarT
   const items: OrderItem[] = [];
 
   while (hasNext) {
-    const orders = await listOrders(token, { status: ['Filled'], page, pageSize });
+    const orders = await listOrders(token, { page, pageSize });
     items.push(...orders.items);
     hasNext = orders.hasNext;
     page += 1;

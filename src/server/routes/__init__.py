@@ -19,6 +19,7 @@ from . import (
     reports,
     risk,
     strategy,
+    trade_logs,
     services,
     system,
     websocket,
@@ -55,3 +56,5 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(ai_model_ops.router)
     app.include_router(ai_model_ops.compat_router)
     app.include_router(news.router)
+    app.include_router(trade_logs.router)
+    app.include_router(trade_logs.compat_router)
