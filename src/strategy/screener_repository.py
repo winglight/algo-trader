@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from ..database import BaseRepository
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "ScreenerResultRepository",
@@ -162,6 +165,7 @@ class ScreenerResultRepository(BaseRepository):
         screener_schedule: Mapping[str, Any] | None,
         symbols: Iterable[Mapping[str, Any]],
     ) -> ScreenerResultRecord:
+        symbol_list = list(symbols)
         now = datetime.now(timezone.utc)
         run_at_value = _serialize_datetime(run_at)
         created_at = _serialize_datetime(now)
@@ -190,7 +194,22 @@ class ScreenerResultRepository(BaseRepository):
         )
         result_id = int(result.lastrowid)
 
-        await self._insert_symbols(result_id, symbols)
+        await self._insert_symbols(result_id, symbol_list)
+        if symbol_list:
+            try:
+                LOGGER.warning(
+                    "Inserted screener symbols | result_id=%s count=%s sample=%s",
+                    result_id,
+                    len(symbol_list),
+                    symbol_list[0],
+                )
+            except Exception:
+                LOGGER.debug("Failed to log screener symbol insert summary", exc_info=True)
+        else:
+            LOGGER.warning(
+                "Screener run saved with empty symbols | result_id=%s",
+                result_id,
+            )
         record = await self.get_result(result_id)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError("Failed to persist screener result")
@@ -202,6 +221,7 @@ class ScreenerResultRepository(BaseRepository):
         now = datetime.now(timezone.utc)
         created_at = _serialize_datetime(now)
         updated_at = created_at
+        inserted = 0
         for entry in symbols:
             symbol = str(entry.get("symbol") or "").strip()
             if not symbol:
@@ -231,6 +251,11 @@ class ScreenerResultRepository(BaseRepository):
                     created_at,
                     updated_at,
                 ],
+            )
+            inserted += 1
+        if inserted == 0:
+            LOGGER.warning(
+                "No screener symbols inserted | result_id=%s", result_id
             )
 
     async def list_results(self, strategy_ref_id: int) -> list[ScreenerResultRecord]:

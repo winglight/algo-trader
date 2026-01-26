@@ -76,9 +76,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
 
     def __post_init__(self) -> None:
+        self.intervals = ["1m", "5m", "1h"]
         super().__post_init__()
         
-        self.intervals = ["1m", "5m", "1h"]
         self._refresh_interval_state()
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
@@ -311,8 +311,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             min_bars=self.min_five_bars,
                             minutes_per_bar=5,
                         )
+                        if hasattr(backfilled, "__await__"):
+                            backfilled = await backfilled
                     else:
-                        backfilled = self._backfill_history_from_data_layer(
+                        backfilled = await self._backfill_history_from_data_layer(
                             timeframe="5m",
                             min_bars=self.min_five_bars,
                             minutes_per_bar=5,
@@ -787,7 +789,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "need_bars": required_hourly,
                     "symbol": self.symbol,
                 },
-                timestamp=ts,
+                timestamp=datetime.now(timezone.utc),
             )
             now_monotonic = self._monotonic_now()
             if now_monotonic < self._hourly_backfill_next_attempt:

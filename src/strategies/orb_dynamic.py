@@ -655,13 +655,16 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 continue
                             closed = self._ingest_bar_payload(item)
                             if closed:
-                                with self._candles_lock:
-                                    target = self.get_candles(self.interval)
-                                    # Avoid duplicates based on end time
-                                    if not target or target[-1].get("end") != closed.get("end"):
-                                        target.append(closed)
-                                        ingested_count += 1
-                                self.on_candle(closed)
+                                # Handle list return from _ingest_bar_payload
+                                closed_events = closed if isinstance(closed, list) else [closed]
+                                for event in closed_events:
+                                    with self._candles_lock:
+                                        target = self.get_candles(self.interval)
+                                        # Avoid duplicates based on end time
+                                        if not target or target[-1].get("end") != event.get("end"):
+                                            target.append(event)
+                                            ingested_count += 1
+                                    self.on_candle(event)
                     finally:
                         self._history_replay_in_progress = False
                     

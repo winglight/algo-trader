@@ -172,6 +172,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _candles: dict[str, Deque[Mapping[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    _multi_aggregators: dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
     _current_candle: dict[str, MutableMapping[str, Any] | None] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -997,6 +998,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     # ------------------------------------------------------------------
     async def _run_listener(self) -> None:
+        self.logger.debug(f"DEBUG: _run_listener STARTED for {self.name} {self.symbol} {self.intervals}")
         assert self._pubsub is not None
         
         # History loader logic needs to handle multiple intervals if applicable
@@ -1063,6 +1065,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         level="INFO",
                         tone="neutral",
                     )
+                    # Initialize downstream phases to idle (ready)
+                    self._telemetry_set_phase_status(self._PHASE_AGGREGATION, status="idle", status_code="active")
+                    self._telemetry_set_phase_status(self._PHASE_DISPATCH, status="idle", status_code="active")
+                    self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="idle", status_code="active")
+
                     async for message in stream:
                         if not self.active:
                             break
@@ -1070,12 +1077,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             continue
                         if not self._accept_tick(message):
                             continue
-                        event = await self._process_tick(message)
-                        if event is None:
+                        result = await self._process_tick(message)
+                        if result is None:
                             continue
-                        if event.get("is_closed") is False:
-                            continue
-                        await self._invoke_candle_handlers(event)
+                        events = result if isinstance(result, list) else [result]
+                        for event in events:
+                            if event.get("is_closed") is False:
+                                continue
+                            await self._invoke_candle_handlers(event)
                     backoff = 1.0
                 except asyncio.CancelledError:
                     raise
@@ -1169,7 +1178,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return True
 
     # ------------------------------------------------------------------
-    async def _process_tick(self, tick: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    async def _process_tick(self, tick: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+        if tick.get("interval") or tick.get("timeframe"):
+            return self._ingest_bar_payload(tick)
+
         price = tick.get("last")
         if price is None:
             price = tick.get("close")
@@ -1183,20 +1195,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return None
         size = _coerce_float(tick.get("last_size"), default=0.0)
         timestamp = _parse_timestamp(tick.get("timestamp"))
-        
-        # Determine which interval this tick belongs to.
-        # Since this method is legacy ticker-based aggregation, we assume it drives ALL subscribed intervals?
-        # Or just the primary one?
-        # The legacy ticker logic was designed for single interval.
-        # If multiple intervals are subscribed, we should technically aggregate for all of them.
-        
+
+        # Update aggregation status for legacy tick path
+        self._telemetry_set_phase_status(self._PHASE_AGGREGATION, status="processing", status_code="active")
+
         events = []
         for interval in self.intervals:
             delta = _interval_to_delta(interval)
             bucket = _floor_timestamp(timestamp, delta)
-            
+
             current = self._current_candle.get(interval)
-            
+
             if (
                 current is not None
                 and bucket > current["start"]
@@ -1204,15 +1213,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 closed = self._finalise_current(interval)
                 with self._candles_lock:
                     self._candles[interval].append(closed)
-                # We dispatch closed candles immediately
-                # But _process_tick returns a single event?
-                # This method signature suggests single return.
-                # We'll need to dispatch via _dispatch_closed inside the loop
-                # and return maybe the last one or None?
                 await self._dispatch_closed(closed)
                 self._current_candle[interval] = None
                 current = None
-            
+
             if current is None:
                 current = self._create_new_candle(bucket, price_value, interval)
                 self._current_candle[interval] = current
@@ -1220,24 +1224,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 current["close"] = price_value
                 current["high"] = max(current["high"], price_value)
                 current["low"] = min(current["low"], price_value)
-                
+
             current["volume"] += size
             current["last_timestamp"] = timestamp
-            
-            # We only record telemetry for primary interval to avoid spam/duplication?
+
             if interval == self.interval:
                 self._telemetry_record_data_event(
                     timestamp, current.get("volume", 0.0), interval=interval
                 )
-            
-            # We accumulate events but we can only return one.
-            # Legacy behavior expected one return value to dispatch.
-            # But we can dispatch directly.
-            # Let's return the event for the PRIMARY interval to maintain signature compatibility
-            if interval == self.interval:
                 events.append(self._build_event(current, is_closed=False))
 
-        return events[0] if events else None
+        return events
 
     # ------------------------------------------------------------------
     def _create_new_candle(self, start: datetime, price: float, interval: str | None = None) -> MutableMapping[str, Any]:
@@ -1380,9 +1377,35 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return aligned == timestamp
 
     # ------------------------------------------------------------------
+    def _resolve_multi_aggregator(
+        self,
+        target_interval: str,
+        source_interval_seconds: int,
+    ) -> MinuteBarAggregator:
+        if not hasattr(self, "_multi_aggregators"):
+            self._multi_aggregators = {}
+
+        aggregator = self._multi_aggregators.get(target_interval)
+        target_delta = _interval_to_delta(target_interval)
+
+        if aggregator is None or aggregator.interval != target_delta:
+            aggregator = MinuteBarAggregator(
+                target_delta,
+                symbol=self.symbol or None,
+                interval_label=target_interval,
+                source_interval_seconds=source_interval_seconds,
+            )
+            self._multi_aggregators[target_interval] = aggregator
+        else:
+            aggregator.symbol = self.symbol or None
+            aggregator.interval_label = target_interval
+
+        return aggregator
+
+    # ------------------------------------------------------------------
     def _ingest_bar_payload(
         self, payload: Mapping[str, Any], *, ts_ns: int | None = None
-    ) -> Mapping[str, Any] | None:
+    ) -> list[Mapping[str, Any]]:
         record = dict(payload)
         if record.get("timestamp") is None and ts_ns is not None:
             record["timestamp"] = ts_ns / 1_000_000_000
@@ -1405,76 +1428,63 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 record.pop("end", None)
                 record.pop("close_time", None)
 
-        if interval_hint in self.intervals and close_bool:
-            try:
-                delta = _interval_to_delta(interval_hint)
-            except ValueError:
-                delta = self._interval_delta
-            normalized = MinuteBarAggregator._normalise_record(record)
-            if normalized is None:
-                return None
-            timestamp = normalized["timestamp"]
-            if _floor_timestamp(timestamp, delta) != timestamp:
-                return None
-            if interval_hint == self.interval:
-                self._reset_unified_bucket()
-            start = _floor_timestamp(timestamp, delta)
-            return {
-                "symbol": self.symbol,
-                "interval": interval_hint,
-                "start": start,
-                "end": start + delta,
-                "open": normalized["open"],
-                "high": normalized["high"],
-                "low": normalized["low"],
-                "close": normalized["close"],
-                "volume": normalized["volume"],
-                "is_closed": True,
-                "is_partial": False,
-            }
+        self.logger.debug(f"DEBUG: Ingest {self.symbol} | hint={interval_hint} | close={close_bool} | candidates={self.intervals or [self.interval]}")
+        self._telemetry_set_phase_status(self._PHASE_AGGREGATION, status="processing", status_code="active")
+        # Ensure downstream phases are not stuck in awaiting_data if we are receiving data
+        self._telemetry_set_phase_status(self._PHASE_DISPATCH, status="idle", status_code="active")
+        self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="monitoring", status_code="active")
 
-        target_interval = self._interval_delta
-        target_seconds = int(target_interval.total_seconds())
-        if (
-            source_seconds is not None
-            and source_seconds > 0
-            and target_seconds % source_seconds != 0
-        ):
-            return None
-        aggregator = self._resolve_unified_aggregator(
-            source_interval_seconds=source_seconds
-        )
-        target_token = aggregator.interval_token
+        events: list[Mapping[str, Any]] = []
+        candidates = self.intervals if self.intervals else [self.interval]
 
-        if interval_hint is not None and interval_hint == target_token and close_bool:
-            normalized = MinuteBarAggregator._normalise_record(record)
-            if normalized is None:
-                return None
-            timestamp = normalized["timestamp"]
-            if _floor_timestamp(timestamp, target_interval) != timestamp:
-                return None
-            expected = aggregator.expected_samples
-            closed = self._build_unified_closed_bar(
-                normalized,
-                sample_count=expected,
-                expected_samples=expected,
-                is_partial=False,
-            )
-            self._reset_unified_bucket()
-            return closed
+        for target_interval in candidates:
+            # 1. Direct Match
+            if interval_hint == target_interval and close_bool:
+                try:
+                    delta = _interval_to_delta(target_interval)
+                except ValueError:
+                    delta = self._interval_delta
+                normalized = MinuteBarAggregator._normalise_record(record)
+                if normalized is not None:
+                    timestamp = normalized["timestamp"]
+                    if _floor_timestamp(timestamp, delta) == timestamp:
+                        if hasattr(self, "_multi_aggregators") and target_interval in self._multi_aggregators:
+                            self._multi_aggregators[target_interval].reset()
+                        events.append({
+                            "symbol": self.symbol,
+                            "interval": target_interval,
+                            "start": _floor_timestamp(timestamp, delta),
+                            "end": _floor_timestamp(timestamp, delta) + delta,
+                            "open": normalized["open"],
+                            "high": normalized["high"],
+                            "low": normalized["low"],
+                            "close": normalized["close"],
+                            "volume": normalized["volume"],
+                            "is_closed": True,
+                            "is_partial": False,
+                        })
 
-        if interval_hint is None and bar_size_hint is None and not (
-            record.get("end")
-            or record.get("close_time")
-            or record.get("start")
-            or record.get("open_time")
-        ):
-            return None
+            # 2. Aggregation
+            target_delta = _interval_to_delta(target_interval)
+            target_seconds = int(target_delta.total_seconds())
 
-        closed_buckets = aggregator.push(record, close_hint=close_bool)
-        if not closed_buckets:
-            return None
-        return closed_buckets[0]
+            if (
+                source_seconds is not None
+                and source_seconds > 0
+                and target_seconds > source_seconds
+                and target_seconds % source_seconds == 0
+            ):
+                aggregator = self._resolve_multi_aggregator(
+                    target_interval, source_seconds
+                )
+                closed_buckets = aggregator.push(record, close_hint=close_bool)
+                for bucket in closed_buckets:
+                    bucket_event = dict(bucket)
+                    bucket_event["interval"] = target_interval
+                    bucket_event["symbol"] = self.symbol
+                    events.append(bucket_event)
+
+        return events
 
     # ------------------------------------------------------------------
     async def _dispatch_closed(self, candle: Mapping[str, Any]) -> None:
@@ -2206,7 +2216,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
                 else:
                     effective_request = request
-                return await load_history_with_backoff(
+                records = await load_history_with_backoff(
                     manager,
                     effective_request,
                     start=start,
@@ -2214,6 +2224,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     interval=interval,
                     config=config,
                     logger=self.logger,
+                )
+                if records or not force_ib:
+                    return records
+                self.logger.debug(
+                    "Data layer backfill returned empty result with force_ib; falling back to market data service",
+                    extra={"symbol": request.symbol, "interval": request.interval},
                 )
             except DataSourceError:
                 if self._resolve_market_data_client() is None and raise_on_failure:
@@ -2320,6 +2336,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         interval=delta,
                         config=config,
                         raise_on_failure=True,
+                        force_ib=True,
                     )
                     history_list = list(history_records or [])
                     history_by_interval[interval] = history_list
@@ -2592,8 +2609,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             except Exception:
                 pass
         ts_ns = envelope.ts_ns
-        self._handle_runner_bar_payload(
-            payload, ts_ns=ts_ns, symbol_hint=envelope.symbol
+        self._schedule_coroutine(
+            self._handle_runner_bar_payload(
+                payload, ts_ns=ts_ns, symbol_hint=envelope.symbol
+            )
         )
 
     # ------------------------------------------------------------------
@@ -2634,6 +2653,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 pass
             return
 
+        # Update subscription status to connected on successful bar processing
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="connected",
+            status_code="data_received",
+            status_reason="Successfully processed incoming bar",
+            status_details={"symbol": self.symbol},
+            timestamp=datetime.now(timezone.utc),
+        )
+
         candidates: list[Mapping[str, Any]] = []
         bar_payload = payload.get("bar")
         payload_is_snapshot = bool(payload.get("is_snapshot"))
@@ -2672,7 +2701,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         )
             closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
             if closed_bar is not None:
-                candidates.append(closed_bar)
+                if isinstance(closed_bar, list):
+                    candidates.extend(closed_bar)
+                else:
+                    candidates.append(closed_bar)
             elif enriched_bar.get("is_closed") is False:
                 candidates.append(enriched_bar)
         elif isinstance(payload.get("bars"), Sequence):
@@ -2689,7 +2721,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     enriched_bar["is_closed"] = True
                 closed_bar = self._ingest_bar_payload(enriched_bar, ts_ns=ts_ns)
                 if closed_bar is not None:
-                    candidates.append(closed_bar)
+                    if isinstance(closed_bar, list):
+                        candidates.extend(closed_bar)
+                    else:
+                        candidates.append(closed_bar)
                 elif enriched_bar.get("is_closed") is False:
                     candidates.append(enriched_bar)
         else:
@@ -3057,6 +3092,18 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if asyncio.iscoroutine(res):
                 await res
             self._telemetry_set_phase_status(
+                self._PHASE_AGGREGATION,
+                status="active",
+                status_code="aggregated",
+                status_reason="Candle data aggregated",
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_DISPATCH,
+                status="active",
+                status_code="dispatched",
+                status_reason="Candle data dispatched",
+            )
+            self._telemetry_set_phase_status(
                 self._PHASE_SIGNALS,
                 status="active",
                 status_code="monitoring",
@@ -3071,6 +3118,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
         dispatcher = self._dispatch_event
         if dispatcher is None:
             return
+
+        # Update dispatch status to active
+        self._telemetry_set_phase_status(
+            self._PHASE_DISPATCH,
+            status="active",
+            status_code="dispatching",
+            status_reason="Dispatching candle event",
+        )
+
         coroutine = dispatcher(dict(snapshot))
         if asyncio.iscoroutine(coroutine):
             queued_orders = 0

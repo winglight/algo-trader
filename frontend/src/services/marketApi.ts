@@ -887,7 +887,7 @@ export const listActiveSubscriptions = async (
     if (typeof timeframe !== 'string' || !timeframe.trim()) {
       return null;
     }
-    let token = timeframe.trim().toLowerCase().replace('bar_', '');
+    const token = timeframe.trim().toLowerCase().replace('bar_', '');
     if (token.endsWith('mo') && token.length > 2) {
       const prefix = token.slice(0, -2);
       if (/^\d+$/.test(prefix)) {

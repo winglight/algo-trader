@@ -3273,6 +3273,7 @@ export interface ScreenerMetadataOption {
   value: string;
   label: string;
   description: string | null;
+  instruments?: string[] | null;
 }
 
 export interface ScreenerFilterDefinition {
@@ -3425,11 +3426,30 @@ const normalizeMetadataOption = (entry: unknown): ScreenerMetadataOption | null 
     const label = typeof rawLabel === 'string' ? rawLabel.trim() : String(rawLabel ?? '').trim();
     const description =
       typeof record.description === 'string' ? record.description.trim() : null;
+    const instruments = normalizeInstrumentList(record.instruments);
     return {
       value,
       label: label || value,
-      description: description || null
+      description: description || null,
+      instruments
     };
+  }
+  return null;
+};
+
+const normalizeInstrumentList = (value: unknown): string[] | null => {
+  if (Array.isArray(value)) {
+    const items = value
+      .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+      .filter((entry) => entry.length > 0);
+    return items.length ? items : null;
+  }
+  if (typeof value === 'string') {
+    const items = value
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    return items.length ? items : null;
   }
   return null;
 };

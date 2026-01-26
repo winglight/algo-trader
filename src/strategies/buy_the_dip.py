@@ -171,17 +171,20 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 continue
                             closed = self._ingest_bar_payload(item)
                             if closed:
-                                with self._candles_lock:
-                                    target = self.get_candles(self.interval)
-                                    # Avoid duplicates based on end time
-                                    if not target or target[-1].get("end") != closed.get("end"):
-                                        target.append(closed)
-                                        ingested_count += 1
-                                # We can optionally call on_candle here if we want to update indicators state
-                                # But since we are just filling the buffer, we might skip logic execution
-                                # However, for indicators like EMA/RSI to be correct, we SHOULD update them.
-                                # Since on_candle handles indicator updates, let's call it.
-                                self.on_candle(closed)
+                                # Handle list return from _ingest_bar_payload
+                                closed_events = closed if isinstance(closed, list) else [closed]
+                                for event in closed_events:
+                                    with self._candles_lock:
+                                        target = self.get_candles(self.interval)
+                                        # Avoid duplicates based on end time
+                                        if not target or target[-1].get("end") != event.get("end"):
+                                            target.append(event)
+                                            ingested_count += 1
+                                    # We can optionally call on_candle here if we want to update indicators state
+                                    # But since we are just filling the buffer, we might skip logic execution
+                                    # However, for indicators like EMA/RSI to be correct, we SHOULD update them.
+                                    # Since on_candle handles indicator updates, let's call it.
+                                    self.on_candle(event)
                     finally:
                         self._history_replay_in_progress = False
                     

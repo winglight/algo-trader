@@ -149,7 +149,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             continue
                         closed = self._ingest_bar_payload(item)
                         if closed:
-                            self._process_candle_event(closed)
+                            # Handle list return from _ingest_bar_payload
+                            closed_events = closed if isinstance(closed, list) else [closed]
+                            for event in closed_events:
+                                self._process_candle_event(event)
                 finally:
                     self._history_replay_in_progress = False
                     
