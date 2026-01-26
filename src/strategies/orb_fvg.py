@@ -209,7 +209,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         )
 
     # ------------------------------------------------------------------
-    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+    async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         if not bool(candle.get("is_closed", True)):
             return
         parsed = self._parse_timestamp(candle)
