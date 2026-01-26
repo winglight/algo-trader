@@ -1431,7 +1431,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self.logger.debug(f"DEBUG: Ingest {self.symbol} | hint={interval_hint} | close={close_bool} | candidates={self.intervals or [self.interval]}")
         self._telemetry_set_phase_status(self._PHASE_AGGREGATION, status="processing", status_code="active")
         # Ensure downstream phases are not stuck in awaiting_data if we are receiving data
-        self._telemetry_set_phase_status(self._PHASE_DISPATCH, status="idle", status_code="active")
+        self._telemetry_set_phase_status(self._PHASE_DISPATCH, status="monitoring", status_code="active")
         self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="monitoring", status_code="active")
 
         events: list[Mapping[str, Any]] = []

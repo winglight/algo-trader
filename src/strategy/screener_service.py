@@ -143,11 +143,25 @@ def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
         seen_instruments.add(key)
         label = _find_child_text(element, "name", "displayName", "shortName") or value
         description = _find_child_text(element, "group") or None
+        raw_filters: list[str] = []
+        for child in list(element):
+            if _local_tag(child.tag).lower() != "filters":
+                continue
+            text = _normalise_text(child.text)
+            if text:
+                raw_filters.append(text)
+        filters: list[str] = []
+        if raw_filters:
+            for raw in raw_filters:
+                filters.extend(
+                    [entry.strip() for entry in raw.split(",") if entry.strip()]
+                )
         instrument_types.append(
             {
                 "value": value,
                 "label": label,
                 "description": description,
+                "filters": sorted(set(filters)) if filters else [],
             }
         )
 
@@ -221,6 +235,9 @@ def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
         tag = _local_tag(element.tag).lower()
         if tag not in {"rangefilter", "simplefilter"}:
             continue
+        filter_group = _find_child_text(element, "id") or _extract_child_text(
+            element, {"id"}, attribute_candidates={"id"}
+        )
         category = _find_child_text(element, "category")
         for child in list(element):
             if _local_tag(child.tag) != "AbstractField":
@@ -254,6 +271,7 @@ def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
                     "label": label,
                     "type": "number",
                     "description": description,
+                    "group": filter_group,
                     "min": min_val,
                     "max": max_val,
                     "step": step,
@@ -554,6 +572,11 @@ class ScreenerService:
                 number_of_rows,
                 len(tag_filters),
             )
+            if tag_filters:
+                LOGGER.warning(
+                    "Screener scan filter tags | tags=%s",
+                    tag_filters,
+                )
         except Exception:
             LOGGER.debug("Failed to log screener scan profile", exc_info=True)
         client = self._ib_client_factory()

@@ -3274,6 +3274,7 @@ export interface ScreenerMetadataOption {
   label: string;
   description: string | null;
   instruments?: string[] | null;
+  filters?: string[] | null;
 }
 
 export interface ScreenerFilterDefinition {
@@ -3282,6 +3283,7 @@ export interface ScreenerFilterDefinition {
   type: string;
   description: string | null;
   options?: ScreenerMetadataOption[] | null;
+  group?: string | null;
   min?: number | null;
   max?: number | null;
   step?: number | null;
@@ -3427,17 +3429,36 @@ const normalizeMetadataOption = (entry: unknown): ScreenerMetadataOption | null 
     const description =
       typeof record.description === 'string' ? record.description.trim() : null;
     const instruments = normalizeInstrumentList(record.instruments);
+    const filters = normalizeStringList(record.filters);
     return {
       value,
       label: label || value,
       description: description || null,
-      instruments
+      instruments,
+      filters
     };
   }
   return null;
 };
 
 const normalizeInstrumentList = (value: unknown): string[] | null => {
+  if (Array.isArray(value)) {
+    const items = value
+      .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+      .filter((entry) => entry.length > 0);
+    return items.length ? items : null;
+  }
+  if (typeof value === 'string') {
+    const items = value
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    return items.length ? items : null;
+  }
+  return null;
+};
+
+const normalizeStringList = (value: unknown): string[] | null => {
   if (Array.isArray(value)) {
     const items = value
       .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
@@ -3488,6 +3509,7 @@ const normalizeFilterDefinitions = (entries: unknown): ScreenerFilterDefinition[
         type,
         description,
         options: options.length ? options : null,
+        group: typeof record.group === 'string' ? record.group : null,
         min: typeof record.min === 'number' ? record.min : null,
         max: typeof record.max === 'number' ? record.max : null,
         step: typeof record.step === 'number' ? record.step : null

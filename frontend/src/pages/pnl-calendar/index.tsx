@@ -264,7 +264,6 @@ function PnLCalendarPage() {
   const [logModalMode, setLogModalMode] = useState<'create' | 'view' | 'edit'>('create');
   const [activeLog, setActiveLog] = useState<TradeLogRecord | null>(null);
   const [logDate, setLogDate] = useState<string | null>(null);
-  const [showLogSidebar, setShowLogSidebar] = useState(false);
   const [showLogSidebar, setShowLogSidebar] = useState(true);
 
   useEffect(() => {
