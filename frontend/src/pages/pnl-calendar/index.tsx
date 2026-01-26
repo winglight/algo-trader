@@ -264,6 +264,29 @@ function PnLCalendarPage() {
     return Array.from(strategies).sort((a, b) => a.localeCompare(b));
   }, [allTrades]);
 
+  const baseSymbolOptions = useMemo(() => {
+    const symbols = new Set<string>();
+    allTrades.forEach((trade) => {
+      const base = extractBaseSymbol(trade.Symbol || '');
+      if (base) {
+        symbols.add(base);
+      }
+    });
+    return Array.from(symbols).sort((a, b) => a.localeCompare(b));
+  }, [allTrades]);
+
+  const baseSymbolSuggestions = useMemo(
+    () =>
+      baseSymbolOptions.flatMap((symbol) => {
+        const trimmed = symbol.trim();
+        if (!trimmed) {
+          return [];
+        }
+        return [trimmed, `${trimmed}*`];
+      }),
+    [baseSymbolOptions]
+  );
+
   const filteredTrades = useMemo(() => {
     const trimmedSymbol = symbolFilter.trim().toUpperCase();
     const isPrefix = trimmedSymbol.endsWith('*');
@@ -937,9 +960,15 @@ function PnLCalendarPage() {
               type="search"
               className={styles.filterInput}
               placeholder="例如 MNQ 或 MNQ*"
+              list="pnl-symbol-options"
               value={symbolFilter}
               onChange={(event) => setSymbolFilter(event.target.value)}
             />
+            <datalist id="pnl-symbol-options">
+              {baseSymbolSuggestions.map((symbol) => (
+                <option key={symbol} value={symbol} />
+              ))}
+            </datalist>
           </div>
           <div className={styles.filterField}>
             <label className={styles.filterLabel} htmlFor="pnl-strategy-filter">
