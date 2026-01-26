@@ -49,16 +49,16 @@ async def compute_weekly_trade_log_metrics(
     fills = await repository.list_filled_pnl_fills(start_dt, end_dt)
 
     pnl_values: list[float] = []
-    daily_totals: dict[date, float] = {}
+    daily_counts: dict[date, int] = {}
 
     for fill in fills:
+        fill_day = _fill_date(fill)
+        if fill_day is not None:
+            daily_counts[fill_day] = daily_counts.get(fill_day, 0) + 1
         pnl_value = _normalize_fill_pnl(fill)
         if pnl_value is None:
             continue
         pnl_values.append(pnl_value)
-        fill_day = _fill_date(fill)
-        if fill_day is not None:
-            daily_totals[fill_day] = daily_totals.get(fill_day, 0.0) + pnl_value
 
     total_trades = len(fills)
     if total_trades == 0:
@@ -77,8 +77,8 @@ async def compute_weekly_trade_log_metrics(
     max_loss = min(losses) if losses else None
     win_rate = (len(wins) / total_trades) if total_trades else None
     follows_daily_limit = None
-    if daily_totals:
-        follows_daily_limit = all(total >= 0 for total in daily_totals.values())
+    if daily_counts:
+        follows_daily_limit = all(count <= 3 for count in daily_counts.values())
 
     return {
         "weekly_total_trades": total_trades,
