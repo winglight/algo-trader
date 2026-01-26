@@ -264,6 +264,7 @@ function PnLCalendarPage() {
   const [logModalMode, setLogModalMode] = useState<'create' | 'view' | 'edit'>('create');
   const [activeLog, setActiveLog] = useState<TradeLogRecord | null>(null);
   const [logDate, setLogDate] = useState<string | null>(null);
+  const [showLogSidebar, setShowLogSidebar] = useState(false);
   const [showLogSidebar, setShowLogSidebar] = useState(true);
 
   useEffect(() => {
@@ -903,6 +904,7 @@ function PnLCalendarPage() {
     setActiveLog(existing);
     setLogModalMode(existing ? 'view' : 'create');
     setLogModalOpen(true);
+    setShowLogSidebar(true);
   };
 
   const handleOpenLog = (log: TradeLogRecord) => {
@@ -910,6 +912,7 @@ function PnLCalendarPage() {
     setActiveLog(log);
     setLogModalMode('view');
     setLogModalOpen(true);
+    setShowLogSidebar(true);
   };
 
   const handleEditLog = (log: TradeLogRecord) => {
@@ -917,6 +920,7 @@ function PnLCalendarPage() {
     setActiveLog(log);
     setLogModalMode('edit');
     setLogModalOpen(true);
+    setShowLogSidebar(true);
   };
 
   const handleCreateLog = () => {
@@ -925,6 +929,7 @@ function PnLCalendarPage() {
     setActiveLog(null);
     setLogModalMode('create');
     setLogModalOpen(true);
+    setShowLogSidebar(true);
   };
 
   const handleDeleteLog = (log: TradeLogRecord) => {
@@ -1118,68 +1123,11 @@ function PnLCalendarPage() {
           >
             日志
           </button>
+          <button type="button" className={styles.toolbarButton} onClick={handleCreateLog}>
+            新建日志
+          </button>
         </div>
       </section>
-      <section className={styles.summaryGrid}>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>月份净盈亏</span>
-          <strong
-            className={clsx(styles.summaryValue, {
-              [styles.positive]: monthSummary.netPnl > 0,
-              [styles.negative]: monthSummary.netPnl < 0
-            })}
-          >
-            {formatPnlValue(monthSummary.netPnl)}
-          </strong>
-          <span className={styles.summaryFootnote}>{monthLabel} 汇总</span>
-        </article>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>交易笔数 / 标的数</span>
-          <strong className={styles.summaryValue}>
-            {monthSummary.tradeCount} / {monthSummary.symbolCount}
-          </strong>
-          <span className={styles.summaryFootnote}>统计当月成交记录</span>
-        </article>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>胜率</span>
-          <strong className={styles.summaryValue}>{formatPercent(monthSummary.winRate)}</strong>
-          <span className={styles.summaryFootnote}>正收益订单占比</span>
-        </article>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>ROI</span>
-          <strong className={styles.summaryValue}>{formatPercent(monthSummary.roi)}</strong>
-          <span className={styles.summaryFootnote}>净盈亏 / 总波动</span>
-        </article>
-      </section>
-      <StatsCards
-        netPnl={stats.netPnl}
-        totalTrades={stats.totalTrades}
-        winRate={stats.winRate}
-        winCount={stats.winCount}
-        lossCount={stats.lossCount}
-        flatCount={stats.flatCount}
-        avgTradePnl={stats.avgTradePnl}
-        profitFactor={stats.profitFactor}
-        avgWinLossRatio={stats.avgWinLossRatio}
-        maxDrawdown={stats.maxDrawdown}
-        avgDurationMinutes={stats.avgDurationMinutes}
-        avgDailyPnl={stats.avgDailyPnl}
-        profitDayRate={stats.profitDayRate}
-        dayWinCount={stats.dayWinCount}
-        dayLossCount={stats.dayLossCount}
-        dayFlatCount={stats.dayFlatCount}
-      />
-      <ChartsSection
-        dailyNet={chartsData.dailyNet}
-        dailyCumulative={chartsData.dailyCumulative}
-        drawdown={chartsData.drawdown}
-        durationPerformance={chartsData.durationPerformance}
-        timePerformance={chartsData.timePerformance}
-        symbolPerformance={chartsData.symbolPerformance}
-        topProfitableSymbols={chartsData.topProfitableSymbols}
-        mostLossSymbols={chartsData.mostLossSymbols}
-        weeklyStats={chartsData.weeklyStats}
-      />
       <section
         className={clsx(styles.calendarLayout, {
           [styles.calendarLayoutExpanded]: !showLogSidebar
@@ -1310,7 +1258,6 @@ function PnLCalendarPage() {
             onOpen={handleOpenLog}
             onEdit={handleEditLog}
             onDelete={handleDeleteLog}
-            onCreate={handleCreateLog}
           />
         </div>
       </section>
@@ -1322,6 +1269,66 @@ function PnLCalendarPage() {
           onClick={handleToggleLogSidebar}
         />
       ) : null}
+      <section className={styles.summaryGrid}>
+        <article className={styles.summaryCard}>
+          <span className={styles.summaryLabel}>月份净盈亏</span>
+          <strong
+            className={clsx(styles.summaryValue, {
+              [styles.positive]: monthSummary.netPnl > 0,
+              [styles.negative]: monthSummary.netPnl < 0
+            })}
+          >
+            {formatPnlValue(monthSummary.netPnl)}
+          </strong>
+          <span className={styles.summaryFootnote}>{monthLabel} 汇总</span>
+        </article>
+        <article className={styles.summaryCard}>
+          <span className={styles.summaryLabel}>交易笔数 / 标的数</span>
+          <strong className={styles.summaryValue}>
+            {monthSummary.tradeCount} / {monthSummary.symbolCount}
+          </strong>
+          <span className={styles.summaryFootnote}>统计当月成交记录</span>
+        </article>
+        <article className={styles.summaryCard}>
+          <span className={styles.summaryLabel}>胜率</span>
+          <strong className={styles.summaryValue}>{formatPercent(monthSummary.winRate)}</strong>
+          <span className={styles.summaryFootnote}>正收益订单占比</span>
+        </article>
+        <article className={styles.summaryCard}>
+          <span className={styles.summaryLabel}>ROI</span>
+          <strong className={styles.summaryValue}>{formatPercent(monthSummary.roi)}</strong>
+          <span className={styles.summaryFootnote}>净盈亏 / 总波动</span>
+        </article>
+      </section>
+      <StatsCards
+        netPnl={stats.netPnl}
+        totalTrades={stats.totalTrades}
+        winRate={stats.winRate}
+        winCount={stats.winCount}
+        lossCount={stats.lossCount}
+        flatCount={stats.flatCount}
+        avgTradePnl={stats.avgTradePnl}
+        profitFactor={stats.profitFactor}
+        avgWinLossRatio={stats.avgWinLossRatio}
+        maxDrawdown={stats.maxDrawdown}
+        avgDurationMinutes={stats.avgDurationMinutes}
+        avgDailyPnl={stats.avgDailyPnl}
+        profitDayRate={stats.profitDayRate}
+        dayWinCount={stats.dayWinCount}
+        dayLossCount={stats.dayLossCount}
+        dayFlatCount={stats.dayFlatCount}
+      />
+      <ChartsSection
+        dailyNet={chartsData.dailyNet}
+        dailyCumulative={chartsData.dailyCumulative}
+        drawdown={chartsData.drawdown}
+        durationPerformance={chartsData.durationPerformance}
+        timePerformance={chartsData.timePerformance}
+        symbolPerformance={chartsData.symbolPerformance}
+        topProfitableSymbols={chartsData.topProfitableSymbols}
+        mostLossSymbols={chartsData.mostLossSymbols}
+        weeklyStats={chartsData.weeklyStats}
+      />
       <Modal
         open={Boolean(selectedDate)}
         title={selectedDate ? `${selectedDate} Trade Detail` : 'Trade Detail'}

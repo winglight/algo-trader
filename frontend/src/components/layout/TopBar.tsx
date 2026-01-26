@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import ServiceStatusPanel from '@features/dashboard/components/ServiceStatusPanel';
 import { useAppSelector } from '@store/hooks';
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useThrottledValue } from '../../hooks/useThrottledValue';
 import styles from './TopBar.module.css';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +23,7 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
     (state) => state.strategies.marketDataSubscriptions
   );
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
 
   const [version, setVersion] = useState<string>('');
 
@@ -104,6 +106,9 @@ function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfigurati
           title={subscriptionsError ?? undefined}
         >
           {`D: ${domCount} K: ${klineCount} T: ${tickCount}`}
+        </button>
+        <button type="button" className={styles.iconButton} onClick={() => navigate('/pnl-calendar')}>
+          PnL
         </button>
         <button type="button" className={styles.iconButton} onClick={onOpenConfiguration}>
           {t('topbar.buttons.config')}
