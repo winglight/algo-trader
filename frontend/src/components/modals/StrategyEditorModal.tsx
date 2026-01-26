@@ -1135,6 +1135,13 @@ function StrategyEditorModal({
     }));
   };
 
+  const handleScreenerProfileValue = (field: keyof FormState) => (value: string) => {
+    setFormState((previous) => ({
+      ...previous,
+      [field]: value
+    }));
+  };
+
   const updateScreenerFilter = (
     id: string,
     field: keyof ScreenerFilterDraft,
@@ -1193,25 +1200,7 @@ function StrategyEditorModal({
       .filter((tag) => tag.length > 0);
   }, [formState.tags]);
 
-  const screenerFilterDefinitions = screenerMetadata?.filters ?? [];
-  const screenerFilterOptions = useMemo<ComboboxOption[]>(() => {
-    return screenerFilterDefinitions.map((definition) => ({
-      value: definition.name,
-      label: definition.label,
-      description: definition.description
-    }));
-  }, [screenerFilterDefinitions]);
-  const screenerFilterNameMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const definition of screenerFilterDefinitions) {
-      if (!definition.name) continue;
-      map.set(definition.name.toLowerCase(), definition.name);
-      if (definition.label) {
-        map.set(definition.label.toLowerCase(), definition.name);
-      }
-    }
-    return map;
-  }, [screenerFilterDefinitions]);
+  const allScreenerFilterDefinitions = screenerMetadata?.filters ?? [];
   const screenerInstrumentOptions = useMemo(() => {
     const options = screenerMetadata?.instruments ?? [];
     const seen = new Set<string>();
@@ -1238,6 +1227,55 @@ function StrategyEditorModal({
   }, [screenerMetadata?.locations]);
 
   const normalizedOptionText = useCallback((value: string) => value.trim().toLowerCase(), []);
+  const screenerFilterDefinitions = useMemo(() => {
+    if (!allScreenerFilterDefinitions.length) {
+      return [];
+    }
+    const normalizedInstrument = normalizedOptionText(formState.screenerInstrument);
+    if (!normalizedInstrument) {
+      return allScreenerFilterDefinitions;
+    }
+    const matchedInstrument = screenerInstrumentOptions.find(
+      (option) =>
+        normalizedOptionText(option.value) === normalizedInstrument ||
+        normalizedOptionText(option.label) === normalizedInstrument
+    );
+    const filterGroups = (matchedInstrument?.filters ?? [])
+      .map((entry) => entry.trim().toUpperCase())
+      .filter(Boolean);
+    if (!filterGroups.length) {
+      return allScreenerFilterDefinitions;
+    }
+    return allScreenerFilterDefinitions.filter((definition) => {
+      if (!definition.group) {
+        return true;
+      }
+      return filterGroups.includes(definition.group.trim().toUpperCase());
+    });
+  }, [
+    allScreenerFilterDefinitions,
+    formState.screenerInstrument,
+    normalizedOptionText,
+    screenerInstrumentOptions
+  ]);
+  const screenerFilterOptions = useMemo<ComboboxOption[]>(() => {
+    return screenerFilterDefinitions.map((definition) => ({
+      value: definition.name,
+      label: definition.label,
+      description: definition.description
+    }));
+  }, [screenerFilterDefinitions]);
+  const screenerFilterNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const definition of screenerFilterDefinitions) {
+      if (!definition.name) continue;
+      map.set(definition.name.toLowerCase(), definition.name);
+      if (definition.label) {
+        map.set(definition.label.toLowerCase(), definition.name);
+      }
+    }
+    return map;
+  }, [screenerFilterDefinitions]);
   const resolveInstrumentTokens = useCallback(
     (rawValue: string) => {
       const normalized = normalizedOptionText(rawValue);
@@ -1283,16 +1321,24 @@ function StrategyEditorModal({
     });
     const instrumentTokens = resolveInstrumentTokens(formState.screenerInstrument);
     if (!instrumentTokens.length) {
-      return filtered;
+      return [];
     }
     return filtered.filter((option) => {
       const instruments = option.instruments ?? [];
       if (!instruments.length) {
         return true;
       }
-      return instruments.some((entry) =>
-        instrumentTokens.includes(entry.trim().toUpperCase())
-      );
+      return instruments.some((entry) => {
+        const normalized = entry.trim().toUpperCase();
+        return instrumentTokens.some((token) => {
+          const tokenUpper = token.trim().toUpperCase();
+          return (
+            normalized === tokenUpper ||
+            normalized.startsWith(`${tokenUpper}.`) ||
+            tokenUpper.startsWith(`${normalized}.`)
+          );
+        });
+      });
     });
   }, [formState.screenerInstrument, screenerMetadata?.scanCodes, resolveInstrumentTokens]);
   const screenerFilterMap = useMemo(() => {
@@ -1302,14 +1348,87 @@ function StrategyEditorModal({
     }, {});
   }, [screenerFilterDefinitions]);
 
+  useEffect(() => {
+    if (!formState.screenerFilters.length) {
+      return;
+    }
+    const validNames = new Set(screenerFilterDefinitions.map((definition) => definition.name));
+    setFormState((previous) => {
+      const nextFilters = previous.screenerFilters.filter((filter) => {
+        const key = filter.field.trim();
+        if (!key) {
+          return true;
+        }
+        return validNames.has(key);
+      });
+      if (nextFilters.length === previous.screenerFilters.length) {
+        return previous;
+      }
+      return {
+        ...previous,
+        screenerFilters: nextFilters
+      };
+    });
+  }, [formState.screenerFilters, screenerFilterDefinitions]);
+
   const screenerInstrumentTokens = useMemo(
     () => resolveInstrumentTokens(formState.screenerInstrument),
     [formState.screenerInstrument, resolveInstrumentTokens]
   );
 
+  useEffect(() => {
+    if (!open || !isScreener || !screenerMetadata) {
+      return;
+    }
+    const normalizeValue = (value: string, options: { value: string; label: string }[]) => {
+      const normalized = normalizedOptionText(value);
+      if (!normalized) {
+        return value;
+      }
+      const matched = options.find(
+        (option) =>
+          normalizedOptionText(option.value) === normalized ||
+          normalizedOptionText(option.label) === normalized
+      );
+      return matched?.value ?? value;
+    };
+    const nextInstrument = normalizeValue(formState.screenerInstrument, screenerInstrumentOptions);
+    const nextLocation = normalizeValue(formState.screenerLocation, screenerLocationOptions);
+    const nextScanCode = normalizeValue(
+      formState.screenerScanCode,
+      (screenerMetadata.scanCodes ?? []).map((option) => ({
+        value: option.value,
+        label: option.label
+      }))
+    );
+    if (
+      nextInstrument === formState.screenerInstrument &&
+      nextLocation === formState.screenerLocation &&
+      nextScanCode === formState.screenerScanCode
+    ) {
+      return;
+    }
+    setFormState((previous) => ({
+      ...previous,
+      screenerInstrument: nextInstrument,
+      screenerLocation: nextLocation,
+      screenerScanCode: nextScanCode
+    }));
+  }, [
+    formState.screenerInstrument,
+    formState.screenerLocation,
+    formState.screenerScanCode,
+    isScreener,
+    normalizedOptionText,
+    open,
+    screenerInstrumentOptions,
+    screenerLocationOptions,
+    screenerMetadata
+  ]);
+
   const filteredLocationOptions = useMemo(() => {
     if (!screenerInstrumentTokens.length) {
-      return screenerLocationOptions;
+      return [];
     }
     const filtered = screenerLocationOptions.filter((option) => {
       const value = normalizedOptionText(option.value);
@@ -1348,6 +1467,33 @@ function StrategyEditorModal({
       }));
     }
   }, [filteredLocationOptions, formState.screenerLocation, normalizedOptionText]);
+
+  useEffect(() => {
+    if (!formState.screenerScanCode.trim()) {
+      return;
+    }
+    if (!screenerScanCodeOptions.length) {
+      if (screenerInstrumentTokens.length) {
+        setFormState((previous) => ({
+          ...previous,
+          screenerScanCode: ''
+        }));
+      }
+      return;
+    }
+    const normalized = normalizedOptionText(formState.screenerScanCode);
+    const matches = screenerScanCodeOptions.some(
+      (option) =>
+        normalizedOptionText(option.value) === normalized ||
+        normalizedOptionText(option.label) === normalized
+    );
+    if (!matches) {
+      setFormState((previous) => ({
+        ...previous,
+        screenerScanCode: ''
+      }));
+    }
+  }, [formState.screenerScanCode, normalizedOptionText, screenerScanCodeOptions]);
 
   const scanCodeHelpDescription = useMemo(() => {
     if (!screenerScanCodeOptions.length) {
@@ -1625,20 +1771,16 @@ function StrategyEditorModal({
               <div className={styles.fieldGrid}>
                 <label className={styles.field}>
                   <span className={styles.label}>{t('modals.strategy_editor.screener.fields.instrument.label')}</span>
-                  <select
-                    className={styles.select}
+                  <FilterCombobox
                     value={formState.screenerInstrument}
-                    onChange={handleScreenerProfileChange('screenerInstrument')}
-                  >
-                    <option value="" disabled>
-                      请选择
-                    </option>
-                    {screenerInstrumentOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={screenerInstrumentOptions.map((option) => ({
+                      value: option.value,
+                      label: option.label,
+                      description: option.description ?? undefined
+                    }))}
+                    placeholder="请选择"
+                    onChange={handleScreenerProfileValue('screenerInstrument')}
+                  />
                   <span className={styles.fieldTip}>例如：STK</span>
                 </label>
                 <FieldHelp
@@ -1646,20 +1788,18 @@ function StrategyEditorModal({
                   label={t('modals.strategy_editor.screener.fields.location.label')}
                   description={locationHelpDescription}
                 >
-                  <select
-                    className={styles.select}
+                  <FilterCombobox
                     value={formState.screenerLocation}
-                    onChange={handleScreenerProfileChange('screenerLocation')}
-                  >
-                    <option value="" disabled>
-                      请选择
-                    </option>
-                    {filteredLocationOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={filteredLocationOptions.map((option) => ({
+                      value: option.value,
+                      label: option.label,
+                      description: option.description ?? undefined
+                    }))}
+                    placeholder={
+                      screenerInstrumentTokens.length ? '请选择' : '请先选择 Instrument'
+                    }
+                    onChange={handleScreenerProfileValue('screenerLocation')}
+                  />
                   <span className={styles.fieldTip}>例如：STK.US</span>
                 </FieldHelp>
                 <FieldHelp
@@ -1667,20 +1807,18 @@ function StrategyEditorModal({
                   label={t('modals.strategy_editor.screener.fields.scan_code.label')}
                   description={scanCodeHelpDescription}
                 >
-                  <select
-                    className={styles.select}
+                  <FilterCombobox
                     value={formState.screenerScanCode}
-                    onChange={handleScreenerProfileChange('screenerScanCode')}
-                  >
-                    <option value="" disabled>
-                      请选择
-                    </option>
-                    {screenerScanCodeOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={screenerScanCodeOptions.map((option) => ({
+                      value: option.value,
+                      label: option.label,
+                      description: option.description ?? undefined
+                    }))}
+                    placeholder={
+                      screenerInstrumentTokens.length ? '请选择' : '请先选择 Instrument'
+                    }
+                    onChange={handleScreenerProfileValue('screenerScanCode')}
+                  />
                   <span className={styles.fieldTip}>例如：TOP_PERC_GAIN</span>
                 </FieldHelp>
                 <label className={styles.field}>
