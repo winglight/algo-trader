@@ -222,6 +222,7 @@ function PnLCalendarPage() {
   const [logModalMode, setLogModalMode] = useState<'create' | 'view' | 'edit'>('create');
   const [activeLog, setActiveLog] = useState<TradeLogRecord | null>(null);
   const [logDate, setLogDate] = useState<string | null>(null);
+  const [showLogSidebar, setShowLogSidebar] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -881,6 +882,10 @@ function PnLCalendarPage() {
     monthLockedRef.current = true;
   };
 
+  const handleToggleLogSidebar = () => {
+    setShowLogSidebar((prev) => !prev);
+  };
+
   return (
     <div className={layoutStyles.page}>
       <PageHeader
@@ -955,6 +960,18 @@ function PnLCalendarPage() {
             </select>
           </div>
         </div>
+        <div className={styles.toolbarActions}>
+          <button
+            type="button"
+            className={clsx(styles.toolbarButton, {
+              [styles.toolbarButtonActive]: showLogSidebar
+            })}
+            aria-pressed={showLogSidebar}
+            onClick={handleToggleLogSidebar}
+          >
+            日志
+          </button>
+        </div>
       </section>
       <section className={styles.summaryGrid}>
         <article className={styles.summaryCard}>
@@ -1006,7 +1023,11 @@ function PnLCalendarPage() {
         symbolPerformance={chartsData.symbolPerformance}
         weeklyStats={chartsData.weeklyStats}
       />
-      <section className={styles.calendarLayout}>
+      <section
+        className={clsx(styles.calendarLayout, {
+          [styles.calendarLayoutExpanded]: !showLogSidebar
+        })}
+      >
         <div className={styles.calendarCard}>
           <div className={styles.calendarHeader}>
             <div>
@@ -1119,16 +1140,31 @@ function PnLCalendarPage() {
             })}
           </div>
         </div>
-        <LogSidebar
-          logs={tradeLogs}
-          loading={logsLoading}
-          activeLogId={activeLog?.id ?? null}
-          onOpen={handleOpenLog}
-          onEdit={handleEditLog}
-          onDelete={handleDeleteLog}
-          onCreate={handleCreateLog}
-        />
+        <div
+          className={clsx(styles.logSidebarWrapper, {
+            [styles.logSidebarHidden]: !showLogSidebar
+          })}
+          aria-hidden={!showLogSidebar}
+        >
+          <LogSidebar
+            logs={tradeLogs}
+            loading={logsLoading}
+            activeLogId={activeLog?.id ?? null}
+            onOpen={handleOpenLog}
+            onEdit={handleEditLog}
+            onDelete={handleDeleteLog}
+            onCreate={handleCreateLog}
+          />
+        </div>
       </section>
+      {showLogSidebar ? (
+        <button
+          type="button"
+          className={styles.logSidebarBackdrop}
+          aria-label="关闭日志侧栏"
+          onClick={handleToggleLogSidebar}
+        />
+      ) : null}
       <Modal
         open={Boolean(selectedDate)}
         title={selectedDate ? `${selectedDate} Trade Detail` : 'Trade Detail'}
