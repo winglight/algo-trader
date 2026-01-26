@@ -61,7 +61,7 @@ export default function StrategyPerformanceModal({
 }: StrategyPerformanceModalProps) {
   const strategies = useAppSelector((state) => state.strategies.items);
   const authToken = useAppSelector((state) => state.auth.token);
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+   
   const localTimezone = useMemo(() => getLocalTimezone(), []);
 
   const [startDate, setStartDate] = useState<string>(() => toIsoDate(new Date(), localTimezone));

@@ -44,7 +44,7 @@ const installTimerShim = () => {
   window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     const id = timerIdCounter++;
     const callback = typeof handler === 'function' ? () => (handler as (...arguments_: unknown[]) => void)(...args) : () => {
-      // eslint-disable-next-line no-eval
+       
       (0, eval)(handler as string);
     };
     if ((timeout ?? 0) > 50) {
@@ -72,7 +72,7 @@ const installTimerShim = () => {
   window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     const id = timerIdCounter++;
     const callback = typeof handler === 'function' ? () => (handler as (...arguments_: unknown[]) => void)(...args) : () => {
-      // eslint-disable-next-line no-eval
+       
       (0, eval)(handler as string);
     };
     if ((timeout ?? 0) > 50) {

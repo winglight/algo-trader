@@ -48,7 +48,12 @@ import {
   deleteStrategyRequest,
   type StrategyDeleteParams,
   type StrategyRiskLogsParams,
-  StrategyApiError
+  StrategyApiError,
+  fetchStrategyPerformanceSummary,
+  fetchStrategyPerformanceOrders,
+  mapStrategyPerformance,
+  fetchStrategyPerformanceCharts,
+  fetchStrategyPerformanceCalendar
 } from '@services/strategyApi';
 import { addToast } from '@store/slices/toastSlice';
 import { isScreenerStrategy } from '@features/strategies/utils/strategyKind';
@@ -133,7 +138,6 @@ export const loadStrategyPerformanceSummary = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法加载策略绩效摘要');
   }
-  const { fetchStrategyPerformanceSummary } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceSummary(token, params);
   // Ensure strategy_id/id is properly typed as string | number
   const strategyId = (response.strategy_id ?? response.id) as string | number;
@@ -189,7 +193,6 @@ export const loadStrategyPerformanceOrders = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法加载策略订单');
   }
-  const { fetchStrategyPerformanceOrders, mapStrategyPerformance } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceOrders(token, params);
   // Ensure strategy_id/id is properly typed as string | number
   const strategyId = (response.strategy_id ?? response.id) as string | number;
@@ -244,7 +247,6 @@ export const loadStrategyPerformanceCharts = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法加载策略图表');
   }
-  const { fetchStrategyPerformanceCharts } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceCharts(token, params);
   // Ensure strategy_id/id is properly typed as string | number
   const strategyId = (response.strategy_id ?? response.id) as string | number;
@@ -283,7 +285,6 @@ export const loadStrategyPerformanceCalendar = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法加载策略日历');
   }
-  const { fetchStrategyPerformanceCalendar } = await import('@services/strategyApi');
   const response = await fetchStrategyPerformanceCalendar(token, params);
   // Ensure strategy_id/id is properly typed as string | number
   const strategyId = (response.strategy_id ?? response.id) as string | number;

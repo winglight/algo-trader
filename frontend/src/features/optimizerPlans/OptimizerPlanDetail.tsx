@@ -45,20 +45,7 @@ interface CombinationAggregatesRequestOptions {
 
 const PAGE_SIZE = 10;
 
-import CombinationTableRowsSsr from './OptimizerPlanCombinationTableRows';
-
-const CombinationTableRowsLazy = lazy(() => import('./OptimizerPlanCombinationTableRows'));
-
-const CombinationTableRows = (props: ComponentProps<typeof CombinationTableRowsSsr>) => {
-  const isBrowser =
-    typeof window !== 'undefined' && typeof (window as Window & typeof globalThis).document !== 'undefined';
-  const isJsdom =
-    typeof navigator !== 'undefined' && /jsdom/i.test((navigator as Navigator & { userAgent?: string }).userAgent ?? '');
-  if (!isBrowser || isJsdom) {
-    return <CombinationTableRowsSsr {...props} />;
-  }
-  return <CombinationTableRowsLazy {...props} />;
-};
+import CombinationTableRows from './OptimizerPlanCombinationTableRows';
 
 const formatTimestamp = (value: string | null): string => {
   if (!value) {
@@ -1084,7 +1071,7 @@ function OptimizerPlanDetail({
               <div className={styles.statusList}>
                 {rangeStats.statusMessages.map((message, index) => (
                   <p
-                    // eslint-disable-next-line react/no-array-index-key
+                     
                     key={`${message.type}-${index}`}
                     className={
                       message.type === 'error'
