@@ -531,7 +531,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
         self.set_parameter_definitions(definitions)
 
-    def on_candle(self, candle: Mapping[str, Any]) -> None:
+    async def on_candle(self, candle: Mapping[str, Any]) -> None:
         # Add regular status heartbeat
         self._telemetry_set_phase_status(
             self._PHASE_SIGNALS,

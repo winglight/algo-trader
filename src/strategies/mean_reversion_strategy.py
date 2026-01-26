@@ -752,7 +752,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except Exception:
             self.logger.debug("Failed to refresh exit targets for mean reversion", exc_info=True)
 
-    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+    async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         """Handle incoming candle events from the subscription manager."""
         self._process_candle_event(candle)
 

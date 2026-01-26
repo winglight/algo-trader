@@ -905,7 +905,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return close_price < ema
 
     # ------------------------------------------------------------------
-    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+    async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         close_time_debug = candle.get('close_time') or candle.get('timestamp') or candle.get('end')
         # self.logger.debug(f"DEBUG: on_candle called with {close_time_debug}")
         if not bool(candle.get("is_closed", True)):
