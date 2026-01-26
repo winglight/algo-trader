@@ -9,7 +9,6 @@ interface LogSidebarProps {
   onOpen: (log: TradeLogRecord) => void;
   onEdit: (log: TradeLogRecord) => void;
   onDelete: (log: TradeLogRecord) => void;
-  onCreate: () => void;
 }
 
 const formatLogType = (type: TradeLogRecord['type']): string =>
@@ -36,8 +35,7 @@ function LogSidebar({
   activeLogId,
   onOpen,
   onEdit,
-  onDelete,
-  onCreate
+  onDelete
 }: LogSidebarProps) {
   return (
     <aside className={styles.logSidebar}>
@@ -46,9 +44,6 @@ function LogSidebar({
           <h3 className={styles.logTitle}>交易日志</h3>
           <p className={styles.logSubtitle}>按时间倒序查看每日/每周复盘。</p>
         </div>
-        <button type="button" className={styles.logPrimaryButton} onClick={onCreate}>
-          新建日志
-        </button>
       </div>
       <div className={styles.logList}>
         {loading ? <div className={styles.logEmpty}>正在加载日志...</div> : null}
