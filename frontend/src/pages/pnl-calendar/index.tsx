@@ -28,11 +28,13 @@ interface MergedTradeGroup {
   key: string;
   date: string;
   symbol: string;
+  instrument: string | null;
   side: 'Long' | 'Short';
   tradeTimes: number;
   netPnl: number;
   winCount: number;
   absPnl: number;
+  openDateTime: string | null;
   trades: PnLCalendarTrade[];
 }
 
@@ -89,6 +91,46 @@ const formatDateTime = (value?: string | null): string => {
     return value;
   }
   return parsed.toLocaleString('zh-CN', { hour12: false });
+};
+
+const formatInstrument = (value?: string | null): string => {
+  if (!value) {
+    return '—';
+  }
+  const trimmed = value.trim();
+  return trimmed || '—';
+};
+
+const resolveTradeDurationMinutes = (openTime?: string | null, closeTime?: string | null): number | null => {
+  if (!openTime || !closeTime) {
+    return null;
+  }
+  const open = new Date(openTime).valueOf();
+  const close = new Date(closeTime).valueOf();
+  if (Number.isNaN(open) || Number.isNaN(close) || close < open) {
+    return null;
+  }
+  return (close - open) / 60000;
+};
+
+const formatTradeDuration = (minutes: number | null): string => {
+  if (minutes === null) {
+    return '—';
+  }
+  const rounded = Math.round(minutes);
+  if (rounded < 60) {
+    return `${Math.max(rounded, 1)}m`;
+  }
+  const hours = Math.floor(rounded / 60);
+  const remaining = rounded % 60;
+  return remaining ? `${hours}h ${remaining}m` : `${hours}h`;
+};
+
+const resolveNetRoi = (netPnl: number, absPnl: number): number | null => {
+  if (!absPnl) {
+    return null;
+  }
+  return netPnl / absPnl;
 };
 
 const parseDateKey = (value: string): Date | null => {
@@ -339,6 +381,7 @@ function PnLCalendarPage() {
       }
       const date = trade.TradeDate;
       const symbol = trade.Symbol || '—';
+      const instrument = trade.Instrument ?? null;
       const key = `${date}__${symbol}`;
       const pnl = trade.FifoPnlRealized ?? 0;
       const side = trade['Buy/Sell'] === 'Buy' ? 'Long' : 'Short';
@@ -349,11 +392,13 @@ function PnLCalendarPage() {
           key,
           date,
           symbol,
+          instrument,
           side,
           tradeTimes: 0,
           netPnl: 0,
           winCount: 0,
           absPnl: 0,
+          openDateTime: trade.OpenDateTime ?? null,
           trades: []
         };
         groupMap.set(key, group);
@@ -363,6 +408,14 @@ function PnLCalendarPage() {
       group.netPnl += pnl;
       group.winCount += pnl > 0 ? 1 : 0;
       group.absPnl += Math.abs(pnl);
+      if (!group.instrument && instrument) {
+        group.instrument = instrument;
+      }
+      if (trade.OpenDateTime) {
+        if (!group.openDateTime || trade.OpenDateTime < group.openDateTime) {
+          group.openDateTime = trade.OpenDateTime;
+        }
+      }
       group.trades.push(trade);
 
       let day = dayStore.get(date);
@@ -1269,18 +1322,25 @@ function PnLCalendarPage() {
                   <table className={styles.detailTable}>
                     <thead>
                       <tr>
-                        <th>时间</th>
+                        <th>Open Time</th>
+                        <th>Close Time</th>
+                        <th>Instrument</th>
                         <th>方向</th>
                         <th>数量</th>
+                        <th>Trade Times</th>
                         <th>净盈亏</th>
+                        <th>Net ROI</th>
                       </tr>
                     </thead>
                     <tbody>
                       {selectedGroup.trades.map((trade) => (
                         <tr key={trade.TransactionID}>
+                          <td>{formatDateTime(trade.OpenDateTime)}</td>
                           <td>{formatDateTime(trade.DateTime)}</td>
+                          <td>{formatInstrument(trade.Instrument)}</td>
                           <td>{trade['Buy/Sell']} ({trade['Buy/Sell'] === 'Buy' ? 'Long' : 'Short'})</td>
                           <td>{trade.Quantity}</td>
+                          <td>{formatTradeDuration(resolveTradeDurationMinutes(trade.OpenDateTime, trade.DateTime))}</td>
                           <td
                             className={clsx({
                               [styles.positive]: trade.FifoPnlRealized > 0,
@@ -1289,6 +1349,7 @@ function PnLCalendarPage() {
                           >
                             {formatPnlValue(trade.FifoPnlRealized ?? 0)}
                           </td>
+                          <td>{formatPercent(resolveNetRoi(trade.FifoPnlRealized ?? 0, Math.abs(trade.FifoPnlRealized ?? 0)))}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1302,42 +1363,66 @@ function PnLCalendarPage() {
                   <table className={styles.detailTable}>
                     <thead>
                       <tr>
+                        <th>Open Time</th>
+                        <th>Instrument</th>
                         <th>标的</th>
                         <th>方向</th>
                         <th>合并笔数</th>
+                        <th>Trade Times</th>
                         <th>净盈亏</th>
+                        <th>Net ROI</th>
                         <th>胜率</th>
                         <th>ROI</th>
                         <th />
                       </tr>
                     </thead>
                     <tbody>
-                      {selectedDay.groups.map((group) => (
-                        <tr key={group.key}>
-                          <td>{group.symbol}</td>
-                          <td>{group.side}</td>
-                          <td>{group.tradeTimes}</td>
-                          <td
-                            className={clsx({
-                              [styles.positive]: group.netPnl > 0,
-                              [styles.negative]: group.netPnl < 0
-                            })}
-                          >
-                            {formatPnlValue(group.netPnl)}
-                          </td>
-                          <td>{formatPercent(group.tradeTimes ? group.winCount / group.tradeTimes : null)}</td>
-                          <td>{formatPercent(group.absPnl ? group.netPnl / group.absPnl : null)}</td>
-                          <td>
-                            <button
-                              type="button"
-                              className={styles.linkButton}
-                              onClick={() => setDetailGroupKey(group.key)}
+                      {selectedDay.groups.map((group) => {
+                        const averageDuration = (() => {
+                          let total = 0;
+                          let count = 0;
+                          group.trades.forEach((trade) => {
+                            const duration = resolveTradeDurationMinutes(trade.OpenDateTime, trade.DateTime);
+                            if (duration === null) {
+                              return;
+                            }
+                            total += duration;
+                            count += 1;
+                          });
+                          return count ? total / count : null;
+                        })();
+
+                        return (
+                          <tr key={group.key}>
+                            <td>{formatDateTime(group.openDateTime)}</td>
+                            <td>{formatInstrument(group.instrument)}</td>
+                            <td>{group.symbol}</td>
+                            <td>{group.side}</td>
+                            <td>{group.tradeTimes}</td>
+                            <td>{formatTradeDuration(averageDuration)}</td>
+                            <td
+                              className={clsx({
+                                [styles.positive]: group.netPnl > 0,
+                                [styles.negative]: group.netPnl < 0
+                              })}
                             >
-                              View Details
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              {formatPnlValue(group.netPnl)}
+                            </td>
+                            <td>{formatPercent(resolveNetRoi(group.netPnl, group.absPnl))}</td>
+                            <td>{formatPercent(group.tradeTimes ? group.winCount / group.tradeTimes : null)}</td>
+                            <td>{formatPercent(group.absPnl ? group.netPnl / group.absPnl : null)}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className={styles.linkButton}
+                                onClick={() => setDetailGroupKey(group.key)}
+                              >
+                                View Details
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
