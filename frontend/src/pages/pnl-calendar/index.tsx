@@ -740,6 +740,7 @@ function PnLCalendarPage() {
     }));
 
     const symbolMap = new Map<string, number>();
+    const symbolStatsMap = new Map<string, { net: number; profit: number; loss: number; trades: number }>();
     const weekMap = new Map<
       string,
       { net: number; trades: number; wins: number; losses: number; profitAmount: number; lossAmount: number }
@@ -777,6 +778,19 @@ function PnLCalendarPage() {
 
       const symbol = extractBaseSymbol(trade.Symbol || '—');
       symbolMap.set(symbol, (symbolMap.get(symbol) ?? 0) + pnl);
+      if (!symbolStatsMap.has(symbol)) {
+        symbolStatsMap.set(symbol, { net: 0, profit: 0, loss: 0, trades: 0 });
+      }
+      const stats = symbolStatsMap.get(symbol);
+      if (stats) {
+        stats.net += pnl;
+        stats.trades += 1;
+        if (pnl > 0) {
+          stats.profit += pnl;
+        } else if (pnl < 0) {
+          stats.loss += pnl;
+        }
+      }
 
       if (trade.TradeDate) {
         const parsed = new Date(`${trade.TradeDate}T00:00:00`);
@@ -815,6 +829,17 @@ function PnLCalendarPage() {
     const topLoss = symbolEntries.filter(([, pnl]) => pnl < 0).sort((a, b) => a[1] - b[1]).slice(0, 5);
     const symbolLabels = [...topProfit, ...topLoss].map(([symbol]) => symbol);
     const symbolNet = [...topProfit, ...topLoss].map(([, pnl]) => pnl);
+    const symbolStatsEntries = Array.from(symbolStatsMap.entries());
+    const topProfitableSymbols = symbolStatsEntries
+      .filter(([, stats]) => stats.profit > 0)
+      .sort(([, statsA], [, statsB]) => statsB.profit - statsA.profit)
+      .slice(0, 5)
+      .map(([symbol, stats]) => ({ symbol, ...stats }));
+    const mostLossSymbols = symbolStatsEntries
+      .filter(([, stats]) => stats.loss < 0)
+      .sort(([, statsA], [, statsB]) => statsA.loss - statsB.loss)
+      .slice(0, 5)
+      .map(([symbol, stats]) => ({ symbol, ...stats }));
 
     const weeklyEntries = Array.from(weekMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
     const weeklyLabels = weeklyEntries.map(([week]) => formatChartLabel(week));
@@ -839,6 +864,8 @@ function PnLCalendarPage() {
       durationPerformance: { labels: durationLabels, net: durationNet, winRate: durationWinRate },
       timePerformance: { labels: timeLabels, net: timeNet, winRate: timeWinRate },
       symbolPerformance: { labels: symbolLabels, data: symbolNet },
+      topProfitableSymbols,
+      mostLossSymbols,
       weeklyStats: {
         labels: weeklyLabels,
         net: weeklyNet,
@@ -1149,6 +1176,8 @@ function PnLCalendarPage() {
         durationPerformance={chartsData.durationPerformance}
         timePerformance={chartsData.timePerformance}
         symbolPerformance={chartsData.symbolPerformance}
+        topProfitableSymbols={chartsData.topProfitableSymbols}
+        mostLossSymbols={chartsData.mostLossSymbols}
         weeklyStats={chartsData.weeklyStats}
       />
       <section
