@@ -550,7 +550,7 @@ const ChartsSection = ({
             </div>
           </article>
 
-          <article className={styles.chartCardWide}>
+          <article className={styles.chartCard}>
             <header className={styles.chartHeader}>
               <div>
                 <h3 className={styles.chartTitle}>Weekly Statistics</h3>
@@ -592,7 +592,7 @@ const ChartsSection = ({
             </div>
           </article>
 
-          <article className={styles.chartCardWide}>
+          <article className={styles.chartCard}>
             <header className={styles.chartHeader}>
               <div>
                 <h3 className={styles.chartTitle}>Weekly Win/Loss Analysis</h3>

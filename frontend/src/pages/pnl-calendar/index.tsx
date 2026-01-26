@@ -1027,8 +1027,12 @@ function PnLCalendarPage() {
     monthLockedRef.current = true;
   };
 
-  const handleToggleLogSidebar = () => {
-    setShowLogSidebar((prev) => !prev);
+  const handleShowLogSidebar = () => {
+    setShowLogSidebar(true);
+  };
+
+  const handleHideLogSidebar = () => {
+    setShowLogSidebar(false);
   };
 
   return (
@@ -1118,7 +1122,7 @@ function PnLCalendarPage() {
               [styles.toolbarButtonActive]: showLogSidebar
             })}
             aria-pressed={showLogSidebar}
-            onClick={handleToggleLogSidebar}
+            onClick={handleShowLogSidebar}
           >
             日志
           </button>
@@ -1265,7 +1269,7 @@ function PnLCalendarPage() {
           type="button"
           className={styles.logSidebarBackdrop}
           aria-label="关闭日志侧栏"
-          onClick={handleToggleLogSidebar}
+          onClick={handleHideLogSidebar}
         />
       ) : null}
       <section className={styles.summaryGrid}>
