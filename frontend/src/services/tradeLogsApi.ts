@@ -21,9 +21,9 @@ export interface TradeLogRecord {
   weekly_max_loss?: number | null;
   weekly_win_rate?: number | null;
   follows_daily_limit?: boolean | null;
-  success_planned_trades?: number | null;
-  mistake_violated_plans?: number | null;
-  mistake_emotional_factors?: number | null;
+  success_planned_trades?: string[] | string | null;
+  mistake_violated_plans?: string[] | string | null;
+  mistake_emotional_factors?: string[] | string | null;
   next_good_habit?: string | null;
   next_mistake_to_avoid?: string | null;
   next_specific_actions?: string | null;
@@ -42,9 +42,9 @@ export interface TradeLogPayload {
   improvement_direction?: string | null;
   self_affirmation?: string | null;
   associated_trades?: unknown;
-  success_planned_trades?: number | null;
-  mistake_violated_plans?: number | null;
-  mistake_emotional_factors?: number | null;
+  success_planned_trades?: string[] | string | null;
+  mistake_violated_plans?: string[] | string | null;
+  mistake_emotional_factors?: string[] | string | null;
   next_good_habit?: string | null;
   next_mistake_to_avoid?: string | null;
   next_specific_actions?: string | null;
@@ -169,6 +169,31 @@ const normalizeAssociatedTrades = (value: unknown): unknown => {
   return null;
 };
 
+const normalizeMultiSelect = (value: unknown): string[] | string | null => {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item)).filter((item) => item.length > 0);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => String(item)).filter((item) => item.length > 0);
+      }
+      if (typeof parsed === 'string') {
+        return parsed.trim() ? parsed.trim() : null;
+      }
+    } catch (error) {
+      // ignore JSON parsing errors
+    }
+    return trimmed;
+  }
+  return null;
+};
+
 const normalizeTradeLog = (payload: unknown): TradeLogRecord | null => {
   if (!payload || typeof payload !== 'object') {
     return null;
@@ -196,9 +221,9 @@ const normalizeTradeLog = (payload: unknown): TradeLogRecord | null => {
     weekly_max_loss: normalizeNumber(record.weekly_max_loss),
     weekly_win_rate: normalizeNumber(record.weekly_win_rate),
     follows_daily_limit: normalizeBoolean(record.follows_daily_limit),
-    success_planned_trades: normalizeNumber(record.success_planned_trades),
-    mistake_violated_plans: normalizeNumber(record.mistake_violated_plans),
-    mistake_emotional_factors: normalizeNumber(record.mistake_emotional_factors),
+    success_planned_trades: normalizeMultiSelect(record.success_planned_trades),
+    mistake_violated_plans: normalizeMultiSelect(record.mistake_violated_plans),
+    mistake_emotional_factors: normalizeMultiSelect(record.mistake_emotional_factors),
     next_good_habit: normalizeString(record.next_good_habit),
     next_mistake_to_avoid: normalizeString(record.next_mistake_to_avoid),
     next_specific_actions: normalizeString(record.next_specific_actions),
