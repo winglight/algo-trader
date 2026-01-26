@@ -661,17 +661,44 @@ function PnLCalendarPage() {
       }
     });
 
+    let dayWinCount = 0;
+    let dayLossCount = 0;
+    let dayFlatCount = 0;
+    tradeDates.forEach((date) => {
+      const day = dayMap.get(date);
+      if (!day) {
+        return;
+      }
+      if (day.netPnl > 0) {
+        dayWinCount += 1;
+      } else if (day.netPnl < 0) {
+        dayLossCount += 1;
+      } else {
+        dayFlatCount += 1;
+      }
+    });
+
+    const tradeFlatCount = totalTrades - winCount - lossCount;
+    const avgWin = winCount ? totalWin / winCount : null;
+    const avgLoss = lossCount ? Math.abs(totalLoss) / lossCount : null;
+
     return {
       netPnl,
       totalTrades,
       winRate: totalTrades ? winCount / totalTrades : null,
       avgTradePnl: totalTrades ? netPnl / totalTrades : null,
       profitFactor: totalLoss ? totalWin / Math.abs(totalLoss) : null,
+      avgWinLossRatio: avgWin !== null && avgLoss ? avgWin / avgLoss : null,
       maxDrawdown: tradeDates.length ? maxDrawdown : null,
       avgDurationMinutes: durationCount ? durationSum / durationCount : null,
       avgDailyPnl: tradeDates.length ? netPnl / tradeDates.length : null,
+      profitDayRate: tradeDates.length ? dayWinCount / tradeDates.length : null,
       winCount,
-      lossCount
+      lossCount,
+      flatCount: tradeFlatCount,
+      dayWinCount,
+      dayLossCount,
+      dayFlatCount
     };
   }, [dayMap, filteredTrades, tradeDates]);
 
@@ -1090,11 +1117,19 @@ function PnLCalendarPage() {
         netPnl={stats.netPnl}
         totalTrades={stats.totalTrades}
         winRate={stats.winRate}
+        winCount={stats.winCount}
+        lossCount={stats.lossCount}
+        flatCount={stats.flatCount}
         avgTradePnl={stats.avgTradePnl}
         profitFactor={stats.profitFactor}
+        avgWinLossRatio={stats.avgWinLossRatio}
         maxDrawdown={stats.maxDrawdown}
         avgDurationMinutes={stats.avgDurationMinutes}
         avgDailyPnl={stats.avgDailyPnl}
+        profitDayRate={stats.profitDayRate}
+        dayWinCount={stats.dayWinCount}
+        dayLossCount={stats.dayLossCount}
+        dayFlatCount={stats.dayFlatCount}
       />
       <ChartsSection
         dailyNet={chartsData.dailyNet}
