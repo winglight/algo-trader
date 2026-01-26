@@ -1164,6 +1164,15 @@ class TradeLogRepository(BaseRepository):
                 value = value.isoformat()
             elif field_name == "associated_trades" and not isinstance(value, str):
                 value = json.dumps(value, default=str)
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                if isinstance(value, str):
+                    value = json.dumps(value)
+                else:
+                    value = json.dumps(value, default=str)
             elif field_name == "follows_daily_limit":
                 value = int(bool(value))
             columns.append(column)
@@ -1189,6 +1198,15 @@ class TradeLogRepository(BaseRepository):
                 value = value.isoformat()
             elif field_name == "associated_trades" and not isinstance(value, str):
                 value = json.dumps(value, default=str)
+            elif field_name in {
+                "success_planned_trades",
+                "mistake_violated_plans",
+                "mistake_emotional_factors",
+            }:
+                if isinstance(value, str):
+                    value = json.dumps(value)
+                else:
+                    value = json.dumps(value, default=str)
             elif field_name == "follows_daily_limit":
                 value = int(bool(value))
             assignments.append(f"{column} = ?")

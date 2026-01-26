@@ -46,9 +46,9 @@ class TradeLogPayload(BaseModel):
     weekly_max_loss: float | None = None
     weekly_win_rate: float | None = None
     follows_daily_limit: bool | None = None
-    success_planned_trades: int | None = None
-    mistake_violated_plans: int | None = None
-    mistake_emotional_factors: int | None = None
+    success_planned_trades: list[str] | str | None = None
+    mistake_violated_plans: list[str] | str | None = None
+    mistake_emotional_factors: list[str] | str | None = None
     next_good_habit: str | None = None
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
@@ -73,9 +73,9 @@ class TradeLogUpdatePayload(BaseModel):
     weekly_max_loss: float | None = None
     weekly_win_rate: float | None = None
     follows_daily_limit: bool | None = None
-    success_planned_trades: int | None = None
-    mistake_violated_plans: int | None = None
-    mistake_emotional_factors: int | None = None
+    success_planned_trades: list[str] | str | None = None
+    mistake_violated_plans: list[str] | str | None = None
+    mistake_emotional_factors: list[str] | str | None = None
     next_good_habit: str | None = None
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
