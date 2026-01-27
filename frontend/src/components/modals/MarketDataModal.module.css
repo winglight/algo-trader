@@ -170,6 +170,27 @@
   gap: 0.35rem;
 }
 
+.coverageTreeChildGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-left: 0.4rem;
+}
+
+.coverageTreeChildHeader {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #475569;
+  letter-spacing: 0.02em;
+}
+
+.coverageTreeChildList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-left: 0.6rem;
+}
+
 .coverageTreeItem {
   border: 1px solid transparent;
   background: #ffffff;
