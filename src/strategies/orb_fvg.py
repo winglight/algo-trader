@@ -16,6 +16,8 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
 from .candle import CandleSubscriptionStrategy
 from .templates import StrategyTemplate
 from src.strategy.exit import ExitMode
+from src.data_layer import DataSubscriptionRequest
+from src.common.market_data.aggregation import MinuteBarAggregator, floor_timestamp as _floor_timestamp
 
 
 DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
@@ -97,6 +99,114 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         ]
         self.file_path = "src/strategies/orb_fvg.py"
         self._register_parameters()
+
+    async def on_start(self) -> None:
+        """Initialize strategy and perform active history backfill."""
+        await super().on_start()
+        await self._await_market_data_ready_and_subscribe()
+        if self._history_replay_in_progress:
+            return
+
+        # Active history retrieval (Backfill)
+        with self._candles_lock:
+            candles = self.get_candles(self.interval)
+            current_count = len(candles)
+
+        required_history = self.history_limit
+        if current_count < required_history:
+            self.logger.info(
+                "Active backfill requested",
+                extra={
+                    "current": current_count,
+                    "required": required_history,
+                    "symbol": self.symbol,
+                },
+            )
+            
+            # Calculate time range
+            delta = self._interval_delta
+            now = datetime.now(timezone.utc)
+            missing = required_history - current_count
+            start_time = _floor_timestamp(now - (delta * missing), delta)
+            
+            request = DataSubscriptionRequest(
+                channel=self._resolve_bar_channel(),
+                symbol=self.symbol,
+                interval=self.interval,
+                options={
+                    "interval": self.interval,
+                    "start": start_time,
+                    "end": now,
+                },
+            )
+            
+            try:
+                records = await self._load_history_records(
+                    request=request,
+                    start=start_time,
+                    end=now,
+                    interval=delta,
+                )
+
+                # Fallback to IB if empty or insufficient
+                if not records or len(records) < missing:
+                    self.logger.info(
+                        "Primary backfill insufficient, trying IB fallback",
+                        extra={
+                            "symbol": self.symbol,
+                            "have": len(records) if records else 0,
+                            "need": missing
+                        }
+                    )
+                    ib_records = await self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                        force_ib=True,
+                    )
+                    if not records or (ib_records and len(ib_records) > len(records)):
+                        records = ib_records
+                
+                ingested_count = 0
+                if records:
+                    previous_replay_state = self._history_replay_in_progress
+                    self._history_replay_in_progress = True
+                    try:
+                        # Reset session state before replaying
+                        self._recent_candles.clear()
+                        # We don't reset _current_session because _ensure_session_state will handle it
+                        
+                        for item in records:
+                            if not item:
+                                continue
+                            
+                            # Normalize and ingest
+                            # orb_fvg uses on_candle which expects normalized event or dict
+                            # We use MinuteBarAggregator._normalise_record to get a normalized dict
+                            normalized = MinuteBarAggregator._normalise_record(item)
+                            if normalized is None:
+                                continue
+                                
+                            # on_candle handles session state and accumulation
+                            await self.on_candle(normalized)
+                            ingested_count += 1
+                    finally:
+                        self._history_replay_in_progress = previous_replay_state
+                
+                self.logger.warning("DEBUG_STRATEGY: Manual backfill loaded %d records", len(records) if records else 0)
+                self.logger.info(
+                    "Backfill completed",
+                    extra={
+                        "ingested": ingested_count,
+                        "symbol": self.symbol
+                    }
+                )
+            except Exception as e:
+                self.logger.exception(
+                    "Backfill failed",
+                    extra={"error": str(e)}
+                )
 
     # ------------------------------------------------------------------
     def _register_parameters(self) -> None:
@@ -333,6 +443,13 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 status_code="cooldown",
             )
             return
+
+        # Check for existing position to prevent multiple orders
+        current_pos = self._get_current_position()
+        if abs(current_pos) > 0:
+            # Already in position, skip signal generation
+            return
+
         breakout_high = high_price
         breakout_low = low_price
         if (
@@ -768,6 +885,31 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         self.logger.info("ORB FVG order queued for execution", extra=log_extra)
         self.logger.debug("ORB payload: %s", order_payload)
         return EntryResult(True, False, "order_queued", "order_queued")
+
+    def _get_current_position(self) -> float:
+        """Get current position quantity from dependencies or state."""
+        # Check injected position provider first (used in simulation/backtest)
+        # Try attribute first, then fallback to _dependencies dict (safeguard for slots/dataclass issues)
+        provider = getattr(self, "position_provider", None)
+        if provider is None:
+            # _dependencies is likely on the base class or injected at runtime
+            deps = getattr(self, "_dependencies", None)
+            if isinstance(deps, dict):
+                provider = deps.get("position_provider")
+        
+        if callable(provider):
+            try:
+                return float(provider(self.symbol))
+            except Exception:
+                pass
+
+        # Fallback to internal state if available
+        risk = getattr(self, "risk_manager", None)
+        if risk is None:
+            return 0.0
+        # In a real strategy, we might check self.state or similar, but for simulation
+        # the provider is the source of truth.
+        return 0.0
 
     # ------------------------------------------------------------------
     def _compute_stop(self, side: str, candles: list[Mapping[str, float]]) -> Optional[float]:

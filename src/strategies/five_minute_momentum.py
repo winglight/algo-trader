@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections import deque
@@ -44,8 +45,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     stop_buffer_pct: float = 0.0008
     risk_reward_ratio: float = 2.0
     bias_tolerance: float = 0.0005
-    min_hourly_bars: int = 10
-    min_five_bars: int = 40
+    min_hourly_bars: int = 200
+    min_five_bars: int = 200
 
     _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
     _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
@@ -59,6 +60,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _candles_since_touch_short: Optional[int] = field(default=None, init=False, repr=False)
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_bar: Optional[datetime] = field(default=None, init=False, repr=False)
+    _last_exit_time: Optional[datetime] = field(default=None, init=False, repr=False)
     _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
     _hourly_backfill_requested: bool = field(default=False, init=False, repr=False)
     _hourly_backfill_failed: bool = field(default=False, init=False, repr=False)
@@ -138,6 +140,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._candles_since_touch_short = None
         self._last_signal_monotonic = 0.0
         self._last_signal_bar = None
+        self._last_exit_time = None
         self._active_stop_loss = None
         self._active_take_profit = None
         self._exit_dispatched = False
@@ -602,13 +605,21 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 options={"interval": timeframe, "start": start, "end": now},
             )
             config = self._history_replay_config()
-            records = await self._load_history_records(
-                request=request,
-                start=start,
-                end=now,
-                interval=delta,
-                config=config,
-            )
+            try:
+                records = await asyncio.wait_for(
+                    self._load_history_records(
+                        request=request,
+                        start=start,
+                        end=now,
+                        interval=delta,
+                        config=config,
+                    ),
+                    timeout=15.0
+                )
+            except asyncio.TimeoutError:
+                records = []
+                self.logger.warning("Backfill timed out for %s", timeframe)
+
             if not records:
                 extended_missing = max(
                     int(min_bars) * 5,
@@ -617,24 +628,38 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 )
                 extended_start = _floor_timestamp(now - (delta * extended_missing), delta)
                 if extended_start < start:
-                    records = await self._load_history_records(
-                        request=request,
-                        start=extended_start,
-                        end=now,
-                        interval=delta,
-                        config=config,
-                    )
+                    try:
+                        records = await asyncio.wait_for(
+                            self._load_history_records(
+                                request=request,
+                                start=extended_start,
+                                end=now,
+                                interval=delta,
+                                config=config,
+                            ),
+                            timeout=15.0
+                        )
+                    except asyncio.TimeoutError:
+                         pass
+
             if not records or len(records) < min_bars:
-                ib_records = await self._load_history_records(
-                    request=request,
-                    start=start,
-                    end=now,
-                    interval=delta,
-                    config=config,
-                    force_ib=True,
-                )
-                if not records or len(ib_records) > len(records):
-                    records = ib_records
+                try:
+                    ib_records = await asyncio.wait_for(
+                        self._load_history_records(
+                            request=request,
+                            start=start,
+                            end=now,
+                            interval=delta,
+                            config=config,
+                            force_ib=True,
+                        ),
+                        timeout=30.0
+                    )
+                    if not records or (ib_records and len(ib_records) > len(records)):
+                        records = ib_records
+                except asyncio.TimeoutError:
+                    self.logger.warning("IB Backfill timed out for %s", timeframe)
+
             if not records:
                 self._last_backfill_error[timeframe] = "empty_history"
                 return False
@@ -681,8 +706,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return len(self._history.get(timeframe, [])) > ingested_before
         except Exception as exc:
             self._last_backfill_error[timeframe] = str(exc)
-            self.logger.debug(
-                "Backfill attempt failed", extra={"timeframe": timeframe, "symbol": self.symbol}, exc_info=True
+            self.logger.warning(
+                "Backfill attempt failed for %s: %s", timeframe, str(exc), extra={"symbol": self.symbol}, exc_info=True
             )
             return False
 
@@ -900,6 +925,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except Exception:
             ts = None
         self._maybe_exit(candle)
+        
+        # Log successful processing to verify data flow
+        if ema21 is not None and ema50 is not None and ema200 is not None:
+             self.logger.warning("DEBUG_STRATEGY: 5m processed. Close=%s, EMAs: 21=%s, 50=%s, 200=%s", 
+                               close_price, ema21, ema50, ema200)
+
         if ema21 is None or ema50 is None or ema200 is None:
             self.logger.warning("DEBUG_STRATEGY: Missing 5m EMAs. 21=%s, 50=%s, 200=%s", ema21, ema50, ema200)
             return
@@ -1112,6 +1143,35 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
             self._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
 
+    def _get_current_position(self) -> float:
+        # Check injected position provider first (used in simulation/backtest)
+        # Try attribute first, then fallback to _dependencies dict (safeguard for slots/dataclass issues)
+        provider = getattr(self, "position_provider", None)
+        if provider is None:
+            provider = self._dependencies.get("position_provider")
+        
+        if callable(provider):
+            try:
+                return float(provider(self.symbol))
+            except Exception:
+                pass
+
+        risk = getattr(self, "risk_manager", None)
+        if risk is None:
+            return 0.0
+        identifier = getattr(self, "identifier", None) or self.name
+        try:
+            state = risk.current_state(identifier)
+        except Exception:
+            state = None
+            
+        if isinstance(state, Mapping):
+            try:
+                return float(state.get("net_position", 0.0) or 0.0)
+            except Exception:
+                pass
+        return 0.0
+
     def _maybe_exit(self, candle: Mapping[str, Any]) -> None:
         price = self._coerce_float(candle.get("close"))
         if price is None:
@@ -1132,25 +1192,21 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             timestamp=ts if isinstance(ts, datetime) else None,
         )
 
-        risk = getattr(self, "risk_manager", None)
-        position = 0.0
+        position = self._get_current_position()
         entry_price: float | None = None
+        
+        # Try to get entry price
+        risk = getattr(self, "risk_manager", None)
         if risk is not None:
             identifier = getattr(self, "identifier", None) or self.name
             try:
                 state = risk.current_state(identifier)
+                if isinstance(state, Mapping):
+                     entry_value = state.get("avg_entry_price") or state.get("entry_price")
+                     entry_price = float(entry_value) if entry_value is not None else None
             except Exception:
-                state = None
-            if isinstance(state, Mapping):
-                try:
-                    position = float(state.get("net_position", 0.0) or 0.0)
-                except Exception:
-                    position = 0.0
-                try:
-                    entry_value = state.get("avg_entry_price") or state.get("entry_price")
-                    entry_price = float(entry_value) if entry_value is not None else None
-                except Exception:
-                    entry_price = None
+                pass
+
         if abs(position) <= 1e-9:
             self._exit_dispatched = False
             self._active_stop_loss = None
@@ -1213,6 +1269,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         }
         if self.queue_order(order_payload):
             self._exit_dispatched = True
+            self._last_exit_time = candle.get("end") if isinstance(candle.get("end"), datetime) else datetime.now(timezone.utc)
             try:
                 trigger_label = "止盈" if triggered_tp else "止损"
                 self._telemetry_log(
@@ -1268,6 +1325,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         *,
         allow_order: bool = True,
     ) -> None:
+        # Check for existing position to prevent pyramiding/overwriting
+        if allow_order and abs(self._get_current_position()) > 1e-9:
+            allow_order = False
+
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
         body_ratio = (body / range_size) if range_size > 0 else 0.0
@@ -1359,17 +1420,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if not all_pass or not allow_order:
             return
             
-        # Swap Logic:
-        # Original: Buy @ Entry, Stop @ original_stop (Low), Target @ Entry + Risk*RR
-        # New: Sell @ Entry, Stop @ Target, Target @ Stop
-        risk = entry_price - (original_stop or 0.0)
-        original_target = (
+        # Standard Logic: Execute BUY when Long conditions are met
+        stop_price = original_stop
+        risk = entry_price - (stop_price or 0.0)
+        target_price = (
             entry_price + risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
         )
-        
-        # New Sell Order
-        new_stop = original_target
-        new_target = original_stop
 
         metrics = {
             "ema21": ema21,
@@ -1378,16 +1434,17 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "rsi": rsi_value,
             "body_ratio": body_ratio,
             "push": push,
+            "swapped": False,
         }
         self._submit_order(
-            side="SELL",
+            side="BUY",
             entry=entry_price,
-            stop=new_stop,
-            target=new_target,
+            stop=stop_price,
+            target=target_price,
             candle=candle,
-            reason="five_minute_momentum_long_swapped",
+            reason="five_minute_momentum_long",
             metrics=metrics,
-            extra_tags={"hourly_bias": self._hourly_bias_value or "neutral"},
+            extra_tags={"hourly_bias": self._hourly_bias_value or "neutral", "swapped": "false"},
         )
 
     def _evaluate_short(
@@ -1400,6 +1457,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         *,
         allow_order: bool = True,
     ) -> None:
+        # Check for existing position to prevent pyramiding/overwriting
+        if allow_order and abs(self._get_current_position()) > 1e-9:
+            allow_order = False
+
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
         body_ratio = (abs(body) / range_size) if range_size > 0 else 0.0
@@ -1490,17 +1551,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if not all_pass or not allow_order:
             return
             
-        # Swap Logic:
-        # Original: Sell @ Entry, Stop @ original_stop (High), Target @ Entry - Risk*RR
-        # New: Buy @ Entry, Stop @ Target, Target @ Stop
-        risk = (original_stop or 0.0) - entry_price
-        original_target = (
+        # Standard Logic: Execute SELL when Short conditions are met
+        stop_price = original_stop
+        risk = (stop_price or 0.0) - entry_price
+        target_price = (
             entry_price - risk * self.risk_reward_ratio if self.risk_reward_ratio > 0 else None
         )
-        
-        # New Buy Order
-        new_stop = original_target
-        new_target = original_stop
 
         metrics = {
             "ema21": ema21,
@@ -1509,21 +1565,29 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "rsi": rsi_value,
             "body_ratio": body_ratio,
             "push": push,
+            "swapped": False,
         }
         self._submit_order(
-            side="BUY",
+            side="SELL",
             entry=entry_price,
-            stop=new_stop,
-            target=new_target,
+            stop=stop_price,
+            target=target_price,
             candle=candle,
-            reason="five_minute_momentum_short_swapped",
+            reason="five_minute_momentum_short",
             metrics=metrics,
-            extra_tags={"hourly_bias": self._hourly_bias_value or "neutral"},
+            extra_tags={"hourly_bias": self._hourly_bias_value or "neutral", "swapped": "false"},
         )
 
     def _check_cooldown(self, current_time: datetime) -> bool:
         if self.cooldown_seconds <= 0:
             return True
+        
+        # Check time since last exit (prevent churning)
+        if self._last_exit_time is not None:
+            elapsed_exit = (current_time - self._last_exit_time).total_seconds()
+            if elapsed_exit < self.cooldown_seconds:
+                return False
+
         if self._last_signal_bar is None:
             return True
             

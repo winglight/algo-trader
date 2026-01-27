@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import bisect
 import json
 import logging
 import math
@@ -91,6 +92,57 @@ _DEFAULT_CHUNK_DELAY = 3.0
 _DEFAULT_RETRY_ATTEMPTS = 3
 _DEFAULT_RETRY_DELAY = 2.0
 _BASE_INTERVALS = {"1m", "1h", "1d", "1w", "1mo", "1y"}
+
+
+def _calculate_atr(candles: Sequence[Mapping[str, Any]], period: int = 14) -> Mapping[datetime, float]:
+    """
+    Calculate ATR for a sequence of candles.
+    Returns a map of {candle_start_time: atr_value}.
+    """
+    if not candles:
+        return {}
+    
+    # Sort just in case
+    sorted_candles = sorted(candles, key=lambda c: c["start"])
+    
+    atrs = {}
+    tr_values = []
+    prev_close = None
+    
+    # First pass: Calculate TR
+    for c in sorted_candles:
+        high = float(c.get("high", 0.0))
+        low = float(c.get("low", 0.0))
+        close = float(c.get("close", 0.0))
+        
+        if prev_close is None:
+            tr = high - low
+        else:
+            tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+            
+        tr_values.append(tr)
+        prev_close = close
+
+    # Second pass: Calculate ATR (Wilder's Smoothing)
+    # First ATR is simple average of first 'period' TRs
+    if len(tr_values) < period:
+        return {}
+        
+    current_atr = sum(tr_values[:period]) / period
+    # The ATR corresponds to the candle at index 'period - 1'
+    start_time = ensure_utc_datetime(sorted_candles[period-1].get("start"))
+    if start_time:
+        atrs[start_time] = current_atr
+    
+    for i in range(period, len(tr_values)):
+        current_tr = tr_values[i]
+        current_atr = (current_atr * (period - 1) + current_tr) / period
+        start_time = ensure_utc_datetime(sorted_candles[i].get("start"))
+        if start_time:
+            atrs[start_time] = current_atr
+        
+    return atrs
+
 
 
 def _parse_intervals(raw: str) -> List[str]:
@@ -487,6 +539,10 @@ class CandleReplayEngine:
         *,
         rr_ratio: float | None = None,
         risk_amount: float | None = None,
+        exit_type: str = "fixed",
+        atr_period: int = 14,
+        atr_mult: float = 2.0,
+        atr_timeframe: str = "5m",
     ) -> None:
         self.strategy = strategy
         self.candles_by_interval = {
@@ -494,7 +550,30 @@ class CandleReplayEngine:
         }
         self.rr_ratio = rr_ratio
         self.risk_amount = risk_amount
+        self.exit_type = exit_type
+        self.atr_period = atr_period
+        self.atr_mult = atr_mult
+        self.atr_timeframe = atr_timeframe
+
+        self.atrs: Mapping[datetime, float] = {}
+        self.sorted_atr_keys: List[datetime] = []
+        
+        if self.exit_type in ("atr", "trail_atr"):
+            atr_candles = self.candles_by_interval.get(self.atr_timeframe)
+            if atr_candles:
+                self.atrs = _calculate_atr(atr_candles, period=self.atr_period)
+                self.sorted_atr_keys = sorted(self.atrs.keys())
+            else:
+                logging.warning(f"ATR timeframe {self.atr_timeframe} not found in candles. ATR exits will fail.")
+
         self.position_state = ReplayPositionState()
+        
+        # Inject position provider for strategies that check it (like orb_fvg)
+        # We use a lambda that captures self so it always gets the current position state
+        # Strategies might check self.position_provider(symbol)
+        if not hasattr(self.strategy, "position_provider") or self.strategy.position_provider is None:
+             self.strategy.position_provider = lambda symbol: self.position_state.size
+
         self.orders: list[Mapping[str, Any]] = []
         self.exit_events: list[Dict[str, Any]] = []
         self.trades: list[Trade] = []
@@ -530,6 +609,14 @@ class CandleReplayEngine:
             return True
         return "exit" in reason
 
+    def _get_latest_atr(self, timestamp: datetime) -> float | None:
+        if not self.sorted_atr_keys:
+            return None
+        idx = bisect.bisect_left(self.sorted_atr_keys, timestamp)
+        if idx == 0:
+            return None
+        return self.atrs[self.sorted_atr_keys[idx - 1]]
+
     def _evaluate_exit_targets(
         self,
         *,
@@ -537,6 +624,23 @@ class CandleReplayEngine:
         entry_price: float,
         candle: Mapping[str, Any],
     ) -> Any:
+        if self.exit_type in ("atr", "trail_atr"):
+            atr = self._get_latest_atr(candle.get("start"))
+            if atr is not None:
+                dist = atr * self.atr_mult
+                if position > 0:
+                    stop_loss = entry_price - dist
+                    take_profit = entry_price + (dist * self.rr_ratio) if self.rr_ratio else None
+                else:
+                    stop_loss = entry_price + dist
+                    take_profit = entry_price - (dist * self.rr_ratio) if self.rr_ratio else None
+                
+                @dataclass
+                class SimpleExit:
+                    stop_loss: float
+                    take_profit: float | None
+                return SimpleExit(stop_loss, take_profit)
+
         # If no CLI overrides are provided, respect the strategy's own exit configuration
         if self.rr_ratio is None and self.risk_amount is None:
             return self.strategy.evaluate_exit_signal(
@@ -546,6 +650,27 @@ class CandleReplayEngine:
                 bar=candle,
                 is_dom=getattr(self.strategy, "_is_dom_strategy", False),
             )
+
+        # Direct Fixed RR Calculation if overrides are present
+        # This bypasses potential strategy implementation issues
+        if self.risk_amount is not None:
+            quantity = abs(position)
+            if quantity > 1e-9:
+                dist = float(self.risk_amount) / (quantity * self.point_value)
+                rr = float(self.rr_ratio) if self.rr_ratio is not None else 1.0
+                
+                if position > 0:
+                    stop_loss = entry_price - dist
+                    take_profit = entry_price + (dist * rr)
+                else:
+                    stop_loss = entry_price + dist
+                    take_profit = entry_price - (dist * rr)
+                
+                @dataclass
+                class SimpleExit:
+                    stop_loss: float
+                    take_profit: float | None
+                return SimpleExit(stop_loss, take_profit)
 
         original_config = self.strategy.exit_config
         override_config = replace(original_config)
@@ -600,17 +725,22 @@ class CandleReplayEngine:
         
         logging.getLogger("Simulation").debug(f"Applying order: meta_sl={meta_sl}, meta_tp={meta_tp}")
 
+        # Determine if we should override strategy's explicit exit with CLI-configured exit
+        should_override = False
+        if self.exit_type in ("atr", "trail_atr"):
+            should_override = True
+        elif self.exit_type == "fixed_rr" and (self.risk_amount is not None or self.rr_ratio is not None):
+            should_override = True
+
         explicit_exit_set = False
-        if meta_sl is not None or meta_tp is not None:
+        if (meta_sl is not None or meta_tp is not None) and not should_override:
             if meta_sl is not None:
                 self.position_state.stop_loss = float(meta_sl)
             if meta_tp is not None:
                 self.position_state.take_profit = float(meta_tp)
             explicit_exit_set = True
 
-        # If no explicit levels provided, or partial, evaluate strategy exit logic
-        # Note: If strategy provided explicit levels, we skip the default evaluation 
-        # to avoid overwriting them with generic Fixed RR calculations.
+        # Evaluate exit targets if not set explicitly OR if we are overriding
         if not explicit_exit_set:
             exit_targets = self._evaluate_exit_targets(
                 position=self.position_state.size,
@@ -686,33 +816,57 @@ class CandleReplayEngine:
             # logging.getLogger("Simulation").debug(f"Skipping exit check: entry_time={self.position_state.entry_time} >= candle_end={candle_end}")
             return
 
+        # 1. Check for exit using EXISTING stop_loss/take_profit
         stop_loss = self.position_state.stop_loss
         take_profit = self.position_state.take_profit
         
-        # logging.getLogger("Simulation").debug(f"Checking exit: SL={stop_loss}, TP={take_profit}, High={candle.get('high')}, Low={candle.get('low')}")
-
-        if stop_loss is None and take_profit is None:
-            return
         high = float(candle.get("high") or 0.0)
         low = float(candle.get("low") or 0.0)
+        
+        exit_triggered = False
+        
         if self.position_state.size > 0:
             stop_hit = stop_loss is not None and low <= stop_loss
             take_hit = take_profit is not None and high >= take_profit
             if stop_hit:
                 self._record_exit(candle=candle, exit_price=float(stop_loss), reason="stop_loss")
                 self._reset_position()
+                exit_triggered = True
             elif take_hit:
                 self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
                 self._reset_position()
+                exit_triggered = True
         else:
             stop_hit = stop_loss is not None and high >= stop_loss
             take_hit = take_profit is not None and low <= take_profit
             if stop_hit:
                 self._record_exit(candle=candle, exit_price=float(stop_loss), reason="stop_loss")
                 self._reset_position()
+                exit_triggered = True
             elif take_hit:
                 self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
                 self._reset_position()
+                exit_triggered = True
+                
+        if exit_triggered:
+            return
+
+        # 2. Update Trailing Stop for NEXT candle
+        # We only update if we haven't exited yet.
+        if self.exit_type == "trail_atr":
+             atr = self._get_latest_atr(candle.get("start"))
+             if atr is not None:
+                 dist = atr * self.atr_mult
+                 current_price = float(candle.get("close") or 0.0)
+                 
+                 if self.position_state.size > 0:
+                     new_sl = current_price - dist
+                     if self.position_state.stop_loss is None or new_sl > self.position_state.stop_loss:
+                         self.position_state.stop_loss = new_sl
+                 else:
+                     new_sl = current_price + dist
+                     if self.position_state.stop_loss is None or new_sl < self.position_state.stop_loss:
+                         self.position_state.stop_loss = new_sl
 
     async def replay(self, simulation_start: datetime | None = None) -> Dict[str, Any]:
         timeline = self._build_timeline()
@@ -1239,6 +1393,29 @@ def main() -> None:
         help="Fixed RR risk amount override when evaluating exits.",
     )
     parser.add_argument(
+        "--exit-type",
+        choices=["fixed", "atr", "trail_atr"],
+        default="fixed",
+        help="Exit mode: 'fixed' (RR), 'atr' (ATR target), or 'trail_atr' (Trailing ATR). Default: fixed.",
+    )
+    parser.add_argument(
+        "--atr-period",
+        type=int,
+        default=14,
+        help="ATR period for exit calculations. Default: 14.",
+    )
+    parser.add_argument(
+        "--atr-mult",
+        type=float,
+        default=2.0,
+        help="ATR multiplier for SL distance. Default: 2.0.",
+    )
+    parser.add_argument(
+        "--atr-timeframe",
+        default="5m",
+        help="Timeframe to use for ATR calculation (e.g. 5m, 1h). Default: 5m.",
+    )
+    parser.add_argument(
         "--warmup-days",
         type=int,
         default=2,
@@ -1258,6 +1435,8 @@ def main() -> None:
 
     try:
         intervals = _parse_intervals(args.intervals)
+        if args.exit_type in ("atr", "trail_atr") and args.atr_timeframe not in intervals:
+            intervals.append(args.atr_timeframe)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -1388,60 +1567,28 @@ def main() -> None:
 
                     logger.info(f"Warming up strategy with {len(warmup_candles)} candles from {warmup_start} to {start}...")
                     
-                    # Temporarily disable replay flag to allow state updates during warmup
-                    # (Most strategies return early in on_candle if this flag is set)
-                    was_replay = getattr(strategy, "_history_replay_in_progress", False)
-                    if was_replay:
-                        setattr(strategy, "_history_replay_in_progress", False)
-                        
-                    for i, candle in enumerate(warmup_candles):
-                        candle["is_closed"] = True
-                        if i % 100 == 0:
-                            logger.debug(f"Warmup candle {i}: {candle.get('close_time') or candle.get('end')}")
-                        
-                        # Crucial: Manually ingest the candle first to update strategy state (indicators, history)
-                        # _handle_runner_bar_payload is the standard entry point for CandleSubscriptionStrategy
-                        if hasattr(strategy, "_handle_runner_bar_payload"):
-                            # Wrap in "bar" key to mimic event payload, as _handle_runner_bar_payload
-                            # might not ingest flat payloads into history storage automatically
-                            res = strategy._handle_runner_bar_payload({"bar": candle})
-                            if asyncio.iscoroutine(res):
-                                await res
-                        elif hasattr(strategy, "_ingest_bar_payload"):
-                            strategy._ingest_bar_payload(candle)
-                            
-                        res = strategy.on_candle(candle)
-                        if asyncio.iscoroutine(res):
-                            await res
-                            
-                    # Restore flag (although it will be disabled shortly for simulation)
-                    if was_replay:
-                        setattr(strategy, "_history_replay_in_progress", True)
-                        
-                    # Clear any orders generated during warmup
-                    if hasattr(strategy, "_pending_orders") and isinstance(strategy._pending_orders, list):
-                        strategy._pending_orders.clear()
+                    # Manual warmup is removed in favor of CandleReplayEngine handling it
+                    # This ensures indicators (like ATR) in the engine have access to full history
                     
-                    # Reset DynamicORB specific state
-                    if args.strategy == "dynamic_orb_breakout":
-                        if hasattr(strategy, "_last_ordered_at"):
-                            setattr(strategy, "_last_ordered_at", None)
-                        if hasattr(strategy, "_last_ordered_stage"):
-                            setattr(strategy, "_last_ordered_stage", None)
-                        
-                    logger.info("Warmup complete.")
-
                     # Enable trading for simulation
                     if hasattr(strategy, "_history_replay_in_progress"):
                         setattr(strategy, "_history_replay_in_progress", False)
 
+                    # Pass ALL candles (warmup + sim) to the engine so it can calculate indicators correctly
                     engine = CandleReplayEngine(
                         strategy,
-                        sim_candles_by_interval,
+                        all_candles_by_interval,
                         rr_ratio=args.rr_ratio,
                         risk_amount=args.risk_amount,
+                        exit_type=args.exit_type,
+                        atr_period=args.atr_period,
+                        atr_mult=args.atr_mult,
+                        atr_timeframe=args.atr_timeframe,
                     )
-                    results = await engine.replay()
+                    
+                    # Start replay from the simulation start time
+                    # The engine will handle warmup for candles before this time
+                    results = await engine.replay(simulation_start=start)
                     
                     if hasattr(strategy, "log_statistics"):
                         strategy.log_statistics()
