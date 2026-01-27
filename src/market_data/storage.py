@@ -487,6 +487,8 @@ class LocalDataIndexer:
                 if start is None or end is None:
                     start, end = _infer_parquet_time_range(file_path)
                 stat = file_path.stat()
+                if stat.st_size == 0:
+                    continue
                 entries.append(
                     IndexedFile(
                         symbol=symbol,

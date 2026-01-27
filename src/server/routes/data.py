@@ -81,6 +81,8 @@ class QuickCatalogScanRequest(BaseModel):
         False,
         description="Force a catalog refresh for the requested symbol and data type",
     )
+    page: int = Field(1, ge=1, description="Page number")
+    page_size: int = Field(50, ge=1, le=1000, description="Items per page")
 
 
 def _get_catalog(request: Request) -> MarketDataCatalog:
@@ -300,13 +302,32 @@ async def quick_scan_catalog_entries(
         await catalog.refresh_catalog_for(
             symbol,
             data_type,
-            read_counts=not is_dom,
+            read_counts=False,
         )
     entries = await catalog.list_entries(
         data_type=data_type,
         symbol=symbol,
         refresh=False,
     )
+
+    total = len(entries)
+    
+    # Calculate overall date range
+    min_date = None
+    max_date = None
+    for entry in entries:
+        if entry.start:
+            if min_date is None or entry.start < min_date:
+                min_date = entry.start
+        if entry.end:
+            if max_date is None or entry.end > max_date:
+                max_date = entry.end
+    
+    # Pagination
+    start_idx = (payload.page - 1) * payload.page_size
+    end_idx = start_idx + payload.page_size
+    paged_entries = entries[start_idx:end_idx]
+
     return {
         "entries": [
             {
@@ -318,8 +339,13 @@ async def quick_scan_catalog_entries(
                 "size_bytes": entry.size_bytes,
                 "updated_at": entry.updated_at.isoformat(),
             }
-            for entry in entries
+            for entry in paged_entries
         ],
+        "total": total,
+        "min_date": min_date.isoformat() if min_date else None,
+        "max_date": max_date.isoformat() if max_date else None,
+        "page": payload.page,
+        "page_size": payload.page_size,
         "last_refreshed": catalog.last_refreshed.isoformat()
         if catalog.last_refreshed
         else None,

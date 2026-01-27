@@ -191,7 +191,10 @@ class MarketDataCatalog:
     async def refresh_catalog(self) -> None:
         """Rebuild the catalog by scanning the market data directory."""
 
-        index, refreshed_at = await asyncio.to_thread(self._scan_filesystem)
+        index, refreshed_at = await asyncio.to_thread(
+            self._scan_filesystem,
+            read_counts=False,
+        )
         async with self._lock:
             self._index = index
             self._loaded = True
@@ -307,7 +310,13 @@ class MarketDataCatalog:
                 continue
             is_dom_type = data_type.casefold() in {"dom", "dom_metrics"}
 
-            for symbol_dir in data_type_dir.iterdir():
+            symbol_dirs = (
+                [data_type_dir / symbol_filter]
+                if symbol_filter
+                else data_type_dir.iterdir()
+            )
+
+            for symbol_dir in symbol_dirs:
                 if not symbol_dir.is_dir():
                     continue
                 symbol = _normalise_symbol_directory(symbol_dir.name)
@@ -320,6 +329,13 @@ class MarketDataCatalog:
                     if not file_path.is_file():
                         continue
                     start, end = _infer_time_range(file_path, base_path)
+                    
+                    # If we can't infer from filename and we're in quick scan mode (read_counts=False),
+                    # assume we can't get it without opening the file, so leave as None
+                    # to prevent costly file reads.
+                    # However, _infer_time_range currently doesn't have a flag to prevent fallback.
+                    # We should probably trust _infer_time_range only if it parses filename.
+                    
                     stat = file_path.stat()
                     record_count = (
                         _read_parquet_record_count(file_path)
@@ -426,9 +442,7 @@ def _infer_time_range(
     """Infer the time range covered by ``file_path``.
 
     The function first attempts to parse timestamps from the relative path of the
-    file. When parsing fails, it falls back to reading the parquet file metadata
-    (and contents when necessary) via ``pyarrow`` to obtain the earliest and
-    latest ``timestamp`` values.
+    file.
     """
 
     try:

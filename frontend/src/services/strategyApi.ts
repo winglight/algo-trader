@@ -253,6 +253,8 @@ export interface StrategyRuntimePayload {
   strategy_id?: number | string | null;
   status?: { active?: boolean; enabled?: boolean } | null;
   snapshot?: Record<string, unknown> | null;
+  runtime_snapshot?: Record<string, unknown> | null;
+  runtimeSnapshot?: Record<string, unknown> | null;
   trigger_count?: number | null;
   last_triggered_at?: string | null;
 }
@@ -281,6 +283,8 @@ export interface StrategyRuntimeResponsePayload {
   strategy_id?: number | string | null;
   status?: { active?: boolean; enabled?: boolean } | null;
   snapshot?: Record<string, unknown> | null;
+  runtime_snapshot?: Record<string, unknown> | null;
+  runtimeSnapshot?: Record<string, unknown> | null;
   trigger_count?: number | null;
   last_triggered_at?: string | null;
 }
@@ -1515,31 +1519,58 @@ const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] =
   return entries.length ? entries : null;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 export const mapRuntimeSnapshot = (
   payload: Record<string, unknown> | null | undefined
 ): StrategyRuntimeSnapshotData => {
-  const summaryPayload = (payload?.summary ?? null) as Record<string, unknown> | null;
+  const runtimeNested = isRecord(payload?.runtime)
+    ? (payload?.runtime as Record<string, unknown>)
+    : null;
+  const runtimeSnapshotNested = isRecord(payload?.runtime_snapshot)
+    ? (payload?.runtime_snapshot as Record<string, unknown>)
+    : isRecord(payload?.runtimeSnapshot)
+      ? (payload?.runtimeSnapshot as Record<string, unknown>)
+      : null;
+  const basePayload = runtimeSnapshotNested ?? runtimeNested ?? null;
+  const payloadBase = payload ? { ...payload } : null;
+  if (payloadBase) {
+    delete payloadBase.runtime;
+    delete payloadBase.runtime_snapshot;
+    delete payloadBase.runtimeSnapshot;
+  }
+  const mergedPayload: Record<string, unknown> | null =
+    basePayload && payloadBase
+      ? { ...basePayload, ...payloadBase }
+      : payloadBase
+        ? payloadBase
+        : basePayload
+          ? { ...basePayload }
+          : null;
+
+  const summaryPayload = (mergedPayload?.summary ?? null) as Record<string, unknown> | null;
   const snapshot: StrategyRuntimeSnapshotData = {
     summary: mapRuntimeSummary(summaryPayload),
     refreshedAt:
-      typeof payload?.refreshed_at === 'string'
-        ? payload.refreshed_at
-        : typeof payload?.updated_at === 'string'
-          ? payload.updated_at
+      typeof mergedPayload?.refreshed_at === 'string'
+        ? (mergedPayload?.refreshed_at as string)
+        : typeof mergedPayload?.updated_at === 'string'
+          ? (mergedPayload?.updated_at as string)
           : null
   };
 
-  if (payload) {
-    if ('data_push' in payload) {
-      snapshot.data_push = mapRuntimeDataPush(payload.data_push);
+  if (mergedPayload) {
+    if ('data_push' in mergedPayload) {
+      snapshot.data_push = mapRuntimeDataPush(mergedPayload.data_push);
     }
-    if ('stop_levels' in payload) {
-      snapshot.stop_levels = mapRuntimeStopLevels(payload.stop_levels);
+    if ('stop_levels' in mergedPayload) {
+      snapshot.stop_levels = mapRuntimeStopLevels(mergedPayload.stop_levels);
     }
-    if ('logs' in payload) {
-      snapshot.logs = mapRuntimeLogs(payload.logs);
+    if ('logs' in mergedPayload) {
+      snapshot.logs = mapRuntimeLogs(mergedPayload.logs);
     }
-    for (const [key, value] of Object.entries(payload)) {
+    for (const [key, value] of Object.entries(mergedPayload)) {
       if (
         key === 'summary' ||
         key === 'refreshed_at' ||
@@ -1577,7 +1608,16 @@ const mapRuntimeDetailFromPayload = (
 ): StrategyRuntimeDetail => {
   const statusPayload = payload?.status ?? {};
   const triggerCount = toNumber(payload?.trigger_count);
-  const snapshotPayload = (payload?.snapshot ?? null) as Record<string, unknown> | null;
+  const snapshotBase = (payload?.snapshot ?? null) as Record<string, unknown> | null;
+  const runtimeSnapshotExtra = isRecord(payload?.runtime_snapshot)
+    ? (payload?.runtime_snapshot as Record<string, unknown>)
+    : isRecord(payload?.runtimeSnapshot)
+      ? (payload?.runtimeSnapshot as Record<string, unknown>)
+      : null;
+  const snapshotPayload =
+    runtimeSnapshotExtra
+      ? { ...(snapshotBase ?? {}), runtime_snapshot: runtimeSnapshotExtra }
+      : snapshotBase;
   const canonicalId = toIdentifier(payload?.id, strategyId, payload?.strategy_id) ?? strategyId;
   const runnerStatusPayload =
     typeof payload === 'object' && payload !== null

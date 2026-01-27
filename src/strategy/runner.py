@@ -102,6 +102,7 @@ class StrategyRunner:
             strategy.logger.info("Skipping runner start for screener strategy")
             return
         started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
+        self._start_runtime_telemetry(strategy)
         if not started and not strategy.active:
             return
         subscriptions = self._build_subscriptions(strategy)
@@ -135,7 +136,9 @@ class StrategyRunner:
     async def stop_strategy(self, strategy_id: str) -> None:
         if strategy_id in self._stop_signals:
             self._stop_signals[strategy_id].set()
+        strategy = self._manager.get(strategy_id)
         self._manager.stop(strategy_id)
+        self._stop_runtime_telemetry(strategy)
         queue_map = self._event_queues.get(strategy_id)
         if queue_map:
             for queue in queue_map.values():
@@ -401,6 +404,78 @@ class StrategyRunner:
         return intervals
 
     # ------------------------------------------------------------------
+    def _resolve_runtime_telemetry_id(self, strategy: BaseStrategy) -> str:
+        identifier = getattr(strategy, "identifier", None)
+        if isinstance(identifier, str) and identifier.strip():
+            return identifier
+        return strategy.name
+
+    def _start_runtime_telemetry(self, strategy: BaseStrategy) -> None:
+        telemetry = getattr(strategy, "runtime_telemetry", None)
+        if telemetry is None:
+            return
+        strategy_id = self._resolve_runtime_telemetry_id(strategy)
+        symbol = getattr(strategy, "symbol", None)
+        if not isinstance(symbol, str) or not symbol.strip():
+            symbol = None
+        try:
+            telemetry.start_session(
+                strategy_id,
+                subscription_id=getattr(strategy, "subscription_id", None),
+                symbol=symbol,
+            )
+        except Exception:  # pragma: no cover - defensive telemetry guard
+            LOGGER.debug("Failed to start telemetry session for %s", strategy.name, exc_info=True)
+
+    def _stop_runtime_telemetry(self, strategy: BaseStrategy) -> None:
+        telemetry = getattr(strategy, "runtime_telemetry", None)
+        if telemetry is None:
+            return
+        strategy_id = self._resolve_runtime_telemetry_id(strategy)
+        try:
+            telemetry.stop_session(strategy_id)
+        except Exception:  # pragma: no cover - defensive telemetry guard
+            LOGGER.debug("Failed to stop telemetry session for %s", strategy.name, exc_info=True)
+
+    def _record_runtime_telemetry(
+        self,
+        strategy: BaseStrategy,
+        event: StrategyEvent,
+        subscription: _StreamSubscription,
+    ) -> None:
+        telemetry = getattr(strategy, "runtime_telemetry", None)
+        if telemetry is None:
+            return
+        strategy_id = self._resolve_runtime_telemetry_id(strategy)
+        symbol = None
+        event_symbol = event.get("symbol")
+        if isinstance(event_symbol, str) and event_symbol.strip():
+            symbol = event_symbol.strip().upper()
+        if not symbol:
+            event_contract = event.get("contract")
+            if isinstance(event_contract, Mapping):
+                contract_symbol = event_contract.get("symbol")
+                if isinstance(contract_symbol, str) and contract_symbol.strip():
+                    symbol = contract_symbol.strip().upper()
+        if not symbol and subscription.symbol:
+            symbol = subscription.symbol
+        subscription_id = event.get("subscription_id") or event.get("subscriptionId")
+        if subscription_id is None:
+            subscription_id = event.get("subscription")
+        if subscription_id is not None:
+            subscription_id = str(subscription_id).strip() or None
+        try:
+            telemetry.record_data_event(
+                strategy_id,
+                subscription_id=subscription_id,
+                symbol=symbol,
+            )
+        except Exception:  # pragma: no cover - defensive telemetry guard
+            LOGGER.debug(
+                "Failed to record telemetry event for %s", strategy.name, exc_info=True
+            )
+
+    # ------------------------------------------------------------------
     def _evaluate_exit_targets(
         self,
         strategy: BaseStrategy,
@@ -548,6 +623,7 @@ class StrategyRunner:
                         subscription,
                         event,
                     )
+                    self._record_runtime_telemetry(strategy, event, subscription)
                     await strategy.on_market_event(event)
                     orders = await strategy.generate_orders()
                     self._evaluate_exit_targets(
