@@ -1,0 +1,108 @@
+import argparse
+import json
+import subprocess
+import sys
+import os
+from itertools import product
+
+STRATEGY_INTERVALS = {
+    "mean_reversion": "5m",
+    "orb_fvg": "1m",
+    "brr": "5m",
+    "momentum": "5m",
+    "dynamic_orb_breakout": "5m",
+    "buy_the_dip": "1h"
+}
+
+def main():
+    parser = argparse.ArgumentParser(description="Batch execute strategy simulations from JSON config.")
+    parser.add_argument("config_file", help="Path to JSON configuration file")
+    args = parser.parse_args()
+
+    try:
+        with open(args.config_file, "r") as f:
+            config = json.load(f)
+    except Exception as e:
+        print(f"Error reading config file: {e}")
+        sys.exit(1)
+
+    market_data_url = config.get("market_data_url", "http://localhost:8102")
+    start = config.get("start")
+    end = config.get("end")
+    warmup_days = config.get("warmup_days", 5)
+    symbols = config.get("symbols", [])
+    strategies = config.get("strategies", [])
+    exit_scenarios = config.get("exit_scenarios", [])
+
+    if not start or not end:
+        print("Error: 'start' and 'end' dates are required.")
+        sys.exit(1)
+        
+    if not symbols:
+        print("Error: 'symbols' list is required.")
+        sys.exit(1)
+
+    if not strategies:
+        print("Error: 'strategies' list is required.")
+        sys.exit(1)
+        
+    if not exit_scenarios:
+        print("Error: 'exit_scenarios' list is required.")
+        sys.exit(1)
+
+    combinations = list(product(symbols, strategies, exit_scenarios))
+    total = len(combinations)
+    print(f"Found {total} simulation combinations.")
+
+    for i, (symbol, strategy, exit_config) in enumerate(combinations, 1):
+        exit_type = exit_config.get("exit_type", "unknown")
+        print(f"[{i}/{total}] Running: Symbol={symbol}, Strategy={strategy}, Exit={exit_type}")
+        
+        interval = STRATEGY_INTERVALS.get(strategy, "5m")
+        
+        # Construct the command
+        # Note: We use sys.executable to ensure we use the same python interpreter
+        cmd = [
+            sys.executable, "scripts/run/simulate_strategies.py",
+            "--symbol", symbol,
+            "--strategy", strategy,
+            "--intervals", interval,
+            "--start", start,
+            "--end", end,
+            "--market-data-url", market_data_url,
+            "--warmup-days", str(warmup_days),
+            "--replay"
+        ]
+
+        if exit_type:
+            cmd.extend(["--exit-type", exit_type])
+        
+        # Add exit-specific params
+        if exit_type == "fixed":
+            if "rr_ratio" in exit_config:
+                cmd.extend(["--rr-ratio", str(exit_config["rr_ratio"])])
+            if "risk_amount" in exit_config:
+                cmd.extend(["--risk-amount", str(exit_config["risk_amount"])])
+        elif exit_type in ("atr", "trail_atr"):
+            if "atr_period" in exit_config:
+                cmd.extend(["--atr-period", str(exit_config["atr_period"])])
+            if "atr_mult" in exit_config:
+                cmd.extend(["--atr-mult", str(exit_config["atr_mult"])])
+            if "atr_timeframe" in exit_config:
+                cmd.extend(["--atr-timeframe", str(exit_config["atr_timeframe"])])
+
+        try:
+            # We assume the script is run from project root, so scripts/run/... is valid relative path
+            # If not, we might need to adjust cwd or path.
+            # Assuming user runs from project root.
+            subprocess.run(cmd, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"Error running simulation: {e}")
+            # Continue to next combination
+            continue
+        except KeyboardInterrupt:
+            print("\nBatch execution interrupted by user.")
+            sys.exit(1)
+
+if __name__ == "__main__":
+    main()
