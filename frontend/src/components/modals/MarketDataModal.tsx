@@ -11,18 +11,11 @@ import {
   type MarketDirectoryResult
 } from '@services/marketDirectoryApi';
 import {
-  fetchMarketDataRangesBySymbol,
+  fetchMarketDataRangeEntries,
   requestHistoricalBackfill,
-  type HistoricalBackfillJobResponse,
-  type HistoricalBackfillJobSummary,
-  type MarketDataCoverageResult,
-  type MarketDataCoverageStats
+  type HistoricalBackfillScriptResponse,
+  type MarketDataCatalogEntry
 } from '@services/marketDataAdminApi';
-import {
-  subscribeMarketBackfillProgress,
-  type MarketBackfillProgressEvent
-} from '@services/marketBackfillRealtime';
-import type { WebSocketSubscription } from '@services/websocketHub';
 import {
   stopMarketSubscription,
   listActiveSubscriptions,
@@ -43,8 +36,33 @@ interface MarketDataModalProps {
   onClose: () => void;
 }
 
+type CoverageTreeNode = {
+  id: string;
+  label: string;
+  items: CoverageTreeLeaf[];
+};
+
+type CoverageTreeLeaf = {
+  id: string;
+  label: string;
+  dataType: string;
+  symbol: string;
+  groupLabel: string;
+  detailLabel: string;
+};
+
+type CoverageSelection = {
+  nodeId: string;
+  dataType: string;
+  symbol: string;
+  label: string;
+  detailLabel: string;
+};
+
 const STOCK_TYPES = new Set(['STK', 'ETF', 'CFD']);
 const FUTURES_TYPES = new Set(['FUT', 'FOP', 'FWD', 'CMDTY']);
+const BAR_TIMEFRAMES = ['1m', '1h', '1d', '1w', '1M', '1y'];
+const DKT_DATA_COVERAGE_MODAL_LABEL = 'DKT coverage modal data coverage';
 
 const formatTimestamp = (value: string | null | undefined): string => {
   if (!value) {
@@ -55,6 +73,56 @@ const formatTimestamp = (value: string | null | undefined): string => {
     return value;
   }
   return new Date(parsed).toLocaleString();
+};
+
+const formatDateLabel = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return value;
+  }
+  return new Date(parsed).toISOString().slice(0, 10);
+};
+
+const formatFileSize = (value: number | null | undefined): string => {
+  if (value == null || !Number.isFinite(value)) {
+    return '—';
+  }
+  if (value <= 0) {
+    return '0 B';
+  }
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = value;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  const display = index >= 2 ? size.toFixed(2) : size.toFixed(1);
+  return `${display} ${units[index]}`;
+};
+
+const fileNameFromPath = (path: string | null | undefined): string | null => {
+  if (!path) {
+    return null;
+  }
+  const normalized = path.replace(/\\+/g, '/');
+  const segments = normalized.split('/').filter(Boolean);
+  return segments.length ? segments[segments.length - 1] : null;
+};
+
+const formatDomEntryLabel = (entry: MarketDataCatalogEntry): string => {
+  const start = formatDateLabel(entry.start);
+  if (start) {
+    return start;
+  }
+  const end = formatDateLabel(entry.end);
+  if (end) {
+    return end;
+  }
+  return fileNameFromPath(entry.path) ?? '—';
 };
 
 const formatRelativeDuration = (value: string | null | undefined): string => {
@@ -107,31 +175,6 @@ const formatOwnerId = (value: string | null | undefined): string => {
   return value;
 };
 
-const formatNumber = (value: number | null | undefined): string => {
-  if (value == null || Number.isNaN(value)) {
-    return '—';
-  }
-  return value.toLocaleString();
-};
-
-const formatBytes = (value: number | null | undefined): string => {
-  if (value == null || !Number.isFinite(value)) {
-    return '—';
-  }
-  const thresholds = [
-    { unit: 'TB', value: 1024 ** 4 },
-    { unit: 'GB', value: 1024 ** 3 },
-    { unit: 'MB', value: 1024 ** 2 },
-    { unit: 'KB', value: 1024 }
-  ];
-  for (const threshold of thresholds) {
-    if (value >= threshold.value) {
-      return `${(value / threshold.value).toFixed(2)} ${threshold.unit}`;
-    }
-  }
-  return `${value.toFixed(0)} B`;
-};
-
 
 type BackfillWindowUnit = 'year' | 'month';
 
@@ -163,12 +206,28 @@ const formatBackfillWindow = (window: BackfillWindow): string => {
 const toTimeframe = (interval: string): string =>
   interval.startsWith('bar_') ? interval : `bar_${interval}`;
 
-const describeDataTypes = (stats: MarketDataCoverageStats | null): string => {
-  if (!stats || stats.dataTypes.length === 0) {
-    return '未找到对应数据类型';
-  }
-  return stats.dataTypes.join(', ');
+const formatDateInputValue = (date: Date): string => date.toISOString().slice(0, 10);
+
+const buildDefaultBackfillRange = () => {
+  const end = new Date(Date.now());
+  const start = new Date(end);
+  start.setUTCFullYear(end.getUTCFullYear() - 1);
+  return {
+    start: formatDateInputValue(start),
+    end: formatDateInputValue(end)
+  };
 };
+
+const toIsoRangeBoundary = (value: string, type: 'start' | 'end'): string => {
+  if (!value) {
+    return '';
+  }
+  const suffix = type === 'start' ? 'T00:00:00Z' : 'T23:59:59Z';
+  return `${value}${suffix}`;
+};
+
+const buildClientIdFallbacks = (clientId: number): number[] =>
+  Array.from({ length: 5 }, (_, index) => clientId + index + 1);
 
 const describeSubscriptionTelemetry = (telemetry?: Record<string, unknown>): string => {
   if (!telemetry) {
@@ -334,13 +393,18 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const [activeTab, setActiveTab] = useState<'coverage' | 'subscriptions'>('subscriptions');
   const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
-  const [coverage, setCoverage] = useState<MarketDataCoverageResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [coverageSelection, setCoverageSelection] = useState<CoverageSelection | null>(null);
+  const [coverageEntries, setCoverageEntries] = useState<MarketDataCatalogEntry[]>([]);
+  const [coverageLoading, setCoverageLoading] = useState(false);
+  const [coverageLastRefreshed, setCoverageLastRefreshed] = useState<string | null>(null);
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [selectedInterval, setSelectedInterval] = useState<'1s' | '1m' | '5m'>('1m');
-  const [durationYears, setDurationYears] = useState<number>(10);
+  const [backfillCommand, setBackfillCommand] = useState<string>('');
+  const [backfillPid, setBackfillPid] = useState<number | null>(null);
+  const [ibClientId, setIbClientId] = useState<number>(101);
+  const [backfillStartDate, setBackfillStartDate] = useState<string>('');
+  const [backfillEndDate, setBackfillEndDate] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const {
     items: subscriptionItems,
@@ -350,8 +414,6 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     telemetry: subscriptionTelemetry,
     streamingEnabled
   } = useAppSelector((state) => state.strategies.marketDataSubscriptions);
-  const [backfillJob, setBackfillJob] = useState<HistoricalBackfillJobSummary | null>(null);
-  const [backfillJobSymbol, setBackfillJobSymbol] = useState<string>('');
   const [stoppingKey, setStoppingKey] = useState<string | null>(null);
   const [resubscribingKey, setResubscribingKey] = useState<string | null>(null);
   const stopKeyFor = useCallback(
@@ -362,14 +424,6 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     ) => `${subscriptionId}:${streamType}:${ownerId ?? ''}`,
     []
   );
-  const progressSubscriptionRef = useRef<WebSocketSubscription | null>(null);
-
-  const clearProgressSubscription = useCallback(() => {
-    if (progressSubscriptionRef.current) {
-      progressSubscriptionRef.current.dispose();
-      progressSubscriptionRef.current = null;
-    }
-  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -425,70 +479,177 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   );
 
   const derivedTimeframeDescription = useMemo(() => {
-    const yearsLabel = `${durationYears} 年`;
     if (!currentSymbol?.secType) {
-      return `${yearsLabel}（默认窗口）`;
+      return '默认 1 年';
     }
     const recommended = formatBackfillWindow(derivedBackfillWindow);
-    return `${yearsLabel}（${currentSymbol.secType} 推荐：${recommended}）`;
-  }, [currentSymbol?.secType, derivedBackfillWindow, durationYears]);
+    return `默认 1 年（${currentSymbol.secType} 推荐：${recommended}）`;
+  }, [currentSymbol?.secType, derivedBackfillWindow]);
 
-  const recommendedWindowHint = useMemo(() => {
-    const yearsLabel = `${durationYears} 年`;
-    if (!currentSymbol?.secType) {
-      return `将尝试补录最近 ${yearsLabel} 数据（默认窗口）`;
-    }
-    const recommended = formatBackfillWindow(derivedBackfillWindow);
-    return `将尝试补录最近 ${yearsLabel} 数据（依据 ${currentSymbol.secType} 推荐：${recommended}）`;
-  }, [currentSymbol?.secType, derivedBackfillWindow, durationYears]);
+  const sortedSymbols = useMemo(
+    () => [...symbols].sort((a, b) => a.symbol.localeCompare(b.symbol)),
+    [symbols]
+  );
 
-  const progressPercent = useMemo(() => {
-    if (!backfillJob) {
-      return null;
-    }
-    const percent = backfillJob.progress?.percent;
-    if (typeof percent === 'number' && Number.isFinite(percent)) {
-      return Math.max(0, Math.min(100, percent));
-    }
-    if (backfillJob.executed) {
-      return 100;
-    }
-    return null;
-  }, [backfillJob]);
+  const coverageTreeNodes = useMemo<CoverageTreeNode[]>(() => {
+    const buildGroupItems = (
+      groupLabel: string,
+      dataType: string,
+      labelBuilder: (symbol: string) => string
+    ): CoverageTreeLeaf[] =>
+      sortedSymbols.map((item) => {
+        const detailLabel = labelBuilder(item.symbol);
+        return {
+          id: `${dataType}:${item.symbol}`,
+          label: detailLabel,
+          dataType,
+          symbol: item.symbol,
+          groupLabel,
+          detailLabel
+        };
+      });
 
-  const progressStatusText = useMemo(() => {
-    if (!backfillJob) {
-      return '';
-    }
-    const status = backfillJob.progress?.status;
-    if (status && typeof status === 'string') {
-      return status;
-    }
-    return backfillJob.executed ? '已完成' : '等待进度…';
-  }, [backfillJob]);
+    const barItems = BAR_TIMEFRAMES.flatMap((timeframe) =>
+      sortedSymbols.map((item) => {
+        const detailLabel = `${timeframe} · ${item.symbol}`;
+        return {
+          id: `bars:${timeframe}:${item.symbol}`,
+          label: detailLabel,
+          dataType: toTimeframe(timeframe),
+          symbol: item.symbol,
+          groupLabel: 'K 线',
+          detailLabel
+        };
+      })
+    );
 
-  const progressMessage = useMemo(() => {
-    const message = backfillJob?.progress?.message;
-    if (typeof message === 'string') {
-      const trimmed = message.trim();
-      if (trimmed) {
-        return trimmed;
+    return [
+      { id: 'bars', label: 'K 线', items: barItems },
+      {
+        id: 'dom',
+        label: 'DOM',
+        items: buildGroupItems('DOM', 'dom', (symbol) => symbol)
+      },
+      {
+        id: 'dom_metrics',
+        label: 'DOM Metrics',
+        items: buildGroupItems('DOM Metrics', 'dom_metrics', (symbol) => symbol)
       }
+    ];
+  }, [sortedSymbols]);
+
+  const coverageEntriesSorted = useMemo(() => {
+    const withSortValue = (entry: MarketDataCatalogEntry): number => {
+      const candidate = entry.end ?? entry.start;
+      if (!candidate) {
+        return Number.NEGATIVE_INFINITY;
+      }
+      const parsed = Date.parse(candidate);
+      if (Number.isNaN(parsed)) {
+        return Number.NEGATIVE_INFINITY;
+      }
+      return parsed;
+    };
+    return [...coverageEntries].sort((a, b) => withSortValue(b) - withSortValue(a));
+  }, [coverageEntries]);
+
+  const coverageSelectionLabel = useMemo(() => {
+    if (!coverageSelection) {
+      return '请选择左侧节点进行 data coverage 扫描';
     }
-    return '';
-  }, [backfillJob]);
+    return `${coverageSelection.label} · ${coverageSelection.detailLabel}`;
+  }, [coverageSelection]);
+
+  const isDomCoverage = useMemo(
+    () => coverageSelection?.dataType === 'dom' || coverageSelection?.dataType === 'dom_metrics',
+    [coverageSelection?.dataType]
+  );
+
+  const canRunBackfill = Boolean(coverageSelection?.dataType?.startsWith('bar_'));
+
+  const backfillTimeframe = useMemo(() => {
+    if (coverageSelection?.dataType) {
+      return toTimeframe(coverageSelection.dataType);
+    }
+    return 'bar_1m';
+  }, [coverageSelection?.dataType]);
+
+  const backfillFallbacks = useMemo(() => {
+    const normalized = Number.isFinite(ibClientId) ? Math.max(0, Math.floor(ibClientId)) : 101;
+    return buildClientIdFallbacks(normalized);
+  }, [ibClientId]);
 
   const lastRefreshedText = useMemo(
-    () => formatTimestamp(coverage?.lastRefreshed ?? null),
-    [coverage?.lastRefreshed]
+    () => formatTimestamp(coverageLastRefreshed ?? null),
+    [coverageLastRefreshed]
   );
 
   const confirmButtonLabel = useMemo(() => {
-    if (backfillJob) {
-      return '等待完成…';
+    if (backfilling) {
+      return '提交中…';
     }
-    return backfilling ? '提交中…' : '确认';
-  }, [backfillJob, backfilling]);
+    if (backfillCommand) {
+      return '已触发';
+    }
+    return '确认';
+  }, [backfillCommand, backfilling]);
+
+  const backfillCommandPreview = useMemo(() => {
+    if (backfillCommand) {
+      return backfillCommand;
+    }
+    const symbol = coverageSelection?.symbol ?? selectedSymbol;
+    if (!symbol) {
+      return '';
+    }
+    const start = toIsoRangeBoundary(backfillStartDate, 'start') || '...';
+    const end = toIsoRangeBoundary(backfillEndDate, 'end') || '...';
+    return [
+      'python',
+      'scripts/data/run_backfill.py',
+      '--direct-ib',
+      '--ib-host',
+      '...',
+      '--ib-port',
+      '...',
+      '--symbol',
+      symbol,
+      '--timeframe',
+      backfillTimeframe,
+      '--start',
+      start,
+      '--end',
+      end,
+      '--ib-client-id',
+      String(Math.max(0, Math.floor(ibClientId || 0)) || 101),
+      '--ib-client-id-fallbacks',
+      backfillFallbacks.join(','),
+      '--ib-historical-timeout',
+      '180',
+      '--ib-request-pause',
+      '10',
+      '--ib-sub-span-days',
+      '3',
+      '--ib-retry-attempts',
+      '5',
+      '--ib-retry-delay',
+      '10',
+      '--ib-retry-backoff',
+      '2',
+      '--skip-if-cached',
+      '--max-span-days',
+      '7'
+    ].join(' ');
+  }, [
+    backfillCommand,
+    backfillEndDate,
+    backfillFallbacks,
+    backfillStartDate,
+    backfillTimeframe,
+    coverageSelection?.symbol,
+    ibClientId,
+    selectedSymbol
+  ]);
 
   const previousSubscriptionsRef = useRef<ActiveSubscriptionSummaryPayload[]>(
     subscriptionItems
@@ -855,59 +1016,74 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   useEffect(() => {
     if (!open) {
       setConfirmOpen(false);
-      clearProgressSubscription();
-      setBackfillJob(null);
-      setBackfillJobSymbol('');
       setBackfilling(false);
+      setBackfillCommand('');
+      setBackfillPid(null);
+      setCoverageSelection(null);
+      setCoverageEntries([]);
+      setCoverageLastRefreshed(null);
+      setError(null);
     }
-  }, [clearProgressSubscription, open]);
+  }, [open]);
 
   // 订阅列表改为手动刷新：移除自动刷新
 
   useEffect(() => {
     if (!confirmOpen) {
-      clearProgressSubscription();
-      setBackfillJob(null);
-      setBackfillJobSymbol('');
+      setBackfillCommand('');
+      setBackfillPid(null);
     }
-  }, [clearProgressSubscription, confirmOpen]);
+  }, [confirmOpen]);
 
-  const loadCoverage = useCallback(
-    async (symbol: string, refresh = false) => {
+  const loadCoverageRange = useCallback(
+    async (selection: CoverageSelection, refresh = false) => {
       if (!token) {
         setError('当前会话缺少认证信息');
-        setCoverage(null);
+        setCoverageEntries([]);
+        setCoverageLastRefreshed(null);
         return;
       }
-      setLoading(true);
+      setCoverageLoading(true);
+      if (!refresh) {
+        setCoverageEntries([]);
+        setCoverageLastRefreshed(null);
+      }
       try {
-        const result = await fetchMarketDataRangesBySymbol(token, { symbol, refresh });
-        setCoverage(result);
+        const result = await fetchMarketDataRangeEntries(token, {
+          symbol: selection.symbol,
+          dataType: selection.dataType,
+          refresh
+        });
+        setCoverageEntries(result.entries);
+        setCoverageLastRefreshed(result.lastRefreshed);
         setError(null);
       } catch (err) {
         const message = err instanceof Error ? err.message : '获取行情覆盖范围失败';
         setError(message);
-        setCoverage(null);
+        setCoverageEntries([]);
+        setCoverageLastRefreshed(null);
       } finally {
-        setLoading(false);
+        setCoverageLoading(false);
       }
     },
     [token]
   );
 
-  useEffect(() => {
-    if (!open || !selectedSymbol || !token) {
-      return;
-    }
-    void loadCoverage(selectedSymbol);
-  }, [open, selectedSymbol, token, loadCoverage]);
+  const handleCoverageSelect = useCallback(
+    (selection: CoverageSelection) => {
+      setCoverageSelection(selection);
+      setSelectedSymbol(selection.symbol);
+      void loadCoverageRange(selection);
+    },
+    [loadCoverageRange]
+  );
 
-  const handleRefresh = useCallback(() => {
-    if (!selectedSymbol) {
+  const handleCoverageRefresh = useCallback(() => {
+    if (!coverageSelection) {
       return;
     }
-    void loadCoverage(selectedSymbol, true);
-  }, [loadCoverage, selectedSymbol]);
+    void loadCoverageRange(coverageSelection, true);
+  }, [coverageSelection, loadCoverageRange]);
 
   const handleStopSubscription = useCallback(
     async (
@@ -1010,6 +1186,14 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     }
     const applyDirectoryResult = (result: MarketDirectoryResult) => {
       setSymbols(result.symbols);
+      if (
+        coverageSelection &&
+        !result.symbols.some((item) => item.symbol === coverageSelection.symbol)
+      ) {
+        setCoverageSelection(null);
+        setCoverageEntries([]);
+        setCoverageLastRefreshed(null);
+      }
       if (result.symbols.length) {
         const firstSymbol = result.symbols[0].symbol;
         setSelectedSymbol((previous) =>
@@ -1039,38 +1223,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       }
     };
     void refreshDirectory();
-  }, [token]);
-
-  const finalizeBackfill = useCallback(
-    (jobId: string, options?: { success?: boolean }) => {
-      clearProgressSubscription();
-      setBackfilling(false);
-      setBackfillJob((previous) => {
-        if (!previous || previous.id !== jobId) {
-          return previous;
-        }
-        return { ...previous, executed: true, progress: previous.progress };
-      });
-      const targetSymbol = backfillJobSymbol || selectedSymbol;
-      const shouldRefresh = options?.success !== false;
-      if (shouldRefresh && targetSymbol) {
-        dispatch(
-          addToast({
-            message: `补录任务 ${jobId} 已完成（${targetSymbol}）`,
-            variant: 'success',
-            preventDuplicates: true
-          })
-        );
-      }
-      setConfirmOpen(false);
-      setBackfillJobSymbol('');
-      setBackfillJob(null);
-      if (shouldRefresh && targetSymbol) {
-        void loadCoverage(targetSymbol, true);
-      }
-    },
-    [backfillJobSymbol, clearProgressSubscription, dispatch, loadCoverage, selectedSymbol]
-  );
+  }, [coverageSelection, token]);
 
   const handleConfirmModalClose = useCallback(() => {
     if (backfilling) {
@@ -1080,43 +1233,44 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   }, [backfilling]);
 
   const handleBackfillConfirm = useCallback(() => {
-    if (!selectedSymbol || !token) {
+    if (!token || !coverageSelection?.symbol || !canRunBackfill) {
       return;
     }
-    const secType = currentSymbol?.secType ?? null;
-    const timeframe = `bar_${selectedInterval}`;
-    const normalizedDuration = Number.isFinite(durationYears) ? Math.max(1, Math.round(durationYears)) : 1;
+    const start = toIsoRangeBoundary(backfillStartDate, 'start');
+    const end = toIsoRangeBoundary(backfillEndDate, 'end');
+    if (!start || !end) {
+      setError('请填写有效的日期范围');
+      return;
+    }
     const payload: Parameters<typeof requestHistoricalBackfill>[1] = {
-      symbol: selectedSymbol,
-      secType,
-      timeframe,
-      durationYears: normalizedDuration
+      symbol: coverageSelection.symbol,
+      timeframe: backfillTimeframe,
+      start,
+      end,
+      ibClientId,
+      ibClientIdFallbacks: backfillFallbacks
     };
     setBackfilling(true);
     setError(null);
-    setBackfillJob(null);
-    setBackfillJobSymbol(selectedSymbol);
+    setBackfillCommand('');
+    setBackfillPid(null);
     void requestHistoricalBackfill(token, payload)
-      .then((response: HistoricalBackfillJobResponse) => {
-        const job = response.job;
+      .then((response: HistoricalBackfillScriptResponse) => {
         dispatch(
           addToast({
-            message: `已提交 ${selectedSymbol} 的补录请求（任务 ${job.id}）`,
+            message: `已触发 ${coverageSelection.symbol} 的 run_backfill 脚本`,
             variant: 'success',
             preventDuplicates: true
           })
         );
-        setBackfillJob(job);
-        if (job.executed) {
-          finalizeBackfill(job.id);
-        }
+        setBackfillCommand(response.command ?? '');
+        setBackfillPid(response.pid ?? null);
+        setBackfilling(false);
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : '补录请求失败';
         setError(message);
         setBackfilling(false);
-        setBackfillJob(null);
-        setBackfillJobSymbol('');
         dispatch(
           addToast({
             message: `补录失败：${message}`,
@@ -1125,134 +1279,29 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         );
       });
   }, [
-    currentSymbol,
+    backfillEndDate,
+    backfillFallbacks,
+    backfillStartDate,
+    backfillTimeframe,
+    canRunBackfill,
+    coverageSelection,
     dispatch,
-    durationYears,
-    finalizeBackfill,
-    selectedInterval,
-    selectedSymbol,
+    ibClientId,
     token
   ]);
 
   const handleBackfillOpen = useCallback(() => {
-    if (!selectedSymbol || !token) {
+    if (!token || !coverageSelection?.symbol || !canRunBackfill) {
       return;
     }
-    setBackfillJob(null);
-    setBackfillJobSymbol('');
     setError(null);
+    setBackfillCommand('');
+    setBackfillPid(null);
+    const defaults = buildDefaultBackfillRange();
+    setBackfillStartDate((previous) => previous || defaults.start);
+    setBackfillEndDate((previous) => previous || defaults.end);
     setConfirmOpen(true);
-  }, [selectedSymbol, token]);
-
-  useEffect(() => {
-    const jobId = backfillJob?.id ?? null;
-    if (!confirmOpen || !token || !jobId || backfillJob?.executed) {
-      return;
-    }
-    clearProgressSubscription();
-    const subscription = subscribeMarketBackfillProgress({
-      jobId,
-      tokenProvider: () => token,
-      onProgress: (event: MarketBackfillProgressEvent) => {
-        setBackfillJob((previous) => {
-          if (!previous || previous.id !== event.jobId) {
-            return previous;
-          }
-          return {
-            id: event.jobId,
-            executed: event.executed,
-            progress: event.progress
-          };
-        });
-        if (event.executed) {
-          finalizeBackfill(event.jobId);
-        }
-      },
-      onError: (error) => {
-        const message = error instanceof Error ? error.message : '补录进度订阅失败';
-        setError(message);
-        dispatch(
-          addToast({
-            message: `补录进度订阅失败：${message}`,
-            variant: 'error'
-          })
-        );
-        finalizeBackfill(jobId, { success: false });
-      }
-    });
-    progressSubscriptionRef.current = subscription;
-    return () => {
-      subscription.dispose();
-      if (progressSubscriptionRef.current === subscription) {
-        progressSubscriptionRef.current = null;
-      }
-    };
-  }, [
-    backfillJob?.executed,
-    backfillJob?.id,
-    clearProgressSubscription,
-    confirmOpen,
-    dispatch,
-    finalizeBackfill,
-    token
-  ]);
-
-  const renderStatsCard = (
-    title: string,
-    stats: MarketDataCoverageStats | null,
-    keyName: 'bars' | 'dom'
-  ) => (
-    <div className={styles.statCard} data-testid={`market-data-stat-${keyName}`}>
-      <div className={styles.statHeader}>
-        <div className={styles.statTitle}>{title}</div>
-        <div className={styles.statSubtitle}>{describeDataTypes(stats)}</div>
-      </div>
-      <div className={styles.statBody}>
-        <div className={styles.statRow}>
-          <span className={styles.statLabel}>覆盖区间</span>
-          <span className={styles.statValue}>
-            {formatTimestamp(stats?.start)} ~ {formatTimestamp(stats?.end)}
-          </span>
-        </div>
-        <div className={styles.statRow}>
-          <span className={styles.statLabel}>文件总数</span>
-          <span
-            className={styles.statValue}
-            data-testid={`market-data-stat-${keyName}-file-count`}
-          >
-            {formatNumber(stats?.fileCount)}
-          </span>
-        </div>
-        <div className={styles.statRow}>
-          <span className={styles.statLabel}>累计体积</span>
-          <span
-            className={styles.statValue}
-            data-testid={`market-data-stat-${keyName}-total-size`}
-          >
-            {formatBytes(stats?.totalSize)}
-          </span>
-        </div>
-        <div className={styles.statRow}>
-          <span className={styles.statLabel}>记录条数</span>
-          <span
-            className={styles.statValue}
-            data-testid={`market-data-stat-${keyName}-record-count`}
-          >
-            {formatNumber(stats?.recordCount ?? null)}
-          </span>
-        </div>
-        <div className={styles.statRow}>
-          <span className={styles.statLabel}>成交量</span>
-          <span
-            className={styles.statValue}
-            data-testid={`market-data-stat-${keyName}-total-volume`}
-          >
-            {formatNumber(stats?.totalVolume ?? null)}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
+  }, [canRunBackfill, coverageSelection, token]);
 
   return (
     <Modal
@@ -1281,23 +1330,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         </div>
         {activeTab === 'coverage' ? (
           <div className={styles.controls}>
-            <div className={styles.field}>
-              <label className={styles.label} htmlFor="market-data-symbol">
-                选择符号
-              </label>
-              <select
-                id="market-data-symbol"
-                className={styles.select}
-                value={selectedSymbol}
-                onChange={(event) => setSelectedSymbol(event.target.value)}
-                disabled={symbols.length === 0 || loading}
-              >
-                {symbols.map((item) => (
-                  <option key={item.symbol} value={item.symbol}>
-                    {item.symbol}
-                  </option>
-                ))}
-              </select>
+            <div className={styles.coverageIntro}>
+              <div className={styles.coverageIntroTitle}>数据层级</div>
+              <div className={styles.coverageIntroSubtitle}>
+                选择数据类型/周期与标的后触发快速扫描。
+              </div>
             </div>
             <div className={styles.buttonGroup}>
               <button
@@ -1311,10 +1348,10 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
               <button
                 type="button"
                 className={styles.secondaryButton}
-                onClick={handleRefresh}
-                disabled={loading || !selectedSymbol}
+                onClick={handleCoverageRefresh}
+                disabled={coverageLoading || !coverageSelection}
               >
-                {loading ? '加载中…' : '刷新范围'}
+                {coverageLoading ? '扫描中…' : '快速扫描'}
               </button>
             </div>
           </div>
@@ -1395,20 +1432,145 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
               <span className={styles.refreshLabel}>目录刷新时间</span>
               <span className={styles.refreshValue}>{lastRefreshedText}</span>
             </div>
-            <div className={styles.statsGrid}>
-              {renderStatsCard('K 线数据', coverage?.bars ?? null, 'bars')}
-              {renderStatsCard('DOM 数据', coverage?.dom ?? null, 'dom')}
-            </div>
-            <div className={styles.footer}>
-              <div className={styles.windowHint}>{recommendedWindowHint}</div>
-              <button
-                type="button"
-                className={styles.primaryButton}
-                onClick={handleBackfillOpen}
-                disabled={backfilling || !selectedSymbol || !token}
-              >
-                {backfilling ? '补录中…' : '补录'}
-              </button>
+            <div
+              className={clsx(styles.coverageLayout, 'data-coverage-layout')}
+              aria-label={DKT_DATA_COVERAGE_MODAL_LABEL}
+              data-testid="dkt-data-coverage-panel"
+            >
+              <div className={clsx(styles.coverageTree, 'tree-pane')}>
+                {coverageTreeNodes.map((node) => (
+                  <div className={styles.coverageTreeGroup} key={node.id}>
+                    <div className={styles.coverageTreeHeader}>{node.label}</div>
+                    <div className={styles.coverageTreeList}>
+                      {node.items.length ? (
+                        node.items.map((item) => {
+                          const isActive = coverageSelection?.nodeId === item.id;
+                          return (
+                            <button
+                              type="button"
+                              key={item.id}
+                              className={clsx(
+                                styles.coverageTreeItem,
+                                isActive && styles.coverageTreeItemActive
+                              )}
+                              onClick={() =>
+                                handleCoverageSelect({
+                                  nodeId: item.id,
+                                  dataType: item.dataType,
+                                  symbol: item.symbol,
+                                  label: item.groupLabel,
+                                  detailLabel: item.detailLabel
+                                })
+                              }
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <div className={styles.coverageTreeEmpty}>暂无标的</div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className={clsx(styles.coveragePanel, 'detail-pane')}>
+                <div className={styles.coveragePanelHeader}>
+                  <div className={styles.coveragePanelHeaderText}>
+                    <div className={styles.coveragePanelTitle}>data coverage</div>
+                    <div className={styles.coveragePanelMeta}>{coverageSelectionLabel}</div>
+                    {isDomCoverage ? (
+                      <div className={styles.coveragePanelHint}>
+                        DOM/dom_metrics cache 目录：data/market-data/dom/&lt;symbol&gt;/ 与
+                        data/market-data/dom_metrics/&lt;symbol&gt;/（YYYY/MM/DD）。右侧仅展示 cache
+                        file size。
+                      </div>
+                    ) : null}
+                  </div>
+                  {canRunBackfill ? (
+                    <div className={styles.coveragePanelActions}>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={handleBackfillOpen}
+                        disabled={backfilling || !token}
+                      >
+                        Backfill
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={handleBackfillOpen}
+                        disabled={backfilling || !token}
+                      >
+                        配置
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                {canRunBackfill ? (
+                  <div className={styles.coverageBackfillConfig}>
+                    <div>
+                      <div className={styles.coverageBackfillTitle}>Backfill 配置入口</div>
+                      <div className={styles.coverageBackfillHint}>
+                        当前周期：{backfillTimeframe}。打开配置填写补录范围与 clientId。
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={handleBackfillOpen}
+                      disabled={backfilling || !token}
+                    >
+                      打开配置
+                    </button>
+                  </div>
+                ) : null}
+                {coverageLoading ? (
+                  <div className={styles.coverageLoading}>快速扫描中…</div>
+                ) : null}
+                {!coverageLoading && coverageEntriesSorted.length === 0 ? (
+                  <div className={styles.coverageEmpty}>
+                    {coverageSelection
+                      ? '未检测到可用数据范围。'
+                      : '请选择左侧节点查看覆盖范围。'}
+                  </div>
+                ) : null}
+                {!coverageLoading && coverageEntriesSorted.length > 0 ? (
+                  <div className={styles.coverageList}>
+                    {coverageEntriesSorted.map((entry, index) => (
+                      <div
+                        className={styles.coverageRow}
+                        key={`${entry.dataType}:${entry.start ?? ''}:${entry.end ?? ''}:${index}`}
+                      >
+                        {isDomCoverage ? (
+                          <>
+                            <div className={styles.coverageRowColumn}>
+                              <div className={styles.coverageRangeLabel}>日期</div>
+                              <div className={styles.coverageRangeValue}>
+                                {formatDomEntryLabel(entry)}
+                              </div>
+                            </div>
+                            <div className={styles.coverageRowColumn}>
+                              <div className={styles.coverageRangeLabel}>file size</div>
+                              <div className={styles.coverageRangeValue}>
+                                {formatFileSize(entry.sizeBytes)}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className={styles.coverageRangeLabel}>覆盖区间</div>
+                            <div className={styles.coverageRangeValue}>
+                              {formatTimestamp(entry.start)} ~ {formatTimestamp(entry.end)}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
           </>
         ) : (
@@ -1512,62 +1674,75 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       >
         <div className={styles.confirmContent}>
           <div className={styles.confirmMessage}>
-            确认为 <span className={styles.confirmSymbol}>{selectedSymbol}</span> 发起历史补录请求？
+            确认为 <span className={styles.confirmSymbol}>{coverageSelection?.symbol ?? '—'}</span> 发起
+            <span className={styles.confirmHighlight}> run_backfill </span>
+            历史补录？
           </div>
           <div className={styles.confirmDetails}>
             <div className={styles.confirmDetailRow}>
               <span className={styles.confirmDetailLabel}>Symbol</span>
-              <span className={styles.confirmDetailValue}>{selectedSymbol || '—'}</span>
+              <span className={styles.confirmDetailValue}>{coverageSelection?.symbol ?? '—'}</span>
             </div>
             <div className={styles.confirmDetailRow}>
-              <span className={styles.confirmDetailLabel}>Interval</span>
+              <span className={styles.confirmDetailLabel}>Timeframe</span>
               <div className={styles.confirmDetailControl}>
-                <select
-                  className={styles.confirmSelect}
-                  value={selectedInterval}
-                  onChange={(event) => setSelectedInterval(event.target.value as '1s' | '1m' | '5m')}
-                  disabled={backfilling}
-                >
-                  <option value="1s">1s</option>
-                  <option value="1m">1m</option>
-                  <option value="5m">5m</option>
-                </select>
+                <span className={styles.confirmDetailValue}>{backfillTimeframe}</span>
               </div>
             </div>
             <div className={styles.confirmDetailRow}>
-              <span className={styles.confirmDetailLabel}>Duration</span>
+              <span className={styles.confirmDetailLabel}>ib-client-id</span>
               <div className={styles.confirmDetailControl}>
                 <input
                   type="number"
                   min={1}
                   className={styles.confirmInput}
-                  value={durationYears}
-                  onChange={(event) => {
-                    const next = Number.parseInt(event.target.value, 10);
-                    setDurationYears(Number.isNaN(next) ? 1 : Math.max(1, next));
-                  }}
+                  value={ibClientId}
+                  onChange={(event) => setIbClientId(Number.parseInt(event.target.value, 10) || 0)}
                   disabled={backfilling}
                 />
-                <span className={styles.confirmDetailUnit}>年</span>
               </div>
+            </div>
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>日期范围</span>
+              <div className={styles.confirmDetailRange}>
+                <input
+                  type="date"
+                  className={styles.confirmInput}
+                  value={backfillStartDate}
+                  onChange={(event) => setBackfillStartDate(event.target.value)}
+                  disabled={backfilling}
+                />
+                <span className={styles.confirmDetailRangeDivider}>→</span>
+                <input
+                  type="date"
+                  className={styles.confirmInput}
+                  value={backfillEndDate}
+                  onChange={(event) => setBackfillEndDate(event.target.value)}
+                  disabled={backfilling}
+                />
+              </div>
+            </div>
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>ib-client-id-fallbacks</span>
+              <span className={styles.confirmDetailValue}>{backfillFallbacks.join(', ')}</span>
+            </div>
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>脚本</span>
+              <span className={styles.confirmDetailValue}>
+                scripts/data/run_backfill.py (run_backfill)
+              </span>
             </div>
             <div className={styles.confirmDetailHint}>{derivedTimeframeDescription}</div>
           </div>
-          {backfillJob ? (
-            <div className={styles.progressSection} data-testid="backfill-progress">
-              <div className={styles.progressBar}>
-                <div
-                  className={styles.progressIndicator}
-                  style={{ width: `${progressPercent ?? 0}%` }}
-                />
-              </div>
-              <div className={styles.progressStatusRow}>
-                <span className={styles.progressPercent}>
-                  {progressPercent != null ? `${Math.round(progressPercent)}%` : '等待进度…'}
-                </span>
-                <span className={styles.progressStatusText}>{progressStatusText}</span>
-              </div>
-              {progressMessage ? <div className={styles.progressMessage}>{progressMessage}</div> : null}
+          {backfillPid != null ? (
+            <div className={styles.confirmDetailRow}>
+              <span className={styles.confirmDetailLabel}>PID</span>
+              <span className={styles.confirmDetailValue}>{backfillPid}</span>
+            </div>
+          ) : null}
+          {backfillCommandPreview ? (
+            <div className={styles.commandPreview} data-testid="backfill-command">
+              {backfillCommandPreview}
             </div>
           ) : null}
           <div className={styles.confirmActions}>
@@ -1583,7 +1758,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
               type="button"
               className={styles.confirmSubmitButton}
               onClick={handleBackfillConfirm}
-              disabled={backfilling}
+              disabled={backfilling || !backfillStartDate || !backfillEndDate || !canRunBackfill}
             >
               {confirmButtonLabel}
             </button>

@@ -57,6 +57,11 @@ export interface MarketDataCoverageResult extends MarketDataCoverageSummary {
   lastRefreshed: string | null;
 }
 
+export interface MarketDataRangeScanResult {
+  entries: MarketDataCatalogEntry[];
+  lastRefreshed: string | null;
+}
+
 export type HistoricalBackfillProgressMetadata = {
   percent?: number | null;
   status?: string | null;
@@ -73,6 +78,14 @@ export interface HistoricalBackfillJobSummary {
 export interface HistoricalBackfillJobResponse {
   job: HistoricalBackfillJobSummary;
   metadata?: Record<string, unknown> | null;
+}
+
+export interface HistoricalBackfillScriptResponse {
+  command: string;
+  pid?: number | null;
+  script?: string;
+  run_backfill?: string | boolean;
+  started?: boolean;
 }
 
 export class MarketDataAdminError extends Error {
@@ -359,6 +372,25 @@ const mapHistoricalBackfillResponse = (payload: unknown): HistoricalBackfillJobR
   return {
     job,
     metadata
+  };
+};
+
+const mapHistoricalBackfillScriptResponse = (
+  payload: unknown
+): HistoricalBackfillScriptResponse => {
+  const record = toRecord(payload);
+  if (!record) {
+    return { command: '' };
+  }
+  return {
+    command: typeof record.command === 'string' ? record.command : '',
+    pid: typeof record.pid === 'number' ? record.pid : null,
+    script: typeof record.script === 'string' ? record.script : undefined,
+    run_backfill:
+      typeof record.run_backfill === 'string' || typeof record.run_backfill === 'boolean'
+        ? record.run_backfill
+        : undefined,
+    started: typeof record.started === 'boolean' ? record.started : undefined
   };
 };
 
@@ -938,23 +970,64 @@ export const fetchMarketDataRangesBySymbol = async (
   };
 };
 
+export const fetchMarketDataRangeEntries = async (
+  token: string,
+  params: { symbol: string; dataType?: string | null; refresh?: boolean }
+): Promise<MarketDataRangeScanResult> => {
+  const searchParams = new URLSearchParams();
+  searchParams.set('symbol', params.symbol);
+  if (params.dataType) {
+    searchParams.set('data_type', params.dataType);
+  }
+  if (params.refresh) {
+    searchParams.set('refresh', 'true');
+  }
+  const query = searchParams.toString();
+  const endpoint = query ? `/data/market/ranges?${query}` : '/data/market/ranges';
+  const payload = await fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const entries = normaliseRangeEntries(items, params.symbol);
+  const normalizedType = params.dataType ? normaliseDataType(params.dataType) : '';
+  const filteredEntries = normalizedType
+    ? entries.filter((entry) => entry.dataType === normalizedType)
+    : entries;
+  const lastRefreshed = normalizeTimestamp(payload.last_refreshed ?? null);
+  return {
+    entries: filteredEntries,
+    lastRefreshed
+  };
+};
+
 export const requestHistoricalBackfill = async (
   token: string,
-  params: { symbol: string; secType?: string | null; timeframe?: string | null; durationYears?: number | null }
-): Promise<HistoricalBackfillJobResponse> => {
-  const body: Record<string, unknown> = { symbol: params.symbol };
-  if (params.secType) {
-    body.sec_type = params.secType;
+  params: {
+    symbol: string;
+    timeframe?: string | null;
+    start?: string | null;
+    end?: string | null;
+    ibClientId?: number | null;
+    ibClientIdFallbacks?: number[] | null;
   }
+): Promise<HistoricalBackfillScriptResponse> => {
+  const body: Record<string, unknown> = { symbol: params.symbol };
   body.timeframe = params.timeframe ?? 'bar_1m';
-  if (params.durationYears && Number.isFinite(params.durationYears) && params.durationYears > 0) {
-    body.duration_years = Math.floor(params.durationYears);
+  if (params.start) {
+    body.start = params.start;
+  }
+  if (params.end) {
+    body.end = params.end;
+  }
+  if (params.ibClientId != null && Number.isFinite(params.ibClientId)) {
+    body.ib_client_id = Math.floor(params.ibClientId);
+  }
+  if (params.ibClientIdFallbacks?.length) {
+    body.ib_client_id_fallbacks = params.ibClientIdFallbacks;
   }
   const response = await fetchJson<Record<string, unknown>>('/data/market/backfill/history', token, {
     method: 'POST',
     body: JSON.stringify(body)
   });
-  return mapHistoricalBackfillResponse(response);
+  return mapHistoricalBackfillScriptResponse(response);
 };
 
 export const __TESTING__ = {
