@@ -1517,35 +1517,9 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                       >
                         Backfill
                       </button>
-                      <button
-                        type="button"
-                        className={styles.secondaryButton}
-                        onClick={handleBackfillOpen}
-                        disabled={backfilling || !token}
-                      >
-                        配置
-                      </button>
                     </div>
                   ) : null}
                 </div>
-                {canRunBackfill ? (
-                  <div className={styles.coverageBackfillConfig}>
-                    <div>
-                      <div className={styles.coverageBackfillTitle}>Backfill 配置入口</div>
-                      <div className={styles.coverageBackfillHint}>
-                        当前周期：{backfillTimeframe}。打开配置填写补录范围与 clientId。
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      onClick={handleBackfillOpen}
-                      disabled={backfilling || !token}
-                    >
-                      打开配置
-                    </button>
-                  </div>
-                ) : null}
                 {coverageLoading ? (
                   <div className={styles.coverageLoading}>快速扫描中…</div>
                 ) : null}
