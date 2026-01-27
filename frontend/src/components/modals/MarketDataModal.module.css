@@ -242,6 +242,11 @@
   color: #475569;
 }
 
+.coveragePanelHint {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
 .coverageLoading {
   font-size: 0.85rem;
   color: #2563eb;
@@ -267,6 +272,12 @@
   padding: 0.65rem 0.8rem;
   font-size: 0.85rem;
   color: #1f2937;
+}
+
+.coverageRowColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
 }
 
 .coverageRangeLabel {

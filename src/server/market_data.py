@@ -283,6 +283,7 @@ class MarketDataCatalog:
             data_type = data_type_dir.name
             if data_type_filter and data_type.casefold() != data_type_filter.casefold():
                 continue
+            is_dom_type = data_type.casefold() in {"dom", "dom_metrics"}
 
             for symbol_dir in data_type_dir.iterdir():
                 if not symbol_dir.is_dir():
@@ -292,13 +293,16 @@ class MarketDataCatalog:
                     continue
                 entries: list[CatalogEntry] = []
 
-                for file_path in symbol_dir.rglob("*.parquet"):
+                file_paths = symbol_dir.rglob("*") if is_dom_type else symbol_dir.rglob("*.parquet")
+                for file_path in file_paths:
                     if not file_path.is_file():
                         continue
                     start, end = _infer_time_range(file_path, base_path)
                     stat = file_path.stat()
                     record_count = (
-                        _read_parquet_record_count(file_path) if read_counts else None
+                        _read_parquet_record_count(file_path)
+                        if read_counts and not is_dom_type
+                        else None
                     )
                     entries.append(
                         CatalogEntry(
@@ -364,6 +368,15 @@ def _infer_time_range(
 
 def _parse_time_range(stem: str) -> tuple[datetime | None, datetime | None]:
     """Attempt to parse start/end timestamps from a filename stem."""
+
+    date_match = re.search(r"(\d{4})[/-](\d{2})[/-](\d{2})", stem)
+    if date_match:
+        try:
+            parsed = datetime.strptime(date_match.group(0), "%Y-%m-%d")
+        except ValueError:
+            parsed = datetime.strptime("/".join(date_match.groups()), "%Y/%m/%d")
+        parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed, parsed
 
     timestamps: list[datetime] = []
     for token in _tokenize(stem):
