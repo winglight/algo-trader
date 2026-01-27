@@ -1033,7 +1033,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         if normalised is not None:
                             with self._candles_lock:
                                 self._candles[interval].append(normalised)
-                            self._handle_history_snapshot(normalised)
+                            await self._handle_history_snapshot(normalised)
             except Exception:  # pragma: no cover - defensive load failure
                 self.logger.exception("Failed to load candle history for %s", self.symbol)
             finally:
@@ -1622,9 +1622,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _should_dispatch_history(self) -> bool:
         return bool(getattr(self, "dispatch_history_candles", False))
 
-    def _handle_history_snapshot(self, candle: Mapping[str, Any]) -> None:
+    async def _handle_history_snapshot(self, candle: Mapping[str, Any]) -> None:
         if self._should_dispatch_history():
-            self._invoke_candle_handlers(candle)
+            await self._invoke_candle_handlers(candle)
             return
         interval = _normalize_interval_token(candle.get("interval")) or self.interval
         start = self._maybe_parse_timestamp(
@@ -2435,7 +2435,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             details={"interval": interval},
                         )
                         for snapshot in dispatched:
-                            self._handle_history_snapshot(snapshot)
+                            await self._handle_history_snapshot(snapshot)
             finally:
                 self._history_replay_in_progress = False
         elif total_replayed:
@@ -3385,7 +3385,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 if normalised is not None:
                     dispatched.append(normalised)
         for snapshot in dispatched:
-            self._handle_history_snapshot(snapshot)
+            await self._handle_history_snapshot(snapshot)
         self._history_backfill_failed = False
         if dispatched:
             self._telemetry_log(

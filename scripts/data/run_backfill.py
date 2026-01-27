@@ -48,6 +48,7 @@ from src.market_data.service import (
     _contract_debug_snapshot,
     _duration_from_bounds,
     _format_ib_timestamp,
+    _build_contract_qualification_candidates,
     _timeframe_to_ib_bar_size,
 )
 from src.server.market_data import (
@@ -700,19 +701,38 @@ async def run_backfill(
                                 getattr(contract, "lastTradeDateOrContractMonth", None),
                             )
                             if qualified_contract is None or qualified_contract_key != contract_key:
-                                details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
-                                    lambda ib: ib.reqContractDetailsAsync(contract)
-                                )
-                                if not details:
-                                    raise RuntimeError(
-                                        "No contract details returned for historical request"
+                                candidates = _build_contract_qualification_candidates(contract)
+                                details = None
+                                for index, candidate in enumerate(candidates):
+                                    details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
+                                        lambda ib, _c=candidate: ib.reqContractDetailsAsync(_c)
                                     )
-                                qualified_contract = details[0].contract
-                                qualified_contract_key = contract_key
-                                await manager.append_log(
-                                    target.id,
-                                    f"Qualified IB contract: {_contract_debug_snapshot(qualified_contract)}",
-                                )
+                                    if details:
+                                        if index > 0:
+                                            await manager.append_log(
+                                                target.id,
+                                                "Qualified IB contract using fallback "
+                                                f"{index}/{len(candidates) - 1}: "
+                                                f"{_contract_debug_snapshot(candidate)}",
+                                            )
+                                        qualified_contract = details[0].contract
+                                        qualified_contract_key = contract_key
+                                        await manager.append_log(
+                                            target.id,
+                                            f"Qualified IB contract: {_contract_debug_snapshot(qualified_contract)}",
+                                        )
+                                        break
+                                if not details:
+                                    preview = ", ".join(
+                                        str(_contract_debug_snapshot(candidate))
+                                        for candidate in candidates[:6]
+                                    )
+                                    if len(candidates) > 6:
+                                        preview += ", ..."
+                                    raise RuntimeError(
+                                        "No contract details returned for historical request "
+                                        f"(attempted {len(candidates)} candidates: {preview})"
+                                    )
 
                             bar_size = _timeframe_to_ib_bar_size(target.data_type)
                             start_utc = target.start.astimezone(timezone.utc)
