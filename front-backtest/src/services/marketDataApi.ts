@@ -46,19 +46,17 @@ export const fetchMarketDataRanges = async (
   token: string,
   params: MarketDataRangeQuery
 ): Promise<MarketDataRangeResponse> => {
-  const search = new URLSearchParams();
-  if (params.symbol) {
-    search.set('symbol', params.symbol);
+  if (!params.symbol || !params.dataType) {
+    throw new Error('MARKET_DATA_API_INVALID_RANGE_REQUEST');
   }
-  if (params.dataType) {
-    search.set('data_type', params.dataType);
-  }
-  if (params.refresh) {
-    search.set('refresh', params.refresh ? 'true' : 'false');
-  }
-  const query = search.toString();
-  const path = query ? `/data/market/ranges?${query}` : '/data/market/ranges';
-  const json = await requestJson<Record<string, unknown>>(path, token);
+  const json = await requestJson<Record<string, unknown>>('/data/market/catalog/scan', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      symbol: params.symbol,
+      data_type: params.dataType,
+      refresh: params.refresh ?? false
+    })
+  });
   const items = Array.isArray(json['items']) ? json['items'] : [];
   const mappedItems: MarketDataRange[] = items.map((entry) => mapMarketDataRange(entry));
   return {
@@ -196,4 +194,3 @@ const mapMarketDataBackfillJob = (payload: unknown): MarketDataBackfillJob => {
       : []
   };
 };
-

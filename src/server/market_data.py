@@ -157,6 +157,8 @@ class MarketDataCatalog:
         self._lock = asyncio.Lock()
         self._loaded = False
         self._last_refreshed: datetime | None = None
+        self._directory_snapshot: dict[str, Any] | None = None
+        self._directory_last_refreshed: datetime | None = None
 
     @property
     def base_path(self) -> Path:
@@ -165,6 +167,26 @@ class MarketDataCatalog:
     @property
     def last_refreshed(self) -> datetime | None:
         return self._last_refreshed
+
+    @property
+    def directory_last_refreshed(self) -> datetime | None:
+        return self._directory_last_refreshed
+
+    async def list_directory(self, *, refresh: bool = False) -> dict[str, Any]:
+        """Return the light-weight directory hierarchy snapshot."""
+
+        if refresh or self._directory_snapshot is None:
+            snapshot, refreshed_at = await asyncio.to_thread(self._scan_directory_structure)
+            async with self._lock:
+                self._directory_snapshot = snapshot
+                self._directory_last_refreshed = refreshed_at
+
+        async with self._lock:
+            snapshot = deepcopy(self._directory_snapshot) if self._directory_snapshot else {}
+            refreshed_at = self._directory_last_refreshed
+
+        snapshot["last_refreshed"] = refreshed_at.isoformat() if refreshed_at else None
+        return snapshot
 
     async def refresh_catalog(self) -> None:
         """Rebuild the catalog by scanning the market data directory."""
@@ -329,12 +351,68 @@ class MarketDataCatalog:
 
         return index, refreshed_at
 
+    def _scan_directory_structure(self) -> tuple[dict[str, Any], datetime]:
+        refreshed_at = datetime.now(timezone.utc)
+        base_path = self._base_path
+        data_types: dict[str, Any] = {
+            "kline": {"intervals": []},
+            "dom": False,
+            "dom_metrics": False,
+        }
+        intervals: set[str] = set()
+        symbols: set[str] = set()
+
+        if base_path.exists():
+            for data_type_dir in base_path.iterdir():
+                if not data_type_dir.is_dir():
+                    continue
+                data_type_name = data_type_dir.name
+                data_type_key = data_type_name.casefold()
+                if data_type_key == "dom":
+                    data_types["dom"] = True
+                elif data_type_key == "dom_metrics":
+                    data_types["dom_metrics"] = True
+                else:
+                    interval = _interval_from_data_type(data_type_name)
+                    if interval:
+                        intervals.add(interval)
+
+                for symbol_dir in data_type_dir.iterdir():
+                    if symbol_dir.is_dir():
+                        symbols.add(_normalise_symbol_directory(symbol_dir.name))
+
+        interval_list = sorted(intervals)
+        data_types["kline"]["intervals"] = interval_list
+        snapshot = {
+            "data_types": data_types,
+            "symbols": sorted(symbols),
+            "intervals": interval_list,
+        }
+        return snapshot, refreshed_at
+
 
 def _normalise_symbol_directory(name: str) -> str:
     trimmed = name.strip()
     if trimmed.startswith("symbol="):
         trimmed = trimmed.split("=", 1)[1]
     return trimmed
+
+
+def _interval_from_data_type(name: str) -> str | None:
+    cleaned = name.strip()
+    if not cleaned:
+        return None
+    match = re.match(r"^(?:bar_|kline_)?(\d+)([smhdwMyY])$", cleaned)
+    if not match:
+        return None
+    magnitude, unit = match.groups()
+    if unit in {"y", "Y"}:
+        normalized_unit = "y"
+    elif unit == "M":
+        normalized_unit = "M"
+    else:
+        normalized_unit = unit.lower()
+    return f"{magnitude}{normalized_unit}"
 
 
 def _catalog_sort_key(entry: CatalogEntry) -> tuple[datetime, datetime]:
