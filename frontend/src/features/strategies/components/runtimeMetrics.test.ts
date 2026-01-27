@@ -145,7 +145,8 @@ const runtimeDetail: StrategyRuntimeDetail = {
   }
 };
 
-const domMetrics = buildDomRuntimeMetrics(runtimeDetail);
+const domMetricsList = buildDomRuntimeMetrics(runtimeDetail);
+const domMetrics = domMetricsList[0];
 
 assertEqual(domMetrics.dataLabel, 'Order Book', 'Data label should resolve from the telemetry summary');
 assertEqual(domMetrics.isReceivingData, true, 'Receiving state should prefer summary boolean strings');
@@ -300,7 +301,7 @@ awaitingDetail.snapshot.summary = {
   is_receiving_data: false,
   awaiting_data: true
 };
-const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail);
+const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail)[0];
 assertEqual(awaitingDomMetrics.awaitingData, true, 'Awaiting should remain true when feed active but no DOM received');
 
 const warningDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
@@ -317,7 +318,7 @@ warningDetail.snapshot.logs = [
     message: 'Subscription lost; awaiting refresh'
   }
 ];
-const warningMetrics = buildDomRuntimeMetrics(warningDetail);
+const warningMetrics = buildDomRuntimeMetrics(warningDetail)[0];
 assertEqual(warningMetrics.isReceivingData, false, 'Warning tone should disable receiving state');
 assertEqual(warningMetrics.awaitingData, true, 'Warning tone should mark awaiting state from log context');
 assertEqual(warningMetrics.receivingCauseCode, 'subscription_failed', 'Warning state should preserve the failure cause code');
@@ -343,7 +344,7 @@ errorDetail.snapshot.logs = [
     message: 'Subscription failure detected'
   }
 ];
-const errorMetrics = buildDomRuntimeMetrics(errorDetail);
+const errorMetrics = buildDomRuntimeMetrics(errorDetail)[0];
 assertEqual(errorMetrics.isReceivingData, false, 'Error tone should disable receiving state');
 assertEqual(errorMetrics.awaitingData, false, 'Error tone without waiting hints should not mark awaiting state');
 
@@ -388,7 +389,7 @@ const fallbackLabelDetail = JSON.parse(JSON.stringify(runtimeDetail)) as Strateg
 if (fallbackLabelDetail.snapshot?.summary) {
   delete fallbackLabelDetail.snapshot.summary.data_label;
 }
-const fallbackLabelMetrics = buildDomRuntimeMetrics(fallbackLabelDetail);
+const fallbackLabelMetrics = buildDomRuntimeMetrics(fallbackLabelDetail)[0];
 assertEqual(
   fallbackLabelMetrics.dataLabel,
   'DOM',
@@ -419,7 +420,7 @@ const duplicateSnapshotLogs: StrategyRuntimeDetail = {
   }
 };
 
-const duplicateSnapshotMetrics = buildDomRuntimeMetrics(duplicateSnapshotLogs);
+const duplicateSnapshotMetrics = buildDomRuntimeMetrics(duplicateSnapshotLogs)[0];
 assertEqual(
   duplicateSnapshotMetrics.dataFeedLogs.length,
   duplicateSnapshotLogs.snapshot.logs?.length ?? 0,
@@ -760,7 +761,7 @@ try {
 
   __timezoneTestUtils.resetRuntimeTimeZoneCache();
 
-  const timezoneAwareMetrics = buildDomRuntimeMetrics(runtimeDetail);
+  const timezoneAwareMetrics = buildDomRuntimeMetrics(runtimeDetail)[0];
   const timezoneAwareLatestLog = timezoneAwareMetrics.dataFeedLogs[0];
   const timezoneAwareKlineMetrics = buildKlineRuntimeMetrics(klineRuntimeDetail);
   const timezoneAwareBatchPhase = timezoneAwareKlineMetrics.phases.find((phase) => phase.key === 'batch_aggregation');

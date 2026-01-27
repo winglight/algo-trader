@@ -1857,8 +1857,9 @@ const formatConIdDisplay = (value: number | string | null | undefined): string =
   return String(value);
 };
 
-const useDomRuntimeMetrics = (runtime: StrategyRuntimeDetail | null): DomRuntimeMetricsViewModel =>
-  useMemo(() => buildDomRuntimeMetrics(runtime), [runtime]);
+const useDomRuntimeMetrics = (
+  runtime: StrategyRuntimeDetail | null
+): DomRuntimeMetricsViewModel[] => useMemo(() => buildDomRuntimeMetrics(runtime), [runtime]);
 
 const useKlineRuntimeMetrics = (
   runtime: StrategyRuntimeDetail | null,
@@ -2366,6 +2367,17 @@ function StrategyDetailPanel({
 
   const parameterDataSource = getParameterValue('data_source');
 
+  const getSecondarySubscription = useCallback(() => {
+    const detailSymbol =
+      typeof detail?.secondarySymbol === 'string' ? detail.secondarySymbol.trim() : '';
+    const parameterSymbol = getParameterValue('symbol2')?.trim() ?? '';
+    const symbol = detailSymbol || parameterSymbol || null;
+    const interval2 = getParameterValue('interval2')?.trim() ?? '';
+    const intervals2 = getParameterValue('intervals2')?.trim() ?? '';
+    const hasIntervals = Boolean(interval2 || intervals2);
+    return { symbol, hasIntervals };
+  }, [detail?.secondarySymbol, getParameterValue]);
+
   const resolvedTemplate = useMemo(() => {
     const fromDetail = detail?.strategyType;
     if (typeof fromDetail === 'string' && fromDetail.trim()) {
@@ -2815,11 +2827,29 @@ function StrategyDetailPanel({
     active
   ]);
 
-  const domRuntimeMetrics = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
+  const domRuntimeMetricsList = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
+  const primaryDomRuntimeMetrics = useMemo(() => {
+    if (!domRuntimeMetricsList.length) {
+      return buildDomRuntimeMetrics(null)[0]!;
+    }
+    const preferredSymbol =
+      (typeof detail?.primarySymbol === 'string' && detail.primarySymbol.trim()) ||
+      (typeof strategy?.symbol === 'string' && strategy.symbol.trim()) ||
+      '';
+    if (preferredSymbol) {
+      const matched = domRuntimeMetricsList.find(
+        (metrics) => (metrics.dataPushSymbol ?? '').trim() === preferredSymbol
+      );
+      if (matched) {
+        return matched;
+      }
+    }
+    return domRuntimeMetricsList[0];
+  }, [detail?.primarySymbol, domRuntimeMetricsList, strategy?.symbol]);
   const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail, normalizedRuntimeTemplate);
   const runtimeLogHintText = useMemo(
-    () => (isKlineStrategy ? null : formatDataFeedHint(domRuntimeMetrics)),
-    [isKlineStrategy, domRuntimeMetrics]
+    () => (isKlineStrategy ? null : formatDataFeedHint(primaryDomRuntimeMetrics)),
+    [isKlineStrategy, primaryDomRuntimeMetrics]
   );
   const receivingHintText = runtimeLogHintText;
   const runtimeMode: 'dom' | 'kline' = isKlineStrategy ? 'kline' : 'dom';
@@ -2828,7 +2858,7 @@ function StrategyDetailPanel({
     if (isKlineStrategy) {
       return '';
     }
-    const metricSymbol = domRuntimeMetrics.dataPushSymbol;
+    const metricSymbol = primaryDomRuntimeMetrics.dataPushSymbol;
     if (typeof metricSymbol === 'string') {
       const trimmedMetric = metricSymbol.trim();
       if (trimmedMetric) {
@@ -2851,7 +2881,7 @@ function StrategyDetailPanel({
     return fallbackSymbol;
   }, [
     isKlineStrategy,
-    domRuntimeMetrics.dataPushSymbol,
+    primaryDomRuntimeMetrics.dataPushSymbol,
     summarySymbol,
     baselineSummary.symbol,
     strategy?.symbol
@@ -2860,15 +2890,18 @@ function StrategyDetailPanel({
   const receivingResubscribeEligible = useMemo(
     () =>
       !isKlineStrategy &&
-      isBrokenSubscriptionCause(domRuntimeMetrics.receivingCauseCode, domRuntimeMetrics.receivingCause),
+      isBrokenSubscriptionCause(
+        primaryDomRuntimeMetrics.receivingCauseCode,
+        primaryDomRuntimeMetrics.receivingCause
+      ),
     [
       isKlineStrategy,
-      domRuntimeMetrics.receivingCauseCode,
-      domRuntimeMetrics.receivingCause
+      primaryDomRuntimeMetrics.receivingCauseCode,
+      primaryDomRuntimeMetrics.receivingCause
     ]
   );
   const domReceivingIsOff =
-    domRuntimeMetrics.isReceivingData === false && !domRuntimeMetrics.awaitingData;
+    primaryDomRuntimeMetrics.isReceivingData === false && !primaryDomRuntimeMetrics.awaitingData;
   const runtimeResyncStatus = subscriptionResyncStatus;
   const runtimeResyncError = subscriptionResyncError;
   const runtimeResyncPending = runtimeResyncStatus === 'loading';
@@ -2980,6 +3013,24 @@ function StrategyDetailPanel({
         payload.ownerId = `ws:${clientId}`;
       }
       await startMarketSubscription(authToken, payload);
+      const { symbol: secondarySymbol, hasIntervals } = getSecondarySubscription();
+      if (
+        secondarySymbol &&
+        hasIntervals &&
+        secondarySymbol.trim() &&
+        secondarySymbol.trim() !== resubscribeSymbol
+      ) {
+        const secondaryPayload: MarketSubscriptionStartPayload = {
+          symbol: secondarySymbol.trim(),
+          enableDom: true,
+          enableTicker: true,
+          enableBars: true
+        };
+        if (clientId) {
+          secondaryPayload.ownerId = `ws:${clientId}`;
+        }
+        await startMarketSubscription(authToken, secondaryPayload);
+      }
       dispatch(
         addToast({
           message: `已重新请求 DOM 订阅：${resubscribeSymbol}`,
@@ -3008,7 +3059,8 @@ function StrategyDetailPanel({
     resubscribeInstrument,
     resubscribeConId,
     resubscribeConIdDirty,
-    baselineResubscribeConId
+    baselineResubscribeConId,
+    getSecondarySubscription
   ]);
 
 
@@ -4067,8 +4119,8 @@ function StrategyDetailPanel({
       rrRatio: resolvedRrRatio
     });
     return {
-      sl: computed.sl ?? domRuntimeMetrics.stopLossPrice ?? null,
-      tp: computed.tp ?? domRuntimeMetrics.takeProfitPrice ?? null
+      sl: computed.sl ?? primaryDomRuntimeMetrics.stopLossPrice ?? null,
+      tp: computed.tp ?? primaryDomRuntimeMetrics.takeProfitPrice ?? null
     };
   }, [
     exitModeString,
@@ -4076,8 +4128,8 @@ function StrategyDetailPanel({
     latestSide,
     resolvedRiskAmount,
     resolvedRrRatio,
-    domRuntimeMetrics.stopLossPrice,
-    domRuntimeMetrics.takeProfitPrice
+    primaryDomRuntimeMetrics.stopLossPrice,
+    primaryDomRuntimeMetrics.takeProfitPrice
   ]);
   const exitAtrLengthDef = exitParameterDefinitions.find((d) => d.name === 'atr_length');
   const exitAtrMultiplierDef = exitParameterDefinitions.find((d) => d.name === 'atr_multiplier');
@@ -4101,14 +4153,14 @@ function StrategyDetailPanel({
     const mode = exitModeString;
     if (mode !== 'atr' && mode !== 'trailing_atr') {
       return {
-        sl: domRuntimeMetrics.stopLossPrice ?? null,
-        tp: domRuntimeMetrics.takeProfitPrice ?? null
+        sl: primaryDomRuntimeMetrics.stopLossPrice ?? null,
+        tp: primaryDomRuntimeMetrics.takeProfitPrice ?? null
       };
     }
     if (!latestEntryPrice || !latestSide || !candlestickBars.length) {
       return {
-        sl: domRuntimeMetrics.stopLossPrice ?? null,
-        tp: domRuntimeMetrics.takeProfitPrice ?? null
+        sl: primaryDomRuntimeMetrics.stopLossPrice ?? null,
+        tp: primaryDomRuntimeMetrics.takeProfitPrice ?? null
       };
     }
     const direction = latestSide === 'BUY' ? 1 : -1;
@@ -4137,9 +4189,9 @@ function StrategyDetailPanel({
     let sl = anchor - direction * atrGap;
     const tpGapMultiplier = resolvedRrRatio ?? 1;
     const tp = latestEntryPrice + direction * atrGap * tpGapMultiplier;
-    if (mode === 'trailing_atr' && domRuntimeMetrics.stopLossPrice !== null) {
-      if (direction > 0) sl = Math.max(sl, domRuntimeMetrics.stopLossPrice!);
-      else sl = Math.min(sl, domRuntimeMetrics.stopLossPrice!);
+    if (mode === 'trailing_atr' && primaryDomRuntimeMetrics.stopLossPrice !== null) {
+      if (direction > 0) sl = Math.max(sl, primaryDomRuntimeMetrics.stopLossPrice!);
+      else sl = Math.min(sl, primaryDomRuntimeMetrics.stopLossPrice!);
     }
     return { sl, tp };
   }, [
@@ -4151,12 +4203,14 @@ function StrategyDetailPanel({
     resolvedAtrMultiplier,
     resolvedTrailingMultiplier,
     lastClose,
-    domRuntimeMetrics.stopLossPrice,
-    domRuntimeMetrics.takeProfitPrice,
+    primaryDomRuntimeMetrics.stopLossPrice,
+    primaryDomRuntimeMetrics.takeProfitPrice,
     resolvedRrRatio
   ]);
-  const effectiveStopLossPrice = (computedFixedRrTargets.sl ?? computedAtrTargets.sl) ?? domRuntimeMetrics.stopLossPrice;
-  const effectiveTakeProfitPrice = (computedFixedRrTargets.tp ?? computedAtrTargets.tp) ?? domRuntimeMetrics.takeProfitPrice;
+  const effectiveStopLossPrice =
+    (computedFixedRrTargets.sl ?? computedAtrTargets.sl) ?? primaryDomRuntimeMetrics.stopLossPrice;
+  const effectiveTakeProfitPrice =
+    (computedFixedRrTargets.tp ?? computedAtrTargets.tp) ?? primaryDomRuntimeMetrics.takeProfitPrice;
 
   useEffect(() => {
     if (!active || !strategy?.id) return;
@@ -4168,7 +4222,33 @@ function StrategyDetailPanel({
     const payload: MarketSubscriptionStartPayload = { symbol, enableTicker: true, enableBars: true };
     if (clientId) payload.ownerId = `ws:${clientId}`;
     void startMarketSubscription(authToken, payload).catch(() => {});
-  }, [strategy?.id, exitModeString, authToken, clientId, candlesSymbol, detail?.primarySymbol, strategy?.symbol, isScreenerStrategy, active]);
+    const { symbol: secondarySymbol, hasIntervals } = getSecondarySubscription();
+    if (
+      secondarySymbol &&
+      hasIntervals &&
+      secondarySymbol.trim() &&
+      secondarySymbol.trim() !== symbol
+    ) {
+      const secondaryPayload: MarketSubscriptionStartPayload = {
+        symbol: secondarySymbol.trim(),
+        enableTicker: true,
+        enableBars: true
+      };
+      if (clientId) secondaryPayload.ownerId = `ws:${clientId}`;
+      void startMarketSubscription(authToken, secondaryPayload).catch(() => {});
+    }
+  }, [
+    strategy?.id,
+    exitModeString,
+    authToken,
+    clientId,
+    candlesSymbol,
+    detail?.primarySymbol,
+    strategy?.symbol,
+    isScreenerStrategy,
+    active,
+    getSecondarySubscription
+  ]);
 
   useEffect(() => {
     if (!active || !strategy?.id) return;
@@ -5493,198 +5573,446 @@ function StrategyDetailPanel({
               ) : null}
               {runtimeMode === 'dom' ? (
                 <>
-                  <div className={styles.runtimeMetricsGrid}>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Receiving Data</div>
-                      {domReceivingIsOff ? (
-                        <button
-                          type="button"
-                          className={clsx(
-                            styles.runtimeMetricValue,
-                            styles.runtimeStatusButton,
-                            domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
-                            domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
-                            domReceivingIsOff ? styles.runtimeMetricNegative : null
-                          )}
-                          onClick={handleRuntimeResync}
-                          disabled={runtimeResyncPending || !strategyKey}
-                        >
-                          {runtimeResyncPending
-                            ? t('strategies.runtime.ui.refreshing')
-                            : formatReceivingStatus(domRuntimeMetrics)}
-                        </button>
-                      ) : (
-                        <div
-                          className={clsx(
-                            styles.runtimeMetricValue,
-                            domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
-                            domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
-                            domReceivingIsOff ? styles.runtimeMetricNegative : null
-                          )}
-                        >
-                          {formatReceivingStatus(domRuntimeMetrics)}
-                        </div>
-                      )}
-                      {receivingHintText ? (
-                        <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
-                      ) : null}
-                      {receivingResubscribeEligible ? (
-                        <div className={styles.resubscribeControls}>
-                          <label className={styles.resubscribeLabel} htmlFor="resubscribe-conid">
-                            IB 合约 ID（conId）
-                          </label>
-                          <div className={styles.resubscribeInputRow}>
-                            <input
-                              id="resubscribe-conid"
-                              type="text"
-                              className={styles.resubscribeInput}
-                              value={resubscribeConId}
-                              onChange={handleResubscribeConIdChange}
-                              placeholder="可选：已知 conId"
-                              disabled={resubscribePending}
-                            />
-                            <button
-                              type="button"
-                              className={styles.resubscribeButton}
-                              onClick={handleResubscribe}
-                              disabled={resubscribePending}
-                            >
-                              {resubscribePending ? '重新订阅中…' : '重新订阅'}
-                            </button>
-                          </div>
-                          <div className={styles.resubscribeHint}>
-                            提前提供合约 ID 可直接命中已知 IB 合约，无需额外资格确认。
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                    {runnerMetricCard}
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Runtime (s)</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatRuntimeSeconds(domRuntimeMetrics.runtimeSeconds)}
-                      </div>
-                    </div>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>DOM Messages</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatNumber(domRuntimeMetrics.domMessages, 0)}
-                      </div>
-                    </div>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Threshold Hits</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatNumber(domRuntimeMetrics.thresholdHits, 0)}
-                      </div>
-                    </div>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Buy Signals</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatNumber(domRuntimeMetrics.buySignals, 0)}
-                      </div>
-                    </div>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Sell Signals</div>
-                      <div className={styles.runtimeMetricValue}>
-                        {formatNumber(domRuntimeMetrics.sellSignals, 0)}
-                      </div>
-                    </div>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatStopPrice(domRuntimeMetrics.stopLossEnabled, effectiveStopLossPrice)}
-                          </div>
-                    </div>
-                    <div className={styles.runtimeMetric}>
-                      <div className={styles.runtimeMetricLabel}>Take Profit Price</div>
-                          <div className={styles.runtimeMetricValue}>
-                            {formatStopPrice(domRuntimeMetrics.takeProfitEnabled, effectiveTakeProfitPrice)}
-                          </div>
-                    </div>
-                  </div>
-                  <div className={styles.runtimeLogSection}>
-                    <div className={styles.runtimeLogHeaderRow}>
-                      <div className={styles.runtimeLogTitle}>Data Feed Log</div>
-                      {runtimeLogHintText ? (
-                        <div className={styles.runtimeLogHint}>{runtimeLogHintText}</div>
-                      ) : null}
-                    </div>
-                    {domRuntimeMetrics.dataFeedLogs.length ? (
-                      <ul className={styles.runtimeLogList}>
-                        {domRuntimeMetrics.dataFeedLogs.map((log, index) => {
-                          const keyParts = [log.id, log.timestamp, index].filter(
-                            (part) => part !== null && part !== undefined && part !== ''
-                          );
-                          const itemKey = keyParts.length ? keyParts.join('-') : `log-${index}`;
-                          // Determine if relative imbalance formatting should be applied
-                          const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
-                            .trim()
-                            .toLowerCase() === 'true';
-                          const logHasImbalanceContext = relativeImbalanceEnabled
-                            ? log.details.some((d) => /imbalance|\bobi\b|obiratio|adaptive_threshold/i.test(d.key))
-                            : false;
-                          const formatDetailValue = (key: string, raw: string): string => {
-                            if (!relativeImbalanceEnabled) {
-                              return raw;
-                            }
-                            const normalizedKey = key.trim().toLowerCase();
-                            const isImbalanceKey = /imbalance|\bobi\b|obiratio|adaptive_threshold/.test(normalizedKey);
-                            const isThresholdKey = /threshold/.test(normalizedKey) && logHasImbalanceContext;
-                            if (!(isImbalanceKey || isThresholdKey)) {
-                              return raw;
-                            }
-                            const parsed = Number(raw);
-                            if (!Number.isFinite(parsed)) {
-                              return raw;
-                            }
-                            // Smart percent formatting: ratios (|x|<=1) -> x*100%; percent-coded (|x|>1) -> (x/100)*100%
-                            const scaled = Math.abs(parsed) > 1 ? parsed / 100 : parsed;
-                            return formatPercent(scaled);
-                          };
+                  {domRuntimeMetricsList.length > 1 ? (
+                    <>
+                      <div className={styles.runtimeSymbolGrid}>
+                        {domRuntimeMetricsList.map((metrics, index) => {
+                          const symbolLabel = metrics.dataPushSymbol ?? `Symbol ${index + 1}`;
+                          const cardReceivingIsOff =
+                            metrics.isReceivingData === false && !metrics.awaitingData;
+                          const cardHintText = formatDataFeedHint(metrics);
+                          const isPrimaryCard =
+                            metrics === primaryDomRuntimeMetrics ||
+                            (primaryDomRuntimeMetrics.dataPushSymbol &&
+                              metrics.dataPushSymbol === primaryDomRuntimeMetrics.dataPushSymbol);
+                          const showResubscribe = isPrimaryCard && receivingResubscribeEligible;
+                          const resubscribeInputId = `resubscribe-conid-${index}`;
                           return (
-                            <li key={itemKey} className={styles.runtimeLogItem}>
-                              <div className={styles.runtimeLogHeader}>
-                                <span
-                                  className={clsx(
-                                    styles.runtimeLogLevel,
-                                    RUNTIME_LOG_LEVEL_CLASS[log.tone]
-                                  )}
-                                >
-                                  {log.level}
-                                </span>
-                                {log.timestamp ? (
-                                  <span className={styles.runtimeLogTimestamp}>
-                                    {log.timestamp}
-                                  </span>
-                                ) : null}
+                            <section
+                              key={`${symbolLabel}-${index}`}
+                              className={styles.runtimeSymbolCard}
+                            >
+                              <div className={styles.runtimeSymbolHeader}>
+                                <span className={styles.runtimeSymbolTag}>{symbolLabel}</span>
                               </div>
-                              <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
-                              {log.details.length ? (
-                                <dl className={styles.runtimeLogDetails}>
-                                  {log.details.map((detail, detailIndex) => (
-                                    <div
-                                      key={`${log.id}-detail-${detailIndex}`}
-                                      className={styles.runtimeLogDetail}
+                              <div className={styles.runtimeMetricsGrid}>
+                                <div className={styles.runtimeMetric}>
+                                  <div className={styles.runtimeMetricLabel}>Receiving Data</div>
+                                  {cardReceivingIsOff ? (
+                                    <button
+                                      type="button"
+                                      className={clsx(
+                                        styles.runtimeMetricValue,
+                                        styles.runtimeStatusButton,
+                                        metrics.isReceivingData === true && styles.runtimeMetricPositive,
+                                        metrics.awaitingData && styles.runtimeMetricWarning,
+                                        cardReceivingIsOff ? styles.runtimeMetricNegative : null
+                                      )}
+                                      onClick={handleRuntimeResync}
+                                      disabled={runtimeResyncPending || !strategyKey}
                                     >
-                                      <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                      <dd className={styles.runtimeLogDetailValue}>
-                                        {formatDetailValue(
-                                          detail.key,
-                                          formatRuntimeLogDetailValue(detail.key, detail.value)
-                                        )}
-                                      </dd>
+                                      {runtimeResyncPending
+                                        ? t('strategies.runtime.ui.refreshing')
+                                        : formatReceivingStatus(metrics)}
+                                    </button>
+                                  ) : (
+                                    <div
+                                      className={clsx(
+                                        styles.runtimeMetricValue,
+                                        metrics.isReceivingData === true && styles.runtimeMetricPositive,
+                                        metrics.awaitingData && styles.runtimeMetricWarning,
+                                        cardReceivingIsOff ? styles.runtimeMetricNegative : null
+                                      )}
+                                    >
+                                      {formatReceivingStatus(metrics)}
                                     </div>
-                                  ))}
-                                </dl>
-                              ) : null}
-                            </li>
+                                  )}
+                                  {cardHintText ? (
+                                    <div className={styles.runtimeMetricHint}>{cardHintText}</div>
+                                  ) : null}
+                                  {showResubscribe ? (
+                                    <div className={styles.resubscribeControls}>
+                                      <label
+                                        className={styles.resubscribeLabel}
+                                        htmlFor={resubscribeInputId}
+                                      >
+                                        IB 合约 ID（conId）
+                                      </label>
+                                      <div className={styles.resubscribeInputRow}>
+                                        <input
+                                          id={resubscribeInputId}
+                                          type="text"
+                                          className={styles.resubscribeInput}
+                                          value={resubscribeConId}
+                                          onChange={handleResubscribeConIdChange}
+                                          placeholder="可选：已知 conId"
+                                          disabled={resubscribePending}
+                                        />
+                                        <button
+                                          type="button"
+                                          className={styles.resubscribeButton}
+                                          onClick={handleResubscribe}
+                                          disabled={resubscribePending}
+                                        >
+                                          {resubscribePending ? '重新订阅中…' : '重新订阅'}
+                                        </button>
+                                      </div>
+                                      <div className={styles.resubscribeHint}>
+                                        提前提供合约 ID 可直接命中已知 IB 合约，无需额外资格确认。
+                                      </div>
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </div>
+                              <div className={styles.runtimeLogSection}>
+                                <div className={styles.runtimeLogHeaderRow}>
+                                  <div className={styles.runtimeLogTitle}>Data Feed Log</div>
+                                  {cardHintText ? (
+                                    <div className={styles.runtimeLogHint}>{cardHintText}</div>
+                                  ) : null}
+                                </div>
+                                {metrics.dataFeedLogs.length ? (
+                                  <ul className={styles.runtimeLogList}>
+                                    {metrics.dataFeedLogs.map((log, logIndex) => {
+                                      const keyParts = [log.id, log.timestamp, logIndex].filter(
+                                        (part) => part !== null && part !== undefined && part !== ''
+                                      );
+                                      const itemKey = keyParts.length
+                                        ? keyParts.join('-')
+                                        : `log-${logIndex}`;
+                                      // Determine if relative imbalance formatting should be applied
+                                      const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+                                        .trim()
+                                        .toLowerCase() === 'true';
+                                      const logHasImbalanceContext = relativeImbalanceEnabled
+                                        ? log.details.some((d) => /imbalance|\bobi\b|obiratio|adaptive_threshold/i.test(d.key))
+                                        : false;
+                                      const formatDetailValue = (key: string, raw: string): string => {
+                                        if (!relativeImbalanceEnabled) {
+                                          return raw;
+                                        }
+                                        const normalizedKey = key.trim().toLowerCase();
+                                        const isImbalanceKey = /imbalance|\bobi\b|obiratio|adaptive_threshold/.test(normalizedKey);
+                                        const isThresholdKey = /threshold/.test(normalizedKey) && logHasImbalanceContext;
+                                        if (!(isImbalanceKey || isThresholdKey)) {
+                                          return raw;
+                                        }
+                                        const parsed = Number(raw);
+                                        if (!Number.isFinite(parsed)) {
+                                          return raw;
+                                        }
+                                        // Smart percent formatting: ratios (|x|<=1) -> x*100%; percent-coded (|x|>1) -> (x/100)*100%
+                                        const scaled = Math.abs(parsed) > 1 ? parsed / 100 : parsed;
+                                        return formatPercent(scaled);
+                                      };
+                                      return (
+                                        <li key={itemKey} className={styles.runtimeLogItem}>
+                                          <div className={styles.runtimeLogHeader}>
+                                            <span
+                                              className={clsx(
+                                                styles.runtimeLogLevel,
+                                                RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                              )}
+                                            >
+                                              {log.level}
+                                            </span>
+                                            {log.timestamp ? (
+                                              <span className={styles.runtimeLogTimestamp}>
+                                                {log.timestamp}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          <div className={styles.runtimeLogMessage}>
+                                            {log.message || '—'}
+                                          </div>
+                                          {log.details.length ? (
+                                            <dl className={styles.runtimeLogDetails}>
+                                              {log.details.map((detail, detailIndex) => (
+                                                <div
+                                                  key={`${log.id}-detail-${detailIndex}`}
+                                                  className={styles.runtimeLogDetail}
+                                                >
+                                                  <dt className={styles.runtimeLogDetailKey}>
+                                                    {detail.key}
+                                                  </dt>
+                                                  <dd className={styles.runtimeLogDetailValue}>
+                                                    {formatDetailValue(
+                                                      detail.key,
+                                                      formatRuntimeLogDetailValue(detail.key, detail.value)
+                                                    )}
+                                                  </dd>
+                                                </div>
+                                              ))}
+                                            </dl>
+                                          ) : null}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                ) : (
+                                  <div className={styles.emptyBody}>No records yet</div>
+                                )}
+                              </div>
+                            </section>
                           );
                         })}
-                      </ul>
-                    ) : (
-                      <div className={styles.emptyBody}>No records yet</div>
-                    )}
-                  </div>
+                      </div>
+                      <div className={styles.runtimeMetricsGrid}>
+                        {runnerMetricCard}
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Runtime (s)</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatRuntimeSeconds(primaryDomRuntimeMetrics.runtimeSeconds)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>DOM Messages</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.domMessages, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Threshold Hits</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.thresholdHits, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Buy Signals</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.buySignals, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Sell Signals</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.sellSignals, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatStopPrice(
+                              primaryDomRuntimeMetrics.stopLossEnabled,
+                              effectiveStopLossPrice
+                            )}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Take Profit Price</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatStopPrice(
+                              primaryDomRuntimeMetrics.takeProfitEnabled,
+                              effectiveTakeProfitPrice
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className={styles.runtimeMetricsGrid}>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Receiving Data</div>
+                          {domReceivingIsOff ? (
+                            <button
+                              type="button"
+                              className={clsx(
+                                styles.runtimeMetricValue,
+                                styles.runtimeStatusButton,
+                                primaryDomRuntimeMetrics.isReceivingData === true &&
+                                  styles.runtimeMetricPositive,
+                                primaryDomRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
+                                domReceivingIsOff ? styles.runtimeMetricNegative : null
+                              )}
+                              onClick={handleRuntimeResync}
+                              disabled={runtimeResyncPending || !strategyKey}
+                            >
+                              {runtimeResyncPending
+                                ? t('strategies.runtime.ui.refreshing')
+                                : formatReceivingStatus(primaryDomRuntimeMetrics)}
+                            </button>
+                          ) : (
+                            <div
+                              className={clsx(
+                                styles.runtimeMetricValue,
+                                primaryDomRuntimeMetrics.isReceivingData === true &&
+                                  styles.runtimeMetricPositive,
+                                primaryDomRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
+                                domReceivingIsOff ? styles.runtimeMetricNegative : null
+                              )}
+                            >
+                              {formatReceivingStatus(primaryDomRuntimeMetrics)}
+                            </div>
+                          )}
+                          {receivingHintText ? (
+                            <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
+                          ) : null}
+                          {receivingResubscribeEligible ? (
+                            <div className={styles.resubscribeControls}>
+                              <label className={styles.resubscribeLabel} htmlFor="resubscribe-conid">
+                                IB 合约 ID（conId）
+                              </label>
+                              <div className={styles.resubscribeInputRow}>
+                                <input
+                                  id="resubscribe-conid"
+                                  type="text"
+                                  className={styles.resubscribeInput}
+                                  value={resubscribeConId}
+                                  onChange={handleResubscribeConIdChange}
+                                  placeholder="可选：已知 conId"
+                                  disabled={resubscribePending}
+                                />
+                                <button
+                                  type="button"
+                                  className={styles.resubscribeButton}
+                                  onClick={handleResubscribe}
+                                  disabled={resubscribePending}
+                                >
+                                  {resubscribePending ? '重新订阅中…' : '重新订阅'}
+                                </button>
+                              </div>
+                              <div className={styles.resubscribeHint}>
+                                提前提供合约 ID 可直接命中已知 IB 合约，无需额外资格确认。
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                        {runnerMetricCard}
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Runtime (s)</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatRuntimeSeconds(primaryDomRuntimeMetrics.runtimeSeconds)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>DOM Messages</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.domMessages, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Threshold Hits</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.thresholdHits, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Buy Signals</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.buySignals, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Sell Signals</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatNumber(primaryDomRuntimeMetrics.sellSignals, 0)}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatStopPrice(
+                              primaryDomRuntimeMetrics.stopLossEnabled,
+                              effectiveStopLossPrice
+                            )}
+                          </div>
+                        </div>
+                        <div className={styles.runtimeMetric}>
+                          <div className={styles.runtimeMetricLabel}>Take Profit Price</div>
+                          <div className={styles.runtimeMetricValue}>
+                            {formatStopPrice(
+                              primaryDomRuntimeMetrics.takeProfitEnabled,
+                              effectiveTakeProfitPrice
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className={styles.runtimeLogSection}>
+                        <div className={styles.runtimeLogHeaderRow}>
+                          <div className={styles.runtimeLogTitle}>Data Feed Log</div>
+                          {runtimeLogHintText ? (
+                            <div className={styles.runtimeLogHint}>{runtimeLogHintText}</div>
+                          ) : null}
+                        </div>
+                        {primaryDomRuntimeMetrics.dataFeedLogs.length ? (
+                          <ul className={styles.runtimeLogList}>
+                            {primaryDomRuntimeMetrics.dataFeedLogs.map((log, index) => {
+                              const keyParts = [log.id, log.timestamp, index].filter(
+                                (part) => part !== null && part !== undefined && part !== ''
+                              );
+                              const itemKey = keyParts.length ? keyParts.join('-') : `log-${index}`;
+                              // Determine if relative imbalance formatting should be applied
+                              const relativeImbalanceEnabled = (getParameterValue('use_relative_imbalance') ?? '')
+                                .trim()
+                                .toLowerCase() === 'true';
+                              const logHasImbalanceContext = relativeImbalanceEnabled
+                                ? log.details.some((d) => /imbalance|\bobi\b|obiratio|adaptive_threshold/i.test(d.key))
+                                : false;
+                              const formatDetailValue = (key: string, raw: string): string => {
+                                if (!relativeImbalanceEnabled) {
+                                  return raw;
+                                }
+                                const normalizedKey = key.trim().toLowerCase();
+                                const isImbalanceKey = /imbalance|\bobi\b|obiratio|adaptive_threshold/.test(normalizedKey);
+                                const isThresholdKey = /threshold/.test(normalizedKey) && logHasImbalanceContext;
+                                if (!(isImbalanceKey || isThresholdKey)) {
+                                  return raw;
+                                }
+                                const parsed = Number(raw);
+                                if (!Number.isFinite(parsed)) {
+                                  return raw;
+                                }
+                                // Smart percent formatting: ratios (|x|<=1) -> x*100%; percent-coded (|x|>1) -> (x/100)*100%
+                                const scaled = Math.abs(parsed) > 1 ? parsed / 100 : parsed;
+                                return formatPercent(scaled);
+                              };
+                              return (
+                                <li key={itemKey} className={styles.runtimeLogItem}>
+                                  <div className={styles.runtimeLogHeader}>
+                                    <span
+                                      className={clsx(
+                                        styles.runtimeLogLevel,
+                                        RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                      )}
+                                    >
+                                      {log.level}
+                                    </span>
+                                    {log.timestamp ? (
+                                      <span className={styles.runtimeLogTimestamp}>
+                                        {log.timestamp}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
+                                  {log.details.length ? (
+                                    <dl className={styles.runtimeLogDetails}>
+                                      {log.details.map((detail, detailIndex) => (
+                                        <div
+                                          key={`${log.id}-detail-${detailIndex}`}
+                                          className={styles.runtimeLogDetail}
+                                        >
+                                          <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                                          <dd className={styles.runtimeLogDetailValue}>
+                                            {formatDetailValue(
+                                              detail.key,
+                                              formatRuntimeLogDetailValue(detail.key, detail.value)
+                                            )}
+                                          </dd>
+                                        </div>
+                                      ))}
+                                    </dl>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : (
+                          <div className={styles.emptyBody}>No records yet</div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </>
               ) : (
                 <>

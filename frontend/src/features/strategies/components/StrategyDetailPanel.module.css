@@ -615,6 +615,41 @@
   gap: 12px;
 }
 
+.runtimeSymbolGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.runtimeSymbolCard {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.runtimeSymbolHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtimeSymbolTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #1e293b;
+  background: rgba(148, 163, 184, 0.2);
+}
+
 .runtimeMetric {
   background: rgba(255, 255, 255, 0.82);
   border: 1px solid rgba(148, 163, 184, 0.18);
