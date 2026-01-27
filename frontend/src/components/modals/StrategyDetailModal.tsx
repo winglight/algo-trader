@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from '@i18n';
+import { useAppSelector } from '@store/hooks';
 import Modal from './Modal';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
 import type {
@@ -36,6 +37,9 @@ function StrategyDetailModal({
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
   const [headerExpanded, setHeaderExpanded] = useState<boolean>(false);
   const [performanceModalOpen, setPerformanceModalOpen] = useState<boolean>(false);
+  const detail = useAppSelector((state) =>
+    strategy?.id ? state.strategies.details[strategy.id] ?? null : null
+  );
   const handleDelete = useCallback(() => {
     if (!strategy || !onDelete) {
       return;
@@ -49,28 +53,23 @@ function StrategyDetailModal({
     onDelete(strategy.id);
   }, [onDelete, strategy, t]);
 
-  const normalizedStrategyFilePath = useMemo(() => {
-    const rawPath = strategy?.filePath ? strategy.filePath.trim() || null : null;
-    if (!rawPath) {
-      return null;
-    }
-    const normalised = rawPath.replace(/\\/g, '/');
-    if (normalised.startsWith('src/')) {
-      return normalised;
-    }
-    const stripped = normalised.replace(/^\.?\/*/, '');
-    return stripped ? `src/strategies/${stripped}` : 'src/strategies';
-  }, [strategy?.filePath]);
-
   const headerTitle = useMemo(() => {
     if (!strategy) {
       return t('modals.strategy_detail.title');
     }
     const name = strategy.name ?? '—';
-    const symbol = strategy.symbol ?? '—';
-    const filePath = normalizedStrategyFilePath ?? '未配置';
-    return `${name} - ${symbol} - ${filePath}`;
-  }, [strategy, normalizedStrategyFilePath, t]);
+    const primarySymbol = strategy.symbol ?? '—';
+    const secondarySymbolRaw =
+      detail?.secondarySymbol ?? (detail?.parameters?.symbol2 as string | number | null | undefined);
+    const secondarySymbol =
+      typeof secondarySymbolRaw === 'string'
+        ? secondarySymbolRaw.trim()
+        : secondarySymbolRaw !== null && secondarySymbolRaw !== undefined
+          ? String(secondarySymbolRaw)
+          : '';
+    const symbolLabel = secondarySymbol ? `${primarySymbol} / ${secondarySymbol}` : primarySymbol;
+    return `${name} - ${symbolLabel}`;
+  }, [detail?.parameters, detail?.secondarySymbol, strategy, t]);
 
   const headerActions = (
     <div className={styles.headerControls}>

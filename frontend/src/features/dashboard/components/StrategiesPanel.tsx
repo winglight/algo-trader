@@ -363,7 +363,23 @@ function StrategiesPanel({
                 ? strategy.templateId.trim().toLowerCase()
                 : null;
             const strategyKind = resolveStrategyKind(strategy);
-            const domMetrics = strategyKind === 'DOM' ? buildDomRuntimeMetrics(runtime) : null;
+            const domMetricsList = strategyKind === 'DOM' ? buildDomRuntimeMetrics(runtime) : null;
+            const domMetrics = (() => {
+              if (!domMetricsList || !domMetricsList.length) {
+                return null;
+              }
+              const preferredSymbol =
+                typeof strategy.symbol === 'string' ? strategy.symbol.trim() : '';
+              if (preferredSymbol) {
+                const matched = domMetricsList.find(
+                  (metrics) => (metrics.dataPushSymbol ?? '').trim() === preferredSymbol
+                );
+                if (matched) {
+                  return matched;
+                }
+              }
+              return domMetricsList[0];
+            })();
             const klineMetrics =
               strategyKind === 'Bar'
                 ? buildKlineRuntimeMetrics(runtime, normalizedTemplateId)
