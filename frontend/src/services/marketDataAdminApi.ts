@@ -57,6 +57,11 @@ export interface MarketDataCoverageResult extends MarketDataCoverageSummary {
   lastRefreshed: string | null;
 }
 
+export interface MarketDataRangeScanResult {
+  entries: MarketDataCatalogEntry[];
+  lastRefreshed: string | null;
+}
+
 export type HistoricalBackfillProgressMetadata = {
   percent?: number | null;
   status?: string | null;
@@ -934,6 +939,34 @@ export const fetchMarketDataRangesBySymbol = async (
   return {
     ...summary,
     entries,
+    lastRefreshed
+  };
+};
+
+export const fetchMarketDataRangeEntries = async (
+  token: string,
+  params: { symbol: string; dataType?: string | null; refresh?: boolean }
+): Promise<MarketDataRangeScanResult> => {
+  const searchParams = new URLSearchParams();
+  searchParams.set('symbol', params.symbol);
+  if (params.dataType) {
+    searchParams.set('data_type', params.dataType);
+  }
+  if (params.refresh) {
+    searchParams.set('refresh', 'true');
+  }
+  const query = searchParams.toString();
+  const endpoint = query ? `/data/market/ranges?${query}` : '/data/market/ranges';
+  const payload = await fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const entries = normaliseRangeEntries(items, params.symbol);
+  const normalizedType = params.dataType ? normaliseDataType(params.dataType) : '';
+  const filteredEntries = normalizedType
+    ? entries.filter((entry) => entry.dataType === normalizedType)
+    : entries;
+  const lastRefreshed = normalizeTimestamp(payload.last_refreshed ?? null);
+  return {
+    entries: filteredEntries,
     lastRefreshed
   };
 };

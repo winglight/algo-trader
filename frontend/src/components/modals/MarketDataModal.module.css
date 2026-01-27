@@ -49,6 +49,23 @@
   flex-wrap: wrap;
 }
 
+.coverageIntro {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.coverageIntroTitle {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.coverageIntroSubtitle {
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
 .subsControls {
   align-items: stretch;
 }
@@ -113,6 +130,142 @@
 
 .refreshValue {
   color: #0f172a;
+}
+
+.coverageLayout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: stretch;
+}
+
+.coverageTree {
+  background: #f8fafc;
+  border-radius: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.coverageTreeGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.coverageTreeHeader {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #1f2937;
+}
+
+.coverageTreeList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.coverageTreeItem {
+  border: 1px solid transparent;
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.82rem;
+  text-align: left;
+  color: #0f172a;
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.coverageTreeItem:hover {
+  border-color: rgba(59, 130, 246, 0.35);
+  box-shadow: 0 6px 16px rgba(59, 130, 246, 0.12);
+}
+
+.coverageTreeItemActive {
+  border-color: rgba(37, 99, 235, 0.6);
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.18);
+  font-weight: 600;
+}
+
+.coverageTreeEmpty {
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.coveragePanel {
+  background: #ffffff;
+  border-radius: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  padding: 1rem 1.1rem;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-height: 280px;
+}
+
+.coveragePanelHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.coveragePanelTitle {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #111827;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.coveragePanelMeta {
+  font-size: 0.82rem;
+  color: #475569;
+}
+
+.coverageLoading {
+  font-size: 0.85rem;
+  color: #2563eb;
+}
+
+.coverageEmpty {
+  font-size: 0.85rem;
+  color: #64748b;
+}
+
+.coverageList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.coverageRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 12px;
+  padding: 0.65rem 0.8rem;
+  font-size: 0.85rem;
+  color: #1f2937;
+}
+
+.coverageRangeLabel {
+  color: #64748b;
+  font-weight: 600;
+  flex: 0 0 70px;
+}
+
+.coverageRangeValue {
+  font-weight: 600;
+  text-align: right;
+  flex: 1;
 }
 
 .statsGrid {
@@ -625,4 +778,3 @@
   color: #475569;
   word-break: break-all;
 }
-
