@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -131,6 +132,29 @@ class OrderServiceClient:
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._base_url_resolver: Any | None = None
+        self._base_url_lock = asyncio.Lock()
+
+    def set_base_url_resolver(self, resolver: Any | None) -> None:
+        """Set a dynamic resolver callback for the base URL."""
+        self._base_url_resolver = resolver
+
+    async def _maybe_refresh_base_url(self) -> None:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return
+        async with self._base_url_lock:
+            resolver = self._base_url_resolver
+            if resolver is None:
+                return
+            try:
+                resolved = await resolver()
+            except Exception:
+                return
+            text = (resolved or "").strip().rstrip("/")
+            if text and text != self._base_url:
+                await self.aclose()
+                self._base_url = text
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it exists."""
@@ -314,6 +338,7 @@ class OrderServiceClient:
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
     ) -> Any:
+        await self._maybe_refresh_base_url()
         client = await self._ensure_client()
         try:
             request_kwargs: dict[str, Any] = {}

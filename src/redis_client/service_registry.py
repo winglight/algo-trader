@@ -141,7 +141,13 @@ class ServiceRegistrar:
 
         self._stop_event.clear()
 
-        await self._register_with_retry()
+        try:
+            await self._register_with_retry()
+        except ServiceRegistrationError:
+            LOGGER.error(
+                "Initial service registration failed; will retry in background heartbeat loop"
+            )
+
         if self._stop_event.is_set():
             return
 

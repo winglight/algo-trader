@@ -1055,20 +1055,26 @@ def _describe_runtime_strategy(
     if identifier is not None:
         payload["id"] = identifier
     try:
-        is_flag_missing = "is_kline_strategy" not in payload or payload.get("is_kline_strategy") is None
-        mode_missing = "data_feed_mode" not in payload or payload.get("data_feed_mode") is None
-        if is_flag_missing or mode_missing:
             streams = _resolve_strategy_streams(strategy)
-            if "bar" in streams:
-                if mode_missing:
-                    payload.setdefault("data_feed_mode", "kline")
-                if is_flag_missing:
-                    payload.setdefault("is_kline_strategy", True)
-            elif "dom" in streams and "bar" not in streams:
-                if mode_missing:
-                    payload.setdefault("data_feed_mode", "dom")
-                if is_flag_missing:
-                    payload.setdefault("is_kline_strategy", False)
+            is_flag_missing = "is_kline_strategy" not in payload or payload.get("is_kline_strategy") is None
+            mode_missing = "data_feed_mode" not in payload or payload.get("data_feed_mode") is None
+            if ("bar" in streams) and ("dom" not in streams):
+                payload["data_feed_mode"] = "kline"
+                payload["is_kline_strategy"] = True
+            elif ("dom" in streams) and ("bar" not in streams):
+                payload["data_feed_mode"] = "dom"
+                payload["is_kline_strategy"] = False
+            elif is_flag_missing or mode_missing:
+                if "bar" in streams:
+                    if mode_missing:
+                        payload.setdefault("data_feed_mode", "kline")
+                    if is_flag_missing:
+                        payload.setdefault("is_kline_strategy", True)
+                elif "dom" in streams and "bar" not in streams:
+                    if mode_missing:
+                        payload.setdefault("data_feed_mode", "dom")
+                    if is_flag_missing:
+                        payload.setdefault("is_kline_strategy", False)
     except Exception:
         pass
     return payload
@@ -1257,10 +1263,16 @@ async def list_strategies(request: Request) -> dict[str, Any]:
         payload.update(description)
         try:
             strategy = manager.get(name)
+            streams = _resolve_strategy_streams(strategy)
             is_flag_missing = "is_kline_strategy" not in payload or payload.get("is_kline_strategy") is None
             mode_missing = "data_feed_mode" not in payload or payload.get("data_feed_mode") is None
-            if is_flag_missing or mode_missing:
-                streams = _resolve_strategy_streams(strategy)
+            if ("bar" in streams) and ("dom" not in streams):
+                payload["data_feed_mode"] = "kline"
+                payload["is_kline_strategy"] = True
+            elif ("dom" in streams) and ("bar" not in streams):
+                payload["data_feed_mode"] = "dom"
+                payload["is_kline_strategy"] = False
+            elif is_flag_missing or mode_missing:
                 if "bar" in streams:
                     if mode_missing:
                         payload.setdefault("data_feed_mode", "kline")

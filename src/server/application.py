@@ -1641,13 +1641,34 @@ def create_app(
             app.state.account_client_url = None
             app.state.account_client_timeout = None
 
+        async def _resolve_orders_base_url() -> str | None:
+            discovery = resources.service_discovery
+            if discovery is None or not settings.service_discovery_enabled:
+                return None
+            try:
+                instance = await discovery.get_service("orders")
+            except Exception:
+                return None
+            if instance is None:
+                return None
+            return build_service_url(instance)
+
         orders_client = resources.orders_client
-        if orders_client is None and settings.orders_service_url:
-            orders_client = OrderServiceClient(
-                settings.orders_service_url,
-                timeout=settings.orders_request_timeout,
-            )
-            resources.orders_client = orders_client
+        orders_resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
+
+        if orders_client is None:
+            if settings.orders_service_url or orders_resolver_available:
+                orders_client = OrderServiceClient(
+                    settings.orders_service_url or "",
+                    timeout=settings.orders_request_timeout,
+                )
+                if orders_resolver_available:
+                    orders_client.set_base_url_resolver(_resolve_orders_base_url)
+                resources.orders_client = orders_client
+        else:
+            if orders_resolver_available:
+                orders_client.set_base_url_resolver(_resolve_orders_base_url)
+
         app.state.orders_client = orders_client
         if orders_client is not None:
             app.state.orders_client_timeout = getattr(
