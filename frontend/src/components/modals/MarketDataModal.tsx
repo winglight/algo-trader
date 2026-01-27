@@ -114,16 +114,28 @@ const fileNameFromPath = (path: string | null | undefined): string | null => {
   return segments.length ? segments[segments.length - 1] : null;
 };
 
+const extractDateFromPath = (path: string | null | undefined): string | null => {
+  if (!path) {
+    return null;
+  }
+  const normalized = path.replace(/\\+/g, '/');
+  const structured = normalized.match(/(\d{4})[/-](\d{2})[/-](\d{2})/);
+  if (structured) {
+    return `${structured[1]}-${structured[2]}-${structured[3]}`;
+  }
+  const compact = normalized.match(/(\d{4})(\d{2})(\d{2})/);
+  if (compact) {
+    return `${compact[1]}-${compact[2]}-${compact[3]}`;
+  }
+  return null;
+};
+
 const formatDomEntryLabel = (entry: MarketDataCatalogEntry): string => {
-  const start = formatDateLabel(entry.start);
-  if (start) {
-    return start;
-  }
-  const end = formatDateLabel(entry.end);
-  if (end) {
-    return end;
-  }
-  return fileNameFromPath(entry.path) ?? '—';
+  return (
+    extractDateFromPath(entry.path) ??
+    fileNameFromPath(entry.path) ??
+    '—'
+  );
 };
 
 const formatRelativeDuration = (value: string | null | undefined): string => {
