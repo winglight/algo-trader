@@ -2108,25 +2108,138 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
   return parts.length ? parts.join(' · ') : null;
 };
 
-export const buildDomRuntimeMetrics = (
-  runtime: StrategyRuntimeDetail | null
+const DATA_PUSH_SYMBOL_KEYS = [
+  'symbol',
+  'ticker',
+  'instrument',
+  'security',
+  'contract',
+  'code'
+];
+
+const extractDataPushSymbol = (record: Record<string, unknown> | null): string | null => {
+  if (!record) {
+    return null;
+  }
+  return pickString(...DATA_PUSH_SYMBOL_KEYS.map((key) => record[key]));
+};
+
+const normalizeDataPushCollection = (value: unknown): Record<string, unknown>[] => {
+  if (!value) {
+    return [];
+  }
+  if (Array.isArray(value)) {
+    return value.filter((item): item is Record<string, unknown> => isPlainObject(item));
+  }
+  if (isPlainObject(value)) {
+    const record = value as Record<string, unknown>;
+    const hasDirectMarkers = ['symbol', 'subscription', 'status', 'data_label', 'last_data_timestamp'].some(
+      (key) => key in record
+    );
+    if (hasDirectMarkers) {
+      return [record];
+    }
+    const nestedRecords = Object.values(record).filter((item): item is Record<string, unknown> =>
+      isPlainObject(item)
+    );
+    if (nestedRecords.length) {
+      return nestedRecords;
+    }
+  }
+  return [];
+};
+
+interface DomMetricsSourceGroup {
+  symbol: string | null;
+  dataPushRecords: Record<string, unknown>[];
+  subscriptionRecords: Record<string, unknown>[];
+}
+
+const collectDomMetricsSources = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
+): DomMetricsSourceGroup[] => {
+  if (!snapshot) {
+    return [];
+  }
+  const dataPushes = normalizeDataPushCollection((snapshot as Record<string, unknown>)['data_pushes']);
+  const subscriptions = normalizeDataPushCollection((snapshot as Record<string, unknown>)['subscriptions']);
+
+  const groups = new Map<string, DomMetricsSourceGroup>();
+
+  const addRecord = (
+    record: Record<string, unknown>,
+    index: number,
+    kind: 'dataPush' | 'subscription'
+  ) => {
+    const symbol = extractDataPushSymbol(record);
+    const key = symbol ? symbol : `${kind}-${index}`;
+    const entry =
+      groups.get(key) ?? {
+        symbol: symbol ?? null,
+        dataPushRecords: [],
+        subscriptionRecords: []
+      };
+    if (kind === 'dataPush') {
+      entry.dataPushRecords.push(record);
+    } else {
+      entry.subscriptionRecords.push(record);
+    }
+    groups.set(key, entry);
+  };
+
+  dataPushes.forEach((record, index) => addRecord(record, index, 'dataPush'));
+  subscriptions.forEach((record, index) => addRecord(record, index, 'subscription'));
+
+  return Array.from(groups.values());
+};
+
+const buildDomRuntimeMetricsEntry = (
+  runtime: StrategyRuntimeDetail | null,
+  options: {
+    dataPushRecord?: Record<string, unknown> | null;
+    subscriptionRecord?: Record<string, unknown> | null;
+    symbolOverride?: string | null;
+    includeSnapshotLogs?: boolean;
+    includeSnapshotDataPush?: boolean;
+  }
 ): DomRuntimeMetricsViewModel => {
   const snapshot = runtime?.snapshot ?? null;
   const summary =
     snapshot?.summary ?? (snapshot?.dom_runtime as Record<string, unknown> | undefined) ?? null;
   const getSummaryValue = (key: string): unknown => (summary ? summary[key] : undefined);
+  const fallbackDataPush =
+    options.includeSnapshotDataPush !== false
+      ? (snapshot?.data_push ??
+          (snapshot?.market_data_subscription as Record<string, unknown> | undefined) ??
+          null)
+      : null;
   const dataPush =
-    snapshot?.data_push ??
-    (snapshot?.market_data_subscription as Record<string, unknown> | undefined) ??
+    options.dataPushRecord ??
+    options.subscriptionRecord ??
+    (fallbackDataPush as Record<string, unknown> | null) ??
     null;
-  const getDataPushValue = (key: string): unknown => (dataPush ? dataPush[key] : undefined);
+  const getDataPushValue = (key: string): unknown => {
+    const dataPushValue = options.dataPushRecord ? options.dataPushRecord[key] : undefined;
+    if (dataPushValue !== undefined) {
+      return dataPushValue;
+    }
+    const subscriptionValue = options.subscriptionRecord ? options.subscriptionRecord[key] : undefined;
+    if (subscriptionValue !== undefined) {
+      return subscriptionValue;
+    }
+    return dataPush ? dataPush[key] : undefined;
+  };
   const stopLevels = snapshot?.stop_levels ?? null;
   const getStopLevelValue = (key: string): unknown => (stopLevels ? stopLevels[key] : undefined);
-  const logsSource = Array.isArray(snapshot?.logs) ? (snapshot?.logs as unknown[]) : undefined;
+  const includeSnapshotLogs = options.includeSnapshotLogs !== false;
+  const logsSource = includeSnapshotLogs && Array.isArray(snapshot?.logs) ? (snapshot?.logs as unknown[]) : undefined;
   // Also surface kline batch aggregation logs in the top-level data feed log
   // so users can see bar processing results alongside DOM subscription events.
-  const batchPhaseRecord = findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS.batch_aggregation);
-  const batchPhaseLogs = collectPhaseLogs(batchPhaseRecord, { phaseKey: 'batch_aggregation' });
+  const batchPhaseLogs = includeSnapshotLogs
+    ? collectPhaseLogs(findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS.batch_aggregation), {
+        phaseKey: 'batch_aggregation'
+      })
+    : [];
 
   const isDataFeedConnected =
     String(getSummaryValue('data_feed_status') ?? '').toLowerCase() === 'connected';
@@ -2161,16 +2274,12 @@ export const buildDomRuntimeMetrics = (
     getSummaryValue('receiving_cause_code')
   );
 
-  const awaitingDataRaw =
-    pickBoolean(
-      snapshot?.awaiting_data,
-      getSummaryValue('awaiting_data')
-    ) ?? false;
+  const awaitingDataRaw = pickBoolean(snapshot?.awaiting_data, getSummaryValue('awaiting_data')) ?? false;
 
   let awaitingData = awaitingDataRaw && isReceivingData !== true;
-  if (!awaitingData && snapshot?.data_push) {
-    const dataPush = snapshot.data_push as Record<string, unknown>;
-    const causeCode = dataPush.status_cause_code;
+  const dataPushRecord = dataPush ?? null;
+  if (!awaitingData && dataPushRecord) {
+    const causeCode = dataPushRecord.status_cause_code;
     if (typeof causeCode === 'string' && causeCode === 'awaiting_data') {
       awaitingData = true;
     }
@@ -2183,6 +2292,7 @@ export const buildDomRuntimeMetrics = (
 
   const dataPushSymbol = pickString(
     getDataPushValue('symbol'),
+    options.symbolOverride,
     getSummaryValue('data_push_symbol'),
     summary?.primary_symbol
   );
@@ -2255,9 +2365,10 @@ export const buildDomRuntimeMetrics = (
   const dataFeedLogsRaw = parseDataFeedLogs(
     batchPhaseLogs,
     logsSource,
-    snapshot?.data_push_logs,
+    includeSnapshotLogs ? snapshot?.data_push_logs : undefined,
     getDataPushValue('logs'),
-    getSummaryValue('data_push_logs')
+    getDataPushValue('data_push_logs'),
+    includeSnapshotLogs ? getSummaryValue('data_push_logs') : undefined
   );
 
   const dataFeedLogs = dataFeedLogsRaw.slice(0, 20);
@@ -2312,4 +2423,32 @@ export const buildDomRuntimeMetrics = (
     takeProfitPrice,
     dataFeedLogs
   };
+};
+
+export const buildDomRuntimeMetrics = (
+  runtime: StrategyRuntimeDetail | null
+): DomRuntimeMetricsViewModel[] => {
+  const snapshot = runtime?.snapshot ?? null;
+  const sources = collectDomMetricsSources(snapshot);
+  if (!sources.length) {
+    return [
+      buildDomRuntimeMetricsEntry(runtime, {
+        includeSnapshotLogs: true,
+        includeSnapshotDataPush: true
+      })
+    ];
+  }
+
+  const includeSnapshotLogs = sources.length <= 1;
+  return sources.map((source) => {
+    const dataPushRecord = mergePhaseRecords(source.dataPushRecords) ?? null;
+    const subscriptionRecord = mergePhaseRecords(source.subscriptionRecords) ?? null;
+    return buildDomRuntimeMetricsEntry(runtime, {
+      dataPushRecord,
+      subscriptionRecord,
+      symbolOverride: source.symbol,
+      includeSnapshotLogs,
+      includeSnapshotDataPush: false
+    });
+  });
 };
