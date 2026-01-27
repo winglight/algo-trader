@@ -951,18 +951,35 @@ export const fetchMarketDataRangesBySymbol = async (
   token: string,
   params: { symbol: string; refresh?: boolean }
 ): Promise<MarketDataCoverageResult> => {
-  const searchParams = new URLSearchParams();
-  searchParams.set('symbol', params.symbol);
-  if (params.refresh) {
-    searchParams.set('refresh', 'true');
-  }
-  const query = searchParams.toString();
-  const endpoint = query ? `/data/market/ranges?${query}` : '/data/market/ranges';
-  const payload = await fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
-  const items = Array.isArray(payload.items) ? payload.items : [];
+  const defaultTypes = ['bar_1m', 'dom', 'dom_metrics'];
+  const requests = defaultTypes.map((dataType) =>
+    fetchMarketDataRangeEntries(token, {
+      symbol: params.symbol,
+      dataType,
+      refresh: params.refresh
+    })
+  );
+  const results = await Promise.all(requests);
+  const items = results.flatMap((result) => result.entries.map((entry) => ({
+    symbol: params.symbol,
+    data_type: entry.dataType,
+    start: entry.start,
+    end: entry.end,
+    path: entry.path,
+    size_bytes: entry.sizeBytes,
+    record_count: entry.recordCount,
+    metadata: {
+      updated_at: entry.updatedAt,
+      volume: entry.volume
+    }
+  })));
   const summary = aggregateCoverageBySymbol(items, params.symbol);
   const entries = normaliseRangeEntries(items, params.symbol);
-  const lastRefreshed = normalizeTimestamp(payload.last_refreshed ?? null);
+  const lastRefreshed = results
+    .map((result) => result.lastRefreshed)
+    .filter((value): value is string => Boolean(value))
+    .sort(compareTimestampValues)
+    .pop() ?? null;
   return {
     ...summary,
     entries,
@@ -974,17 +991,17 @@ export const fetchMarketDataRangeEntries = async (
   token: string,
   params: { symbol: string; dataType?: string | null; refresh?: boolean }
 ): Promise<MarketDataRangeScanResult> => {
-  const searchParams = new URLSearchParams();
-  searchParams.set('symbol', params.symbol);
-  if (params.dataType) {
-    searchParams.set('data_type', params.dataType);
+  if (!params.dataType) {
+    throw new MarketDataAdminError('缺少 dataType 参数，无法扫描行情目录');
   }
-  if (params.refresh) {
-    searchParams.set('refresh', 'true');
-  }
-  const query = searchParams.toString();
-  const endpoint = query ? `/data/market/ranges?${query}` : '/data/market/ranges';
-  const payload = await fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
+  const payload = await fetchJson<MarketDataRangeResponsePayload>('/data/market/catalog/scan', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      symbol: params.symbol,
+      data_type: params.dataType,
+      refresh: params.refresh ?? false
+    })
+  });
   const items = Array.isArray(payload.items) ? payload.items : [];
   const entries = normaliseRangeEntries(items, params.symbol);
   const normalizedType = params.dataType ? normaliseDataType(params.dataType) : '';
