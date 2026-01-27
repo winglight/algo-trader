@@ -486,6 +486,19 @@ def _inject_template_metadata(
 def _serialize_strategy_config(
     config: StrategyConfigModel, registry: StrategyRegistry | None = None
 ) -> dict[str, Any]:
+    parameters = dict(config.parameters or {})
+    secondary_symbol = None
+    if isinstance(config.secondary_symbol, str) and config.secondary_symbol.strip():
+        secondary_symbol = config.secondary_symbol.strip()
+    else:
+        raw_secondary = parameters.get("secondary_symbol")
+        if isinstance(raw_secondary, str) and raw_secondary.strip():
+            secondary_symbol = raw_secondary.strip()
+        else:
+            raw_secondary = parameters.get("symbol2")
+            if isinstance(raw_secondary, str) and raw_secondary.strip():
+                secondary_symbol = raw_secondary.strip()
+
     payload = {
         "id": config.id,
         "name": config.title,
@@ -494,7 +507,7 @@ def _serialize_strategy_config(
         "description": config.description,
         "file_path": config.file_path,
         "enabled": config.enabled,
-        "parameters": dict(config.parameters),
+        "parameters": parameters,
         "schedule": _serialize_schedule_model(config.schedule),
         "screener_profile": dict(config.screener_profile)
         if config.screener_profile is not None
@@ -504,6 +517,7 @@ def _serialize_strategy_config(
         else None,
         "strategy_origin": config.strategy_origin,
         "primary_symbol": config.primary_symbol,
+        "secondary_symbol": secondary_symbol,
         "data_source": config.data_source,
         "trigger_count": config.trigger_count,
         "last_triggered_at": _isoformat(config.last_triggered_at),
