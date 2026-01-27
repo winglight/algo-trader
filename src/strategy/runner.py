@@ -205,22 +205,64 @@ class StrategyRunner:
             or getattr(strategy, "timeframe", None)
             or getattr(strategy, "bar_timeframe", None)
         )
+        interval = self._normalise_bar_subscription_interval(interval)
+        config = self._configs.get(strategy.name)
+        config_map: Mapping[str, Any] = {}
+        parameters: Mapping[str, Any] = {}
+        if isinstance(config, Mapping):
+            config_map = config
+            raw_parameters = config_map.get("parameters")
+            if isinstance(raw_parameters, Mapping):
+                parameters = raw_parameters
+        symbol2 = self._normalise_symbol(
+            getattr(strategy, "symbol2", None)
+            or getattr(strategy, "secondary_symbol", None)
+            or config_map.get("secondary_symbol")
+            or parameters.get("secondary_symbol")
+            or parameters.get("symbol2")
+        )
+        intervals = self._collect_intervals(
+            getattr(strategy, "intervals", None) or parameters.get("intervals")
+        )
+        primary_intervals = intervals or ([interval] if interval else [])
+        interval2 = self._normalise_bar_subscription_interval(
+            self._normalise_interval(
+                getattr(strategy, "interval2", None)
+                or getattr(strategy, "timeframe2", None)
+                or getattr(strategy, "bar_timeframe2", None)
+                or parameters.get("interval2")
+            )
+        )
+        intervals2 = self._collect_intervals(
+            getattr(strategy, "intervals2", None) or parameters.get("intervals2")
+        )
+        secondary_intervals = intervals2 or ([interval2] if interval2 else [])
+        if symbol2 and not secondary_intervals and interval:
+            secondary_intervals = [interval]
         subscriptions: list[_StreamSubscription] = []
         for stream in streams:
-            stream_interval = interval if stream == "bar" else None
-            if (
-                stream == "bar"
-                and getattr(strategy, "is_kline_strategy", False)
-                and stream_interval is None
-            ):
-                raise StrategyError(
-                    f"Strategy '{strategy.name}' requires a valid bar interval/timeframe"
+            if stream == "bar":
+                if getattr(strategy, "is_kline_strategy", False) and not primary_intervals:
+                    raise StrategyError(
+                        f"Strategy '{strategy.name}' requires a valid bar interval/timeframe"
+                    )
+                for stream_interval in primary_intervals or [None]:
+                    subscriptions.append(
+                        _StreamSubscription(
+                            stream=stream, symbol=symbol, interval=stream_interval
+                        )
+                    )
+                if symbol2:
+                    for stream_interval in secondary_intervals or [None]:
+                        subscriptions.append(
+                            _StreamSubscription(
+                                stream=stream, symbol=symbol2, interval=stream_interval
+                            )
+                        )
+            else:
+                subscriptions.append(
+                    _StreamSubscription(stream=stream, symbol=symbol, interval=None)
                 )
-            subscriptions.append(
-                _StreamSubscription(
-                    stream=stream, symbol=symbol, interval=stream_interval
-                )
-            )
         return tuple(subscriptions)
 
     def _infer_streams(self, strategy: BaseStrategy) -> tuple[str, ...]:
@@ -327,6 +369,36 @@ class StrategyRunner:
             value = str(value)
         token = normalize_interval_token(value)
         return token
+
+    @staticmethod
+    def _normalise_bar_subscription_interval(value: str | None) -> str | None:
+        if not value:
+            return None
+        if value.endswith("s") or value.endswith("m"):
+            return "1m"
+        if value.endswith("h"):
+            return "1h"
+        if value.endswith("d") or value.endswith("mo") or value.endswith("y"):
+            return "1h"
+        return value
+
+    def _collect_intervals(self, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            candidates = [value]
+        else:
+            try:
+                candidates = list(value)
+            except TypeError:
+                candidates = [value]
+        intervals: list[str] = []
+        for candidate in candidates:
+            token = self._normalise_interval(candidate)
+            normalized = self._normalise_bar_subscription_interval(token)
+            if normalized and normalized not in intervals:
+                intervals.append(normalized)
+        return intervals
 
     # ------------------------------------------------------------------
     def _evaluate_exit_targets(
