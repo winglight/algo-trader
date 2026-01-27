@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import shlex
+import subprocess
 import re
 from typing import Any, Awaitable
 
@@ -11,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from ..ib.config import IBGatewaySettings
 from ..market_data import (
     BackfillJobNotFound,
     BackfillManager,
@@ -26,48 +30,8 @@ router = APIRouter(prefix="/data/market", tags=["market-data"])
 _ENTITLEMENT_SAFE_ROOTS = ("MNQ", "MES", "M2K", "MYM", "ES", "NQ")
 
 # 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
-_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
-    "ES",
-    "MES",
-    "NQ",
-    "MNQ",
-    "YM",
-    "MYM",
-    "RTY",
-    "M2K",
-)
-
-
-def _is_index_future_symbol(symbol: str) -> bool:
-    token = (symbol or "").strip().upper()
-    if not token:
-        return False
-    if token.startswith("FUT:"):
-        token = token[4:]
-    root = re.sub(r"\d+.*", "", token)
-    return root in _INDEX_FUTURE_ROOTS
-
-
-def _quarter_month_start(now: datetime) -> datetime:
-    """返回与 ``now`` 对应的当前季度合约月份的月初（UTC）。
-
-    例如：
-    - 3/6/9/12 月：取该月 1 日 00:00:00Z；
-    - 其他月份：回退到最近的季度月（1-3 -> 12/3；4-5 -> 3；7-8 -> 6；10-11 -> 9）。
-    该策略满足“同一个月份即可”的实测要求，并确保 start <= end。
-    """
-    month = now.month
-    year = now.year
-    if month in (3, 6, 9, 12):
-        return datetime(year, month, 1, tzinfo=timezone.utc)
-    if month in (1, 2):  # 回退到上一年 12 月
-        return datetime(year - 1, 12, 1, tzinfo=timezone.utc)
-    if month in (4, 5):
-        return datetime(year, 3, 1, tzinfo=timezone.utc)
-    if month in (7, 8):
-        return datetime(year, 6, 1, tzinfo=timezone.utc)
-    # 10-11
-    return datetime(year, 9, 1, tzinfo=timezone.utc)
+RUN_BACKFILL_SCRIPT = "scripts/data/run_backfill.py"
+RUN_BACKFILL_MARKER = "run_backfill"
 
 
 class BackfillRequest(BaseModel):
@@ -86,7 +50,19 @@ class BackfillHistoryRequest(BaseModel):
         None, description="Optional security type used to determine the window"
     )
     timeframe: str | None = Field(
-        None, description="Historical bar timeframe (defaults to bar_1s)"
+        None, description="Historical bar timeframe (defaults to bar_1m)"
+    )
+    start: datetime | None = Field(
+        None, description="Optional start timestamp for run_backfill script"
+    )
+    end: datetime | None = Field(
+        None, description="Optional end timestamp for run_backfill script"
+    )
+    ib_client_id: int | None = Field(
+        None, description="IB client id for run_backfill script"
+    )
+    ib_client_id_fallbacks: list[int] | None = Field(
+        None, description="IB client id fallbacks for run_backfill script"
     )
 
 
@@ -156,6 +132,81 @@ def _resolve_preferred_symbol(
                 return symbol
 
     return ordered[0]
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _format_timestamp(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _build_run_backfill_command(
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+    ib_host: str,
+    ib_port: int,
+    ib_client_id: int,
+    ib_client_id_fallbacks: list[int],
+) -> list[str]:
+    """Build run_backfill command for scripts/data/run_backfill.py."""
+
+    fallback_value = ",".join(str(value) for value in ib_client_id_fallbacks)
+    return [
+        "python",
+        RUN_BACKFILL_SCRIPT,
+        "--direct-ib",
+        "--ib-host",
+        ib_host,
+        "--ib-port",
+        str(ib_port),
+        "--symbol",
+        symbol,
+        "--timeframe",
+        timeframe,
+        "--start",
+        _format_timestamp(start),
+        "--end",
+        _format_timestamp(end),
+        "--ib-client-id",
+        str(ib_client_id),
+        "--ib-client-id-fallbacks",
+        fallback_value,
+        "--ib-historical-timeout",
+        "180",
+        "--ib-request-pause",
+        "10",
+        "--ib-sub-span-days",
+        "3",
+        "--ib-retry-attempts",
+        "5",
+        "--ib-retry-delay",
+        "10",
+        "--ib-retry-backoff",
+        "2",
+        "--skip-if-cached",
+        "--max-span-days",
+        "7",
+    ]
+
+
+def _launch_run_backfill(command: list[str], *, cwd: Path) -> subprocess.Popen[str]:
+    """Spawn run_backfill command without blocking the request thread."""
+
+    return subprocess.Popen(
+        command,
+        cwd=cwd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        text=True,
+    )
 
 
 @router.get("/ranges", summary="List available market data ranges")
@@ -244,9 +295,6 @@ async def enqueue_backfill(
     return {"job": job_dict, "executed": executed}
 
 
-_DERIVATIVE_SECURITY_TYPES = {"FUT", "FOP", "OPT", "IOPT"}
-
-
 @router.post(
     "/backfill/history",
     status_code=status.HTTP_202_ACCEPTED,
@@ -257,8 +305,6 @@ async def enqueue_history_backfill(
     payload: BackfillHistoryRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
-    manager = _get_manager(request)
-
     symbol = payload.symbol.strip()
     if not symbol:
         raise HTTPException(
@@ -266,56 +312,55 @@ async def enqueue_history_backfill(
             detail="symbol must be provided",
         )
 
-    timeframe = (payload.timeframe or "bar_1s").strip()
+    timeframe = (payload.timeframe or "bar_1m").strip()
     if not timeframe.startswith("bar_"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only bar timeframes are supported for historical backfill",
         )
 
-    sec_type = (payload.sec_type or "").upper() or None
-    end = datetime.now(timezone.utc)
-
-    # 指数期货：将起始时间对齐到当前季度合约月份的月初；
-    # 其他衍生品仍沿用约 90 天窗口；现货/股票等沿用 10 年窗口。
-    if sec_type is not None and sec_type in _DERIVATIVE_SECURITY_TYPES and _is_index_future_symbol(symbol):
-        start = _quarter_month_start(end)
-    else:
-        window = (
-            timedelta(days=90)
-            if sec_type is not None and sec_type in _DERIVATIVE_SECURITY_TYPES
-            else timedelta(days=365 * 10)
+    end = _ensure_utc(payload.end or datetime.now(timezone.utc))
+    start = _ensure_utc(payload.start or (end - timedelta(days=365)))
+    if end <= start:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="end must be greater than start",
         )
-        start = end - window
 
-    job = await manager.enqueue_backfill(
-        symbol,
-        timeframe,
-        start,
-        end,
-        metadata={"source": "ui-history"},
+    backfill_client_id = payload.ib_client_id if payload.ib_client_id is not None else 101
+    fallback_ids = payload.ib_client_id_fallbacks
+    if not fallback_ids:
+        fallback_ids = list(range(backfill_client_id + 1, backfill_client_id + 6))
+
+    settings = IBGatewaySettings.from_env()
+
+    root_dir = Path(__file__).resolve().parents[3]
+    script_path = root_dir / "scripts" / "data" / "run_backfill.py"
+    if not script_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Backfill script not found: {script_path}",
+        )
+
+    command = _build_run_backfill_command(
+        symbol=symbol,
+        timeframe=timeframe,
+        start=start,
+        end=end,
+        ib_host=settings.host,
+        ib_port=settings.port,
+        ib_client_id=backfill_client_id,
+        ib_client_id_fallbacks=fallback_ids,
     )
-
-    has_queue = getattr(manager, "has_queue", None)
-    if isinstance(has_queue, bool):
-        queue_configured = has_queue
-    else:
-        queue_configured = getattr(manager, "_queue", None) is not None
-
-    executed = False
-    job_dict = job.to_dict()
-    status_code_value = status.HTTP_202_ACCEPTED
-
-    if not queue_configured:
-        client = _get_market_data_client(request)
-
-        async def _run_job() -> None:
-            await manager.run_backfill_job_with_service(job.id, client=client)
-
-        _schedule_background_task(request, _run_job())
-
-    response_payload = {"job": job_dict, "executed": executed}
-    return JSONResponse(status_code=status_code_value, content=response_payload)
+    process = _launch_run_backfill(command, cwd=root_dir)
+    response_payload = {
+        "started": True,
+        "pid": process.pid,
+        "command": shlex.join(command),
+        "script": RUN_BACKFILL_SCRIPT,
+        "run_backfill": RUN_BACKFILL_MARKER,
+    }
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=response_payload)
 
 
 def _schedule_background_task(request: Request, coro: Awaitable[Any]) -> asyncio.Task[Any]:
@@ -385,4 +430,3 @@ async def run_backfill_job(
             detail=str(exc),
         ) from exc
     return job.to_dict()
-

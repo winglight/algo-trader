@@ -80,6 +80,14 @@ export interface HistoricalBackfillJobResponse {
   metadata?: Record<string, unknown> | null;
 }
 
+export interface HistoricalBackfillScriptResponse {
+  command: string;
+  pid?: number | null;
+  script?: string;
+  run_backfill?: string | boolean;
+  started?: boolean;
+}
+
 export class MarketDataAdminError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -364,6 +372,25 @@ const mapHistoricalBackfillResponse = (payload: unknown): HistoricalBackfillJobR
   return {
     job,
     metadata
+  };
+};
+
+const mapHistoricalBackfillScriptResponse = (
+  payload: unknown
+): HistoricalBackfillScriptResponse => {
+  const record = toRecord(payload);
+  if (!record) {
+    return { command: '' };
+  }
+  return {
+    command: typeof record.command === 'string' ? record.command : '',
+    pid: typeof record.pid === 'number' ? record.pid : null,
+    script: typeof record.script === 'string' ? record.script : undefined,
+    run_backfill:
+      typeof record.run_backfill === 'string' || typeof record.run_backfill === 'boolean'
+        ? record.run_backfill
+        : undefined,
+    started: typeof record.started === 'boolean' ? record.started : undefined
   };
 };
 
@@ -973,21 +1000,34 @@ export const fetchMarketDataRangeEntries = async (
 
 export const requestHistoricalBackfill = async (
   token: string,
-  params: { symbol: string; secType?: string | null; timeframe?: string | null; durationYears?: number | null }
-): Promise<HistoricalBackfillJobResponse> => {
-  const body: Record<string, unknown> = { symbol: params.symbol };
-  if (params.secType) {
-    body.sec_type = params.secType;
+  params: {
+    symbol: string;
+    timeframe?: string | null;
+    start?: string | null;
+    end?: string | null;
+    ibClientId?: number | null;
+    ibClientIdFallbacks?: number[] | null;
   }
+): Promise<HistoricalBackfillScriptResponse> => {
+  const body: Record<string, unknown> = { symbol: params.symbol };
   body.timeframe = params.timeframe ?? 'bar_1m';
-  if (params.durationYears && Number.isFinite(params.durationYears) && params.durationYears > 0) {
-    body.duration_years = Math.floor(params.durationYears);
+  if (params.start) {
+    body.start = params.start;
+  }
+  if (params.end) {
+    body.end = params.end;
+  }
+  if (params.ibClientId != null && Number.isFinite(params.ibClientId)) {
+    body.ib_client_id = Math.floor(params.ibClientId);
+  }
+  if (params.ibClientIdFallbacks?.length) {
+    body.ib_client_id_fallbacks = params.ibClientIdFallbacks;
   }
   const response = await fetchJson<Record<string, unknown>>('/data/market/backfill/history', token, {
     method: 'POST',
     body: JSON.stringify(body)
   });
-  return mapHistoricalBackfillResponse(response);
+  return mapHistoricalBackfillScriptResponse(response);
 };
 
 export const __TESTING__ = {

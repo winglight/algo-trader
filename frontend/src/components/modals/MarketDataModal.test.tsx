@@ -7,8 +7,6 @@ import type { ActiveSubscriptionSummaryPayload } from '@services/marketApi';
 import MarketDataModal from './MarketDataModal';
 import strategiesReducer, { setMarketDataSubscriptions, setMarketDataSubscriptionsStatus } from '../../store/slices/strategiesSlice';
 
-const { marketBackfillRealtimeDependencies } = await import('../../services/marketBackfillRealtime.js');
-
 const originalDateNow = Date.now;
 const fixedTestNow = new Date('2023-01-02T10:20:00Z').getTime();
 Date.now = () => fixedTestNow;
@@ -212,11 +210,12 @@ const createStore = (
   }
   if (url.includes('/data/market/backfill/history')) {
     return createJsonResponse({
-      job: {
-        id: 'job-12345',
-        executed: false,
-        progress: { percent: 5, status: 'queued', message: '等待排队' }
-      }
+      command:
+        'python scripts/data/run_backfill.py --direct-ib --ib-host 127.0.0.1 --ib-port 4001 --symbol ES --timeframe bar_1m --start 2022-01-01T00:00:00Z --end 2023-01-01T23:59:59Z --ib-client-id 105 --ib-client-id-fallbacks 106,107,108,109,110 --ib-historical-timeout 180 --ib-request-pause 10 --ib-sub-span-days 3 --ib-retry-attempts 5 --ib-retry-delay 10 --ib-retry-backoff 2 --skip-if-cached --max-span-days 7',
+      pid: 4321,
+      script: 'scripts/data/run_backfill.py',
+      run_backfill: 'run_backfill',
+      started: true
     });
   }
   return createJsonResponse({});
@@ -243,33 +242,12 @@ const clickCoverageTab = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(coverageTab);
 };
 
-const originalSubscribeWebSocket = marketBackfillRealtimeDependencies.subscribeWebSocket;
-let progressHandlers: { onMessage?: (data: string) => void } = {};
-let subscriptionDisposed = false;
-
-marketBackfillRealtimeDependencies.subscribeWebSocket = ((options) => {
-  progressHandlers = { onMessage: options.onMessage ?? undefined };
-  const subscription = {
-    send: () => true,
-    isOpen: () => true,
-    dispose: () => {
-      subscriptionDisposed = true;
-    }
-  };
-  setTimeout(() => {
-    options.onOpen?.(new window.Event('open'));
-  }, 0);
-  return subscription;
-}) as typeof originalSubscribeWebSocket;
-
 await (async () => {
   fetchCalls.length = 0;
   directoryResponseItems = mockDirectoryItems;
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = false;
   symbolRangeResponse = clone(initialSymbolRangeResponse);
-  progressHandlers = {};
-  subscriptionDisposed = false;
   const store = createStore();
   const renderResult = render(
     <Provider store={store}>
@@ -279,18 +257,6 @@ await (async () => {
   const user = userEvent.setup({ document: window.document });
   await clickCoverageTab(user);
   let initialLastRefreshedText = '';
-
-  await waitFor(() => {
-    const trigger = Array.from(document.querySelectorAll('button')).find((element) =>
-      element.textContent?.includes('补录')
-    ) as HTMLButtonElement | undefined;
-    if (!trigger) {
-      throw new Error('Backfill button should be rendered');
-    }
-    if (trigger.disabled) {
-      throw new Error('Backfill button should become enabled after initial load');
-    }
-  });
 
   await waitFor(() => {
     const barRecord = document.querySelector(
@@ -325,36 +291,50 @@ await (async () => {
     initialLastRefreshedText = refreshValue.textContent.trim();
   });
 
+  const symbolButton = (await waitFor(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.trim() === 'ES'
+    );
+    if (!button) {
+      throw new Error('Symbol node should render in coverage tree');
+    }
+    return button;
+  })) as HTMLButtonElement;
+  await user.click(symbolButton);
+
+  await waitFor(() => {
+    const trigger = Array.from(document.querySelectorAll('button')).find((element) =>
+      element.textContent?.includes('Backfill')
+    ) as HTMLButtonElement | undefined;
+    if (!trigger) {
+      throw new Error('Backfill button should be rendered');
+    }
+    if (trigger.disabled) {
+      throw new Error('Backfill button should become enabled after selection');
+    }
+  });
+
   const backfillButton = Array.from(document.querySelectorAll('button')).find((element) =>
-    element.textContent?.includes('补录')
+    element.textContent?.includes('Backfill')
   ) as HTMLButtonElement | undefined;
   assert(backfillButton, 'Backfill button should exist before opening confirmation');
   await user.click(backfillButton);
 
-  const intervalSelect = (await waitFor(() => {
-    const element = Array.from(document.querySelectorAll('select')).find((item) => item.value === '1m');
-    if (!element) {
-      throw new Error('Interval select should appear in confirmation modal');
-    }
-    return element;
-  })) as HTMLSelectElement;
-  const durationInput = (await waitFor(() => {
+  const clientIdInput = (await waitFor(() => {
     const input = document.querySelector('input[type="number"]') as HTMLInputElement | null;
     if (!input) {
-      throw new Error('Duration input should be present in confirmation modal');
+      throw new Error('ib-client-id input should be present in confirmation modal');
     }
     return input;
   })) as HTMLInputElement;
-
-  await user.selectOptions(intervalSelect, '5m');
-  await user.type(durationInput, '{Control>}a{/Control}3');
-
-  await waitFor(() => {
-    const hint = document.querySelector('.windowHint');
-    if (!hint || !hint.textContent?.includes('3 年')) {
-      throw new Error('Duration hint should reflect updated years');
-    }
-  });
+  const dateInputs = Array.from(document.querySelectorAll('input[type="date"]')) as HTMLInputElement[];
+  if (dateInputs.length < 2) {
+    throw new Error('Start and end date inputs should be present in confirmation modal');
+  }
+  const [startInput, endInput] = dateInputs;
+  fireEvent.change(clientIdInput, { target: { value: '105' } });
+  fireEvent.change(startInput, { target: { value: '2022-01-01' } });
+  fireEvent.change(endInput, { target: { value: '2023-01-01' } });
 
   const confirmButton = Array.from(document.querySelectorAll('button')).find((element) =>
     element.textContent?.includes('确认')
@@ -370,141 +350,25 @@ await (async () => {
     const body = backfillCall.init?.body ?? null;
     assert(typeof body === 'string', 'Backfill request body should be JSON encoded');
     const parsed = JSON.parse(body as string) as Record<string, unknown>;
-    if (parsed.timeframe !== 'bar_5m') {
-      throw new Error(`Expected timeframe bar_5m, received ${String(parsed.timeframe)}`);
+    if (parsed.timeframe !== 'bar_1m') {
+      throw new Error(`Expected timeframe bar_1m, received ${String(parsed.timeframe)}`);
     }
-    if (parsed.duration_years !== 3) {
-      throw new Error(`Expected duration_years 3, received ${String(parsed.duration_years)}`);
+    if (parsed.ib_client_id !== 105) {
+      throw new Error(`Expected ib_client_id 105, received ${String(parsed.ib_client_id)}`);
     }
-  });
-
-  await waitFor(() => {
-    if (typeof progressHandlers.onMessage !== 'function') {
-      throw new Error('Expected progress subscription to be created');
+    const fallbacks = parsed.ib_client_id_fallbacks as number[] | undefined;
+    if (!Array.isArray(fallbacks) || fallbacks.join(',') !== '106,107,108,109,110') {
+      throw new Error(`Expected ib_client_id_fallbacks 106-110, received ${String(fallbacks)}`);
     }
-  });
-
-  await waitFor(() => {
-    const progressContainer = document.querySelector('[data-testid="backfill-progress"]');
-    if (!progressContainer) {
-      throw new Error('Progress container should be rendered after submission');
-    }
-    if (!progressContainer.textContent?.includes('5%')) {
-      throw new Error('Initial progress should reflect payload percent');
-    }
-  });
-
-  if (!intervalSelect.disabled) {
-    throw new Error('Interval selector should be disabled while waiting for completion');
-  }
-  if (!durationInput.disabled) {
-    throw new Error('Duration input should be disabled while waiting for completion');
-  }
-
-  const waitingButton = Array.from(document.querySelectorAll('button')).find((element) =>
-    element.textContent?.includes('等待完成')
-  );
-  if (!waitingButton) {
-    throw new Error('Confirmation button should reflect waiting state');
-  }
-
-  if (progressHandlers.onMessage) {
-    progressHandlers.onMessage(
-      JSON.stringify({
-        type: 'event',
-        event: 'market_data.backfill.progress',
-        payload: {
-          job: {
-            id: 'job-12345',
-            executed: false,
-            progress: { percent: 45, status: 'processing', message: '进行中' }
-          }
-        }
-      })
-    );
-  }
-
-  await waitFor(() => {
-    const progressContainer = document.querySelector('[data-testid="backfill-progress"]');
-    if (!progressContainer) {
-      throw new Error('Progress container should remain visible during updates');
-    }
-    if (!progressContainer.textContent?.includes('45%')) {
-      throw new Error('Progress should update based on websocket events');
-    }
-  });
-
-  if (progressHandlers.onMessage) {
-    progressHandlers.onMessage(
-      JSON.stringify({
-        type: 'event',
-        event: 'market_data.backfill.progress',
-        payload: {
-          job: {
-            id: 'job-12345',
-            executed: true,
-            progress: { percent: 100, status: 'done', message: '完成' }
-          }
-        }
-      })
-    );
-  }
-
-  await waitFor(() => {
-    const progressContainer = document.querySelector('[data-testid="backfill-progress"]');
-    if (progressContainer) {
-      throw new Error('Progress container should disappear after completion');
-    }
-    const confirmInput = document.querySelector('input[type="number"]');
-    if (confirmInput) {
-      throw new Error('Confirmation modal should close after completion');
+    if (parsed.start !== '2022-01-01T00:00:00Z' || parsed.end !== '2023-01-01T23:59:59Z') {
+      throw new Error('Expected ISO date range to be sent to backend');
     }
   });
 
   await waitFor(() => {
-    const refreshCall = fetchCalls.find(
-      (call) => call.url.includes('/data/market/ranges') && call.url.includes('refresh=true')
-    );
-    if (!refreshCall) {
-      throw new Error('Expected coverage refresh after job completion');
-    }
-  });
-
-  await waitFor(() => {
-    const barRecord = document.querySelector(
-      '[data-testid="market-data-stat-bars-record-count"]'
-    ) as HTMLElement | null;
-    const domRecord = document.querySelector(
-      '[data-testid="market-data-stat-dom-record-count"]'
-    ) as HTMLElement | null;
-    if (!barRecord || !domRecord) {
-      throw new Error('Coverage stats should remain visible after refresh');
-    }
-    const parseNumeric = (text: string | null | undefined) => {
-      if (!text) {
-        return NaN;
-      }
-      const digits = text.replace(/[^\d]/g, '');
-      return digits ? Number(digits) : NaN;
-    };
-    if (parseNumeric(barRecord.textContent) !== 1_200) {
-      throw new Error('Bar record count should update to refreshed value');
-    }
-    if (parseNumeric(domRecord.textContent) !== 600) {
-      throw new Error('DOM record count should update to refreshed value');
-    }
-  });
-
-  await waitFor(() => {
-    const refreshValue = document.querySelector('.refreshValue');
-    if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === initialLastRefreshedText) {
-      throw new Error('Coverage refresh timestamp should update after refresh');
-    }
-  });
-
-  await waitFor(() => {
-    if (!subscriptionDisposed) {
-      throw new Error('Progress subscription should be disposed after completion');
+    const command = document.querySelector('[data-testid="backfill-command"]');
+    if (!command || !command.textContent?.includes('scripts/data/run_backfill.py')) {
+      throw new Error('Command preview should render run_backfill script path');
     }
   });
 
@@ -512,7 +376,7 @@ await (async () => {
   await cleanup();
 })();
 
-console.log('MarketDataModal interval and duration interaction test passed');
+console.log('MarketDataModal backfill command interaction test passed');
 
 await (async () => {
   fetchCalls.length = 0;
@@ -520,8 +384,6 @@ await (async () => {
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = false;
   symbolRangeResponse = clone(initialSymbolRangeResponse);
-  progressHandlers = {};
-  subscriptionDisposed = false;
 
   const store = createStore();
   store.dispatch(setMarketDataSubscriptionsStatus({ status: 'updating' }));
@@ -874,8 +736,6 @@ await (async () => {
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = false;
   symbolRangeResponse = clone(initialSymbolRangeResponse);
-  progressHandlers = {};
-  subscriptionDisposed = false;
   const store = createStore();
   const renderResult = render(
     <Provider store={store}>
@@ -941,8 +801,6 @@ await (async () => {
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = false;
   symbolRangeResponse = clone(initialSymbolRangeResponse);
-  progressHandlers = {};
-  subscriptionDisposed = false;
   const store = createStore();
   const renderResult = render(
     <Provider store={store}>
@@ -1007,8 +865,6 @@ await (async () => {
   directoryPreferredSymbol = null;
   shouldFailRefreshRequest = true;
   symbolRangeResponse = clone(initialSymbolRangeResponse);
-  progressHandlers = {};
-  subscriptionDisposed = false;
 
   const store = createStore();
   const renderResult = render(
@@ -1095,7 +951,6 @@ await (async () => {
 console.log('MarketDataModal directory refresh fallback test passed');
 
 Date.now = originalDateNow;
-marketBackfillRealtimeDependencies.subscribeWebSocket = originalSubscribeWebSocket;
 
 // Resubscribe action and Bars display test
 await (async () => {
