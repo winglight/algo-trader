@@ -175,16 +175,6 @@ const updateStrategyItemFromDetail = (
   });
 };
 
-const mergeStrategyDetailSummary = (
-  existing: StrategyDetailSummary | null | undefined,
-  incoming: StrategyDetailSummary
-): StrategyDetailSummary => {
-  if (!existing) {
-    return incoming;
-  }
-  return { ...existing, ...incoming };
-};
-
 const mergeRuntimeSnapshotData = (
   current: StrategyRuntimeSnapshotData | null | undefined,
   incoming: StrategyRuntimeSnapshotData
@@ -368,12 +358,22 @@ const strategiesSlice = createSlice({
       state,
       action: PayloadAction<{ id: string; metrics: StrategyMetricsSnapshot | null }>
     ) {
-      state.metrics[action.payload.id] = action.payload.metrics ?? null;
+      const existing = state.metrics[action.payload.id];
+      const incoming = action.payload.metrics;
+
+      if (incoming === null) {
+        state.metrics[action.payload.id] = null;
+      } else if (existing) {
+        state.metrics[action.payload.id] = { ...existing, ...incoming };
+      } else {
+        state.metrics[action.payload.id] = incoming;
+      }
+
       const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
       if (index !== -1) {
         state.items[index] = mergeStrategyItem(state.items[index], {
           id: action.payload.id,
-          metricsSnapshot: action.payload.metrics ?? null
+          metricsSnapshot: state.metrics[action.payload.id]
         });
       }
     },
@@ -395,7 +395,24 @@ const strategiesSlice = createSlice({
       if (incoming === null) {
         state.performance[action.payload.id][period] = null;
       } else if (existing) {
-        state.performance[action.payload.id][period] = { ...existing, ...incoming };
+        const merged = { ...existing, ...incoming };
+        
+        // 如果推送过来的订单列表为空，但本地已有数据，则保留本地数据（避免实时推送覆盖历史分页数据）
+        if (
+          incoming.orders &&
+          Array.isArray(incoming.orders) &&
+          incoming.orders.length === 0 &&
+          existing.orders &&
+          existing.orders.length > 0
+        ) {
+          merged.orders = existing.orders;
+          merged.totalOrders = existing.totalOrders;
+          merged.page = existing.page;
+          merged.pageSize = existing.pageSize;
+          merged.hasNext = existing.hasNext;
+        }
+        
+        state.performance[action.payload.id][period] = merged;
       } else {
         state.performance[action.payload.id][period] = incoming;
       }
@@ -893,12 +910,22 @@ const strategiesSlice = createSlice({
       })
 
       .addCase(loadStrategyMetrics.fulfilled, (state, action) => {
-        state.metrics[action.payload.id] = action.payload.metrics;
+        const existing = state.metrics[action.payload.id];
+        const incoming = action.payload.metrics;
+        
+        if (incoming === null) {
+          state.metrics[action.payload.id] = null;
+        } else if (existing) {
+          state.metrics[action.payload.id] = { ...existing, ...incoming };
+        } else {
+          state.metrics[action.payload.id] = incoming;
+        }
+
         const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
         if (index !== -1) {
           state.items[index] = mergeStrategyItem(state.items[index], {
             id: action.payload.id,
-            metricsSnapshot: action.payload.metrics
+            metricsSnapshot: state.metrics[action.payload.id]
           });
         }
       })
