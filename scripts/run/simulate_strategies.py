@@ -1690,6 +1690,7 @@ def main() -> None:
                         f.write(f"window.reportManifest = {json.dumps(manifest, ensure_ascii=False, indent=2)};")
 
                     logger.info(f"Simulation report saved to {report_path}")
+                    print(f"Report generated: {report_path}")
                     logger.info(
                         "Replay complete: %d orders, %d exits",
                         len(results["orders"]),
@@ -1709,6 +1710,7 @@ def main() -> None:
         asyncio.run(_run())
     except Exception:
         logger.exception("Simulation failed")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

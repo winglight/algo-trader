@@ -3253,11 +3253,18 @@ class StrategyServiceResources:
                 return value.isoformat()
             return value
 
+        def _stringify_keys(value: Any) -> Any:
+            if isinstance(value, Mapping):
+                return {str(key): _stringify_keys(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [_stringify_keys(item) for item in value]
+            return value
+
         timestamp = datetime.now(timezone.utc).isoformat()
         payload: dict[str, Any] = {
             "timestamp": timestamp,
             "subscriptions": [],
-            "telemetry": telemetry_snapshot,
+            "telemetry": _stringify_keys(telemetry_snapshot),
         }
 
         if coordinator_snapshot is not None:
@@ -3271,9 +3278,9 @@ class StrategyServiceResources:
             strategies_snapshot = coordinator_snapshot.get("strategies")
             if strategies_snapshot:
                 try:
-                    payload["strategies"] = dict(strategies_snapshot)
+                    payload["strategies"] = _stringify_keys(dict(strategies_snapshot))
                 except Exception:
-                    payload["strategies"] = copy.deepcopy(strategies_snapshot)
+                    payload["strategies"] = _stringify_keys(copy.deepcopy(strategies_snapshot))
 
             health_snapshot = coordinator_snapshot.get("health")
             if health_snapshot:
@@ -3282,12 +3289,12 @@ class StrategyServiceResources:
                     converted = {}
                     for key, value in details.items():
                         converted[key] = _isoformat(value)
-                    normalised_health[sid] = converted
-                payload["health"] = normalised_health
+                    normalised_health[str(sid)] = converted
+                payload["health"] = _stringify_keys(normalised_health)
 
             metrics_snapshot = coordinator_snapshot.get("metrics")
             if metrics_snapshot:
-                payload["metrics"] = dict(metrics_snapshot)
+                payload["metrics"] = _stringify_keys(dict(metrics_snapshot))
 
             last_failure = coordinator_snapshot.get("last_failure_at")
             if last_failure:
