@@ -142,6 +142,12 @@ def _resolve_redis_manager(env: Mapping[str, str]) -> RedisClientManager | None:
     except ValueError as exc:
         LOGGER.warning("Invalid Redis configuration for News service: %s", exc)
         return None
+
+    if settings.socket_timeout is None:
+        settings.socket_timeout = 30.0
+    if settings.socket_connect_timeout is None:
+        settings.socket_connect_timeout = 30.0
+
     return RedisClientManager(settings)
 
 

@@ -102,6 +102,14 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
             except ValueError:
                 LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
             continue
+        if normalized == "socket_connect_timeout":
+            try:
+                settings.socket_connect_timeout = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid socket_connect_timeout value in REDIS_URL: %s", value
+                )
+            continue
         if normalized == "health_check_interval":
             try:
                 settings.health_check_interval = float(value)
@@ -143,6 +151,12 @@ def _resolve_redis_manager(env: Mapping[str, str]) -> RedisClientManager | None:
     except ValueError as exc:
         LOGGER.warning("Invalid Redis configuration for AI Model Ops: %s", exc)
         return None
+
+    if settings.socket_timeout is None:
+        settings.socket_timeout = 30.0
+    if settings.socket_connect_timeout is None:
+        settings.socket_connect_timeout = 30.0
+
     return RedisClientManager(settings)
 
 

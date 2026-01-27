@@ -230,6 +230,11 @@ def _auto_configure_redis_manager(
         LOGGER.warning("Skipping Redis auto-configuration: %s", exc)
         return
 
+    if settings.socket_timeout is None:
+        settings.socket_timeout = 30.0
+    if settings.socket_connect_timeout is None:
+        settings.socket_connect_timeout = 30.0
+
     resources.redis_manager = RedisClientManager(settings)
     LOGGER.info("Configured RedisClientManager from %s", redis_url)
 
