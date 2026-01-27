@@ -929,7 +929,9 @@ class StrategyMarketDataCoordinator:
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
         self._throttles = dict(throttles)
-        self._strategy_targets: dict[str, StrategySubscriptionDemand | None] = {}
+        self._strategy_targets: dict[
+            str, dict[tuple[str, str | None], StrategySubscriptionDemand]
+        ] = {}
         self._subscription_counts: dict[
             tuple[str, str | None], StrategyMarketDataCoordinator._SubscriptionState
         ] = {}
@@ -958,6 +960,9 @@ class StrategyMarketDataCoordinator:
             ensure_bar_subscription=self.ensure_bar_subscription,
         )
         self._on_state_change = on_state_change
+        self._subscription_status_callback: Callable[
+            [str, str | None, str | None, datetime | None, datetime | None], None
+        ] | None = None
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._event_loop_thread: threading.Thread | None = None
 
@@ -1063,6 +1068,37 @@ class StrategyMarketDataCoordinator:
         self, callback: Callable[[], Awaitable[None] | None] | None
     ) -> None:
         self._on_state_change = callback
+
+    def set_subscription_status_callback(
+        self,
+        callback: Callable[
+            [str, str | None, str | None, datetime | None, datetime | None], None
+        ]
+        | None,
+    ) -> None:
+        self._subscription_status_callback = callback
+
+    def _record_subscription_status(
+        self,
+        strategy_id: str,
+        symbol: str | None,
+        timeframe: str | None,
+        *,
+        subscribed_at: datetime | None = None,
+        refreshed_at: datetime | None = None,
+    ) -> None:
+        callback = self._subscription_status_callback
+        if callback is None:
+            return
+        try:
+            callback(strategy_id, symbol, timeframe, subscribed_at, refreshed_at)
+        except Exception:
+            LOGGER.exception(
+                "Failed to record subscription status for strategy %s (%s, %s)",
+                strategy_id,
+                symbol,
+                timeframe,
+            )
 
     def set_event_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
         self._event_loop = loop
@@ -1274,8 +1310,8 @@ class StrategyMarketDataCoordinator:
     async def is_strategy_registered(self, strategy_id: str) -> bool:
         self._capture_event_loop()
         async with self._lock:
-            demand = self._strategy_targets.get(strategy_id)
-            if demand is not None and demand.is_active():
+            demands = self._strategy_targets.get(strategy_id, {})
+            if any(demand.is_active() for demand in demands.values()):
                 return True
             for state in self._subscription_counts.values():
                 if strategy_id in state.subscribers:
@@ -1379,28 +1415,23 @@ class StrategyMarketDataCoordinator:
             return False
 
         try:
-            demand = self._strategy_targets.get(strategy_id)
-            key = None
-            state = None
-            desired_streams = frozenset()
-            channels: dict[str, str] = {}
-            subscription_id = None
-            if demand is None or not demand.is_active():
+            refresh_targets: list[
+                tuple[tuple[str, str | None], str, FrozenSet[str], Mapping[str, str]]
+            ] = []
+            demands = self._strategy_targets.get(strategy_id, {})
+            if not demands:
                 for candidate_key, candidate_state in self._subscription_counts.items():
                     if strategy_id in candidate_state.subscribers:
-                        key = candidate_key
-                        state = candidate_state
                         subscription_id = candidate_state.subscription_id
                         subscriber_info = candidate_state.subscribers.get(strategy_id)
                         subscriber_streams = (
                             set(subscriber_info.streams) if subscriber_info else set()
                         )
-                        if subscriber_streams:
-                            desired_streams = frozenset(
-                                s
-                                for s in subscriber_streams
-                                if candidate_state.stream_counts.get(s, 0) > 0
-                            )
+                        desired_streams = frozenset(
+                            s
+                            for s in subscriber_streams
+                            if candidate_state.stream_counts.get(s, 0) > 0
+                        )
                         if not desired_streams:
                             desired_streams = frozenset(candidate_state.active_streams)
                         channels = {
@@ -1408,49 +1439,62 @@ class StrategyMarketDataCoordinator:
                             for stream in desired_streams
                             if candidate_state.channels.get(stream)
                         }
-                        break
-                if state is None or not subscription_id:
+                        if subscription_id:
+                            refresh_targets.append(
+                                (candidate_key, subscription_id, desired_streams, channels)
+                            )
+                if not refresh_targets:
                     timestamp = datetime.now(timezone.utc)
                     self._record_failure_locked(
                         strategy_id, timestamp, "strategy_not_registered"
                     )
                     return False
             else:
-                key = (demand.symbol or "", demand.timeframe)
-                state = self._subscription_counts.get(key)
-                if state is None or not state.subscription_id:
-                    timestamp = datetime.now(timezone.utc)
-                    self._record_failure_locked(
-                        strategy_id, timestamp, "subscription_missing"
+                for demand in demands.values():
+                    if not demand.is_active():
+                        continue
+                    key = (demand.symbol or "", demand.timeframe)
+                    state = self._subscription_counts.get(key)
+                    if state is None or not state.subscription_id:
+                        timestamp = datetime.now(timezone.utc)
+                        self._record_failure_locked(
+                            strategy_id, timestamp, "subscription_missing"
+                        )
+                        return False
+                    requested_streams = set(demand.streams)
+                    if not requested_streams:
+                        timestamp = datetime.now(timezone.utc)
+                        self._record_failure_locked(
+                            strategy_id, timestamp, "streams_missing"
+                        )
+                        return False
+                    desired_streams = frozenset(
+                        s for s in requested_streams if state.stream_counts.get(s, 0) > 0
                     )
-                    return False
-                requested_streams = set(demand.streams)
-                if not requested_streams:
-                    timestamp = datetime.now(timezone.utc)
-                    self._record_failure_locked(
-                        strategy_id, timestamp, "streams_missing"
+                    channels = {
+                        stream: state.channels.get(stream)
+                        for stream in desired_streams
+                        if state.channels.get(stream)
+                    }
+                    refresh_targets.append(
+                        (key, state.subscription_id, desired_streams, channels)
                     )
-                    return False
-                desired_streams = frozenset(
-                    s for s in requested_streams if state.stream_counts.get(s, 0) > 0
-                )
-                channels = {
-                    stream: state.channels.get(stream)
-                    for stream in desired_streams
-                    if state.channels.get(stream)
-                }
-                subscription_id = state.subscription_id
         finally:
             self._lock.release()
 
-        refreshed = await self._refresh_subscription(
-            key,
-            subscription_id,
-            desired_streams,
-            channels,
-            strategy_id,
-            lock_timeout=lock_timeout,
-        )
+        refresh_results: list[tuple[tuple[str, str | None], bool, FrozenSet[str]]] = []
+        for key, subscription_id, desired_streams, channels in refresh_targets:
+            refreshed = await self._refresh_subscription(
+                key,
+                subscription_id,
+                desired_streams,
+                channels,
+                strategy_id,
+                lock_timeout=lock_timeout,
+            )
+            refresh_results.append((key, refreshed, desired_streams))
+
+        refreshed_all = all(result for _, result, _ in refresh_results)
         self._capture_event_loop()
         try:
             if lock_timeout is not None:
@@ -1459,25 +1503,25 @@ class StrategyMarketDataCoordinator:
                 await self._lock.acquire()
         except asyncio.TimeoutError:
             LOGGER.warning("Failed to acquire lock for refresh_subscription (update) within %ss", lock_timeout)
-            # If we can't acquire lock to update state, we just return the result but state might be inconsistent
-            return refreshed
+            return refreshed_all
 
         try:
             timestamp = datetime.now(timezone.utc)
-            if refreshed:
-                state = self._subscription_counts.get(key)
-                if state is not None:
-                    state.active_streams = desired_streams
-                self._record_refresh_locked(strategy_id, timestamp)
-                self._record_success_locked(strategy_id, timestamp)
-            else:
-                self._record_failure_locked(
-                    strategy_id, timestamp, "market_data_refresh_failed"
-                )
-                self._last_failure_at = timestamp
+            for key, refreshed, desired_streams in refresh_results:
+                if refreshed:
+                    state = self._subscription_counts.get(key)
+                    if state is not None:
+                        state.active_streams = desired_streams
+                    self._record_refresh_locked(strategy_id, timestamp)
+                    self._record_success_locked(strategy_id, timestamp)
+                else:
+                    self._record_failure_locked(
+                        strategy_id, timestamp, "market_data_refresh_failed"
+                    )
+                    self._last_failure_at = timestamp
         finally:
             self._lock.release()
-        return refreshed
+        return refreshed_all
 
     async def ensure_stream_active(self, strategy_id: str, stream: str) -> bool:
         stream_name = _normalise_stream_name(stream)
@@ -1486,18 +1530,25 @@ class StrategyMarketDataCoordinator:
 
         self._capture_event_loop()
         async with self._lock:
-            demand = self._strategy_targets.get(strategy_id)
-            if demand is None or not demand.is_active():
+            demands = self._strategy_targets.get(strategy_id, {})
+            if not demands:
                 return False
-            if stream_name not in demand.streams:
+            requires_stream = False
+            is_active = True
+            for demand in demands.values():
+                if not demand.is_active() or stream_name not in demand.streams:
+                    continue
+                requires_stream = True
+                key = (demand.symbol or "", demand.timeframe)
+                state = self._subscription_counts.get(key)
+                active_streams = state.active_streams if state is not None else frozenset()
+                if stream_name not in active_streams:
+                    is_active = False
+            if not requires_stream:
                 health = self._strategy_health.get(strategy_id)
                 if health is not None:
                     health.missing_streams.discard(stream_name)
                 return True
-            key = (demand.symbol or "", demand.timeframe)
-            state = self._subscription_counts.get(key)
-            active_streams = state.active_streams if state is not None else frozenset()
-            is_active = stream_name in active_streams
             timestamp = datetime.now(timezone.utc)
             health = self._get_or_create_health(strategy_id)
             if is_active:
@@ -1604,6 +1655,13 @@ class StrategyMarketDataCoordinator:
         while attempt < policy.max_attempts:
             try:
                 await client.start_subscription(request)
+                if strategy_id:
+                    self._record_subscription_status(
+                        strategy_id,
+                        symbol,
+                        timeframe,
+                        refreshed_at=datetime.now(timezone.utc),
+                    )
                 return True
             except MarketDataServiceUnavailable as exc:
                 retryable = getattr(exc, "retryable", True)
@@ -1796,34 +1854,32 @@ class StrategyMarketDataCoordinator:
             owned_symbol_states[key] = getattr(config, "symbol_state", None)
 
         async with self._lock:
-            strategy_targets = {
-                sid: demand
-                for sid, demand in self._strategy_targets.items()
-                if demand is not None and demand.is_active()
-            }
             expected: dict[
                 tuple[str, str | None],
                 dict[str, Any],
             ] = {}
-            for sid, demand in strategy_targets.items():
-                key = (demand.symbol or "", demand.timeframe)
-                state = self._subscription_counts.get(key)
-                if state is None:
-                    continue
-                entry = expected.setdefault(
-                    key,
-                    {
-                        "streams": frozenset(
-                            stream
-                            for stream, count in state.stream_counts.items()
-                            if count > 0
-                        ),
-                        "channels": dict(state.channels),
-                        "subscription_id": state.subscription_id,
-                        "strategies": [],
-                    },
-                )
-                entry["strategies"].append((sid, demand.streams))
+            for sid, demands in self._strategy_targets.items():
+                for demand in demands.values():
+                    if not demand.is_active():
+                        continue
+                    key = (demand.symbol or "", demand.timeframe)
+                    state = self._subscription_counts.get(key)
+                    if state is None:
+                        continue
+                    entry = expected.setdefault(
+                        key,
+                        {
+                            "streams": frozenset(
+                                stream
+                                for stream, count in state.stream_counts.items()
+                                if count > 0
+                            ),
+                            "channels": dict(state.channels),
+                            "subscription_id": state.subscription_id,
+                            "strategies": [],
+                        },
+                    )
+                    entry["strategies"].append((sid, demand.streams))
 
             refresh_requests: list[tuple[Any, ...]] = []
             reconcile_updates: list[tuple[str, set[str]]] = []
@@ -1885,11 +1941,101 @@ class StrategyMarketDataCoordinator:
                 timestamp = datetime.now(timezone.utc)
                 for sid in strategies:
                     self._record_refresh_locked(sid, timestamp)
+                    self._record_subscription_status(
+                        sid,
+                        key[0],
+                        key[1],
+                        refreshed_at=timestamp,
+                    )
 
         async with self._lock:
             timestamp = datetime.now(timezone.utc)
             for sid, missing in reconcile_updates:
                 self._record_reconcile_locked(sid, missing, timestamp)
+
+    async def ensure_targets(
+        self,
+        strategy_id: str,
+        demands: Sequence[StrategySubscriptionDemand] | None,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+        lock_timeout: float | None = None,
+    ) -> bool:
+        self._maybe_start_reconciliation_task()
+        state_changed = False
+        self._capture_event_loop()
+        lock = self._lock
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+            else:
+                await lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning(
+                "Failed to acquire lock for ensure_targets within %ss",
+                lock_timeout,
+            )
+            return False
+
+        try:
+            desired_map: dict[tuple[str, str | None], StrategySubscriptionDemand] = {}
+            for demand in demands or []:
+                normalised = _normalise_subscription_demand(demand)
+                if normalised is None or not normalised.is_active():
+                    continue
+                key = (normalised.symbol or "", normalised.timeframe)
+                desired_map[key] = normalised
+
+            current_targets = self._strategy_targets.get(strategy_id, {})
+            if not desired_map:
+                if current_targets:
+                    for existing in list(current_targets.values()):
+                        if existing.is_active():
+                            await self._release_target_locked(strategy_id, existing)
+                            state_changed = True
+                    self._strategy_targets.pop(strategy_id, None)
+                    self._strategy_health.pop(strategy_id, None)
+                    state_changed = True
+                return True
+
+            for key, existing in list(current_targets.items()):
+                if key not in desired_map:
+                    if existing.is_active():
+                        await self._release_target_locked(strategy_id, existing)
+                        state_changed = True
+                    current_targets.pop(key, None)
+
+            success = True
+            for key, desired in desired_map.items():
+                existing = current_targets.get(key)
+                if existing == desired:
+                    continue
+                if existing is not None and existing.is_active():
+                    await self._release_target_locked(strategy_id, existing)
+                    state_changed = True
+                if not self._throttles:
+                    outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+                else:
+                    outcome = await self._ensure_target_locked(
+                        strategy_id,
+                        desired,
+                        metadata,
+                    )
+                if outcome.success:
+                    current_targets[key] = desired
+                    state_changed = True
+                else:
+                    success = False
+
+            if current_targets:
+                self._strategy_targets[strategy_id] = current_targets
+            else:
+                self._strategy_targets.pop(strategy_id, None)
+            return success
+        finally:
+            lock.release()
+            if state_changed:
+                await self._notify_state_change_async()
 
     async def ensure(
         self,
@@ -1919,30 +2065,39 @@ class StrategyMarketDataCoordinator:
             )
 
         try:
-            current = self._strategy_targets.get(strategy_id)
-            if current == normalised:
-                outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
-            else:
-                if current is not None and current.is_active():
-                    await self._release_target_locked(strategy_id, current)
-                    state_changed = True
-                else:
-                    removed = self._strategy_targets.pop(strategy_id, None)
-                    if removed is not None:
-                        state_changed = True
-                if normalised is None or not normalised.is_active():
-                    self._strategy_targets[strategy_id] = normalised
+            current_targets = self._strategy_targets.get(strategy_id, {})
+            if normalised is None or not normalised.is_active():
+                if current_targets:
+                    for existing in list(current_targets.values()):
+                        if existing.is_active():
+                            await self._release_target_locked(strategy_id, existing)
+                            state_changed = True
+                    self._strategy_targets.pop(strategy_id, None)
                     self._strategy_health.pop(strategy_id, None)
                     state_changed = True
+                outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+            else:
+                key = (normalised.symbol or "", normalised.timeframe)
+                current = current_targets.get(key)
+                if current == normalised:
                     outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
                 else:
-                    ensured = await self._ensure_target_locked(
-                        strategy_id,
-                        normalised,
-                        metadata,
-                    )
-                    outcome = ensured
-                    if ensured.success:
+                    if current is not None and current.is_active():
+                        await self._release_target_locked(strategy_id, current)
+                        current_targets.pop(key, None)
+                        state_changed = True
+                    if not self._throttles:
+                        outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+                    else:
+                        ensured = await self._ensure_target_locked(
+                            strategy_id,
+                            normalised,
+                            metadata,
+                        )
+                        outcome = ensured
+                    if outcome.success:
+                        targets = self._strategy_targets.setdefault(strategy_id, {})
+                        targets[key] = normalised
                         state_changed = True
         finally:
             lock.release()
@@ -1975,17 +2130,15 @@ class StrategyMarketDataCoordinator:
             return
 
         try:
-            current = self._strategy_targets.get(strategy_id)
-            if current is None:
+            current_targets = self._strategy_targets.get(strategy_id)
+            if not current_targets:
                 missing = True
             else:
-                if current.is_active():
-                    await self._release_target_locked(strategy_id, current)
-                    state_changed = True
-                else:
-                    removed = self._strategy_targets.pop(strategy_id, None)
-                    if removed is not None:
+                for demand in list(current_targets.values()):
+                    if demand.is_active():
+                        await self._release_target_locked(strategy_id, demand)
                         state_changed = True
+                self._strategy_targets.pop(strategy_id, None)
                 if self._strategy_health.pop(strategy_id, None) is not None:
                     state_changed = True
         finally:
@@ -2009,8 +2162,9 @@ class StrategyMarketDataCoordinator:
         try:
             return {
                 demand.symbol
-                for demand in self._strategy_targets.values()
-                if demand is not None and demand.symbol
+                for demands in self._strategy_targets.values()
+                for demand in demands.values()
+                if demand.symbol
             }
         finally:
             self._lock.release()
@@ -2022,7 +2176,7 @@ class StrategyMarketDataCoordinator:
 
     async def sync(
         self,
-        desired: Mapping[str, StrategySubscriptionDemand | None],
+        desired: Mapping[str, Sequence[StrategySubscriptionDemand] | None],
         *,
         metadata_provider: Callable[[str], Mapping[str, str]] | None = None,
         lock_timeout: float | None = None,
@@ -2037,15 +2191,15 @@ class StrategyMarketDataCoordinator:
 
         success = True
         for strategy_id in desired_order:
-            demand = desired[strategy_id]
+            demands = desired[strategy_id] or []
             metadata = metadata_provider(strategy_id) if metadata_provider else None
-            ensured = await self.ensure(
+            ensured = await self.ensure_targets(
                 strategy_id,
-                demand,
+                demands,
                 metadata=metadata,
                 lock_timeout=lock_timeout,
             )
-            if not ensured.success:
+            if not ensured:
                 success = False
 
         lock = self._lock
@@ -2060,10 +2214,15 @@ class StrategyMarketDataCoordinator:
 
         try:
             for strategy_id in desired_order:
-                expected = _normalise_subscription_demand(desired[strategy_id])
-                if expected is not None and not expected.is_active():
-                    expected = None
-                if self._strategy_targets.get(strategy_id) != expected:
+                expected_targets = {
+                    (demand.symbol or "", demand.timeframe): demand
+                    for demand in (
+                        _normalise_subscription_demand(item)
+                        for item in (desired[strategy_id] or [])
+                    )
+                    if demand is not None and demand.is_active()
+                }
+                if self._strategy_targets.get(strategy_id, {}) != expected_targets:
                     success = False
                     break
         finally:
@@ -2085,10 +2244,11 @@ class StrategyMarketDataCoordinator:
 
         try:
             pending = list(self._strategy_targets.items())
-            for strategy_id, demand in pending:
-                if demand is not None and demand.is_active():
-                    await self._release_target_locked(strategy_id, demand)
-                    state_changed = True
+            for strategy_id, demands in pending:
+                for demand in list(demands.values()):
+                    if demand.is_active():
+                        await self._release_target_locked(strategy_id, demand)
+                        state_changed = True
             if self._strategy_targets:
                 self._strategy_targets.clear()
                 state_changed = True
@@ -2110,7 +2270,6 @@ class StrategyMarketDataCoordinator:
         metadata: Mapping[str, Any] | None,
     ) -> "StrategyMarketDataCoordinator.EnsureOutcome":
         if not self._throttles:
-            self._strategy_targets[strategy_id] = demand
             return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
 
         symbol = demand.symbol or ""
@@ -2404,9 +2563,14 @@ class StrategyMarketDataCoordinator:
                     "channels": dict(state.channels),
                 },
             )
-        self._strategy_targets[strategy_id] = demand
         timestamp = datetime.now(timezone.utc)
         self._record_success_locked(strategy_id, timestamp)
+        self._record_subscription_status(
+            strategy_id,
+            symbol,
+            timeframe,
+            subscribed_at=timestamp,
+        )
         return StrategyMarketDataCoordinator.EnsureOutcome(
             success=True,
             subscription_id=state.subscription_id,
@@ -2420,7 +2584,6 @@ class StrategyMarketDataCoordinator:
         key = (symbol, timeframe)
         state = self._subscription_counts.get(key)
         if state is None:
-            self._strategy_targets.pop(strategy_id, None)
             return
 
         previous_total = state.total
@@ -2491,7 +2654,6 @@ class StrategyMarketDataCoordinator:
 
             if result.success:
                 self._subscription_counts.pop(key, None)
-                self._strategy_targets.pop(strategy_id, None)
                 return
 
             _restore_state()
@@ -2537,7 +2699,6 @@ class StrategyMarketDataCoordinator:
             state.active_streams = normalised_enabled or desired_streams
             if state.total == 0:
                 state.started_at = None
-            self._strategy_targets.pop(strategy_id, None)
             state.subscribers = dict(remaining_subscribers)
             state.symbol_state = result.symbol_state
             state.dom_subscribers = self._extract_owned_subscribers(
@@ -2619,15 +2780,16 @@ class StrategyMarketDataCoordinator:
                 if state.total <= 0 or not state.subscription_id:
                     continue
                 symbol_value = symbol_key or None
-                strategies: list[str] = []
-                for sid, demand in self._strategy_targets.items():
-                    if demand is None or not demand.is_active():
-                        continue
-                    if (demand.symbol or "") != symbol_key:
-                        continue
-                    if demand.timeframe != timeframe:
-                        continue
-                    strategies.append(sid)
+                strategies: set[str] = set()
+                for sid, demands in self._strategy_targets.items():
+                    for demand in demands.values():
+                        if not demand.is_active():
+                            continue
+                        if (demand.symbol or "") != symbol_key:
+                            continue
+                        if demand.timeframe != timeframe:
+                            continue
+                        strategies.add(sid)
                 subscriptions.append(
                     {
                         "subscription_id": state.subscription_id,
@@ -2652,15 +2814,28 @@ class StrategyMarketDataCoordinator:
                     }
                 )
             strategies_snapshot: dict[str, Any] = {}
-            for sid, demand in self._strategy_targets.items():
-                if demand is None:
+            for sid, demands in self._strategy_targets.items():
+                targets: list[dict[str, Any]] = []
+                for demand in demands.values():
+                    targets.append(
+                        {
+                            "symbol": demand.symbol,
+                            "timeframe": demand.timeframe,
+                            "streams": sorted(demand.streams),
+                            "channels": dict(demand.channels),
+                            "active": demand.is_active(),
+                        }
+                    )
+                if not targets:
                     continue
+                primary = targets[0]
                 strategies_snapshot[sid] = {
-                    "symbol": demand.symbol,
-                    "timeframe": demand.timeframe,
-                    "streams": sorted(demand.streams),
-                    "channels": dict(demand.channels),
-                    "active": demand.is_active(),
+                    "symbol": primary["symbol"],
+                    "timeframe": primary["timeframe"],
+                    "streams": primary["streams"],
+                    "channels": primary["channels"],
+                    "active": primary["active"],
+                    "targets": targets,
                 }
             health_snapshot = {
                 sid: self._export_health(health)
@@ -4858,6 +5033,19 @@ class StrategyServiceResources:
         if self.subscription_coordinator is not None:
             coordinator = self.subscription_coordinator
             coordinator.set_throttles(self.market_data_throttles)
+            coordinator.set_subscription_status_callback(
+                lambda strategy_id, symbol, timeframe, subscribed_at, refreshed_at: (
+                    self.runtime_telemetry.record_subscription_status(
+                        strategy_id,
+                        symbol=symbol,
+                        interval=timeframe,
+                        subscribed_at=subscribed_at,
+                        refreshed_at=refreshed_at,
+                    )
+                    if self.runtime_telemetry is not None
+                    else None
+                )
+            )
             bootstrap = bootstrapper if bootstrapper is not None else self.market_data_bootstrapper
             client = None
             if bootstrap is not None:
@@ -5177,53 +5365,72 @@ class StrategyServiceResources:
                     metadata[str(key)] = str(value)
         return metadata
 
-    def derive_subscription_target(
+    def derive_subscription_targets(
         self, strategy: BaseStrategy
-    ) -> StrategySubscriptionDemand:
+    ) -> tuple[StrategySubscriptionDemand, ...]:
         if getattr(strategy, "strategy_type", None) == "screener":
-            return StrategySubscriptionDemand(
-                symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
-            )
-        symbol_value = getattr(strategy, "symbol", None)
-        if not symbol_value and hasattr(strategy, "primary_symbol"):
-            symbol_value = getattr(strategy, "primary_symbol")
-        # Prefer runtime_config.primary_symbol before falling back to persisted config
-        if not symbol_value:
-            runtime_cfg = getattr(strategy, "runtime_config", None)
-            if runtime_cfg is not None:
-                rc_symbol = getattr(runtime_cfg, "primary_symbol", None)
-                if rc_symbol:
-                    symbol_value = rc_symbol
-        if not symbol_value:
-            config = self.get_strategy_config(strategy.name)
-            if config and config.primary_symbol:
-                symbol_value = config.primary_symbol
-        if symbol_value is not None and not isinstance(symbol_value, str):
-            symbol_value = str(symbol_value)
-        symbol = _normalise_symbol(symbol_value if isinstance(symbol_value, str) else None)
+            return tuple()
 
-        timeframe: str | None = None
-        candidates: list[str] = []
-        resolver = getattr(strategy, "_resolve_subscription_interval", None)
-        if callable(resolver):
-            try:
-                resolved_interval = resolver()
-            except Exception:
-                resolved_interval = None
-            if resolved_interval:
-                candidates.append(resolved_interval)
-        for attr in ("bar_timeframe", "timeframe", "interval"):
-            value = getattr(strategy, attr, None)
-            if value is None:
-                continue
-            if not isinstance(value, str):
-                value = str(value)
-            candidates.append(value)
-        if not candidates:
-            config = self.get_strategy_config(strategy.name)
-            if config is not None:
-                params = dict(config.parameters or {})
-                for key in ("bar_timeframe", "timeframe", "interval"):
+        config = self.get_strategy_config(strategy.name)
+        params = dict(config.parameters or {}) if config is not None else {}
+
+        def _resolve_symbol(primary: bool) -> str | None:
+            symbol_value: Any | None = None
+            if primary:
+                symbol_value = getattr(strategy, "symbol", None)
+                if not symbol_value and hasattr(strategy, "primary_symbol"):
+                    symbol_value = getattr(strategy, "primary_symbol")
+                if not symbol_value:
+                    runtime_cfg = getattr(strategy, "runtime_config", None)
+                    if runtime_cfg is not None:
+                        rc_symbol = getattr(runtime_cfg, "primary_symbol", None)
+                        if rc_symbol:
+                            symbol_value = rc_symbol
+                if not symbol_value and config and config.primary_symbol:
+                    symbol_value = config.primary_symbol
+            else:
+                symbol_value = getattr(strategy, "symbol2", None) or getattr(
+                    strategy, "secondary_symbol", None
+                )
+                if not symbol_value:
+                    runtime_cfg = getattr(strategy, "runtime_config", None)
+                    if runtime_cfg is not None:
+                        rc_symbol = getattr(runtime_cfg, "secondary_symbol", None)
+                        if rc_symbol:
+                            symbol_value = rc_symbol
+                if not symbol_value and config and config.secondary_symbol:
+                    symbol_value = config.secondary_symbol
+                if not symbol_value:
+                    symbol_value = params.get("secondary_symbol") or params.get("symbol2")
+            if symbol_value is not None and not isinstance(symbol_value, str):
+                symbol_value = str(symbol_value)
+            return _normalise_symbol(symbol_value if isinstance(symbol_value, str) else None)
+
+        def _resolve_timeframe(
+            *,
+            resolver_attr: str | None = None,
+            attr_keys: Sequence[str],
+            param_keys: Sequence[str],
+        ) -> str | None:
+            candidates: list[str] = []
+            if resolver_attr:
+                resolver = getattr(strategy, resolver_attr, None)
+                if callable(resolver):
+                    try:
+                        resolved_interval = resolver()
+                    except Exception:
+                        resolved_interval = None
+                    if resolved_interval:
+                        candidates.append(resolved_interval)
+            for attr in attr_keys:
+                value = getattr(strategy, attr, None)
+                if value is None:
+                    continue
+                if not isinstance(value, str):
+                    value = str(value)
+                candidates.append(value)
+            if not candidates and params:
+                for key in param_keys:
                     param_value = params.get(key)
                     if param_value is None:
                         continue
@@ -5231,18 +5438,81 @@ class StrategyServiceResources:
                         param_value = str(param_value)
                     candidates.append(param_value)
                     break
-        for candidate in candidates:
-            resolved = _normalise_timeframe(candidate)
-            if resolved:
-                timeframe = resolved
-                break
-        streams = _resolve_strategy_streams(strategy)
-        channels = _resolve_strategy_channels(strategy, timeframe, streams, symbol)
-        demand = StrategySubscriptionDemand(
-            symbol=symbol, timeframe=timeframe, streams=streams, channels=channels
+            for candidate in candidates:
+                resolved = _normalise_timeframe(candidate)
+                if resolved:
+                    return resolved
+            return None
+
+        symbol = _resolve_symbol(primary=True)
+        if not symbol:
+            return tuple()
+
+        timeframe = _resolve_timeframe(
+            resolver_attr="_resolve_subscription_interval",
+            attr_keys=("bar_timeframe", "timeframe", "interval"),
+            param_keys=("bar_timeframe", "timeframe", "interval"),
         )
-        normalised = _normalise_subscription_demand(demand)
-        return normalised if normalised is not None else demand
+
+        streams = _resolve_strategy_streams(strategy)
+        primary_channels = _resolve_strategy_channels(strategy, timeframe, streams, symbol)
+        primary_demand = StrategySubscriptionDemand(
+            symbol=symbol,
+            timeframe=timeframe,
+            streams=streams,
+            channels=primary_channels,
+        )
+        primary_normalised = _normalise_subscription_demand(primary_demand)
+
+        targets: list[StrategySubscriptionDemand] = []
+        if primary_normalised is not None and primary_normalised.is_active():
+            targets.append(primary_normalised)
+
+        secondary_symbol = _resolve_symbol(primary=False)
+        if secondary_symbol and "bar" in streams:
+            secondary_timeframe = _resolve_timeframe(
+                attr_keys=("bar_timeframe2", "timeframe2", "interval2"),
+                param_keys=("bar_timeframe2", "timeframe2", "interval2"),
+            )
+            if secondary_timeframe is None:
+                secondary_timeframe = timeframe
+            secondary_streams = frozenset({"bar"})
+            secondary_channels = _resolve_strategy_channels(
+                strategy,
+                secondary_timeframe,
+                secondary_streams,
+                secondary_symbol,
+            )
+            secondary_demand = StrategySubscriptionDemand(
+                symbol=secondary_symbol,
+                timeframe=secondary_timeframe,
+                streams=secondary_streams,
+                channels=secondary_channels,
+            )
+            secondary_normalised = _normalise_subscription_demand(secondary_demand)
+            if secondary_normalised is not None and secondary_normalised.is_active():
+                secondary_key = (
+                    secondary_normalised.symbol or "",
+                    secondary_normalised.timeframe,
+                )
+                primary_key = (
+                    primary_normalised.symbol or "",
+                    primary_normalised.timeframe,
+                ) if primary_normalised is not None else None
+                if secondary_key != primary_key:
+                    targets.append(secondary_normalised)
+
+        return tuple(targets)
+
+    def derive_subscription_target(
+        self, strategy: BaseStrategy
+    ) -> StrategySubscriptionDemand:
+        targets = self.derive_subscription_targets(strategy)
+        if targets:
+            return targets[0]
+        return StrategySubscriptionDemand(
+            symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
+        )
 
     def record_dom_refresh_attempt(self, strategy_id: str, timestamp: float) -> None:
         self._dom_refresh_attempts[strategy_id] = timestamp
@@ -5259,9 +5529,10 @@ class StrategyServiceResources:
     ) -> bool:
         dom_service = self.dom_service
         coordinator = self.subscription_coordinator
-        demand = self.derive_subscription_target(strategy)
-        symbol = demand.symbol
-        timeframe = demand.timeframe
+        demands = self.derive_subscription_targets(strategy)
+        dom_demands = [demand for demand in demands if "dom" in demand.streams]
+        if not dom_demands:
+            return False
         metadata = dict(self._strategy_metadata_payload(strategy.name))
         metadata.setdefault("strategy", strategy.name)
         if reason:
@@ -5270,217 +5541,228 @@ class StrategyServiceResources:
         telemetry_logger = getattr(strategy, "_telemetry_log", None)
         telemetry_service = getattr(strategy, "runtime_telemetry", None) or self.runtime_telemetry
 
-        def _emit_telemetry(
-            message: str,
-            *,
-            level: str = "INFO",
-            tone: str = "neutral",
-            cause_code: str | None = None,
-            cause_category: str | None = None,
-            extra: Mapping[str, Any] | None = None,
-        ) -> None:
-            details: dict[str, Any] = {
-                "strategy": strategy.name,
-            }
-            if symbol:
-                details["symbol"] = symbol
-            if timeframe:
-                details["timeframe"] = timeframe
-            if reason:
-                details["refresh_reason"] = reason
-            if extra:
-                for key, value in extra.items():
-                    if value is not None:
-                        details[str(key)] = value
-            if cause_code:
-                details["cause_code"] = cause_code
-            if cause_category:
-                details["cause_category"] = cause_category
-            payload = details or None
-            try:
-                if callable(telemetry_logger):
-                    telemetry_logger(
-                        message,
-                        level=level,
-                        tone=tone,
-                        deduplicate=False,
-                        details=payload,
-                    )
-                elif telemetry_service is not None:
-                    identifier = getattr(strategy, "identifier", None) or strategy.name
-                    telemetry_service.log_event(
-                        identifier,
-                        message,
-                        level=level,
-                        tone=tone,
-                        details=payload,
-                    )
-            except Exception:  # pragma: no cover - defensive
-                LOGGER.exception(
-                    "Failed to emit DOM refresh telemetry for strategy %s", strategy.name
-                )
-
-        symbol_display = symbol or "unknown"
-        if not symbol:
-            return False
-        pos_snapshot = self.snapshot_position(strategy.name, symbol)
-        try:
-            pos_value = float(pos_snapshot) if pos_snapshot is not None else 0.0
-        except Exception:
-            pos_value = 0.0
-        
-        if coordinator is None:
-            LOGGER.warning(
-                "Skipping DOM refresh for strategy %s (%s); market data helper unavailable",
-                strategy.name,
-                symbol_display,
-            )
-            _emit_telemetry(
-                "Market data helper unavailable for DOM refresh",
-                level="WARN",
-                tone="warning",
-                cause_code="market_data/helper_unavailable",
-                cause_category="market_data",
-            )
-            return False
+        overall_success = True
 
         # Force release if stale to ensure fresh subscription recovery
-        if reason and "stale" in str(reason):
+        if reason and "stale" in str(reason) and coordinator is not None:
             try:
                 await coordinator.release(strategy.name, lock_timeout=lock_timeout)
             except Exception:
                 pass
 
-        success = True
-        coordinator_outcome: StrategyMarketDataCoordinator.EnsureOutcome | None = None
-        try:
-            coordinator_outcome = await coordinator.ensure(
-                strategy.name,
-                demand,
-                metadata=metadata,
-                lock_timeout=lock_timeout,
-            )
-        except Exception as exc:
-            LOGGER.exception(
-                "Failed to ensure market data subscription for %s (%s)",
-                strategy.name,
-                symbol,
-            )
-            coordinator_outcome = StrategyMarketDataCoordinator.EnsureOutcome(
-                success=False,
-                cause_code="market_data/unexpected_error",
-                message=str(exc),
-            )
-        if coordinator_outcome is not None and not coordinator_outcome.success:
-            success = False
-            cause_code = coordinator_outcome.cause_code or "market_data/error"
-            level = "ERROR" if cause_code.endswith("unexpected_error") else "WARN"
-            tone = "negative" if level == "ERROR" else "warning"
-            _emit_telemetry(
-                "Market data coordinator failed to ensure DOM stream",
-                level=level,
-                tone=tone,
-                cause_code=cause_code,
-                cause_category="market_data",
-                extra={
-                    "failure_reason": coordinator_outcome.message,
-                },
-            )
-        dom_refresh_success = True
-        if dom_service is None:
-            dom_refresh_success = False
-            _emit_telemetry(
-                "DOM service unavailable for refresh",
-                level="ERROR",
-                tone="negative",
-                cause_code="strategy/dom_service_unavailable",
-                cause_category="strategy",
-            )
-        else:
-            bootstrapper = getattr(dom_service, "_bootstrapper", None)
-            if bootstrapper is None:
+        for demand in dom_demands:
+            symbol = demand.symbol
+            timeframe = demand.timeframe
+
+            def _emit_telemetry(
+                message: str,
+                *,
+                level: str = "INFO",
+                tone: str = "neutral",
+                cause_code: str | None = None,
+                cause_category: str | None = None,
+                extra: Mapping[str, Any] | None = None,
+            ) -> None:
+                details: dict[str, Any] = {
+                    "strategy": strategy.name,
+                }
+                if symbol:
+                    details["symbol"] = symbol
+                if timeframe:
+                    details["timeframe"] = timeframe
+                if reason:
+                    details["refresh_reason"] = reason
+                if extra:
+                    for key, value in extra.items():
+                        if value is not None:
+                            details[str(key)] = value
+                if cause_code:
+                    details["cause_code"] = cause_code
+                if cause_category:
+                    details["cause_category"] = cause_category
+                payload = details or None
+                try:
+                    if callable(telemetry_logger):
+                        telemetry_logger(
+                            message,
+                            level=level,
+                            tone=tone,
+                            deduplicate=False,
+                            details=payload,
+                        )
+                    elif telemetry_service is not None:
+                        identifier = getattr(strategy, "identifier", None) or strategy.name
+                        telemetry_service.log_event(
+                            identifier,
+                            message,
+                            level=level,
+                            tone=tone,
+                            details=payload,
+                        )
+                except Exception:  # pragma: no cover - defensive
+                    LOGGER.exception(
+                        "Failed to emit DOM refresh telemetry for strategy %s", strategy.name
+                    )
+
+            symbol_display = symbol or "unknown"
+            if not symbol:
+                overall_success = False
+                continue
+            pos_snapshot = self.snapshot_position(strategy.name, symbol)
+            try:
+                pos_value = float(pos_snapshot) if pos_snapshot is not None else 0.0
+            except Exception:
+                pos_value = 0.0
+
+            if coordinator is None:
                 LOGGER.warning(
-                    "Skipping DOM refresh for strategy %s (%s); DOM bootstrapper unavailable",
+                    "Skipping DOM refresh for strategy %s (%s); market data helper unavailable",
                     strategy.name,
                     symbol_display,
                 )
                 _emit_telemetry(
-                    "DOM service bootstrapper unavailable for refresh",
+                    "Market data helper unavailable for DOM refresh",
                     level="WARN",
                     tone="warning",
-                    cause_code="dom/bootstrapper_unavailable",
-                    cause_category="dom_service",
+                    cause_code="market_data/helper_unavailable",
+                    cause_category="market_data",
                 )
-                return False
+                overall_success = False
+                continue
+
+            coordinator_outcome: StrategyMarketDataCoordinator.EnsureOutcome | None = None
             try:
-                refresh = getattr(dom_service, "refresh_symbol", None)
-                if callable(refresh):
-                    sig = inspect.signature(refresh)
-                    if "timeframe" in sig.parameters:
-                        refreshed = await refresh(symbol or "", timeframe=timeframe)
-                    else:
-                        refreshed = await refresh(symbol or "")
-                else:
-                    refreshed = False
-            except Exception as exc:
-                dom_refresh_success = False
-                LOGGER.warning(
-                    "DOM service refresh failed for strategy %s (%s): %s",
+                coordinator_outcome = await coordinator.ensure(
                     strategy.name,
-                    symbol or "unknown",
-                    exc,
+                    demand,
+                    metadata=metadata,
+                    lock_timeout=lock_timeout,
                 )
+            except Exception as exc:
+                LOGGER.exception(
+                    "Failed to ensure market data subscription for %s (%s)",
+                    strategy.name,
+                    symbol,
+                )
+                coordinator_outcome = StrategyMarketDataCoordinator.EnsureOutcome(
+                    success=False,
+                    cause_code="market_data/unexpected_error",
+                    message=str(exc),
+                )
+            if coordinator_outcome is not None and not coordinator_outcome.success:
+                overall_success = False
+                cause_code = coordinator_outcome.cause_code or "market_data/error"
+                level = "ERROR" if cause_code.endswith("unexpected_error") else "WARN"
+                tone = "negative" if level == "ERROR" else "warning"
                 _emit_telemetry(
-                    "DOM service refresh failed",
+                    "Market data coordinator failed to ensure DOM stream",
+                    level=level,
+                    tone=tone,
+                    cause_code=cause_code,
+                    cause_category="market_data",
+                    extra={
+                        "failure_reason": coordinator_outcome.message,
+                    },
+                )
+            dom_refresh_success = True
+            if dom_service is None:
+                dom_refresh_success = False
+                _emit_telemetry(
+                    "DOM service unavailable for refresh",
                     level="ERROR",
                     tone="negative",
-                    cause_code="strategy/dom_refresh_error",
+                    cause_code="strategy/dom_service_unavailable",
                     cause_category="strategy",
-                    extra={"failure_reason": str(exc)},
                 )
             else:
-                if not refreshed:
-                    dom_refresh_success = False
+                bootstrapper = getattr(dom_service, "_bootstrapper", None)
+                if bootstrapper is None:
+                    LOGGER.warning(
+                        "Skipping DOM refresh for strategy %s (%s); DOM bootstrapper unavailable",
+                        strategy.name,
+                        symbol_display,
+                    )
                     _emit_telemetry(
-                        "DOM service declined refresh request",
+                        "DOM service bootstrapper unavailable for refresh",
                         level="WARN",
                         tone="warning",
-                        cause_code="strategy/dom_refresh_rejected",
+                        cause_code="dom/bootstrapper_unavailable",
+                        cause_category="dom_service",
+                    )
+                    overall_success = False
+                    continue
+                try:
+                    refresh = getattr(dom_service, "refresh_symbol", None)
+                    if callable(refresh):
+                        sig = inspect.signature(refresh)
+                        if "timeframe" in sig.parameters:
+                            refreshed = await refresh(symbol or "", timeframe=timeframe)
+                        else:
+                            refreshed = await refresh(symbol or "")
+                    else:
+                        refreshed = False
+                except Exception as exc:
+                    dom_refresh_success = False
+                    LOGGER.warning(
+                        "DOM service refresh failed for strategy %s (%s): %s",
+                        strategy.name,
+                        symbol or "unknown",
+                        exc,
+                    )
+                    _emit_telemetry(
+                        "DOM service refresh failed",
+                        level="ERROR",
+                        tone="negative",
+                        cause_code="strategy/dom_refresh_error",
+                        cause_category="strategy",
+                        extra={"failure_reason": str(exc)},
+                    )
+                else:
+                    if not refreshed:
+                        dom_refresh_success = False
+                        _emit_telemetry(
+                            "DOM service declined refresh request",
+                            level="WARN",
+                            tone="warning",
+                            cause_code="strategy/dom_refresh_rejected",
+                            cause_category="strategy",
+                        )
+
+            success = dom_refresh_success and (
+                coordinator_outcome is None or coordinator_outcome.success
+            )
+            overall_success = overall_success and success
+
+            if success:
+                LOGGER.info(
+                    "Refreshed DOM stream for strategy %s (%s)%s",
+                    strategy.name,
+                    symbol or "unknown",
+                    f" due to {reason}" if reason else "",
+                )
+                _emit_telemetry(
+                    "DOM stream refresh completed",
+                    level="INFO",
+                    tone="positive",
+                    cause_code="dom/refresh_success",
+                    cause_category="dom_service",
+                )
+            else:
+                LOGGER.warning(
+                    "DOM stream refresh incomplete for strategy %s (%s)%s",
+                    strategy.name,
+                    symbol or "unknown",
+                    f" due to {reason}" if reason else "",
+                )
+                if coordinator_outcome is None or coordinator_outcome.success:
+                    _emit_telemetry(
+                        "DOM stream refresh incomplete",
+                        level="WARN",
+                        tone="warning",
+                        cause_code="dom/refresh_incomplete",
                         cause_category="strategy",
                     )
-
-        success = success and dom_refresh_success
-
-        if success:
-            LOGGER.info(
-                "Refreshed DOM stream for strategy %s (%s)%s",
-                strategy.name,
-                symbol or "unknown",
-                f" due to {reason}" if reason else "",
-            )
-            _emit_telemetry(
-                "DOM stream refresh completed",
-                level="INFO",
-                tone="positive",
-                cause_code="dom/refresh_success",
-                cause_category="dom_service",
-            )
-        else:
-            LOGGER.warning(
-                "DOM stream refresh incomplete for strategy %s (%s)%s",
-                strategy.name,
-                symbol or "unknown",
-                f" due to {reason}" if reason else "",
-            )
-            if coordinator_outcome is None or coordinator_outcome.success:
-                _emit_telemetry(
-                    "DOM stream refresh incomplete",
-                    level="WARN",
-                    tone="warning",
-                    cause_code="dom/refresh_incomplete",
-                    cause_category="strategy",
-                )
-        return success
+        return overall_success
 
     def attach_market_data_handlers(self, runner: StrategyRunner) -> None:
         coordinator = self.subscription_coordinator
@@ -5491,16 +5773,14 @@ class StrategyServiceResources:
             if getattr(strategy, "strategy_type", None) == "screener":
                 await coordinator.release(strategy.name, lock_timeout=5.0)
                 return
-            demand = self.derive_subscription_target(strategy)
-            symbol = getattr(demand, "symbol", None)
-            if not symbol:
+            demands = self.derive_subscription_targets(strategy)
+            if not demands:
                 await coordinator.release(strategy.name, lock_timeout=5.0)
                 return
-            requires_bar = "bar" in (getattr(demand, "streams", frozenset()) or frozenset())
             metadata = self._strategy_metadata_payload(strategy.name)
-            await coordinator.ensure(
+            await coordinator.ensure_targets(
                 strategy.name,
-                demand,
+                demands,
                 metadata=metadata,
                 lock_timeout=10.0,
             )
@@ -5802,19 +6082,18 @@ class StrategyServiceResources:
         coordinator = self.subscription_coordinator
         if coordinator is None:
             return True
-        desired: dict[str, StrategySubscriptionDemand | None] = {}
+        desired: dict[str, Sequence[StrategySubscriptionDemand] | None] = {}
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
                 continue
             if getattr(strategy, "strategy_type", None) == "screener":
-                desired[strategy.name] = None
+                desired[strategy.name] = []
                 continue
-            demand = self.derive_subscription_target(strategy)
-            symbol = getattr(demand, "symbol", None)
-            if not symbol:
-                desired[strategy.name] = None
+            demands = self.derive_subscription_targets(strategy)
+            if not demands:
+                desired[strategy.name] = []
                 continue
-            desired[strategy.name] = demand
+            desired[strategy.name] = demands
         try:
             current_loop = asyncio.get_running_loop()
         except RuntimeError:
