@@ -39,7 +39,8 @@ interface MarketDataModalProps {
 type CoverageTreeNode = {
   id: string;
   label: string;
-  items: CoverageTreeLeaf[];
+  items?: CoverageTreeLeaf[];
+  children?: CoverageTreeNode[];
 };
 
 type CoverageTreeLeaf = {
@@ -389,7 +390,6 @@ const areSubscriptionsEqual = (
 function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   const dispatch = useAppDispatch();
   const token = useAppSelector((state) => state.auth.token);
-  const storeSymbols = useAppSelector((state) => state.market.symbols);
   const [activeTab, setActiveTab] = useState<'coverage' | 'subscriptions'>('subscriptions');
   const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
@@ -425,32 +425,40 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     []
   );
 
-  useEffect(() => {
-    if (!open) {
+  const applyDirectoryResult = useCallback((result: MarketDirectoryResult) => {
+    setSymbols(result.symbols);
+    setError(null);
+  }, []);
+
+  const refreshDirectory = useCallback(async () => {
+    if (!token) {
+      setError('当前会话缺少认证信息');
       return;
     }
-    setSymbols(storeSymbols);
-  }, [open, storeSymbols]);
+    setDirectoryLoading(true);
+    try {
+      const result = await refreshMarketDirectory(token);
+      applyDirectoryResult(result);
+    } catch (refreshError) {
+      try {
+        const fallbackResult = await fetchMarketDirectory(token);
+        applyDirectoryResult(fallbackResult);
+      } catch (fallbackError) {
+        const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : null;
+        const refreshMessage = refreshError instanceof Error ? refreshError.message : null;
+        setError(fallbackMessage ?? refreshMessage ?? '刷新行情目录失败');
+      }
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }, [applyDirectoryResult, token]);
 
   useEffect(() => {
     if (!open) {
       return;
     }
-    if (symbols.length === 0 && token) {
-      setDirectoryLoading(true);
-      void fetchMarketDirectory(token)
-        .then((result) => {
-          setSymbols(result.symbols);
-        })
-        .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : '刷新行情目录失败';
-          setError(message);
-        })
-        .finally(() => {
-          setDirectoryLoading(false);
-        });
-    }
-  }, [open, symbols.length, token]);
+    void refreshDirectory();
+  }, [open, refreshDirectory]);
 
   useEffect(() => {
     if (!open) {
@@ -467,6 +475,19 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       return symbols[0]?.symbol ?? '';
     });
   }, [open, symbols]);
+
+  useEffect(() => {
+    if (!coverageSelection) {
+      return;
+    }
+    const stillExists = symbols.some((item) => item.symbol === coverageSelection.symbol);
+    if (stillExists) {
+      return;
+    }
+    setCoverageSelection(null);
+    setCoverageEntries([]);
+    setCoverageLastRefreshed(null);
+  }, [coverageSelection, symbols]);
 
   const currentSymbol = useMemo(
     () => symbols.find((item) => item.symbol === selectedSymbol) ?? null,
@@ -509,22 +530,27 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         };
       });
 
-    const barItems = BAR_TIMEFRAMES.flatMap((timeframe) =>
-      sortedSymbols.map((item) => {
+    const barIntervalNodes: CoverageTreeNode[] = BAR_TIMEFRAMES.map((timeframe) => {
+      const items: CoverageTreeLeaf[] = sortedSymbols.map((item) => {
         const detailLabel = `${timeframe} · ${item.symbol}`;
         return {
           id: `bars:${timeframe}:${item.symbol}`,
-          label: detailLabel,
+          label: item.symbol,
           dataType: toTimeframe(timeframe),
           symbol: item.symbol,
           groupLabel: 'K 线',
           detailLabel
         };
-      })
-    );
+      });
+      return {
+        id: `bars:${timeframe}`,
+        label: timeframe,
+        items
+      };
+    });
 
     return [
-      { id: 'bars', label: 'K 线', items: barItems },
+      { id: 'bars', label: 'K 线', children: barIntervalNodes },
       {
         id: 'dom',
         label: 'DOM',
@@ -1085,6 +1111,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     void loadCoverageRange(coverageSelection, true);
   }, [coverageSelection, loadCoverageRange]);
 
+  const renderCoverageItems = useCallback(
+    (items: CoverageTreeLeaf[]) => {
+      if (!items.length) {
+        return <div className={styles.coverageTreeEmpty}>暂无标的</div>;
+      }
+      return items.map((item) => {
+        const isActive = coverageSelection?.nodeId === item.id;
+        return (
+          <button
+            type="button"
+            key={item.id}
+            data-testid="coverageTreeSymbol"
+            className={clsx(styles.coverageTreeItem, isActive && styles.coverageTreeItemActive)}
+            onClick={() =>
+              handleCoverageSelect({
+                nodeId: item.id,
+                dataType: item.dataType,
+                symbol: item.symbol,
+                label: item.groupLabel,
+                detailLabel: item.detailLabel
+              })
+            }
+          >
+            {item.label}
+          </button>
+        );
+      });
+    },
+    [coverageSelection?.nodeId, handleCoverageSelect]
+  );
+
   const handleStopSubscription = useCallback(
     async (
       subscriptionId: string,
@@ -1180,50 +1237,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
   );
 
   const handleDirectoryRefresh = useCallback(() => {
-    if (!token) {
-      setError('当前会话缺少认证信息');
-      return;
-    }
-    const applyDirectoryResult = (result: MarketDirectoryResult) => {
-      setSymbols(result.symbols);
-      if (
-        coverageSelection &&
-        !result.symbols.some((item) => item.symbol === coverageSelection.symbol)
-      ) {
-        setCoverageSelection(null);
-        setCoverageEntries([]);
-        setCoverageLastRefreshed(null);
-      }
-      if (result.symbols.length) {
-        const firstSymbol = result.symbols[0].symbol;
-        setSelectedSymbol((previous) =>
-          previous && result.symbols.some((item) => item.symbol === previous) ? previous : firstSymbol
-        );
-      } else {
-        setSelectedSymbol('');
-      }
-      setError(null);
-    };
-    setDirectoryLoading(true);
-    const refreshDirectory = async () => {
-      try {
-        const result = await refreshMarketDirectory(token);
-        applyDirectoryResult(result);
-      } catch (refreshError) {
-        try {
-          const fallbackResult = await fetchMarketDirectory(token);
-          applyDirectoryResult(fallbackResult);
-        } catch (fallbackError) {
-          const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : null;
-          const refreshMessage = refreshError instanceof Error ? refreshError.message : null;
-          setError(fallbackMessage ?? refreshMessage ?? '刷新行情目录失败');
-        }
-      } finally {
-        setDirectoryLoading(false);
-      }
-    };
     void refreshDirectory();
-  }, [coverageSelection, token]);
+  }, [refreshDirectory]);
 
   const handleConfirmModalClose = useCallback(() => {
     if (backfilling) {
@@ -1442,33 +1457,26 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                   <div className={styles.coverageTreeGroup} key={node.id}>
                     <div className={styles.coverageTreeHeader}>{node.label}</div>
                     <div className={styles.coverageTreeList}>
-                      {node.items.length ? (
-                        node.items.map((item) => {
-                          const isActive = coverageSelection?.nodeId === item.id;
-                          return (
-                            <button
-                              type="button"
-                              key={item.id}
-                              className={clsx(
-                                styles.coverageTreeItem,
-                                isActive && styles.coverageTreeItemActive
-                              )}
-                              onClick={() =>
-                                handleCoverageSelect({
-                                  nodeId: item.id,
-                                  dataType: item.dataType,
-                                  symbol: item.symbol,
-                                  label: item.groupLabel,
-                                  detailLabel: item.detailLabel
-                                })
-                              }
-                            >
-                              {item.label}
-                            </button>
-                          );
-                        })
+                      {node.children?.length ? (
+                        sortedSymbols.length ? (
+                          node.children.map((child) => (
+                            <div className={styles.coverageTreeChildGroup} key={child.id}>
+                              <div
+                                className={styles.coverageTreeChildHeader}
+                                data-testid="coverageTreeInterval"
+                              >
+                                {child.label}
+                              </div>
+                              <div className={styles.coverageTreeChildList}>
+                                {renderCoverageItems(child.items ?? [])}
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div className={styles.coverageTreeEmpty}>暂无标的</div>
+                        )
                       ) : (
-                        <div className={styles.coverageTreeEmpty}>暂无标的</div>
+                        renderCoverageItems(node.items ?? [])
                       )}
                     </div>
                   </div>
