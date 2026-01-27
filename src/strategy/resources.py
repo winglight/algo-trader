@@ -5606,6 +5606,12 @@ class StrategyServiceResources:
                             tone=tone,
                             details=payload,
                         )
+                except KeyError:
+                    # Telemetry session might not be initialized yet (e.g. during startup)
+                    LOGGER.debug(
+                        "Telemetry session not found for strategy %s; skipping telemetry emit",
+                        strategy.name,
+                    )
                 except Exception:  # pragma: no cover - defensive
                     LOGGER.exception(
                         "Failed to emit DOM refresh telemetry for strategy %s", strategy.name

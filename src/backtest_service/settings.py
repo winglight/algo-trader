@@ -37,6 +37,10 @@ class BacktestAppSettings:
             or "redis://localhost:6379/0"
         )
         redis_settings = _redis_settings_from_url(redis_url)
+        if redis_settings.socket_timeout is None:
+            redis_settings.socket_timeout = 30.0
+        if redis_settings.socket_connect_timeout is None:
+            redis_settings.socket_connect_timeout = 30.0
         jwt_secret = source.get("BACKTEST_JWT_SECRET", "change-me")
         request_id_header = source.get("BACKTEST_REQUEST_ID_HEADER", "X-Request-ID")
         prefix = source.get("BACKTEST_REDIS_STATE_PREFIX", "backtest:runs")
@@ -76,4 +80,26 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
         except ValueError as exc:  # pragma: no cover - invalid configuration
             raise ValueError("Redis database must be an integer") from exc
     settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalized = key.lower()
+
+        if normalized == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                pass
+            continue
+        if normalized == "socket_connect_timeout":
+            try:
+                settings.socket_connect_timeout = float(value)
+            except ValueError:
+                pass
+            continue
+
     return settings
