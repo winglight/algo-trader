@@ -100,6 +100,38 @@ class _SignalTimelineEntry:
 
 
 @dataclass(slots=True)
+class _DataPushState:
+    """Represents per-symbol telemetry data push state."""
+
+    symbol: str
+    subscription_id: str | None = None
+    last_data_at: datetime | None = None
+    last_event_at: datetime | None = None
+    status_reason: str | None = None
+    status_cause: str | None = None
+    status_cause_code: str | None = None
+    status_cause_at: datetime | None = None
+
+    def as_dict(
+        self, *, data_label: str | None, data_label_display: str | None
+    ) -> Dict[str, Any]:
+        payload = {
+            "symbol": self.symbol,
+            "subscription": self.subscription_id,
+            "last_data_timestamp": _serialise_timestamp(self.last_data_at),
+            "last_event_timestamp": _serialise_timestamp(self.last_event_at),
+            "status_reason": self.status_reason,
+            "status_cause": self.status_cause,
+            "status_cause_code": self.status_cause_code,
+            "status_cause_at": _serialise_timestamp(self.status_cause_at),
+        }
+        if data_label is not None:
+            payload["data_label"] = data_label
+            payload["data_label_display"] = data_label_display
+        return payload
+
+
+@dataclass(slots=True)
 class _ProcessingStep:
     """Represents a processing log entry captured during on_market_event."""
 
@@ -162,6 +194,7 @@ class _Session:
     subscriptions: List[_SubscriptionStatus] = field(default_factory=list)
     signal_timeline: List[_SignalTimelineEntry] = field(default_factory=list)
     processing_log: List[_ProcessingStep] = field(default_factory=list)
+    data_pushes: Dict[str, _DataPushState] = field(default_factory=dict)
 
     def append_log(self, entry: _LogEntry, *, max_logs: int) -> None:
         self._logs.append(entry)
@@ -192,6 +225,13 @@ class _Session:
                 self.subscriptions[idx] = entry
                 return
         self.subscriptions.append(entry)
+
+    def get_data_push_state(self, symbol: str) -> _DataPushState:
+        entry = self.data_pushes.get(symbol)
+        if entry is None:
+            entry = _DataPushState(symbol=symbol)
+            self.data_pushes[symbol] = entry
+        return entry
 
     def append_signal(self, entry: _SignalTimelineEntry, *, max_logs: int) -> None:
         self.signal_timeline.append(entry)
@@ -383,6 +423,15 @@ class DomRuntimeTelemetryService:
             session.subscription_id = subscription_id
         if symbol is not None:
             session.symbol = symbol
+            data_state = session.get_data_push_state(symbol)
+            if subscription_id is not None:
+                data_state.subscription_id = subscription_id
+            data_state.last_data_at = now
+            data_state.last_event_at = event_ts
+            data_state.status_reason = None
+            data_state.status_cause = None
+            data_state.status_cause_code = None
+            data_state.status_cause_at = None
         session.status_reason = None
         self._clear_status_cause(session)
         session.stale_logged = False
@@ -627,7 +676,7 @@ class DomRuntimeTelemetryService:
                     tone="warning",
                     timestamp=now,
                     message=reason,
-                    details=None,
+                    details={"symbol": session.symbol} if session.symbol else None,
                 )
                 session.append_log(entry, max_logs=self._max_logs)
                 session.stale_logged = True
@@ -664,6 +713,17 @@ class DomRuntimeTelemetryService:
         if data_label is not None:
             data_push["data_label"] = data_label
             data_push["data_label_display"] = data_label_display
+        data_pushes = {
+            symbol: entry.as_dict(
+                data_label=data_label,
+                data_label_display=data_label_display,
+            )
+            for symbol, entry in sorted(session.data_pushes.items())
+        }
+        if session.symbol and session.symbol in data_pushes:
+            data_push = dict(data_pushes[session.symbol])
+        elif data_pushes:
+            data_push = dict(next(iter(data_pushes.values())))
         stop_levels = {
             "stop_loss_enabled": session.stop_loss_enabled,
             "stop_loss_price": session.stop_loss_price,
@@ -678,6 +738,7 @@ class DomRuntimeTelemetryService:
         return {
             "summary": summary,
             "data_push": data_push,
+            "data_pushes": data_pushes,
             "stop_levels": stop_levels,
             "logs": logs,
             "phases": phases,
