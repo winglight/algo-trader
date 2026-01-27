@@ -10,7 +10,7 @@ import subprocess
 import re
 from typing import Any, Awaitable
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -18,7 +18,6 @@ from src.ib.config import IBGatewaySettings
 from ..market_data import (
     BackfillJobNotFound,
     BackfillManager,
-    CatalogEntry,
     MarketDataCatalog,
     MarketDataServiceClient,
 )
@@ -66,6 +65,15 @@ class BackfillHistoryRequest(BaseModel):
     )
 
 
+class CatalogScanRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, description="Symbol identifier")
+    data_type: str = Field(..., min_length=1, description="Market data type")
+    refresh: bool = Field(
+        False,
+        description="Force a catalog refresh for the requested symbol and data type",
+    )
+
+
 def _get_catalog(request: Request) -> MarketDataCatalog:
     catalog = getattr(request.app.state, "market_data_catalog", None)
     if catalog is None:
@@ -107,31 +115,22 @@ def _symbol_root(value: str) -> str:
     return re.sub(r"\d+.*", "", value.upper())
 
 
-def _resolve_preferred_symbol(
-    entries: list[CatalogEntry], configured: str | None
+def _resolve_preferred_symbol_from_symbols(
+    symbols: list[str], configured: str | None
 ) -> str | None:
     preferred = _normalise_symbol(configured)
     if preferred:
         return preferred
 
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for entry in entries:
-        symbol = _normalise_symbol(getattr(entry, "symbol", None))
-        if not symbol or symbol in seen:
-            continue
-        seen.add(symbol)
-        ordered.append(symbol)
-
-    if not ordered:
+    if not symbols:
         return None
 
     for root in _ENTITLEMENT_SAFE_ROOTS:
-        for symbol in ordered:
+        for symbol in symbols:
             if _symbol_root(symbol) == root:
                 return symbol
 
-    return ordered[0]
+    return symbols[0]
 
 
 def _ensure_utc(value: datetime) -> datetime:
@@ -209,22 +208,52 @@ def _launch_run_backfill(command: list[str], *, cwd: Path) -> subprocess.Popen[s
     )
 
 
-@router.get("/ranges", summary="List available market data ranges")
-async def list_ranges(
+@router.get("/catalog", summary="List market data directory hierarchy")
+async def list_catalog_hierarchy(
     request: Request,
-    data_type: str | None = Query(None, description="Filter by data type"),
-    symbol: str | None = Query(None, description="Filter by symbol"),
-    refresh: bool = Query(False, description="Force a catalog refresh"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     catalog = _get_catalog(request)
+    snapshot = await catalog.list_directory()
+    symbols = snapshot.get("symbols", [])
+    preferred_symbol = _resolve_preferred_symbol_from_symbols(
+        symbols, getattr(request.app.state, "market_data_preferred_symbol", None)
+    )
+    return {**snapshot, "preferred_symbol": preferred_symbol}
+
+
+@router.post("/catalog/scan", summary="Quick scan for market data ranges")
+async def scan_catalog_range(
+    request: Request,
+    payload: CatalogScanRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    catalog = _get_catalog(request)
+    symbol = payload.symbol.strip()
+    if not symbol:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="symbol must be provided",
+        )
+    if symbol.lower().startswith("symbol="):
+        symbol = symbol.split("=", 1)[1]
+    data_type = payload.data_type.strip()
+    if not data_type:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="data_type must be provided",
+        )
+
+    is_dom = data_type.casefold() in {"dom", "dom_metrics"} or "dom" in data_type.casefold()
+    await catalog.refresh_catalog_for(
+        symbol,
+        data_type,
+        read_counts=not is_dom,
+    )
     entries = await catalog.list_entries(
         data_type=data_type,
         symbol=symbol,
-        refresh=refresh,
-    )
-    preferred_symbol = _resolve_preferred_symbol(
-        entries, getattr(request.app.state, "market_data_preferred_symbol", None)
+        refresh=False,
     )
     return {
         "items": [entry.to_dict() for entry in entries],
@@ -232,29 +261,21 @@ async def list_ranges(
         "last_refreshed": catalog.last_refreshed.isoformat()
         if catalog.last_refreshed
         else None,
-        "preferred_symbol": preferred_symbol,
     }
 
 
-@router.post("/catalog/refresh", summary="Refresh the market data catalog")
+@router.post("/catalog/refresh", summary="Refresh the market data directory")
 async def refresh_catalog(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     catalog = _get_catalog(request)
-    await catalog.refresh_catalog()
-    entries = await catalog.list_entries()
-    preferred_symbol = _resolve_preferred_symbol(
-        entries, getattr(request.app.state, "market_data_preferred_symbol", None)
+    snapshot = await catalog.list_directory(refresh=True)
+    symbols = snapshot.get("symbols", [])
+    preferred_symbol = _resolve_preferred_symbol_from_symbols(
+        symbols, getattr(request.app.state, "market_data_preferred_symbol", None)
     )
-    return {
-        "items": [entry.to_dict() for entry in entries],
-        "total": len(entries),
-        "last_refreshed": catalog.last_refreshed.isoformat()
-        if catalog.last_refreshed
-        else None,
-        "preferred_symbol": preferred_symbol,
-    }
+    return {**snapshot, "preferred_symbol": preferred_symbol}
 
 
 @router.post(
