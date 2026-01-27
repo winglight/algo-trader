@@ -2351,14 +2351,71 @@ class MarketDataService:
         config: MarketDataSubscription | None = None
         is_active = False
         try:
-            config, is_active = await self._resolve_subscription(
-                symbol,
-                sec_type=sec_type,
-                exchange=exchange,
-                currency=currency,
-                local_symbol=local_symbol,
-                require_active=False,
-            )
+            symbol_key = symbol.strip().upper()
+            sec_type_key = sec_type.upper() if sec_type else None
+            exchange_key = exchange.upper() if exchange else None
+            currency_key = currency.upper() if currency else None
+            local_symbol_key = local_symbol.upper() if local_symbol else None
+
+            async with self._subscriptions_lock:
+                active_matches: list[tuple[MarketDataSubscription, bool]] = []
+                for handle in self._subscriptions.values():
+                    candidate = handle.config
+                    if _config_matches(
+                        candidate,
+                        symbol_key,
+                        sec_type_key,
+                        exchange_key,
+                        currency_key,
+                        local_symbol_key,
+                    ):
+                        active_matches.append((candidate, True))
+
+                passive_matches: list[tuple[MarketDataSubscription, bool]] = []
+                for record in self._passive_configs.values():
+                    candidate = record.config
+                    if candidate.subscription_id in {
+                        cfg.subscription_id for cfg, _ in active_matches
+                    }:
+                        continue
+                    if _config_matches(
+                        candidate,
+                        symbol_key,
+                        sec_type_key,
+                        exchange_key,
+                        currency_key,
+                        local_symbol_key,
+                    ):
+                        passive_matches.append((candidate, False))
+
+            candidates = [*active_matches, *passive_matches]
+            if candidates:
+                dom_candidates = [entry for entry in candidates if entry[0].enable_dom]
+                if dom_candidates:
+                    candidates = dom_candidates
+
+            if not candidates:
+                raise SymbolSubscriptionNotFoundError(
+                    _format_not_found_message(
+                        symbol_key,
+                        sec_type_key,
+                        exchange_key,
+                        currency_key,
+                        local_symbol_key,
+                    )
+                )
+            if len(candidates) > 1:
+                raise SymbolSubscriptionAmbiguousError(
+                    _format_ambiguous_message(
+                        symbol_key,
+                        sec_type_key,
+                        exchange_key,
+                        currency_key,
+                        local_symbol_key,
+                        [cfg.subscription_id for cfg, _ in candidates],
+                    )
+                )
+            config, is_active = candidates[0]
         except SymbolSubscriptionNotFoundError:
             pass
 

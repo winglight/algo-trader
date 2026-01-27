@@ -19,6 +19,9 @@ class PairTradingStrategy(StrategyTemplate):
         "issuing MNQ-only mean reversion orders."
     )
     strategy_type = "pair_trading"
+    data_feed_mode: str = "kline"
+    is_kline_strategy: bool = True
+    required_market_data_streams: tuple[str, ...] = ("bar",)
 
     symbol: str = "MNQ"
     symbol2: str = "NVDA"
