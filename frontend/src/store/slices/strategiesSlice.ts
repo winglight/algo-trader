@@ -389,7 +389,17 @@ const strategiesSlice = createSlice({
       if (!state.performance[action.payload.id]) {
         state.performance[action.payload.id] = {};
       }
-      state.performance[action.payload.id][period] = action.payload.performance ?? null;
+      const existing = state.performance[action.payload.id][period];
+      const incoming = action.payload.performance;
+      
+      if (incoming === null) {
+        state.performance[action.payload.id][period] = null;
+      } else if (existing) {
+        state.performance[action.payload.id][period] = { ...existing, ...incoming };
+      } else {
+        state.performance[action.payload.id][period] = incoming;
+      }
+      
       const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
       if (index !== -1) {
         state.items[index] = mergeStrategyItem(state.items[index], {

@@ -440,10 +440,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
-        self.logger.warning("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
+        self.logger.debug("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
-            self.logger.warning("DEBUG_STRATEGY: on_candle normalized is None")
+            self.logger.debug("DEBUG_STRATEGY: on_candle normalized is None")
             return
         interval = normalize_interval_token(candle.get("interval")) or "1m"
         
@@ -539,10 +539,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _update_aggregations(self, candle: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
         if not hasattr(self, "_debug_agg_count"):
              self._debug_agg_count = 0
-             self.logger.warning("DEBUG_STRATEGY: Aggregators keys: %s", list(self._aggregators.keys()))
+             self.logger.debug("DEBUG_STRATEGY: Aggregators keys: %s", list(self._aggregators.keys()))
         self._debug_agg_count += 1
         if self._debug_agg_count % 10 == 0:
-             self.logger.warning("DEBUG_STRATEGY: Aggregating candle %s. Time=%s", self._debug_agg_count, candle.get('start'))
+             self.logger.debug("DEBUG_STRATEGY: Aggregating candle %s. Time=%s", self._debug_agg_count, candle.get('start'))
 
         timestamp = candle.get("start")
         if not isinstance(timestamp, datetime):
@@ -793,7 +793,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         close_price = candle["close"]
         required_hourly = self._required_hourly_bars()
         current_hourly_len = len(self._history.get('1h', []))
-        self.logger.warning("DEBUG_STRATEGY: Processing hourly bar. Count=%s, Required=%s, Close=%s", current_hourly_len, required_hourly, close_price)
+        self.logger.debug("DEBUG_STRATEGY: Processing hourly bar. Count=%s, Required=%s, Close=%s", current_hourly_len, required_hourly, close_price)
         
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
@@ -806,10 +806,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if len(self._history.get("1h", [])) < required_hourly:
             if self._history_replay_in_progress:
                 if len(self._history.get("1h", [])) % 10 == 0:
-                     self.logger.warning("DEBUG_STRATEGY: Not enough hourly bars yet. Have %s, Need %s", len(self._history.get('1h', [])), required_hourly)
+                     self.logger.debug("DEBUG_STRATEGY: Not enough hourly bars yet. Have %s, Need %s", len(self._history.get('1h', [])), required_hourly)
                 self._hourly_bias_value = None
                 return
-            self.logger.warning("DEBUG_STRATEGY: Insufficient hourly bars. Have %s, Need %s. Waiting for backfill.", len(self._history.get("1h", [])), required_hourly)
+            self.logger.debug("DEBUG_STRATEGY: Insufficient hourly bars. Have %s, Need %s. Waiting for backfill.", len(self._history.get("1h", [])), required_hourly)
             self._telemetry_log_signal_waiting(
                 step="小时级别EMA",
                 reason="等待足够的1小时K线以确定趋势偏向",
@@ -834,7 +834,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     backfilled = await self._backfill_history_with_fallback(
                         timeframe="1h", min_bars=required_hourly, minutes_per_bar=60
                     )
-                    self.logger.warning("DEBUG_STRATEGY: Backfill result: %s", backfilled)
+                    self.logger.debug("DEBUG_STRATEGY: Backfill result: %s", backfilled)
                 finally:
                     self._hourly_backfill_requested = False
                 if backfilled:
@@ -889,7 +889,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ema50 = self._hourly_ema_values.get(50)
         ema200 = self._hourly_ema_values.get(200)
         if ema21 is None or ema50 is None:
-            self.logger.warning("DEBUG_STRATEGY: Bias check failed - missing EMAs. 21=%s, 50=%s", ema21, ema50)
+            self.logger.debug("DEBUG_STRATEGY: Bias check failed - missing EMAs. 21=%s, 50=%s", ema21, ema50)
             return None
         tolerance = abs(ema50) * self.bias_tolerance
         
@@ -906,9 +906,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 bias = "short"
         
         if bias:
-             self.logger.info("DEBUG_STRATEGY: Bias calculated: %s. EMA21=%.2f, EMA50=%.2f, EMA200=%s, Close=%.2f", bias, ema21, ema50, ema200, close_price)
+             self.logger.debug("DEBUG_STRATEGY: Bias calculated: %s. EMA21=%.2f, EMA50=%.2f, EMA200=%s, Close=%.2f", bias, ema21, ema50, ema200, close_price)
         else:
-             self.logger.warning("DEBUG_STRATEGY: Bias is None. EMA21=%.2f, EMA50=%.2f, EMA200=%s, Close=%.2f, Tol=%.4f", ema21, ema50, ema200, close_price, tolerance)
+             self.logger.debug("DEBUG_STRATEGY: Bias is None. EMA21=%.2f, EMA50=%.2f, EMA200=%s, Close=%.2f, Tol=%.4f", ema21, ema50, ema200, close_price, tolerance)
         return bias
 
     async def _process_five_minute(self, candle: Mapping[str, Any]) -> None:
@@ -928,17 +928,17 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         
         # Log successful processing to verify data flow
         if ema21 is not None and ema50 is not None and ema200 is not None:
-             self.logger.warning("DEBUG_STRATEGY: 5m processed. Close=%s, EMAs: 21=%s, 50=%s, 200=%s", 
+             self.logger.debug("DEBUG_STRATEGY: 5m processed. Close=%s, EMAs: 21=%s, 50=%s, 200=%s", 
                                close_price, ema21, ema50, ema200)
 
         if ema21 is None or ema50 is None or ema200 is None:
-            self.logger.warning("DEBUG_STRATEGY: Missing 5m EMAs. 21=%s, 50=%s, 200=%s", ema21, ema50, ema200)
+            self.logger.debug("DEBUG_STRATEGY: Missing 5m EMAs. 21=%s, 50=%s, 200=%s", ema21, ema50, ema200)
             return
         self._update_touch_counters(candle, ema21, ema50, ema200)
         if len(self._history.get("5m", [])) < self.min_five_bars:
             if self._history_replay_in_progress:
                 return
-            self.logger.warning("DEBUG_STRATEGY: Insufficient 5m bars. Have %s, Need %s", len(self._history.get("5m", [])), self.min_five_bars)
+            self.logger.debug("DEBUG_STRATEGY: Insufficient 5m bars. Have %s, Need %s", len(self._history.get("5m", [])), self.min_five_bars)
             self._telemetry_log_signal_waiting(
                 step="五分钟历史",
                 reason="等待足够的5分钟K线以计算RSI/EMA",
@@ -1083,7 +1083,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             # DEBUG_STRATEGY: Log why hourly bias is None
             if have_hourly_bars >= 100:  # Only log if we have enough bars to expect a bias
-                 self.logger.info("DEBUG_STRATEGY: Hourly bias None. LongOK=%s, ShortOK=%s. Close=%s, EMA21=%s, EMA50=%s, EMA200=%s, Tol=%s", long_ok, short_ok, close_price, ema21, ema50, ema200, tolerance)
+                 self.logger.debug("DEBUG_STRATEGY: Hourly bias None. LongOK=%s, ShortOK=%s. Close=%s, EMA21=%s, EMA50=%s, EMA200=%s, Tol=%s", long_ok, short_ok, close_price, ema21, ema50, ema200, tolerance)
 
             self._telemetry_log(
                 "1小时趋势尚未确认",
@@ -1371,7 +1371,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
         
         if cond_ema or self._hourly_bias_value == "long":
-             self.logger.info("DEBUG_STRATEGY: LONG candidate. Pass=%s. Touch=%s, RSI=%s (%s), BodyRatio=%.2f, BodyPos=%s, Push=%.4f, StopOK=%s, Cooldown=%s, EMA21=%.2f, EMA50=%.2f", all_pass, cond_touch, cond_rsi, rsi_value, body_ratio, cond_body_pos, push, cond_stop_ok, cond_cooldown, ema21, ema50)
+             self.logger.debug("DEBUG_STRATEGY: LONG candidate. Pass=%s. Touch=%s, RSI=%s (%s), BodyRatio=%.2f, BodyPos=%s, Push=%.4f, StopOK=%s, Cooldown=%s, EMA21=%.2f, EMA50=%.2f", all_pass, cond_touch, cond_rsi, rsi_value, body_ratio, cond_body_pos, push, cond_stop_ok, cond_cooldown, ema21, ema50)
 
         self._telemetry_log(
             "5m momentum long conditions evaluated",
@@ -1502,7 +1502,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._telemetry_set_phase_status(self._PHASE_SIGNALS, status="evaluated", status_code="conditions_checked")
         
         if cond_ema or self._hourly_bias_value == "short":
-             self.logger.info("DEBUG_STRATEGY: SHORT candidate. Pass=%s. Touch=%s, RSI=%s (%s), EMA_Align=%s, BodyRatio=%.2f, BodyNeg=%s, Push=%.4f, StopOK=%s, Cooldown=%s, EMA21=%.2f, EMA50=%.2f", all_pass, cond_touch, cond_rsi, rsi_value, cond_ema, body_ratio, cond_body_neg, push, cond_stop_ok, cond_cooldown, ema21, ema50)
+             self.logger.debug("DEBUG_STRATEGY: SHORT candidate. Pass=%s. Touch=%s, RSI=%s (%s), EMA_Align=%s, BodyRatio=%.2f, BodyNeg=%s, Push=%.4f, StopOK=%s, Cooldown=%s, EMA21=%.2f, EMA50=%.2f", all_pass, cond_touch, cond_rsi, rsi_value, cond_ema, body_ratio, cond_body_neg, push, cond_stop_ok, cond_cooldown, ema21, ema50)
 
         self._telemetry_log(
             "5m momentum short conditions evaluated",
