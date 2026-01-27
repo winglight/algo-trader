@@ -463,7 +463,9 @@ class DomRuntimeTelemetryService:
         refreshed_at: datetime | None = None,
     ) -> None:
         key = self._normalise_strategy_id(strategy_id)
-        session = self._require_session(key)
+        session = self._sessions.get(key)
+        if session is None:
+            return
         subscribed_ts = self._normalise_timestamp(subscribed_at) if subscribed_at else self._now()
         refreshed_ts = self._normalise_timestamp(refreshed_at) if refreshed_at else None
         entry = _SubscriptionStatus(
