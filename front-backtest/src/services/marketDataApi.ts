@@ -49,19 +49,19 @@ export const fetchMarketDataRanges = async (
   if (!params.symbol || !params.dataType) {
     throw new Error('MARKET_DATA_API_INVALID_RANGE_REQUEST');
   }
-  const json = await requestJson<Record<string, unknown>>('/data/market/catalog/scan', token, {
+  const json = await requestJson<Record<string, unknown>>('/data/market/catalog/quick-scan', token, {
     method: 'POST',
     body: JSON.stringify({
       symbol: params.symbol,
       data_type: params.dataType,
-      refresh: params.refresh ?? false
+      ...(params.refresh ? { refresh: true } : {})
     })
   });
-  const items = Array.isArray(json['items']) ? json['items'] : [];
-  const mappedItems: MarketDataRange[] = items.map((entry) => mapMarketDataRange(entry));
+  const entries = Array.isArray(json['entries']) ? json['entries'] : [];
+  const mappedItems: MarketDataRange[] = entries.map((entry) => mapMarketDataRange(entry));
   return {
     items: mappedItems,
-    total: typeof json['total'] === 'number' ? json['total'] : mappedItems.length,
+    total: mappedItems.length,
     lastRefreshed: typeof json['last_refreshed'] === 'string' ? json['last_refreshed'] : (json['lastRefreshed'] as string | undefined),
     preferredSymbol: typeof json['preferred_symbol'] === 'string'
       ? (json['preferred_symbol'] as string)
