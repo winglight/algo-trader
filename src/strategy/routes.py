@@ -1761,14 +1761,18 @@ async def resync_strategy_subscription(
             manager = resources.manager
             strategy = manager.get(record.name)
             if strategy.active:
-                demand = resources.derive_subscription_target(strategy)
+                demands = resources.derive_subscription_targets(strategy)
                 # Access private metadata builder to maintain consistency with attach_market_data_handlers
                 metadata = resources._strategy_metadata_payload(record.name)  # type: ignore[attr-defined]
-                outcome = await coordinator.ensure(record.name, demand, metadata=metadata)
-                if outcome.success:
+                outcome = await coordinator.ensure_targets(
+                    record.name,
+                    demands,
+                    metadata=metadata,
+                )
+                if outcome:
                     re_ensured = True
                 else:
-                    ensure_error = outcome.message
+                    ensure_error = "subscription_reensure_failed"
         except Exception as exc:
             ensure_error = str(exc)
 
