@@ -165,6 +165,15 @@ const ordersSlice = createSlice({
     },
     setOrdersSnapshot(state, action: PayloadAction<FetchOrdersResult>) {
       const { items, total, page, pageSize, hasNext, receivedAt } = action.payload;
+
+      // 如果推送过来的订单列表为空，但本地已有数据，则保留本地数据（避免实时推送覆盖历史分页数据）
+      if (items.length === 0 && state.items.length > 0) {
+        if (receivedAt) {
+          state.lastUpdated = receivedAt;
+        }
+        return;
+      }
+
       state.items = items;
       state.total = total;
       state.page = page;
