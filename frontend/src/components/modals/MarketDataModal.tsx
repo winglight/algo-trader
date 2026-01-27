@@ -39,7 +39,16 @@ interface MarketDataModalProps {
 type CoverageTreeNode = {
   id: string;
   label: string;
+  items: CoverageTreeLeaf[];
+};
+
+type CoverageTreeLeaf = {
+  id: string;
+  label: string;
   dataType: string;
+  symbol: string;
+  groupLabel: string;
+  detailLabel: string;
 };
 
 type CoverageSelection = {
@@ -47,6 +56,7 @@ type CoverageSelection = {
   dataType: string;
   symbol: string;
   label: string;
+  detailLabel: string;
 };
 
 const STOCK_TYPES = new Set(['STK', 'ETF', 'CFD']);
@@ -476,23 +486,57 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     return `默认 1 年（${currentSymbol.secType} 推荐：${recommended}）`;
   }, [currentSymbol?.secType, derivedBackfillWindow]);
 
-  const coverageTreeNodes = useMemo<CoverageTreeNode[]>(
-    () => [
-      ...BAR_TIMEFRAMES.map((timeframe) => ({
-        id: `bars:${timeframe}`,
-        label: `K 线 ${timeframe}`,
-        dataType: toTimeframe(timeframe)
-      })),
-      { id: 'dom', label: 'DOM', dataType: 'dom' },
-      { id: 'dom_metrics', label: 'DOM Metrics', dataType: 'dom_metrics' }
-    ],
-    []
-  );
-
   const sortedSymbols = useMemo(
     () => [...symbols].sort((a, b) => a.symbol.localeCompare(b.symbol)),
     [symbols]
   );
+
+  const coverageTreeNodes = useMemo<CoverageTreeNode[]>(() => {
+    const buildGroupItems = (
+      groupLabel: string,
+      dataType: string,
+      labelBuilder: (symbol: string) => string
+    ): CoverageTreeLeaf[] =>
+      sortedSymbols.map((item) => {
+        const detailLabel = labelBuilder(item.symbol);
+        return {
+          id: `${dataType}:${item.symbol}`,
+          label: detailLabel,
+          dataType,
+          symbol: item.symbol,
+          groupLabel,
+          detailLabel
+        };
+      });
+
+    const barItems = BAR_TIMEFRAMES.flatMap((timeframe) =>
+      sortedSymbols.map((item) => {
+        const detailLabel = `${timeframe} · ${item.symbol}`;
+        return {
+          id: `bars:${timeframe}:${item.symbol}`,
+          label: detailLabel,
+          dataType: toTimeframe(timeframe),
+          symbol: item.symbol,
+          groupLabel: 'K 线',
+          detailLabel
+        };
+      })
+    );
+
+    return [
+      { id: 'bars', label: 'K 线', items: barItems },
+      {
+        id: 'dom',
+        label: 'DOM',
+        items: buildGroupItems('DOM', 'dom', (symbol) => symbol)
+      },
+      {
+        id: 'dom_metrics',
+        label: 'DOM Metrics',
+        items: buildGroupItems('DOM Metrics', 'dom_metrics', (symbol) => symbol)
+      }
+    ];
+  }, [sortedSymbols]);
 
   const coverageEntriesSorted = useMemo(() => {
     const withSortValue = (entry: MarketDataCatalogEntry): number => {
@@ -513,7 +557,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     if (!coverageSelection) {
       return '请选择左侧节点进行 data coverage 扫描';
     }
-    return `${coverageSelection.label} · ${coverageSelection.symbol}`;
+    return `${coverageSelection.label} · ${coverageSelection.detailLabel}`;
   }, [coverageSelection]);
 
   const isDomCoverage = useMemo(
@@ -1389,38 +1433,37 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
               <span className={styles.refreshValue}>{lastRefreshedText}</span>
             </div>
             <div
-              className={styles.coverageLayout}
+              className={clsx(styles.coverageLayout, 'data-coverage-layout')}
               aria-label={DKT_DATA_COVERAGE_MODAL_LABEL}
               data-testid="dkt-data-coverage-panel"
             >
-              <div className={styles.coverageTree}>
+              <div className={clsx(styles.coverageTree, 'tree-pane')}>
                 {coverageTreeNodes.map((node) => (
                   <div className={styles.coverageTreeGroup} key={node.id}>
                     <div className={styles.coverageTreeHeader}>{node.label}</div>
                     <div className={styles.coverageTreeList}>
-                      {sortedSymbols.length ? (
-                        sortedSymbols.map((item) => {
-                          const isActive =
-                            coverageSelection?.nodeId === node.id &&
-                            coverageSelection?.symbol === item.symbol;
+                      {node.items.length ? (
+                        node.items.map((item) => {
+                          const isActive = coverageSelection?.nodeId === item.id;
                           return (
                             <button
                               type="button"
-                              key={`${node.id}:${item.symbol}`}
+                              key={item.id}
                               className={clsx(
                                 styles.coverageTreeItem,
                                 isActive && styles.coverageTreeItemActive
                               )}
                               onClick={() =>
                                 handleCoverageSelect({
-                                  nodeId: node.id,
-                                  dataType: node.dataType,
+                                  nodeId: item.id,
+                                  dataType: item.dataType,
                                   symbol: item.symbol,
-                                  label: node.label
+                                  label: item.groupLabel,
+                                  detailLabel: item.detailLabel
                                 })
                               }
                             >
-                              {item.symbol}
+                              {item.label}
                             </button>
                           );
                         })
@@ -1431,7 +1474,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                   </div>
                 ))}
               </div>
-              <div className={styles.coveragePanel}>
+              <div className={clsx(styles.coveragePanel, 'detail-pane')}>
                 <div className={styles.coveragePanelHeader}>
                   <div className={styles.coveragePanelHeaderText}>
                     <div className={styles.coveragePanelTitle}>data coverage</div>
@@ -1454,9 +1497,35 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                       >
                         Backfill
                       </button>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={handleBackfillOpen}
+                        disabled={backfilling || !token}
+                      >
+                        配置
+                      </button>
                     </div>
                   ) : null}
                 </div>
+                {canRunBackfill ? (
+                  <div className={styles.coverageBackfillConfig}>
+                    <div>
+                      <div className={styles.coverageBackfillTitle}>Backfill 配置入口</div>
+                      <div className={styles.coverageBackfillHint}>
+                        当前周期：{backfillTimeframe}。打开配置填写补录范围与 clientId。
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={handleBackfillOpen}
+                      disabled={backfilling || !token}
+                    >
+                      打开配置
+                    </button>
+                  </div>
+                ) : null}
                 {coverageLoading ? (
                   <div className={styles.coverageLoading}>快速扫描中…</div>
                 ) : null}
