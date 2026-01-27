@@ -10,7 +10,8 @@ const originalDateNow = Date.now;
 const fixedTestNow = new Date('2023-01-02T10:20:00Z').getTime();
 Date.now = () => fixedTestNow;
 const fetchCalls = [];
-let directoryResponseItems = [];
+let directoryResponseSymbols = [];
+let directoryResponseIntervals = [];
 let directoryPreferredSymbol = null;
 let shouldFailRefreshRequest = false;
 const initialSymbolRangeResponse = {
@@ -58,43 +59,14 @@ const refreshedSymbolRangeResponse = {
     last_refreshed: '2023-01-02T05:30:00Z'
 };
 let symbolRangeResponse = initialSymbolRangeResponse;
-const mockDirectoryItems = [
-    {
-        symbol: 'ES',
-        data_type: 'bar_1m',
-        sec_type: 'FUT',
-        exchange: 'CME',
-        path: '/cache/bars/ES/20230101/segment.parquet',
-        size_bytes: 4096,
-        record_count: 600,
-        updated_at: '2023-01-02T01:00:00Z'
-    }
-];
-const refreshedDirectoryItems = [
-    {
-        symbol: 'CL',
-        data_type: 'bar_1m',
-        sec_type: 'FUT',
-        exchange: 'NYMEX',
-        path: '/cache/bars/CL/20230101/segment.parquet',
-        size_bytes: 2048,
-        record_count: 480,
-        updated_at: '2023-01-03T01:00:00Z'
-    }
-];
-const fallbackDirectoryItems = [
-    {
-        symbol: 'NQ',
-        data_type: 'bar_5m',
-        sec_type: 'FUT',
-        exchange: 'CME',
-        path: '/cache/bars/NQ/20230101/segment.parquet',
-        size_bytes: 1024,
-        record_count: 360,
-        updated_at: '2023-01-04T01:00:00Z'
-    }
-];
-directoryResponseItems = mockDirectoryItems;
+const mockDirectorySymbols = ['ES'];
+const mockDirectoryIntervals = ['1m'];
+const refreshedDirectorySymbols = ['CL'];
+const refreshedDirectoryIntervals = ['1m'];
+const fallbackDirectorySymbols = ['NQ'];
+const fallbackDirectoryIntervals = ['5m'];
+directoryResponseSymbols = mockDirectorySymbols;
+directoryResponseIntervals = mockDirectoryIntervals;
 const createJsonResponse = (payload) => ({
     ok: true,
     status: 200,
@@ -147,17 +119,23 @@ globalThis.fetch = async (input, init) => {
                 text: async () => '{}'
             };
         }
-        return createJsonResponse({ items: refreshedDirectoryItems, preferred_symbol: 'CL' });
+        return createJsonResponse({
+            symbols: refreshedDirectorySymbols,
+            intervals: refreshedDirectoryIntervals,
+            preferred_symbol: 'CL'
+        });
     }
-    if (url.includes('/data/market/ranges') && url.includes('symbol=')) {
-        if (url.includes('refresh=true')) {
+    if (url.includes('/data/market/catalog/scan')) {
+        if (typeof init?.body === 'string' && init.body.includes('"refresh":true')) {
             symbolRangeResponse = clone(refreshedSymbolRangeResponse);
-            return createJsonResponse(clone(symbolRangeResponse));
         }
         return createJsonResponse(clone(symbolRangeResponse));
     }
-    if (url.includes('/data/market/ranges')) {
-        const payload = { items: directoryResponseItems };
+    if (url.includes('/data/market/catalog')) {
+        const payload = {
+            symbols: directoryResponseSymbols,
+            intervals: directoryResponseIntervals
+        };
         if (directoryPreferredSymbol) {
             payload.preferred_symbol = directoryPreferredSymbol;
         }
@@ -191,7 +169,8 @@ const clickCoverageTab = async (user) => {
 };
 await (async () => {
     fetchCalls.length = 0;
-    directoryResponseItems = mockDirectoryItems;
+    directoryResponseSymbols = mockDirectorySymbols;
+    directoryResponseIntervals = mockDirectoryIntervals;
     directoryPreferredSymbol = null;
     shouldFailRefreshRequest = false;
     symbolRangeResponse = clone(initialSymbolRangeResponse);
@@ -299,7 +278,8 @@ await (async () => {
 console.log('MarketDataModal backfill command interaction test passed');
 await (async () => {
     fetchCalls.length = 0;
-    directoryResponseItems = mockDirectoryItems;
+    directoryResponseSymbols = mockDirectorySymbols;
+    directoryResponseIntervals = mockDirectoryIntervals;
     directoryPreferredSymbol = null;
     shouldFailRefreshRequest = false;
     symbolRangeResponse = clone(initialSymbolRangeResponse);
@@ -590,7 +570,8 @@ await (async () => {
 console.log('MarketDataModal streaming toggle test passed');
 await (async () => {
     fetchCalls.length = 0;
-    directoryResponseItems = mockDirectoryItems;
+    directoryResponseSymbols = mockDirectorySymbols;
+    directoryResponseIntervals = mockDirectoryIntervals;
     directoryPreferredSymbol = null;
     shouldFailRefreshRequest = false;
     symbolRangeResponse = clone(initialSymbolRangeResponse);
@@ -640,7 +621,8 @@ await (async () => {
 console.log('MarketDataModal telemetry summary fallback test passed');
 await (async () => {
     fetchCalls.length = 0;
-    directoryResponseItems = mockDirectoryItems;
+    directoryResponseSymbols = mockDirectorySymbols;
+    directoryResponseIntervals = mockDirectoryIntervals;
     directoryPreferredSymbol = null;
     shouldFailRefreshRequest = false;
     symbolRangeResponse = clone(initialSymbolRangeResponse);
@@ -690,7 +672,8 @@ await (async () => {
 console.log('MarketDataModal directory refresh test passed');
 await (async () => {
     fetchCalls.length = 0;
-    directoryResponseItems = mockDirectoryItems;
+    directoryResponseSymbols = mockDirectorySymbols;
+    directoryResponseIntervals = mockDirectoryIntervals;
     directoryPreferredSymbol = null;
     shouldFailRefreshRequest = true;
     symbolRangeResponse = clone(initialSymbolRangeResponse);
@@ -708,13 +691,14 @@ await (async () => {
     if (select.value !== 'ES') {
         throw new Error('Initial symbol should be ES');
     }
-    directoryResponseItems = fallbackDirectoryItems;
+    directoryResponseSymbols = fallbackDirectorySymbols;
+    directoryResponseIntervals = fallbackDirectoryIntervals;
     directoryPreferredSymbol = 'NQ';
     const refreshButton = Array.from(document.querySelectorAll('button')).find((element) => element.textContent?.includes('刷新目录'));
     if (!refreshButton) {
         throw new Error('Refresh button should exist');
     }
-    const initialDirectoryCalls = fetchCalls.filter((call) => call.url.includes('/data/market/ranges') && !call.url.includes('symbol=')).length;
+    const initialDirectoryCalls = fetchCalls.filter((call) => call.url.includes('/data/market/catalog')).length;
     await user.click(refreshButton);
     await waitFor(() => {
         const refreshIndex = fetchCalls.findIndex((call) => call.url.includes('/data/market/catalog/refresh'));
@@ -722,13 +706,12 @@ await (async () => {
             throw new Error('Refresh request should be issued');
         }
         const fallbackCall = fetchCalls.find((call, index) => index > refreshIndex &&
-            call.url.includes('/data/market/ranges') &&
-            !call.url.includes('symbol=') &&
+            call.url.includes('/data/market/catalog') &&
             (call.init?.method ?? 'GET').toUpperCase() === 'GET');
         if (!fallbackCall) {
             throw new Error('Fallback directory request should follow failed refresh');
         }
-        const directoryCalls = fetchCalls.filter((call) => call.url.includes('/data/market/ranges') && !call.url.includes('symbol=')).length;
+        const directoryCalls = fetchCalls.filter((call) => call.url.includes('/data/market/catalog')).length;
         if (directoryCalls <= initialDirectoryCalls) {
             throw new Error('Fallback directory request count should increase');
         }
@@ -747,7 +730,8 @@ await (async () => {
         }
     });
     shouldFailRefreshRequest = false;
-    directoryResponseItems = mockDirectoryItems;
+    directoryResponseSymbols = mockDirectorySymbols;
+    directoryResponseIntervals = mockDirectoryIntervals;
     directoryPreferredSymbol = null;
     renderResult.unmount();
     await cleanup();
