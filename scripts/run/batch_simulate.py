@@ -54,18 +54,24 @@ def main():
     total = len(combinations)
     print(f"Found {total} simulation combinations.")
 
-    for i, (symbol, strategy, exit_config) in enumerate(combinations, 1):
+    for i, (symbol, strategy_entry, exit_config) in enumerate(combinations, 1):
+        # Handle strategy entry which can be string or dict
+        if isinstance(strategy_entry, dict):
+            strategy_name = strategy_entry.get("name")
+            interval = strategy_entry.get("interval", STRATEGY_INTERVALS.get(strategy_name, "5m"))
+        else:
+            strategy_name = strategy_entry
+            interval = STRATEGY_INTERVALS.get(strategy_name, "5m")
+
         exit_type = exit_config.get("exit_type", "unknown")
-        print(f"[{i}/{total}] Running: Symbol={symbol}, Strategy={strategy}, Exit={exit_type}")
-        
-        interval = STRATEGY_INTERVALS.get(strategy, "5m")
+        print(f"[{i}/{total}] Running: Symbol={symbol}, Strategy={strategy_name}, Exit={exit_type}")
         
         # Construct the command
         # Note: We use sys.executable to ensure we use the same python interpreter
         cmd = [
             sys.executable, "scripts/run/simulate_strategies.py",
             "--symbol", symbol,
-            "--strategy", strategy,
+            "--strategy", strategy_name,
             "--intervals", interval,
             "--start", start,
             "--end", end,
