@@ -108,6 +108,7 @@ export interface StrategyRecordPayload {
   metrics?: Record<string, unknown> | null;
   metrics_updated_at?: string | null;
   primary_symbol?: string | null;
+  secondary_symbol?: string | null;
   data_source?: string | null;
   data_feed_mode?: string | null;
   is_kline_strategy?: boolean | null;
@@ -235,6 +236,7 @@ export interface StrategyConfigResponsePayload {
   max_children?: number | string | null;
   selection_limit?: number | string | null;
   primary_symbol?: string | null;
+  secondary_symbol?: string | null;
   data_source?: string | null;
   data_feed_mode?: string | null;
   is_kline_strategy?: boolean | null;
@@ -1261,6 +1263,22 @@ const mapStrategyDetailSummary = (
     typeof payload.primary_symbol === 'string' && payload.primary_symbol.trim()
       ? payload.primary_symbol.trim()
       : null;
+  let secondarySymbol =
+    typeof payload.secondary_symbol === 'string' && payload.secondary_symbol.trim()
+      ? payload.secondary_symbol.trim()
+      : null;
+  if (!secondarySymbol && payload.parameters && typeof payload.parameters === 'object') {
+    const params = payload.parameters as Record<string, unknown>;
+    const rawSecondary =
+      typeof params.secondary_symbol === 'string'
+        ? params.secondary_symbol
+        : typeof params.symbol2 === 'string'
+          ? params.symbol2
+          : null;
+    if (rawSecondary && rawSecondary.trim()) {
+      secondarySymbol = rawSecondary.trim();
+    }
+  }
   const dataSource =
     typeof payload.data_source === 'string' && payload.data_source.trim()
       ? payload.data_source.trim()
@@ -1294,6 +1312,7 @@ const mapStrategyDetailSummary = (
     description: typeof payload.description === 'string' ? payload.description : null,
     strategyType: typeof payload.strategy_type === 'string' ? payload.strategy_type : null,
     primarySymbol,
+    secondarySymbol,
     dataSource,
     strategyOrigin,
     filePath,

@@ -412,6 +412,7 @@ export interface StrategyDetailSummary {
   description?: string | null;
   strategyType?: string | null;
   primarySymbol?: string | null;
+  secondarySymbol?: string | null;
   dataSource?: string | null;
   strategyOrigin?: string | null;
   filePath?: string | null;

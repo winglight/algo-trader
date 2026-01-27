@@ -74,6 +74,9 @@ class StrategyConfigModel(BaseModel):
     primary_symbol: str | None = Field(
         None, description="Primary trading symbol associated with the strategy",
     )
+    secondary_symbol: str | None = Field(
+        None, description="Secondary trading symbol associated with the strategy",
+    )
     data_source: str | None = Field(
         None, description="External market data source configured for the strategy",
     )
