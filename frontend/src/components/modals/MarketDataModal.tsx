@@ -65,6 +65,56 @@ const formatTimestamp = (value: string | null | undefined): string => {
   return new Date(parsed).toLocaleString();
 };
 
+const formatDateLabel = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return value;
+  }
+  return new Date(parsed).toISOString().slice(0, 10);
+};
+
+const formatFileSize = (value: number | null | undefined): string => {
+  if (value == null || !Number.isFinite(value)) {
+    return '—';
+  }
+  if (value <= 0) {
+    return '0 B';
+  }
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = value;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  const display = index >= 2 ? size.toFixed(2) : size.toFixed(1);
+  return `${display} ${units[index]}`;
+};
+
+const fileNameFromPath = (path: string | null | undefined): string | null => {
+  if (!path) {
+    return null;
+  }
+  const normalized = path.replace(/\\+/g, '/');
+  const segments = normalized.split('/').filter(Boolean);
+  return segments.length ? segments[segments.length - 1] : null;
+};
+
+const formatDomEntryLabel = (entry: MarketDataCatalogEntry): string => {
+  const start = formatDateLabel(entry.start);
+  if (start) {
+    return start;
+  }
+  const end = formatDateLabel(entry.end);
+  if (end) {
+    return end;
+  }
+  return fileNameFromPath(entry.path) ?? '—';
+};
+
 const formatRelativeDuration = (value: string | null | undefined): string => {
   if (!value) {
     return '—';
@@ -465,6 +515,11 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
     }
     return `${coverageSelection.label} · ${coverageSelection.symbol}`;
   }, [coverageSelection]);
+
+  const isDomCoverage = useMemo(
+    () => coverageSelection?.dataType === 'dom' || coverageSelection?.dataType === 'dom_metrics',
+    [coverageSelection?.dataType]
+  );
 
   const canRunBackfill = Boolean(coverageSelection?.dataType?.startsWith('bar_'));
 
@@ -1381,6 +1436,13 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                   <div className={styles.coveragePanelHeaderText}>
                     <div className={styles.coveragePanelTitle}>data coverage</div>
                     <div className={styles.coveragePanelMeta}>{coverageSelectionLabel}</div>
+                    {isDomCoverage ? (
+                      <div className={styles.coveragePanelHint}>
+                        DOM/dom_metrics cache 目录：data/market-data/dom/&lt;symbol&gt;/ 与
+                        data/market-data/dom_metrics/&lt;symbol&gt;/（YYYY/MM/DD）。右侧仅展示 cache
+                        file size。
+                      </div>
+                    ) : null}
                   </div>
                   {canRunBackfill ? (
                     <div className={styles.coveragePanelActions}>
@@ -1412,10 +1474,29 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
                         className={styles.coverageRow}
                         key={`${entry.dataType}:${entry.start ?? ''}:${entry.end ?? ''}:${index}`}
                       >
-                        <div className={styles.coverageRangeLabel}>覆盖区间</div>
-                        <div className={styles.coverageRangeValue}>
-                          {formatTimestamp(entry.start)} ~ {formatTimestamp(entry.end)}
-                        </div>
+                        {isDomCoverage ? (
+                          <>
+                            <div className={styles.coverageRowColumn}>
+                              <div className={styles.coverageRangeLabel}>日期</div>
+                              <div className={styles.coverageRangeValue}>
+                                {formatDomEntryLabel(entry)}
+                              </div>
+                            </div>
+                            <div className={styles.coverageRowColumn}>
+                              <div className={styles.coverageRangeLabel}>file size</div>
+                              <div className={styles.coverageRangeValue}>
+                                {formatFileSize(entry.sizeBytes)}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className={styles.coverageRangeLabel}>覆盖区间</div>
+                            <div className={styles.coverageRangeValue}>
+                              {formatTimestamp(entry.start)} ~ {formatTimestamp(entry.end)}
+                            </div>
+                          </>
+                        )}
                       </div>
                     ))}
                   </div>
