@@ -74,6 +74,15 @@ class CatalogScanRequest(BaseModel):
     )
 
 
+class QuickCatalogScanRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, description="Symbol identifier")
+    data_type: str = Field(..., min_length=1, description="Market data type")
+    refresh: bool = Field(
+        False,
+        description="Force a catalog refresh for the requested symbol and data type",
+    )
+
+
 def _get_catalog(request: Request) -> MarketDataCatalog:
     catalog = getattr(request.app.state, "market_data_catalog", None)
     if catalog is None:
@@ -258,6 +267,59 @@ async def scan_catalog_range(
     return {
         "items": [entry.to_dict() for entry in entries],
         "total": len(entries),
+        "last_refreshed": catalog.last_refreshed.isoformat()
+        if catalog.last_refreshed
+        else None,
+    }
+
+
+@router.post("/catalog/quick-scan", summary="Fast scan for market data entries")
+async def quick_scan_catalog_entries(
+    request: Request,
+    payload: QuickCatalogScanRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    catalog = _get_catalog(request)
+    symbol = payload.symbol.strip()
+    if not symbol:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="symbol must be provided",
+        )
+    if symbol.lower().startswith("symbol="):
+        symbol = symbol.split("=", 1)[1]
+    data_type = payload.data_type.strip()
+    if not data_type:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="data_type must be provided",
+        )
+
+    if payload.refresh:
+        is_dom = data_type.casefold() in {"dom", "dom_metrics"} or "dom" in data_type.casefold()
+        await catalog.refresh_catalog_for(
+            symbol,
+            data_type,
+            read_counts=not is_dom,
+        )
+    entries = await catalog.list_entries(
+        data_type=data_type,
+        symbol=symbol,
+        refresh=False,
+    )
+    return {
+        "entries": [
+            {
+                "symbol": entry.symbol,
+                "data_type": entry.data_type,
+                "start": entry.start.isoformat() if entry.start else None,
+                "end": entry.end.isoformat() if entry.end else None,
+                "path": str(entry.path),
+                "size_bytes": entry.size_bytes,
+                "updated_at": entry.updated_at.isoformat(),
+            }
+            for entry in entries
+        ],
         "last_refreshed": catalog.last_refreshed.isoformat()
         if catalog.last_refreshed
         else None,
