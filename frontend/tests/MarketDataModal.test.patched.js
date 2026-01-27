@@ -15,45 +15,41 @@ let directoryResponseIntervals = [];
 let directoryPreferredSymbol = null;
 let shouldFailRefreshRequest = false;
 const initialSymbolRangeResponse = {
-    items: [
+    entries: [
         {
             symbol: 'ES',
             data_type: 'bar_1m',
             start: '2023-01-01T00:00:00Z',
             end: '2023-01-01T01:00:00Z',
             total_size: 4096,
-            record_count: 600,
-            metadata: { records: 600, updated_at: '2023-01-02T01:00:00Z' }
+            metadata: { updated_at: '2023-01-02T01:00:00Z' }
         },
         {
             symbol: 'ES',
             data_type: 'dom_depth',
             path: '/cache/dom/ES/20230101T010000Z-20230101T013000Z.parquet',
             size_bytes: 8192,
-            record_count: 300,
-            metadata: { stats: { records: 300 }, lastModified: '2023-01-02T02:00:00Z' }
+            metadata: { lastModified: '2023-01-02T02:00:00Z' }
         }
     ],
     last_refreshed: '2023-01-02T03:00:00Z'
 };
 const refreshedSymbolRangeResponse = {
-    items: [
+    entries: [
         {
             symbol: 'ES',
             data_type: 'bar_1m',
             start: '2023-01-01T00:00:00Z',
             end: '2023-01-01T02:00:00Z',
             total_size: 8192,
-            record_count: 1200,
-            metadata: { records: 1200, updated_at: '2023-01-02T04:00:00Z' }
+            metadata: { updated_at: '2023-01-02T04:00:00Z' }
         },
         {
             symbol: 'ES',
             data_type: 'dom_depth',
             path: '/cache/dom/ES/20230101T020000Z-20230101T023000Z.parquet',
             size_bytes: 16384,
-            record_count: 600,
-            metadata: { stats: { records: 600 }, lastModified: '2023-01-02T05:00:00Z' }
+            metadata: { lastModified: '2023-01-02T05:00:00Z' }
         }
     ],
     last_refreshed: '2023-01-02T05:30:00Z'
@@ -125,7 +121,7 @@ globalThis.fetch = async (input, init) => {
             preferred_symbol: 'CL'
         });
     }
-    if (url.includes('/data/market/catalog/scan')) {
+    if (url.includes('/data/market/catalog/quick-scan')) {
         if (typeof init?.body === 'string' && init.body.includes('"refresh":true')) {
             symbolRangeResponse = clone(refreshedSymbolRangeResponse);
         }
@@ -179,26 +175,6 @@ await (async () => {
     const user = userEvent.setup({ document: window.document });
     await clickCoverageTab(user);
     let initialLastRefreshedText = '';
-    await waitFor(() => {
-        const barRecord = document.querySelector('[data-testid="market-data-stat-bars-record-count"]');
-        const domRecord = document.querySelector('[data-testid="market-data-stat-dom-record-count"]');
-        if (!barRecord || !barRecord.textContent || barRecord.textContent.trim() === '—') {
-            throw new Error('Bar record count should render numeric value');
-        }
-        if (!domRecord || !domRecord.textContent || domRecord.textContent.trim() === '—') {
-            throw new Error('DOM record count should render numeric value');
-        }
-        const parseNumeric = (text) => {
-            const digits = text.replace(/[^\d]/g, '');
-            return digits ? Number(digits) : NaN;
-        };
-        if (parseNumeric(barRecord.textContent) !== 600) {
-            throw new Error('Initial bar record count should match payload value');
-        }
-        if (parseNumeric(domRecord.textContent) !== 300) {
-            throw new Error('Initial DOM record count should match payload value');
-        }
-    });
     await waitFor(() => {
         const refreshValue = document.querySelector('.refreshValue');
         if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === '—') {

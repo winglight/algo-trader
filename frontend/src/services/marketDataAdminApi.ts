@@ -19,8 +19,7 @@ export interface MarketDataRangeEntryPayload {
 }
 
 export interface MarketDataRangeResponsePayload {
-  items?: MarketDataRangeEntryPayload[] | null;
-  total?: number | null;
+  entries?: MarketDataRangeEntryPayload[] | null;
   last_refreshed?: string | null;
 }
 
@@ -994,15 +993,19 @@ export const fetchMarketDataRangeEntries = async (
   if (!params.dataType) {
     throw new MarketDataAdminError('缺少 dataType 参数，无法扫描行情目录');
   }
-  const payload = await fetchJson<MarketDataRangeResponsePayload>('/data/market/catalog/scan', token, {
-    method: 'POST',
-    body: JSON.stringify({
-      symbol: params.symbol,
-      data_type: params.dataType,
-      refresh: params.refresh ?? false
-    })
-  });
-  const items = Array.isArray(payload.items) ? payload.items : [];
+  const payload = await fetchJson<MarketDataRangeResponsePayload>(
+    '/data/market/catalog/quick-scan',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        symbol: params.symbol,
+        data_type: params.dataType,
+        ...(params.refresh ? { refresh: true } : {})
+      })
+    }
+  );
+  const items = Array.isArray(payload.entries) ? payload.entries : [];
   const entries = normaliseRangeEntries(items, params.symbol);
   const normalizedType = params.dataType ? normaliseDataType(params.dataType) : '';
   const filteredEntries = normalizedType
