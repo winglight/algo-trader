@@ -22,7 +22,7 @@ interface StatsCardsProps {
 
 const formatPnlValue = (value: number | null): string => {
   if (value === null) {
-    return '—';
+    return '';
   }
   const formatter = new Intl.NumberFormat('zh-CN', {
     minimumFractionDigits: 2,
@@ -56,7 +56,7 @@ const formatDuration = (minutes: number | null): string => {
 
 const formatRatio = (value: number | null): string => {
   if (value === null) {
-    return '—';
+    return '';
   }
   return value.toFixed(2);
 };

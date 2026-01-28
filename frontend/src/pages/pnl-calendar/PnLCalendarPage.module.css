@@ -45,6 +45,7 @@
   flex-direction: column;
   gap: 6px;
   min-height: 112px;
+  box-shadow: var(--shadow-sm);
 }
 
 .statsLabel {
@@ -78,6 +79,7 @@
   flex-direction: column;
   gap: 12px;
   min-height: 320px;
+  box-shadow: var(--shadow-sm);
 }
 
 .chartCardWide {
@@ -124,14 +126,20 @@
   border-radius: 18px;
   padding: 16px 20px;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+  margin-bottom: 12px;
 }
 
 .filterRow {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
+  align-items: center;
+  flex: 1;
 }
 
 .toolbarActions {
@@ -165,8 +173,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-width: 220px;
-  flex: 1;
+  min-width: auto;
+  flex: 0 1 auto;
 }
 
 .filterLabel {
@@ -238,6 +246,7 @@
   flex-direction: column;
   gap: 8px;
   min-height: 120px;
+  box-shadow: var(--shadow-sm);
 }
 
 .summaryLabel {
@@ -271,12 +280,13 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+  box-shadow: var(--shadow-sm);
 }
 
 .calendarLayout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 20px;
+  gap: 12px;
   align-items: start;
 }
 
@@ -288,66 +298,87 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  margin-bottom: 12px;
 }
 
 .calendarTitle {
-  margin: 0 0 6px;
-  font-size: 18px;
-  color: var(--text-primary);
-}
-
-.calendarSubtitle {
   margin: 0;
-  font-size: 14px;
-  color: var(--text-secondary);
+  font-size: 20px;
+  color: var(--text-primary);
 }
 
 .calendarActions {
   display: flex;
+  align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
 }
 
-.navButton {
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  padding: 8px 18px;
-  font-size: 14px;
-  background: var(--panel-muted);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.navButton:hover {
-  border-color: var(--border-strong);
+.monthLabel {
+  font-size: 16px;
+  font-weight: 500;
   color: var(--text-primary);
+  min-width: 80px;
+  text-align: center;
+}
+
+.monthSummaryRow {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.monthSummaryItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+
+.summaryLabel {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.summaryValueCompact {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.weekdayHeader {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.weekday {
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  padding: 8px 12px;
+  background: #f1f5f9;
+  border-radius: 8px;
 }
 
 .calendarGrid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(7, 1fr);
   gap: 12px;
 }
 
-.calendarHeaderCell {
-  font-size: 12px;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  letter-spacing: 0.04em;
-  padding: 4px 6px;
-}
-
 .dayCell {
-  background: var(--panel-muted);
+  background: #f1f5f9;
   border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 12px;
-  min-height: 160px;
+  border-radius: 12px;
+  padding: 8px;
+  min-height: 100px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   text-align: left;
+  box-shadow: var(--shadow-sm);
 }
 
 .dayCellActive {
@@ -360,6 +391,10 @@
   transform: translateY(-2px);
 }
 
+.dayCellWeekend {
+  background: var(--panel-bg);
+}
+
 .dayCellInactive {
   opacity: 0.6;
 }
@@ -367,7 +402,7 @@
 .emptyCell {
   border: 1px dashed var(--border-subtle);
   border-radius: 16px;
-  min-height: 160px;
+  min-height: 100px;
   background: transparent;
 }
 
@@ -400,8 +435,12 @@
 .logButton {
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 11px;
+  padding: 4px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--panel-bg);
   color: var(--text-secondary);
   cursor: pointer;
@@ -423,7 +462,7 @@
 }
 
 .weekSummaryCell {
-  background: var(--panel-bg);
+  background: #e2e8f0;
   border: 1px solid var(--border-subtle);
   border-radius: 16px;
   padding: 12px;
@@ -450,12 +489,13 @@
 
 .logSidebar {
   background: var(--panel-bg);
-  border: 1px solid var(--border-subtle);
-  border-radius: 20px;
+  border-left: 1px solid var(--border-subtle);
   padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+  height: 100%;
+  overflow-y: auto;
 }
 
 .logHeader {
@@ -478,21 +518,32 @@
 }
 
 .logSidebarWrapper {
-  position: relative;
-  z-index: 10;
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: min(360px, 90vw);
+  height: 100vh;
+  z-index: 100;
+  background: var(--panel-bg);
+  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.15);
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transform: translateX(0);
 }
 
 .logSidebarHidden {
-  display: none;
+  transform: translateX(100%);
+  pointer-events: none;
 }
 
 .logSidebarBackdrop {
-  display: none;
+  display: block;
   position: fixed;
   inset: 0;
   border: none;
   background: rgba(15, 23, 42, 0.35);
-  z-index: 8;
+  z-index: 90;
+  backdrop-filter: blur(2px);
+  cursor: pointer;
 }
 
 .logList {
@@ -835,43 +886,7 @@
 }
 
 @media (max-width: 1200px) {
-  .calendarLayout {
-    grid-template-columns: 1fr;
-  }
-
-  .calendarLayoutExpanded {
-    grid-template-columns: 1fr;
-  }
-
-  .logSidebarWrapper {
-    position: fixed;
-    top: 0;
-    right: 0;
-    width: min(360px, 90vw);
-    height: 100%;
-    box-shadow: -12px 0 32px rgba(15, 23, 42, 0.2);
-    transform: translateX(100%);
-    transition: transform 0.2s ease;
-  }
-
-  .logSidebarBackdrop {
-    display: block;
-  }
-
-  .logSidebarWrapper .logSidebar {
-    width: 100%;
-    height: 100%;
-    overflow: auto;
-  }
-
-  .logSidebarHidden {
-    display: block;
-    pointer-events: none;
-  }
-
-  .logSidebarWrapper:not(.logSidebarHidden) {
-    transform: translateX(0);
-  }
+  /* Redundant styles removed */
 }
 
 @media (max-width: 960px) {

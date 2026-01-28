@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import clsx from 'clsx';
-import PageHeader from '../components/PageHeader';
 import { listPnLCalendarTrades, type PnLCalendarTrade } from '@services/pnlCalendarApi';
 import { useAppSelector } from '@store/hooks';
 import layoutStyles from '../PageLayout.module.css';
@@ -76,7 +75,7 @@ const formatPnlValue = (value: number): string => {
 
 const formatPercent = (value: number | null): string => {
   if (value === null) {
-    return '—';
+    return '';
   }
   const percent = value * 100;
   return `${percent.toFixed(1)}%`;
@@ -264,7 +263,7 @@ function PnLCalendarPage() {
   const [logModalMode, setLogModalMode] = useState<'create' | 'view' | 'edit'>('create');
   const [activeLog, setActiveLog] = useState<TradeLogRecord | null>(null);
   const [logDate, setLogDate] = useState<string | null>(null);
-  const [showLogSidebar, setShowLogSidebar] = useState(true);
+  const [showLogSidebar, setShowLogSidebar] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -1037,14 +1036,9 @@ function PnLCalendarPage() {
 
   return (
     <div className={layoutStyles.page}>
-      <PageHeader
-        title="PnL 日历"
-        description="按日聚合展示账户与策略的盈亏表现，支持查看波动区间与关键标注。"
-      />
       <section className={styles.filterToolbar}>
         <div className={styles.filterRow}>
           <div className={styles.filterField}>
-            <label className={styles.filterLabel}>日期范围</label>
             <div className={styles.dateInputs}>
               <input
                 id="pnl-date-start"
@@ -1078,9 +1072,6 @@ function PnLCalendarPage() {
             </div>
           </div>
           <div className={styles.filterField}>
-            <label className={styles.filterLabel} htmlFor="pnl-symbol-filter">
-              Symbol 基础名称
-            </label>
             <input
               id="pnl-symbol-filter"
               type="search"
@@ -1097,9 +1088,6 @@ function PnLCalendarPage() {
             </datalist>
           </div>
           <div className={styles.filterField}>
-            <label className={styles.filterLabel} htmlFor="pnl-strategy-filter">
-              策略
-            </label>
             <select
               id="pnl-strategy-filter"
               className={styles.filterSelect}
@@ -1131,32 +1119,62 @@ function PnLCalendarPage() {
           </button>
         </div>
       </section>
-      <section
-        className={clsx(styles.calendarLayout, {
-          [styles.calendarLayoutExpanded]: !showLogSidebar
-        })}
-      >
+      <section className={clsx(styles.calendarLayout, styles.calendarLayoutExpanded)}>
         <div className={styles.calendarCard}>
           <div className={styles.calendarHeader}>
-            <div>
-              <h2 className={styles.calendarTitle}>日历视图</h2>
-              <p className={styles.calendarSubtitle}>展示盈亏强弱与交易事件分布。</p>
-            </div>
-            <div className={styles.calendarActions}>
-              <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(-1)}>
-                ← 上个月
-              </button>
-              <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(1)}>
-                下个月 →
-              </button>
-            </div>
+        <h2 className={styles.calendarTitle}>日历视图</h2>
+        <div className={styles.monthSummaryRow}>
+          <div className={styles.monthSummaryItem}>
+            <span className={styles.summaryLabel}>净盈亏</span>
+            <strong
+              className={clsx(styles.summaryValueCompact, {
+                [styles.positive]: monthSummary.netPnl > 0,
+                [styles.negative]: monthSummary.netPnl < 0
+              })}
+            >
+              {formatPnlValue(monthSummary.netPnl)}
+            </strong>
           </div>
-          <div className={styles.calendarGrid} role="grid">
-            {WEEKDAYS.map((day) => (
-              <div key={day} className={styles.calendarHeaderCell} role="columnheader">
-                {day}
-              </div>
-            ))}
+          <div className={styles.monthSummaryItem}>
+            <span className={styles.summaryLabel}>交易/标的</span>
+            <strong className={styles.summaryValueCompact}>
+              {monthSummary.tradeCount} / {monthSummary.symbolCount}
+            </strong>
+          </div>
+          <div className={styles.monthSummaryItem}>
+            <span className={styles.summaryLabel}>胜率</span>
+            <strong className={styles.summaryValueCompact}>
+              {formatPercent(monthSummary.winRate)}
+            </strong>
+          </div>
+          <div className={styles.monthSummaryItem}>
+            <span className={styles.summaryLabel}>ROI</span>
+            <strong className={styles.summaryValueCompact}>
+              {formatPercent(monthSummary.roi)}
+            </strong>
+          </div>
+        </div>
+        <div className={styles.calendarActions}>
+          <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(-1)}>
+            ← 上个月
+          </button>
+          <span className={styles.monthLabel}>{monthLabel}</span>
+          <button type="button" className={styles.navButton} onClick={() => handleNavigateMonth(1)}>
+            下个月 →
+          </button>
+        </div>
+      </div>
+      <div className={styles.calendarGrid} role="grid">
+        <div className={styles.weekdayHeader} style={{ gridColumn: '1 / -1' }}>
+          {WEEKDAYS.map((day) => (
+            <div key={day} className={styles.weekday}>
+              {day}
+            </div>
+          ))}
+        </div>
+        <div className={styles.calendarHeaderCell} role="columnheader" style={{ display: 'none' }}>
+          {/* Replaced by weekdayHeader above */}
+        </div>
             <div className={styles.calendarHeaderCell} role="columnheader">
               周汇总
             </div>
@@ -1171,12 +1189,12 @@ function PnLCalendarPage() {
                     const dayData = dayMap.get(date);
                     const dayNumber = Number(date.slice(-2));
                     const hasTrades = Boolean(dayData && dayData.tradeCount > 0);
+                    const isWeekend = new Date(date).getUTCDay() === 0 || new Date(date).getUTCDay() === 6;
                     const cellContent = (
                       <>
                         <div className={styles.dayHeader}>
                           <span className={styles.dayNumber}>{dayNumber}</span>
                           <div className={styles.dayHeaderActions}>
-                            {hasTrades ? <span className={styles.dayBadge}>有交易</span> : null}
                             <button
                               type="button"
                               className={styles.logButton}
@@ -1184,8 +1202,24 @@ function PnLCalendarPage() {
                                 event.stopPropagation();
                                 handleOpenLogForDate(date);
                               }}
+                              title="日志"
                             >
-                              日志
+                              <svg
+                                width="12"
+                                height="12"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                <polyline points="14 2 14 8 20 8" />
+                                <line x1="16" y1="13" x2="8" y2="13" />
+                                <line x1="16" y1="17" x2="8" y2="17" />
+                                <polyline points="10 9 9 9 8 9" />
+                              </svg>
                             </button>
                           </div>
                         </div>
@@ -1195,11 +1229,15 @@ function PnLCalendarPage() {
                             [styles.negative]: dayData && dayData.netPnl < 0
                           })}
                         >
-                          {dayData ? formatPnlValue(dayData.netPnl) : '—'}
+                          {dayData ? formatPnlValue(dayData.netPnl) : null}
                         </div>
-                        <div className={styles.dayMeta}>笔数 / 标的：{dayData ? `${dayData.tradeCount} / ${dayData.symbolCount}` : '—'}</div>
-                        <div className={styles.dayMeta}>胜率：{dayData ? formatPercent(dayData.winRate) : '—'}</div>
-                        <div className={styles.dayMeta}>ROI：{dayData ? formatPercent(dayData.roi) : '—'}</div>
+                        {(dayData || !isWeekend) && (
+                          <>
+                            <div className={styles.dayMeta}>{dayData ? `${dayData.tradeCount} / ${dayData.symbolCount}` : null}</div>
+                            <div className={styles.dayMeta}>{dayData ? formatPercent(dayData.winRate) : null}</div>
+                            <div className={styles.dayMeta}>{dayData ? formatPercent(dayData.roi) : null}</div>
+                          </>
+                        )}
                       </>
                     );
 
@@ -1216,7 +1254,9 @@ function PnLCalendarPage() {
                         key={date}
                         role="button"
                         tabIndex={0}
-                        className={clsx(styles.dayCell, styles.dayCellActive)}
+                        className={clsx(styles.dayCell, styles.dayCellActive, {
+                          [styles.dayCellWeekend]: isWeekend
+                        })}
                         onClick={() => handleSelectDate(date)}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter' || event.key === ' ') {
@@ -1237,11 +1277,11 @@ function PnLCalendarPage() {
                         [styles.negative]: summary.netPnl < 0
                       })}
                     >
-                      {summary.tradeCount ? formatPnlValue(summary.netPnl) : '—'}
+                      {summary.tradeCount ? formatPnlValue(summary.netPnl) : null}
                     </div>
-                    <div className={styles.weekSummaryMeta}>笔数 / 标的：{summary.tradeCount ? `${summary.tradeCount} / ${summary.symbolCount}` : '—'}</div>
-                    <div className={styles.weekSummaryMeta}>胜率：{summary.tradeCount ? formatPercent(summary.winRate) : '—'}</div>
-                    <div className={styles.weekSummaryMeta}>ROI：{summary.tradeCount ? formatPercent(summary.roi) : '—'}</div>
+                    <div className={styles.weekSummaryMeta}>{summary.tradeCount ? `${summary.tradeCount} / ${summary.symbolCount}` : null}</div>
+                    <div className={styles.weekSummaryMeta}>{summary.tradeCount ? formatPercent(summary.winRate) : null}</div>
+                    <div className={styles.weekSummaryMeta}>{summary.tradeCount ? formatPercent(summary.roi) : null}</div>
                   </div>
                 </Fragment>
               );
@@ -1272,37 +1312,7 @@ function PnLCalendarPage() {
           onClick={handleHideLogSidebar}
         />
       ) : null}
-      <section className={styles.summaryGrid}>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>月份净盈亏</span>
-          <strong
-            className={clsx(styles.summaryValue, {
-              [styles.positive]: monthSummary.netPnl > 0,
-              [styles.negative]: monthSummary.netPnl < 0
-            })}
-          >
-            {formatPnlValue(monthSummary.netPnl)}
-          </strong>
-          <span className={styles.summaryFootnote}>{monthLabel} 汇总</span>
-        </article>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>交易笔数 / 标的数</span>
-          <strong className={styles.summaryValue}>
-            {monthSummary.tradeCount} / {monthSummary.symbolCount}
-          </strong>
-          <span className={styles.summaryFootnote}>统计当月成交记录</span>
-        </article>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>胜率</span>
-          <strong className={styles.summaryValue}>{formatPercent(monthSummary.winRate)}</strong>
-          <span className={styles.summaryFootnote}>正收益订单占比</span>
-        </article>
-        <article className={styles.summaryCard}>
-          <span className={styles.summaryLabel}>ROI</span>
-          <strong className={styles.summaryValue}>{formatPercent(monthSummary.roi)}</strong>
-          <span className={styles.summaryFootnote}>净盈亏 / 总波动</span>
-        </article>
-      </section>
+
       <StatsCards
         netPnl={stats.netPnl}
         totalTrades={stats.totalTrades}

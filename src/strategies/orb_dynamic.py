@@ -937,6 +937,10 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if close_time is None:
             return
 
+        # 1. First, check for exits on the incoming candle (intraday high/low check)
+        # This ensures we respect SL/TP even if the bar hasn't closed yet or is just a partial update
+        self._maybe_execute_base_exit(candle)
+
         # Add regular status heartbeat to clear "awaiting_data"
         self._telemetry_set_phase_status(
             self._PHASE_SIGNALS,
@@ -1143,25 +1147,18 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 order_payload["metadata"]["evaluated_take_profit"] = float(
                                     exit_targets.take_profit
                                 )
-                    risk_manager = getattr(self, "risk_manager", None)
-                    if risk_manager is not None:
-                        checker = getattr(
-                            risk_manager, "check_circuit_breaker_before_new_order", None
+                    
+                    ok, reason = self.can_open_new_trade(side, float(quantity))
+                    if not ok:
+                        self._telemetry_log(
+                            "Risk manager blocked ORB breakout",
+                            level="WARN",
+                            tone="warning",
+                            phase=self._PHASE_DISPATCH,
+                            details={"stage": stage.name, "reason": reason},
                         )
-                        if callable(checker):
-                            try:
-                                allowed, reason = checker()
-                            except Exception:
-                                allowed, reason = False, "risk_check_failed"
-                            if not allowed:
-                                self._telemetry_log(
-                                    "Risk manager blocked ORB breakout",
-                                    level="WARN",
-                                    tone="warning",
-                                    phase=self._PHASE_DISPATCH,
-                                    details={"stage": stage.name, "reason": reason},
-                                )
-                                return
+                        return
+
                     queued = self.queue_order(order_payload)
                     if queued:
                         self._last_ordered_stage = stage.name

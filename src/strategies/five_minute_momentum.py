@@ -26,7 +26,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     name: str = "5m Momentum Trend Following"
     strategy_type: str = "five_minute_momentum"
     _PHASE_EXECUTION = "execution"
-    use_base_exit = False
+    use_base_exit = True
     description: str = (
         "基于1分钟数据聚合多周期，利用EMA顺序与RSI确认趋势后，在5分钟图上寻找动能K线顺势入场"
     )
@@ -440,6 +440,9 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
+        # Check base exit first (High/Low check on 1m bars)
+        self._maybe_execute_base_exit(candle)
+
         self.logger.debug("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
@@ -924,7 +927,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             ts = candle.get("end")
         except Exception:
             ts = None
-        self._maybe_exit(candle)
+        # self._maybe_exit(candle) - Removed: using base exit on 1m bars
         
         # Log successful processing to verify data flow
         if ema21 is not None and ema50 is not None and ema200 is not None:
@@ -1172,117 +1175,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 pass
         return 0.0
 
-    def _maybe_exit(self, candle: Mapping[str, Any]) -> None:
-        price = self._coerce_float(candle.get("close"))
-        if price is None:
-            return
-
-        # Add heartbeat for execution phase
-        ts = candle.get("end")
-        self._telemetry_set_phase_status(
-            self._PHASE_EXECUTION,
-            status="running",
-            status_code="monitoring",
-            status_reason="Monitoring positions for exit conditions",
-            status_details={
-                "price": price,
-                "active_sl": self._active_stop_loss,
-                "active_tp": self._active_take_profit,
-            },
-            timestamp=ts if isinstance(ts, datetime) else None,
-        )
-
-        position = self._get_current_position()
-        entry_price: float | None = None
-        
-        # Try to get entry price
-        risk = getattr(self, "risk_manager", None)
-        if risk is not None:
-            identifier = getattr(self, "identifier", None) or self.name
-            try:
-                state = risk.current_state(identifier)
-                if isinstance(state, Mapping):
-                     entry_value = state.get("avg_entry_price") or state.get("entry_price")
-                     entry_price = float(entry_value) if entry_value is not None else None
-            except Exception:
-                pass
-
-        if abs(position) <= 1e-9:
-            self._exit_dispatched = False
-            self._active_stop_loss = None
-            self._active_take_profit = None
-            return
-        exit_targets = self.evaluate_exit_signal(
-            position=float(position),
-            entry_price=entry_price,
-            account_equity=getattr(self, "account_equity", None),
-            bar=candle,
-            is_dom=False,
-        )
-        if exit_targets is None:
-            return
-        stop_price = exit_targets.stop_loss
-        take_profit = exit_targets.take_profit
-        if stop_price is None and take_profit is None:
-            return
-        direction = 1.0 if position > 0 else -1.0
-        triggered_sl = False
-        triggered_tp = False
-        if direction > 0:
-            if stop_price is not None and price <= stop_price:
-                triggered_sl = True
-            if take_profit is not None and price >= take_profit:
-                triggered_tp = True
-        else:
-            if stop_price is not None and price >= stop_price:
-                triggered_sl = True
-            if take_profit is not None and price <= take_profit:
-                triggered_tp = True
-        if not (triggered_sl or triggered_tp):
-            return
-        if getattr(self, "use_risk_service_exit", False):
-            return
-        if self._exit_dispatched:
-            return
-        qty = abs(position)
-        exchange, sec_type = self._resolve_instrument(self.symbol)
-        side = "SELL" if position > 0 else "BUY"
-        reason = "five_minute_momentum_exit_tp" if triggered_tp else "five_minute_momentum_exit_sl"
-        metadata: Dict[str, Any] = {
-            "symbol": self.symbol,
-            "entry_price": entry_price if entry_price is not None else None,
-            "exit_mode": exit_targets.mode.value,
-        }
-        if stop_price is not None:
-            metadata["evaluated_stop_loss"] = float(stop_price)
-        if take_profit is not None:
-            metadata["evaluated_take_profit"] = float(take_profit)
-        order_payload: Dict[str, Any] = {
-            "side": side,
-            "quantity": float(qty),
-            "order_type": "MARKET",
-            "symbol": self.symbol,
-            "exchange": exchange,
-            "sec_type": sec_type,
-            "reason": reason,
-            "metadata": metadata,
-        }
-        if self.queue_order(order_payload):
-            self._exit_dispatched = True
-            self._last_exit_time = candle.get("end") if isinstance(candle.get("end"), datetime) else datetime.now(timezone.utc)
-            try:
-                trigger_label = "止盈" if triggered_tp else "止损"
-                self._telemetry_log(
-                    f"5m momentum {trigger_label}",
-                    level="INFO",
-                    tone="neutral",
-                    phase=self._PHASE_SIGNALS,
-                    details={"side": side, "quantity": float(qty)},
-                    deduplicate=False,
-                )
-            except Exception:
-                pass
-
     def _update_touch_counters(
         self,
         candle: Mapping[str, Any],
@@ -1326,8 +1218,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         allow_order: bool = True,
     ) -> None:
         # Check for existing position to prevent pyramiding/overwriting
-        if allow_order and abs(self._get_current_position()) > 1e-9:
-            allow_order = False
+        if allow_order:
+            ok, reason = self.can_open_new_trade("BUY")
+            if not ok:
+                allow_order = False
 
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
@@ -1458,8 +1352,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         allow_order: bool = True,
     ) -> None:
         # Check for existing position to prevent pyramiding/overwriting
-        if allow_order and abs(self._get_current_position()) > 1e-9:
-            allow_order = False
+        if allow_order:
+            ok, reason = self.can_open_new_trade("SELL")
+            if not ok:
+                allow_order = False
 
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]

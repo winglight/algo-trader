@@ -354,6 +354,10 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             timestamp=ts if isinstance(ts, datetime) else None,
         )
 
+        # 1. First, check for exits on the incoming candle (intraday high/low check)
+        # This ensures we respect SL/TP even if the bar hasn't closed yet or is just a partial update
+        self._maybe_execute_base_exit(candle)
+
         bar_end_dt = self._extract_candle_end(candle)
         bar_end = bar_end_dt.isoformat() if isinstance(bar_end_dt, datetime) else None
         bar_close = None
@@ -750,29 +754,21 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _trigger_entry(
         self, price: float, latest_row: Mapping[str, float], candle: Mapping[str, Any]
     ) -> None:
-        risk = getattr(self, "risk_manager", None)
-        if risk is not None:
-            checker = getattr(risk, "check_circuit_breaker_before_new_order", None)
-            if callable(checker):
-                try:
-                    ok, reason = checker()
-                except Exception:  # pragma: no cover - defensive risk failure
-                    self.logger.exception("Risk manager check failed")
-                    return
-                if not ok:
-                    message = "Risk breaker blocked order"
-                    if reason:
-                        message = f"{message}: {reason}"
-                    self.logger.warning(
-                        message,
-                        extra={
-                            "event": "strategy.signal.risk_blocked",
-                            "strategy": self.name,
-                            "symbol": self.symbol,
-                            "side": "BUY",
-                        },
-                    )
-                    return
+        ok, reason = self.can_open_new_trade("BUY")
+        if not ok:
+            # Only log if it's a risk block, not just existing position (to avoid log spam)
+            if "Risk" in reason:
+                 self.logger.warning(
+                    f"Buy-the-dip entry blocked: {reason}",
+                    extra={
+                        "event": "strategy.signal.risk_blocked",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "side": "BUY",
+                    },
+                )
+            return
+
         quantity = self._determine_quantity(price)
         if quantity <= 0:
             return
@@ -904,29 +900,20 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _trigger_entry_short(
         self, price: float, latest_row: Mapping[str, float], candle: Mapping[str, Any]
     ) -> None:
-        risk = getattr(self, "risk_manager", None)
-        if risk is not None:
-            checker = getattr(risk, "check_circuit_breaker_before_new_order", None)
-            if callable(checker):
-                try:
-                    ok, reason = checker()
-                except Exception:  # pragma: no cover - defensive risk failure
-                    self.logger.exception("Risk manager check failed")
-                    return
-                if not ok:
-                    message = "Risk breaker blocked order"
-                    if reason:
-                        message = f"{message}: {reason}"
-                    self.logger.warning(
-                        message,
-                        extra={
-                            "event": "strategy.signal.risk_blocked",
-                            "strategy": self.name,
-                            "symbol": self.symbol,
-                            "side": "SELL",
-                        },
-                    )
-                    return
+        ok, reason = self.can_open_new_trade("SELL")
+        if not ok:
+            if "Risk" in reason:
+                 self.logger.warning(
+                    f"Buy-the-dip entry blocked: {reason}",
+                    extra={
+                        "event": "strategy.signal.risk_blocked",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "side": "SELL",
+                    },
+                )
+            return
+
         quantity = self._determine_quantity(price)
         if quantity <= 0:
             return

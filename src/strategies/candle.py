@@ -3207,6 +3207,107 @@ class CandleSubscriptionStrategy(BaseStrategy):
         asyncio.run(coro)
 
     # ------------------------------------------------------------------
+    def can_open_new_trade(self, side: str, quantity: float = 0.0) -> tuple[bool, str]:
+        """Check if a new trade can be opened based on risk manager and current position."""
+        # 1. Check current position (prevent pyramiding if not supported)
+        # Use _resolve_position_state which is standard in StrategyTemplate
+        current_pos, _ = self._resolve_position_state()
+        if abs(current_pos) > 1e-9:
+            return False, f"Existing position {current_pos}"
+
+        # 2. Check risk manager circuit breaker
+        risk_manager = getattr(self, "risk_manager", None)
+        if risk_manager is not None:
+            checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
+            if callable(checker):
+                try:
+                    ok, reason = checker()
+                    if not ok:
+                        return False, f"Risk breaker: {reason}"
+                except Exception as e:
+                    self.logger.exception("Risk manager check failed")
+                    return False, f"Risk check error: {e}"
+
+        # 3. Check cooldown (optional, usually handled by strategy logic but can be enforced here if needed)
+        # For now, we leave specific cooldown logic to the strategy unless standardized
+
+        return True, "OK"
+
+    def check_exit_conditions(
+        self,
+        candle: Mapping[str, Any],
+        position: float,
+        stop_loss: float | None,
+        take_profit: float | None,
+    ) -> tuple[bool, bool, float | None]:
+        """
+        Check if SL or TP is hit based on High/Low/Close of the candle.
+        Returns: (triggered_sl, triggered_tp, exit_price)
+        """
+        if abs(position) <= 1e-9:
+            return False, False, None
+
+        open_price = _coerce_float(candle.get("open"))
+        high_price = _coerce_float(candle.get("high"))
+        low_price = _coerce_float(candle.get("low"))
+        close_price = _coerce_float(candle.get("close"))
+
+        # Fallback if High/Low are invalid (e.g. NaN), use Close
+        if not (math.isfinite(high_price) and math.isfinite(low_price)):
+            high_price = close_price
+            low_price = close_price
+
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        exit_price = None
+
+        if direction > 0:  # Long
+            # Check SL (Low <= SL)
+            if stop_loss is not None and low_price <= stop_loss:
+                triggered_sl = True
+                exit_price = stop_loss  # Assume filled at SL (slippage handled by sim engine usually, or worse)
+            
+            # Check TP (High >= TP)
+            if take_profit is not None and high_price >= take_profit:
+                triggered_tp = True
+                # If both hit, check which one is closer to Open or assume SL first for safety
+                if triggered_sl:
+                    # Conservative: If Open is below SL, we gapped down -> SL at Open (or SL price).
+                    # If Open is between SL and TP, we don't know which happened first.
+                    # Conservative assumption: SL happened first.
+                    triggered_tp = False
+                    exit_price = stop_loss 
+                    # Refinement: If Open < SL, actual fill is Open.
+                    if open_price < stop_loss:
+                        exit_price = open_price
+                else:
+                    exit_price = take_profit
+                    # If Open > TP, we gapped up -> TP at Open
+                    if open_price > take_profit:
+                        exit_price = open_price
+
+        else:  # Short
+            # Check SL (High >= SL)
+            if stop_loss is not None and high_price >= stop_loss:
+                triggered_sl = True
+                exit_price = stop_loss
+            
+            # Check TP (Low <= TP)
+            if take_profit is not None and low_price <= take_profit:
+                triggered_tp = True
+                if triggered_sl:
+                    triggered_tp = False
+                    exit_price = stop_loss
+                    if open_price > stop_loss:
+                         exit_price = open_price
+                else:
+                    exit_price = take_profit
+                    if open_price < take_profit:
+                        exit_price = open_price
+
+        return triggered_sl, triggered_tp, exit_price
+
     def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
         if not getattr(self, "use_base_exit", True):
             return
@@ -3214,16 +3315,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         if getattr(self, "_history_replay_in_progress", False):
             return
-        price_raw = candle.get("close")
-        if price_raw is None:
-            return
-        try:
-            price = float(price_raw)
-        except (TypeError, ValueError):
-            return
-        if not math.isfinite(price):
-            return
-
+        
+        # We need valid prices
+        if not all(k in candle for k in ("open", "high", "low", "close")):
+             # Fallback to checking close only if full candle not available
+             price_raw = candle.get("close")
+             if price_raw is None: 
+                 return
+        
         position, entry_price = self._resolve_position_state()
 
         if abs(position) <= 1e-9:
@@ -3244,19 +3343,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if stop_price is None and take_profit is None:
             return
 
-        direction = 1.0 if position > 0 else -1.0
-        triggered_sl = False
-        triggered_tp = False
-        if direction > 0:
-            if stop_price is not None and price <= stop_price:
-                triggered_sl = True
-            if take_profit is not None and price >= take_profit:
-                triggered_tp = True
-        else:
-            if stop_price is not None and price >= stop_price:
-                triggered_sl = True
-            if take_profit is not None and price <= take_profit:
-                triggered_tp = True
+        triggered_sl, triggered_tp, exit_price = self.check_exit_conditions(
+            candle, float(position), stop_price, take_profit
+        )
+
         if not (triggered_sl or triggered_tp):
             return
         if self._base_exit_dispatched:
@@ -3269,6 +3359,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             triggered_tp=triggered_tp,
             triggered_sl=triggered_sl,
         )
+        # Override price if we calculated a better fill price (optional, 
+        # but market orders usually take care of this. Limit orders might need it.)
+        # For now, we keep it as MARKET order so exit_price is indicative.
+        
         try:
             setattr(self, "_position", float(position))
         except Exception:
@@ -3284,6 +3378,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     "side": order_payload.get("side"),
                     "quantity": float(order_payload.get("quantity") or 0.0),
                     "trigger": "take_profit" if triggered_tp else "stop_loss",
+                    "estimated_fill": exit_price,
                 },
                 deduplicate=False,
             )
