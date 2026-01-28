@@ -240,8 +240,6 @@ class StrategyRunner:
             getattr(strategy, "intervals2", None) or parameters.get("intervals2")
         )
         secondary_intervals = intervals2 or ([interval2] if interval2 else [])
-        if symbol2 and not secondary_intervals and interval:
-            secondary_intervals = [interval]
         subscriptions: list[_StreamSubscription] = []
         for stream in streams:
             if stream == "bar":
@@ -255,7 +253,7 @@ class StrategyRunner:
                             stream=stream, symbol=symbol, interval=stream_interval
                         )
                     )
-                if symbol2:
+                if symbol2 and secondary_intervals:
                     for stream_interval in secondary_intervals or [None]:
                         subscriptions.append(
                             _StreamSubscription(
