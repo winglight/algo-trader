@@ -729,7 +729,7 @@ class CandleReplayEngine:
         should_override = False
         if self.exit_type in ("atr", "trail_atr"):
             should_override = True
-        elif self.exit_type == "fixed_rr" and (self.risk_amount is not None or self.rr_ratio is not None):
+        elif self.exit_type in ("fixed", "fixed_rr") and (self.risk_amount is not None or self.rr_ratio is not None):
             should_override = True
 
         explicit_exit_set = False

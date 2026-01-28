@@ -170,31 +170,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     self.logger.error("Failed to resubscribe after mode change: %s", exc)
         return applied
 
-    def evaluate_exit_signal(
-        self,
-        *,
-        position: float,
-        entry_price: float,
-        account_equity: float | None = None,
-        bar: Mapping[str, Any] | None = None,
-        is_dom: bool = False,
-    ) -> Any:
-        """Evaluate exit signals based on BRR pattern invalidation."""
-        # For BRR, invalidation usually happens before entry (during retest).
-        # Once entered, we currently rely on Fixed RR (SL/TP) managed by the engine/broker
-        # or initialized by _execute_entry.
-        
-        # We can implement pattern invalidation here if we want to exit early
-        # e.g. if price falls back below breakout level for long
-        
-        return super().evaluate_exit_signal(
-            position=position,
-            entry_price=entry_price,
-            account_equity=account_equity,
-            bar=bar,
-            is_dom=is_dom,
-        )
-
     def _resolve_mode_intervals(self) -> tuple[str, str]:
         entry_interval = self.entry_timeframe if self.entry_timeframe in {"1m", "5m"} else "1m"
         trend_interval = "15m" if entry_interval == "1m" else "30m"
@@ -1809,29 +1784,10 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         metrics: Mapping[str, Optional[float]],
         extra_tags: Optional[Mapping[str, Any]] = None,
     ) -> None:
-        risk_manager = getattr(self, "risk_manager", None)
-        if risk_manager is not None:
-            checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
-            if callable(checker):
-                try:
-                    ok, reason_text = checker()
-                except Exception:
-                    self.logger.exception("Risk manager check failed")
-                    return
-                if not ok:
-                    message = "Risk breaker blocked order"
-                    if reason_text:
-                        message = f"{message}: {reason_text}"
-                    self.logger.warning(
-                        message,
-                        extra={
-                            "event": "strategy.signal.risk_blocked",
-                            "strategy": self.name,
-                            "symbol": self.symbol,
-                            "side": side,
-                        },
-                    )
-                    return
+        # Check if we can open a new trade
+        if not self.can_open_new_trade(side, quantity=1):
+            return
+        
         quantity = self._determine_quantity(entry)
         if quantity <= 0:
             return

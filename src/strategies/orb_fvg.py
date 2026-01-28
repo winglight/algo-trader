@@ -667,58 +667,10 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         range_boundary: float,
         candle_ts: datetime,
     ) -> EntryResult:
-        risk_manager = getattr(self, "risk_manager", None)
-        if risk_manager is not None:
-            checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
-            if callable(checker):
-                try:
-                    allowed, reason = checker()
-                except Exception:  # pragma: no cover - defensive
-                    self.logger.exception("Risk manager check failed")
-                    self._telemetry_log(
-                        "风险检查失败，跳过 ORB 入场",
-                        level="WARN",
-                        tone="warning",
-                        phase=self._PHASE_SIGNALS,
-                        details={
-                            "symbol": getattr(self, "symbol", "") or "",
-                            "side": side,
-                            "status_code": "risk_check_failed",
-                            "reason": "risk_check_failed",
-                        },
-                        deduplicate=False,
-                    )
-                    return EntryResult(False, False, "risk_check_failed", "risk_check_failed")
-                if not allowed:
-                    message = "Risk manager blocked ORB entry"
-                    if reason:
-                        message = f"{message}: {reason}"
-                    status_code = reason or "risk_blocked"
-                    self.logger.warning(
-                        message,
-                        extra={
-                            "strategy": self.name,
-                            "symbol": self.symbol,
-                            "side": side,
-                            "status_code": status_code,
-                            "reason": reason or status_code,
-                        },
-                    )
-                    self._telemetry_log(
-                        "风险风控阻断 ORB 入场",
-                        level="WARN",
-                        tone="warning",
-                        phase=self._PHASE_SIGNALS,
-                        details={
-                            "symbol": getattr(self, "symbol", "") or "",
-                            "side": side,
-                            "status_code": status_code,
-                            "reason": reason or status_code,
-                        },
-                        deduplicate=False,
-                    )
-                    return EntryResult(False, True, status_code, reason or status_code)
         quantity = self._determine_quantity(entry_price)
+        # Check if we can open a new trade
+        if not self.can_open_new_trade(side, quantity):
+            return EntryResult(False, True, "risk_blocked", "risk_blocked")
         if quantity <= 0:
             self.logger.warning(
                 "Skipping ORB entry due to non-positive quantity",

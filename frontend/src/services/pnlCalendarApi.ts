@@ -41,7 +41,11 @@ const resolveTradeDate = (dateTime: string | null): string => {
   if (!dateTime) {
     return '';
   }
-  return dateTime.slice(0, 10);
+  // Robustly handle ISO strings or YYYY-MM-DD strings without timezone shifting
+  if (dateTime.includes('T')) {
+    return dateTime.split('T')[0];
+  }
+  return dateTime;
 };
 
 const resolveRawOpenDateTime = (order: OrderItem): string | null => {
