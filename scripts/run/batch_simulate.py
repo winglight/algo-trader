@@ -90,6 +90,8 @@ def main():
             if "risk_amount" in exit_config:
                 cmd.extend(["--risk-amount", str(exit_config["risk_amount"])])
         elif exit_type in ("atr", "trail_atr"):
+            if "rr_ratio" in exit_config:
+                cmd.extend(["--rr-ratio", str(exit_config["rr_ratio"])])
             if "atr_period" in exit_config:
                 cmd.extend(["--atr-period", str(exit_config["atr_period"])])
             if "atr_mult" in exit_config:
