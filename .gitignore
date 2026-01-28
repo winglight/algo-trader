@@ -244,4 +244,6 @@ docker/tmp/
 .trae
 
 public/middle/data/
-reports
+reports/*
+!reports/index.html
+!reports/manifest.json

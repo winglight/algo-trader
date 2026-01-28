@@ -1,0 +1,1528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AlgoTrader Simulation Reports (v2)</title>
+    <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+    <style>
+        body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; display: flex; height: 100vh; background: #f0f2f5; }
+        #sidebar { width: 300px; background: #fff; border-right: 1px solid #ddd; overflow-y: auto; display: flex; flex-direction: column; }
+        #sidebar-header { padding: 20px; border-bottom: 1px solid #eee; background: #f8f9fa; }
+        #sidebar-header h2 { margin: 0; font-size: 18px; color: #333; }
+        #report-list { list-style: none; padding: 0; margin: 0; }
+        .report-item { padding: 15px 20px; border-bottom: 1px solid #eee; cursor: pointer; transition: background 0.2s; }
+        .report-item:hover { background: #f5f5f5; }
+        .report-item.active { background: #e6f7ff; border-right: 3px solid #1890ff; }
+        .report-title { font-weight: 600; margin-bottom: 5px; color: #333; }
+        .report-meta { font-size: 12px; color: #888; margin-bottom: 5px; }
+        .report-summary { font-size: 12px; display: flex; justify-content: space-between; }
+        .pnl-positive { color: #3f8600; }
+        .pnl-negative { color: #cf1322; }
+        
+        #main { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 20px; }
+        .card { background: #fff; border-radius: 8px; padding: 20px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
+        .card-header { font-size: 16px; font-weight: 600; margin-bottom: 15px; padding-bottom: 10px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; }
+        
+        .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; }
+        .metric-item { background: #f9f9f9; padding: 15px; border-radius: 6px; text-align: center; }
+        .metric-label { font-size: 12px; color: #666; margin-bottom: 5px; }
+        .metric-value { font-size: 20px; font-weight: 600; color: #333; }
+        
+        #chart-container { height: 500px; width: 100%; position: relative; }
+        
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { padding: 10px; text-align: left; border-bottom: 1px solid #eee; }
+        th { background: #fafafa; font-weight: 600; color: #666; }
+        tr:hover { background: #f5faff; }
+        
+        .tag { padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+        .tag-LONG { background: #e6f7ff; color: #1890ff; }
+        .tag-SHORT { background: #fff1f0; color: #f5222d; }
+        .tag-win { color: #3f8600; }
+        .tag-loss { color: #cf1322; }
+        
+        .badge-sl { background: #fff1f0; color: #cf1322; border: 1px solid #ffa39e; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+        .badge-tp { background: #f6ffed; color: #52c41a; border: 1px solid #b7eb8f; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+        .badge-strategy { background: #e6f7ff; color: #1890ff; border: 1px solid #91d5ff; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+
+        .pagination { display: flex; justify-content: flex-end; align-items: center; margin-top: 15px; gap: 10px; font-size: 13px; }
+        .page-btn { padding: 5px 12px; border: 1px solid #ddd; background: #fff; cursor: pointer; border-radius: 4px; transition: all 0.2s; }
+        .page-btn:hover:not(:disabled) { background: #f5f5f5; border-color: #ccc; }
+        .page-btn:disabled { background: #f5f5f5; color: #ccc; cursor: not-allowed; }
+
+        #loading { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(255,255,255,0.8); z-index: 1000; justify-content: center; align-items: center; font-size: 20px; }
+        .chart-legend { position: absolute; top: 10px; left: 10px; z-index: 10; font-size: 12px; font-family: monospace; background: rgba(255,255,255,0.8); padding: 8px; border-radius: 4px; pointer-events: none; border: 1px solid #eee; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
+        .legend-item { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+        .legend-color { width: 12px; height: 12px; border-radius: 2px; }
+        .legend-value { font-weight: 600; margin-left: auto; }
+
+        /* Generator Modal Styles */
+        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; justify-content: center; align-items: center; }
+        .modal-content { background: white; width: 800px; max-height: 90vh; border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+        .modal-header { padding: 15px 20px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; background: #f8f9fa; }
+        .modal-body { padding: 20px; overflow-y: auto; flex: 1; }
+        .modal-footer { padding: 15px 20px; border-top: 1px solid #eee; display: flex; justify-content: flex-end; gap: 10px; background: #f8f9fa; align-items: center; }
+        
+        .form-section { margin-bottom: 20px; border: 1px solid #eee; padding: 15px; border-radius: 6px; }
+        .form-section h4 { margin-top: 0; margin-bottom: 10px; color: #333; font-size: 14px; border-bottom: 1px solid #eee; padding-bottom: 5px; }
+        
+        .checkbox-group { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+        .checkbox-label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+        
+        .form-row { display: flex; gap: 15px; margin-bottom: 10px; }
+        .form-group { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+        .form-group label { font-size: 12px; color: #666; font-weight: 500; }
+        .form-group input, .form-group select { padding: 6px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; }
+        
+        .scenario-card { background: #f9f9f9; border: 1px solid #eee; padding: 10px; border-radius: 4px; margin-bottom: 10px; position: relative; }
+        .scenario-header { display: flex; justify-content: space-between; margin-bottom: 8px; font-weight: 600; font-size: 13px; }
+        .remove-btn { color: #ff4d4f; cursor: pointer; font-size: 16px; line-height: 1; border: none; background: none; }
+        
+        /* Filter Styles */
+        .sidebar-filters { padding: 10px 15px; border-bottom: 1px solid #eee; background: #fafafa; display: flex; flex-direction: column; gap: 8px; }
+        .filter-select { width: 100%; padding: 4px; font-size: 12px; border: 1px solid #ddd; border-radius: 4px; }
+        
+        .tag-pill { display: inline-block; padding: 1px 4px; border-radius: 3px; font-size: 10px; margin-right: 4px; background: #eee; color: #555; border: 1px solid #ddd; }
+        
+        /* New Filter Styles */
+        .sidebar-filters-container { padding: 10px 15px; border-bottom: 1px solid #eee; background: #fafafa; display: flex; flex-direction: column; gap: 8px; }
+        .filter-group { overflow-x: auto; white-space: nowrap; display: flex; gap: 8px; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+        .filter-group::-webkit-scrollbar { height: 4px; }
+        .filter-group::-webkit-scrollbar-thumb { background: #ddd; border-radius: 2px; }
+        .filter-tag { display: inline-block; padding: 4px 12px; border-radius: 15px; font-size: 12px; color: #666; background: #fff; border: 1px solid #ddd; cursor: pointer; transition: all 0.2s; user-select: none; }
+        .filter-tag:hover { background: #f5f5f5; border-color: #ccc; }
+        .filter-tag.active { background: #1890ff; color: white; border-color: #1890ff; }
+
+        /* Batch Generator Input Styles */
+        .symbol-input-container { display: flex; gap: 10px; margin-bottom: 10px; }
+        .symbol-tags-container { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; padding: 10px; background: #f9f9f9; border-radius: 4px; border: 1px solid #eee; min-height: 40px; }
+        .symbol-tag { background: #e6f7ff; color: #1890ff; border: 1px solid #91d5ff; padding: 2px 8px; border-radius: 4px; font-size: 12px; display: flex; align-items: center; gap: 5px; }
+        .symbol-tag .remove { cursor: pointer; font-weight: bold; margin-left: 5px; }
+        .symbol-tag .remove:hover { color: #cf1322; }
+        .strategy-item { display: flex; align-items: center; justify-content: space-between; padding: 8px; background: #f9f9f9; border: 1px solid #eee; border-radius: 4px; margin-bottom: 5px; }
+        .strategy-interval-input { width: 60px; padding: 4px; border: 1px solid #ddd; border-radius: 4px; font-size: 12px; text-align: center; }
+    </style>
+</head>
+<body>
+    <div id="loading">Loading Report...</div>
+    <div id="sidebar">
+        <div id="sidebar-header" style="display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <h2 style="font-size:16px;">Simulations</h2>
+            <div style="display:flex; gap:5px;">
+                <button onclick="openBatchGenerator()" style="padding: 4px 8px; border: 1px solid #1890ff; background: #e6f7ff; color:#1890ff; border-radius: 4px; cursor: pointer; font-size: 11px;">Generator</button>
+                <button onclick="refreshReports()" style="padding: 4px 8px; border: 1px solid #ddd; background: #fff; border-radius: 4px; cursor: pointer; font-size: 11px; color: #666;">Refresh</button>
+            </div>
+        </div>
+        <div style="display: flex; align-items: center; font-size: 13px; color: #666; padding-left: 5px;">
+             <input type="checkbox" id="select-all-checkbox" onchange="toggleSelectAll(this)">
+             <label for="select-all-checkbox" style="margin-left: 8px; cursor: pointer; user-select: none;">Select All</label>
+             <span id="total-report-count" style="margin-left: auto; font-size: 12px;"></span>
+        </div>
+    </div>
+        <div class="sidebar-filters-container">
+            <div id="filter-group-symbol" class="filter-group"></div>
+            <div id="filter-group-strategy" class="filter-group"></div>
+            <div id="filter-group-exit" class="filter-group"></div>
+        </div>
+        <ul id="report-list"></ul>
+        <div id="sidebar-footer" style="padding: 20px; border-top: 1px solid #eee; display: none; gap: 10px;">
+            <button id="delete-report-btn" onclick="deleteSelectedReports()" style="flex: 1; background: #ff4d4f; color: white; border: none; padding: 8px; border-radius: 4px; cursor: pointer;">Delete</button>
+            <button id="compare-report-btn" onclick="compareSelectedReports()" style="flex: 1; background: #1890ff; color: white; border: none; padding: 8px; border-radius: 4px; cursor: pointer;">Compare</button>
+        </div>
+    </div>
+    <div id="main">
+        <div id="welcome-message" class="card">
+            <h3>Select a report from the sidebar to view details.</h3>
+        </div>
+        
+        <div id="report-content" style="display: none; flex-direction: column; gap: 20px;">
+            <div class="card">
+                <div class="card-header">
+                    <span id="report-detail-title">Report Details</span>
+                    <span id="report-detail-date" style="font-size: 12px; color: #888; font-weight: normal;"></span>
+                </div>
+                <div class="metrics-grid" id="metrics-grid">
+                    <!-- Metrics injected here -->
+                </div>
+                <div style="margin-top: 15px; font-size: 12px; color: #666; background: #f5f5f5; padding: 10px; border-radius: 4px; font-family: monospace;">
+                    <strong style="display:block; margin-bottom:5px;">Command:</strong>
+                    <div id="report-command" style="word-break: break-all;"></div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">Equity Curve</div>
+                <div style="display: flex; height: 300px; align-items: center; position: relative;">
+            <div style="width: 50px; height: 100%; display: flex; align-items: center; justify-content: center;">
+                <span style="writing-mode: vertical-rl; transform: rotate(180deg); color: #666; font-size: 12px; white-space: nowrap; text-align: center;">Drawdown / Daily PnL</span>
+            </div>
+            <div id="equity-chart-container" style="flex: 1; height: 100%; position: relative;"></div>
+            <div style="width: 50px; height: 100%; display: flex; align-items: center; justify-content: center;">
+                <span style="writing-mode: vertical-rl; transform: rotate(180deg); color: #666; font-size: 12px; white-space: nowrap; text-align: center;">Cumulative PnL</span>
+            </div>
+        </div>
+            </div>
+            
+            <div class="card">
+                <div class="card-header">
+                    Chart Analysis
+                    <div>
+                        <select id="interval-select" style="padding: 4px; border-radius: 4px; border: 1px solid #ddd;"></select>
+                    </div>
+                </div>
+                <div id="chart-container"></div>
+            </div>
+            
+            <div class="card">
+                <div class="card-header">Trade List</div>
+                <div style="overflow-x: auto;">
+                    <table id="trade-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Side</th>
+                                <th>Entry Time</th>
+                                <th>Entry Price</th>
+                                <th>Exit Time</th>
+                                <th>Exit Price</th>
+                                <th>PnL</th>
+                                <th>Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div id="trade-pagination" class="pagination"></div>
+            </div>
+        </div>
+
+        <div id="comparison-content" style="display: none; flex-direction: column; gap: 20px;">
+        </div>
+    </div>
+
+    <!-- Load manifest first -->
+    <script src="data_manifest.js"></script>
+    
+    <script>
+        // Global state
+        let currentChart = null;
+        let candleSeries = null;
+        let markerSeries = null;
+        let equityChart = null;
+        let equitySeries = null;
+        let currentReportId = null;
+        let currentTrades = [];
+        let tradePage = 1;
+        const TRADES_PER_PAGE = 10;
+        
+        let filteredManifest = [];
+
+        // Batch Generator Data
+        let batchSymbols = ["MNQ"];
+        const AVAILABLE_STRATEGIES = [
+            { id: "mean_reversion", name: "Mean Reversion", default_interval: "5m" },
+            { id: "orb_fvg", name: "ORB FVG", default_interval: "1m" },
+            { id: "brr", name: "BRR", default_interval: "5m" },
+            { id: "momentum", name: "Momentum", default_interval: "5m" },
+            { id: "dynamic_orb_breakout", name: "Dynamic ORB", default_interval: "5m" },
+            { id: "buy_the_dip", name: "Buy The Dip", default_interval: "1h" }
+        ];
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', () => {
+            if (window.reportManifest && window.reportManifest.length > 0) {
+                // Populate filters
+                populateFilters(window.reportManifest);
+                filteredManifest = [...window.reportManifest];
+                renderSidebar(filteredManifest);
+                // Automatically load the latest report
+                loadReport(filteredManifest[0]);
+            } else {
+                document.getElementById('report-list').innerHTML = '<li style="padding:20px; text-align:center; color:#888;">No reports found. Run a simulation first.</li>';
+            }
+        });
+
+        // Batch Generator Functions
+        function openBatchGenerator() {
+            const modal = document.getElementById('batch-modal');
+            modal.style.display = 'flex';
+            
+            const stratContainer = document.getElementById('batch-strategies');
+            const isFirstRun = stratContainer.children.length === 0;
+
+            if (isFirstRun) {
+                // Populate Strategies (Base UI)
+                AVAILABLE_STRATEGIES.forEach(strat => {
+                    const div = document.createElement('div');
+                    div.className = 'strategy-item';
+                    div.innerHTML = `
+                        <label class="checkbox-label" style="flex:1;">
+                            <input type="checkbox" name="batch_strategy" value="${strat.id}" checked onchange="updateBatchCount()">
+                            ${strat.name}
+                        </label>
+                        <input type="text" class="strategy-interval-input" data-id="${strat.id}" value="${strat.default_interval}" placeholder="Interval">
+                    `;
+                    stratContainer.appendChild(div);
+                });
+
+                // Try loading settings from local storage
+                const loaded = loadBatchSettings();
+
+                // If not loaded, add default exit scenarios
+                if (!loaded) {
+                    const exitContainer = document.getElementById('exit-scenarios-container');
+                    if (exitContainer.children.length === 0) {
+                        addExitScenario('fixed');
+                        addExitScenario('atr');
+                        addExitScenario('trail_atr');
+                    }
+                }
+            }
+            
+            // Render Symbols (Global variable might have been updated by loadBatchSettings)
+            renderBatchSymbols();
+            updateBatchCount();
+        }
+
+        function saveBatchSettings() {
+            const settings = {
+                start: document.getElementById('batch-start').value,
+                end: document.getElementById('batch-end').value,
+                warmup: document.getElementById('batch-warmup').value,
+                url: document.getElementById('batch-url').value,
+                symbols: batchSymbols,
+                strategies: [],
+                exit_scenarios: []
+            };
+
+            document.querySelectorAll('input[name="batch_strategy"]:checked').forEach(cb => {
+                const row = cb.closest('.strategy-item');
+                const interval = row.querySelector('.strategy-interval-input').value;
+                settings.strategies.push({ id: cb.value, interval: interval });
+            });
+
+            document.querySelectorAll('.scenario-card').forEach(card => {
+                const type = card.querySelector('.sc-type').value;
+                const s = { type: type };
+                if (type === 'fixed') {
+                    s.rr = card.querySelector('.sc-rr').value;
+                    s.risk = card.querySelector('.sc-risk').value;
+                } else {
+                    s.period = card.querySelector('.sc-period').value;
+                    s.mult = card.querySelector('.sc-mult').value;
+                    s.tf = card.querySelector('.sc-tf').value;
+                }
+                settings.exit_scenarios.push(s);
+            });
+
+            localStorage.setItem('algo_trader_batch_config', JSON.stringify(settings));
+        }
+
+        function loadBatchSettings() {
+            const data = localStorage.getItem('algo_trader_batch_config');
+            if (!data) return false;
+            
+            try {
+                const settings = JSON.parse(data);
+                
+                // Inputs
+                if (settings.start) document.getElementById('batch-start').value = settings.start;
+                if (settings.end) document.getElementById('batch-end').value = settings.end;
+                if (settings.warmup) document.getElementById('batch-warmup').value = settings.warmup;
+                if (settings.url) document.getElementById('batch-url').value = settings.url;
+                
+                // Symbols
+                if (Array.isArray(settings.symbols)) {
+                    batchSymbols = settings.symbols;
+                }
+                
+                // Strategies
+                // Uncheck all first
+                document.querySelectorAll('input[name="batch_strategy"]').forEach(cb => cb.checked = false);
+                
+                if (Array.isArray(settings.strategies)) {
+                    settings.strategies.forEach(s => {
+                        const cb = document.querySelector(`input[name="batch_strategy"][value="${s.id}"]`);
+                        if (cb) {
+                            cb.checked = true;
+                            const row = cb.closest('.strategy-item');
+                            row.querySelector('.strategy-interval-input').value = s.interval;
+                        }
+                    });
+                }
+                
+                // Exit Scenarios
+                const exitContainer = document.getElementById('exit-scenarios-container');
+                exitContainer.innerHTML = ''; // Clear defaults
+                
+                if (Array.isArray(settings.exit_scenarios)) {
+                    settings.exit_scenarios.forEach(s => {
+                        addExitScenario(s.type);
+                        const card = exitContainer.lastElementChild;
+                        if (s.type === 'fixed') {
+                            if (s.rr) card.querySelector('.sc-rr').value = s.rr;
+                            if (s.risk) card.querySelector('.sc-risk').value = s.risk;
+                        } else {
+                            if (s.period) card.querySelector('.sc-period').value = s.period;
+                            if (s.mult) card.querySelector('.sc-mult').value = s.mult;
+                            if (s.tf) card.querySelector('.sc-tf').value = s.tf;
+                        }
+                    });
+                }
+                
+                return true;
+            } catch (e) {
+                console.error('Failed to load batch settings:', e);
+                return false;
+            }
+        }
+
+        function renderBatchSymbols() {
+            const container = document.getElementById('batch-symbols');
+            container.innerHTML = '';
+            batchSymbols.forEach((sym, idx) => {
+                const tag = document.createElement('div');
+                tag.className = 'symbol-tag';
+                tag.innerHTML = `${sym} <span class="remove" onclick="removeBatchSymbol(${idx})">&times;</span>`;
+                container.appendChild(tag);
+            });
+        }
+
+        function addBatchSymbol() {
+            const input = document.getElementById('new-symbol-input');
+            const val = input.value.trim().toUpperCase();
+            if (val && !batchSymbols.includes(val)) {
+                batchSymbols.push(val);
+                renderBatchSymbols();
+                updateBatchCount();
+                input.value = '';
+            }
+        }
+
+        function removeBatchSymbol(idx) {
+            batchSymbols.splice(idx, 1);
+            renderBatchSymbols();
+            updateBatchCount();
+        }
+        
+        function addExitScenario(type = 'fixed') {
+            const container = document.getElementById('exit-scenarios-container');
+            const id = Date.now() + Math.random().toString(36).substr(2, 5);
+            
+            let paramsHtml = '';
+            
+            // Render initial params based on type
+            if (type === 'fixed') {
+                paramsHtml = `
+                    <div class="form-row param-row">
+                        <div class="form-group"><label>RR Ratio</label><input type="number" step="0.1" class="sc-rr" value="2.0"></div>
+                        <div class="form-group"><label>Risk Amount</label><input type="number" class="sc-risk" value="500"></div>
+                    </div>`;
+            } else {
+                paramsHtml = `
+                    <div class="form-row param-row">
+                        <div class="form-group"><label>Period</label><input type="number" class="sc-period" value="14"></div>
+                        <div class="form-group"><label>Mult</label><input type="number" step="0.1" class="sc-mult" value="2.0"></div>
+                        <div class="form-group"><label>Timeframe</label>
+                            <select class="sc-tf">
+                                <option value="1m">1m</option>
+                                <option value="5m" selected>5m</option>
+                                <option value="15m">15m</option>
+                                <option value="1h">1h</option>
+                            </select>
+                        </div>
+                    </div>`;
+            }
+            
+            const div = document.createElement('div');
+            div.className = 'scenario-card';
+            div.id = `sc-${id}`;
+            div.innerHTML = `
+                <div class="scenario-header">
+                    <select class="sc-type" onchange="updateScenarioParams('${id}', this.value)">
+                        <option value="fixed" ${type==='fixed'?'selected':''}>Fixed RR</option>
+                        <option value="atr" ${type==='atr'?'selected':''}>ATR Target</option>
+                        <option value="trail_atr" ${type==='trail_atr'?'selected':''}>Trailing ATR</option>
+                    </select>
+                    <button class="remove-btn" onclick="removeScenario('${id}')">&times;</button>
+                </div>
+                <div id="sc-params-${id}">${paramsHtml}</div>
+            `;
+            container.appendChild(div);
+            updateBatchCount();
+        }
+        
+        function updateScenarioParams(id, type) {
+            const container = document.getElementById(`sc-params-${id}`);
+            if (type === 'fixed') {
+                container.innerHTML = `
+                    <div class="form-row param-row">
+                        <div class="form-group"><label>RR Ratio</label><input type="number" step="0.1" class="sc-rr" value="2.0"></div>
+                        <div class="form-group"><label>Risk Amount</label><input type="number" class="sc-risk" value="500"></div>
+                    </div>`;
+            } else {
+                container.innerHTML = `
+                    <div class="form-row param-row">
+                        <div class="form-group"><label>Period</label><input type="number" class="sc-period" value="14"></div>
+                        <div class="form-group"><label>Mult</label><input type="number" step="0.1" class="sc-mult" value="2.0"></div>
+                        <div class="form-group"><label>Timeframe</label>
+                            <select class="sc-tf">
+                                <option value="1m">1m</option>
+                                <option value="5m" selected>5m</option>
+                                <option value="15m">15m</option>
+                                <option value="1h">1h</option>
+                            </select>
+                        </div>
+                    </div>`;
+            }
+            updateBatchCount();
+        }
+        
+        function removeScenario(id) {
+            document.getElementById(`sc-${id}`).remove();
+            updateBatchCount();
+        }
+        
+        function updateBatchCount() {
+            const symCount = batchSymbols.length;
+            const stratCount = document.querySelectorAll('input[name="batch_strategy"]:checked').length;
+            const scCount = document.querySelectorAll('.scenario-card').length;
+            const total = symCount * stratCount * scCount;
+            document.getElementById('batch-count').innerText = `Total Combinations: ${total}`;
+        }
+        
+        function generateBatchConfig() {
+            const strategies = [];
+            document.querySelectorAll('input[name="batch_strategy"]:checked').forEach(cb => {
+                const row = cb.closest('.strategy-item');
+                const interval = row.querySelector('.strategy-interval-input').value;
+                strategies.push({
+                    name: cb.value,
+                    interval: interval
+                });
+            });
+            
+            const exit_scenarios = [];
+            document.querySelectorAll('.scenario-card').forEach(card => {
+                const type = card.querySelector('.sc-type').value;
+                const scenario = { exit_type: type };
+                
+                if (type === 'fixed') {
+                    scenario.rr_ratio = parseFloat(card.querySelector('.sc-rr').value);
+                    scenario.risk_amount = parseFloat(card.querySelector('.sc-risk').value);
+                } else {
+                    scenario.atr_period = parseInt(card.querySelector('.sc-period').value);
+                    scenario.atr_mult = parseFloat(card.querySelector('.sc-mult').value);
+                    scenario.atr_timeframe = card.querySelector('.sc-tf').value;
+                }
+                exit_scenarios.push(scenario);
+            });
+            
+            if (batchSymbols.length === 0 || strategies.length === 0 || exit_scenarios.length === 0) {
+                alert('Please select at least one symbol, strategy, and exit scenario.');
+                return;
+            }
+
+            // Save settings to local storage
+            saveBatchSettings();
+            
+            const config = {
+                market_data_url: document.getElementById('batch-url').value,
+                start: document.getElementById('batch-start').value,
+                end: document.getElementById('batch-end').value,
+                warmup_days: parseInt(document.getElementById('batch-warmup').value),
+                symbols: batchSymbols,
+                strategies: strategies,
+                exit_scenarios: exit_scenarios
+            };
+            
+            const jsonStr = JSON.stringify(config, null, 2);
+            const blob = new Blob([jsonStr], {type: "application/json"});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'batch_config.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        // Filtering Logic
+        function populateFilters(manifest) {
+            const symbols = new Set();
+            const strategies = new Set();
+            const exitTypes = new Set();
+            
+            manifest.forEach(m => {
+                if (m.meta.symbol) symbols.add(m.meta.symbol);
+                if (m.meta.strategy) strategies.add(m.meta.strategy);
+                if (m.meta.exit_type) exitTypes.add(m.meta.exit_type);
+            });
+            
+            const renderTags = (id, set, type) => {
+                const container = document.getElementById(id);
+                container.innerHTML = '';
+                
+                // Add "All" tag
+                const allTag = document.createElement('span');
+                allTag.className = 'filter-tag active';
+                allTag.innerText = 'All';
+                allTag.dataset.value = '';
+                allTag.onclick = () => handleFilterClick(type, '', allTag);
+                container.appendChild(allTag);
+                
+                // Sort and add others
+                Array.from(set).sort().forEach(v => {
+                    const tag = document.createElement('span');
+                    tag.className = 'filter-tag';
+                    tag.innerText = v;
+                    tag.dataset.value = v;
+                    tag.onclick = () => handleFilterClick(type, v, tag);
+                    container.appendChild(tag);
+                });
+            };
+            
+            renderTags('filter-group-symbol', symbols, 'symbol');
+            renderTags('filter-group-strategy', strategies, 'strategy');
+            renderTags('filter-group-exit', exitTypes, 'exit');
+        }
+        
+        const activeFilters = { symbol: '', strategy: '', exit: '' };
+        
+        function handleFilterClick(type, value, element) {
+            // Update active state
+            activeFilters[type] = value;
+            
+            // Update UI
+            const group = element.parentElement;
+            group.querySelectorAll('.filter-tag').forEach(el => el.classList.remove('active'));
+            element.classList.add('active');
+            
+            filterReports();
+        }
+        
+        function filterReports() {
+            filteredManifest = window.reportManifest.filter(m => {
+                if (activeFilters.symbol && m.meta.symbol !== activeFilters.symbol) return false;
+                if (activeFilters.strategy && m.meta.strategy !== activeFilters.strategy) return false;
+                if (activeFilters.exit && m.meta.exit_type !== activeFilters.exit) return false;
+                return true;
+            });
+            
+            renderSidebar(filteredManifest);
+        }
+
+        function refreshReports() {
+            const oldScript = document.querySelector('script[src^="data_manifest.js"]');
+            if (oldScript) oldScript.remove();
+            
+            const script = document.createElement('script');
+            script.src = 'data_manifest.js?t=' + new Date().getTime();
+            script.onload = () => {
+                if (window.reportManifest) {
+                    renderSidebar(window.reportManifest);
+                }
+            };
+            document.body.appendChild(script);
+        }
+
+
+
+        function renderSidebar(manifest) {
+            const list = document.getElementById('report-list');
+            list.innerHTML = '';
+            
+            // Update total count
+            const countEl = document.getElementById('total-report-count');
+            if (countEl) countEl.innerText = 'Total: ' + manifest.length;
+            
+            // Reset Select All checkbox
+            const selectAllCb = document.getElementById('select-all-checkbox');
+            if (selectAllCb) selectAllCb.checked = false;
+            
+            updateSidebarActions(); // Reset actions footer
+            
+            manifest.forEach((item, index) => {
+                if (!item || !item.summary || !item.meta) {
+                    console.warn('Skipping invalid report item:', item);
+                    return;
+                }
+
+                const li = document.createElement('li');
+                li.className = 'report-item';
+                if (index === 0) li.classList.add('active');
+                
+                const pnl = item.summary.total_pnl || 0;
+                const pnlClass = pnl >= 0 ? 'pnl-positive' : 'pnl-negative';
+                const pnlText = pnl.toFixed(2);
+                const winRate = (item.summary.win_rate || 0).toFixed(1) + '%';
+                
+                // Format Dates (YYYY-MM-DD)
+                const formatDate = (iso) => iso ? iso.split('T')[0] : '?';
+                const startDate = formatDate(item.meta.start);
+                const endDate = formatDate(item.meta.end);
+
+                // Format Generation Time (MM-DD hh:mm)
+                let genTime = '';
+                if (item.meta.timestamp) {
+                    const date = new Date(item.meta.timestamp);
+                    const month = (date.getMonth() + 1).toString().padStart(2, '0');
+                    const day = date.getDate().toString().padStart(2, '0');
+                    const hours = date.getHours().toString().padStart(2, '0');
+                    const minutes = date.getMinutes().toString().padStart(2, '0');
+                    genTime = `${month}-${day} ${hours}:${minutes}`;
+                }
+                
+                // Tags
+                let tagsHtml = '';
+                if (item.meta.symbol) tagsHtml += `<span class="tag-pill">${item.meta.symbol}</span>`;
+                if (item.meta.strategy) tagsHtml += `<span class="tag-pill">${item.meta.strategy}</span>`;
+                if (item.meta.exit_type) tagsHtml += `<span class="tag-pill">${item.meta.exit_type}</span>`;
+                
+                li.innerHTML = `
+                    <div style="display:flex; align-items:flex-start;">
+                        <input type="checkbox" class="report-checkbox" data-id="${item.id}" onclick="event.stopPropagation(); updateSidebarActions();" style="margin-top: 5px;">
+                        <div style="flex:1; margin-left: 10px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                                <div class="report-title" style="margin-bottom:0;">${item.meta.strategy} - ${item.meta.symbol}</div>
+                                <div style="font-size:11px; color:#999;">${genTime}</div>
+                            </div>
+                            <div style="margin-bottom:4px;">${tagsHtml}</div>
+                            <div class="report-meta">${startDate} to ${endDate}</div>
+                            <div class="report-summary">
+                                <span class="${pnlClass}">$${pnlText}</span>
+                                <span>WR: ${winRate}</span>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                
+                li.onclick = (e) => {
+                    // Prevent triggering if clicking checkbox (though stopPropagation handles it, good to be safe)
+                    if (e.target.type === 'checkbox') return;
+                    
+                    document.querySelectorAll('.report-item').forEach(el => el.classList.remove('active'));
+                    li.classList.add('active');
+                    loadReport(item);
+                };
+                
+                list.appendChild(li);
+            });
+        }
+
+        function toggleSelectAll(checkbox) {
+            const checkboxes = document.querySelectorAll('.report-checkbox');
+            checkboxes.forEach(cb => cb.checked = checkbox.checked);
+            updateSidebarActions();
+        }
+
+        function updateSidebarActions() {
+            const checked = document.querySelectorAll('.report-checkbox:checked');
+            const footer = document.getElementById('sidebar-footer');
+            if (checked.length > 0) {
+                footer.style.display = 'flex';
+                document.getElementById('delete-report-btn').innerText = `Delete (${checked.length})`;
+                document.getElementById('compare-report-btn').innerText = `Compare (${checked.length})`;
+            } else {
+                footer.style.display = 'none';
+            }
+        }
+
+        function loadReport(manifestItem) {
+            currentReportId = manifestItem.id;
+            
+            document.getElementById('loading').style.display = 'flex';
+            
+            // Create script tag to load data
+            const script = document.createElement('script');
+            script.src = manifestItem.js_file;
+            script.onload = () => {
+                if (window.reportData) {
+                    renderReport(window.reportData);
+                }
+                document.getElementById('loading').style.display = 'none';
+                document.head.removeChild(script); // Cleanup
+            };
+            script.onerror = () => {
+                alert('Failed to load report data file: ' + manifestItem.js_file);
+                document.getElementById('loading').style.display = 'none';
+            };
+            document.head.appendChild(script);
+        }
+
+        function renderReport(data) {
+            if (!data || !data.meta || !data.summary) {
+                console.error('Invalid report data:', data);
+                return;
+            }
+
+            document.getElementById('welcome-message').style.display = 'none';
+            document.getElementById('report-content').style.display = 'flex';
+            
+            // Meta
+            let tagsHtml = '';
+            if (data.meta.symbol) tagsHtml += `<span class="tag-pill">${data.meta.symbol}</span>`;
+            if (data.meta.strategy) tagsHtml += `<span class="tag-pill">${data.meta.strategy}</span>`;
+            if (data.meta.exit_type) tagsHtml += `<span class="tag-pill">${data.meta.exit_type}</span>`;
+
+            document.getElementById('report-detail-title').innerHTML = `${data.meta.strategy} - ${data.meta.symbol} <span style="font-weight:normal; margin-left:10px;">${tagsHtml}</span>`;
+            document.getElementById('report-detail-date').innerText = `Generated: ${new Date(data.meta.timestamp).toLocaleString()}`;
+            
+            // Command Formatting: one parameter per line, ending with \
+            let formattedCmd = data.meta.command.replace(/ --/g, ' \\<br> --');
+            document.getElementById('report-command').innerHTML = formattedCmd;
+            
+            // Metrics
+            // Calculate Avg Win/Loss Stats
+            const wins = data.trades.filter(t => t.pnl > 0);
+            const losses = data.trades.filter(t => t.pnl <= 0);
+
+            const avgWin = wins.length > 0 ? wins.reduce((sum, t) => sum + t.pnl, 0) / wins.length : 0;
+            const avgLoss = losses.length > 0 ? losses.reduce((sum, t) => sum + t.pnl, 0) / losses.length : 0;
+            
+            // Avg Win/Loss Trade Ratio
+            const avgLossAbs = Math.abs(avgLoss);
+            const winLossRatioPct = avgLossAbs > 0 ? ((avgWin / avgLossAbs) * 100).toFixed(2) : (avgWin > 0 ? '∞' : '0.00');
+            const totalAvg = avgWin + avgLossAbs;
+            const winWidth = totalAvg > 0 ? (avgWin / totalAvg) * 100 : 50;
+            const lossWidth = totalAvg > 0 ? (avgLossAbs / totalAvg) * 100 : 50;
+
+            const metricsHtml = `
+                <div class="metric-item">
+                    <div class="metric-label">Total PnL</div>
+                    <div class="metric-value ${(data.summary.total_pnl >= 0 ? 'pnl-positive' : 'pnl-negative')}">
+                        $${(data.summary.total_pnl || 0).toFixed(2)}
+                    </div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Trades</div>
+                    <div class="metric-value">${data.summary.trade_count || 0}</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Win Rate</div>
+                    <div class="metric-value">${(data.summary.win_rate || 0).toFixed(1)}%</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label" style="display:flex; justify-content:space-between; align-items:center;">
+                        Avg Win / Loss
+                        <span style="font-size:12px; cursor:help;" title="Avg Win / |Avg Loss|">ⓘ</span>
+                    </div>
+                    <div class="metric-value">
+                        <div style="font-size: 24px; font-weight: bold; margin-bottom: 5px;">${winLossRatioPct}%</div>
+                        <div style="display: flex; height: 24px; width: 100%; border-radius: 4px; overflow: hidden; font-size: 13px; line-height: 24px; font-weight: 500;">
+                            <div style="background-color: #22c55e; color: #000; padding: 0 8px; width: ${winWidth}%; white-space: nowrap; overflow: hidden;">$${avgWin.toFixed(2)}</div>
+                            <div style="background-color: #ef4444; color: #000; padding: 0 8px; width: ${lossWidth}%; white-space: nowrap; overflow: hidden;">$${avgLossAbs.toFixed(2)}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Win/Loss</div>
+                    <div class="metric-value">
+                        <span class="pnl-positive">${data.summary.win_count || 0}</span> / 
+                        <span class="pnl-negative">${data.summary.loss_count || 0}</span>
+                    </div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Avg Daily Trades</div>
+                    <div class="metric-value">${(data.summary.avg_daily_trades || 0).toFixed(1)}</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Avg Holding Time</div>
+                    <div class="metric-value">${data.summary.avg_holding_time || '0s'}</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Profit Factor</div>
+                    <div class="metric-value">${(data.summary.profit_factor || 0).toFixed(2)}</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Max Drawdown</div>
+                    <div class="metric-value" style="color: #cf1322;">$${(data.summary.max_drawdown || 0).toFixed(2)}</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Sharpe Ratio</div>
+                    <div class="metric-value">${(data.summary.sharpe_ratio || 0).toFixed(2)}</div>
+                </div>
+            `;
+            document.getElementById('metrics-grid').innerHTML = metricsHtml;
+            
+            // Chart Setup
+            setupChart(data);
+            setupEquityChart(data);
+            
+            // Trade Table
+            currentTrades = data.trades;
+            renderTradeTable(1);
+        }
+        
+        function renderTradeTable(page) {
+            tradePage = page;
+            const start = (page - 1) * TRADES_PER_PAGE;
+            const end = start + TRADES_PER_PAGE;
+            const pageTrades = currentTrades.slice(start, end);
+            
+            const tbody = document.querySelector('#trade-table tbody');
+            tbody.innerHTML = '';
+            
+            pageTrades.forEach((trade, idx) => {
+                const tr = document.createElement('tr');
+                const pnlClass = trade.pnl >= 0 ? 'tag-win' : 'tag-loss';
+                const formattedReason = formatExitReason(trade.exit_reason);
+                tr.innerHTML = `
+                    <td>${start + idx + 1}</td>
+                    <td><span class="tag tag-${trade.side}">${trade.side}</span></td>
+                    <td>${new Date(trade.entry_time).toLocaleString()}</td>
+                    <td>${trade.entry_price.toFixed(2)}</td>
+                    <td>${new Date(trade.exit_time).toLocaleString()}</td>
+                    <td>${trade.exit_price.toFixed(2)}</td>
+                    <td class="${pnlClass}">${trade.pnl.toFixed(2)}</td>
+                    <td>${formattedReason}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+            
+            renderPaginationControls();
+        }
+
+        function formatExitReason(reason) {
+            if (!reason) return '-';
+            if (reason === 'stop_loss' || reason.includes('stop')) return '<span class="badge-sl">Stop Loss</span>';
+            if (reason === 'take_profit' || reason.includes('profit')) return '<span class="badge-tp">Take Profit</span>';
+            return `<span class="badge-strategy">${reason}</span>`;
+        }
+
+        function renderPaginationControls() {
+            const container = document.getElementById('trade-pagination');
+            if (!container) return;
+            
+            const totalPages = Math.ceil(currentTrades.length / TRADES_PER_PAGE);
+            if (totalPages <= 1) {
+                container.innerHTML = '';
+                return;
+            }
+            
+            container.innerHTML = `
+                <span>Page ${tradePage} of ${totalPages}</span>
+                <button class="page-btn" onclick="changeTradePage(${tradePage - 1})" ${tradePage === 1 ? 'disabled' : ''}>Prev</button>
+                <button class="page-btn" onclick="changeTradePage(${tradePage + 1})" ${tradePage === totalPages ? 'disabled' : ''}>Next</button>
+            `;
+        }
+        
+        function changeTradePage(newPage) {
+            if (newPage < 1 || newPage > Math.ceil(currentTrades.length / TRADES_PER_PAGE)) return;
+            renderTradeTable(newPage);
+        }
+        
+        function setupEquityChart(reportData) {
+            const container = document.getElementById('equity-chart-container');
+            // Ensure container is relative for legend positioning
+            container.style.position = 'relative';
+            
+            // Clear but preserve legend if we want? No, rebuild it.
+            container.innerHTML = '';
+            
+            // Create Legend
+            const legend = document.createElement('div');
+            legend.className = 'chart-legend';
+            legend.style.cssText = `
+                position: absolute; 
+                left: 50%; 
+                top: 10px; 
+                transform: translateX(-50%);
+                z-index: 2; 
+                font-size: 12px; 
+                font-weight: 300; 
+                background: rgba(255, 255, 255, 0.9); 
+                padding: 6px 12px; 
+                border-radius: 4px; 
+                pointer-events: none; 
+                border: 1px solid #eee; 
+                box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+                display: flex;
+                gap: 15px;
+                white-space: nowrap;
+            `;
+            container.appendChild(legend);
+
+            // Add Axis Labels (HTML Overlays)
+            // Move labels further out or adjust chart margin via layout options?
+            // Actually, best way is to set rightPriceScale.scaleMargins and visible:true
+            // But we want custom text labels. Let's position them better.
+            
+            // Axis labels are now handled by flex container in HTML structure
+            
+            const equityData = reportData.equity_curve || [];
+            const benchmarkData = reportData.benchmark_curve || [];
+            
+            // Sort data
+            const sortedEquity = [...equityData].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+            const sortedBenchmark = [...benchmarkData].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+            
+            if (sortedEquity.length === 0) {
+                container.innerHTML = '<div style="display:flex;height:100%;align-items:center;justify-content:center;color:#888;">No equity data available</div>';
+                return;
+            }
+
+            // Date Range (X-Axis)
+            const startDate = new Date(reportData.meta.start);
+            const endDate = new Date(reportData.meta.end);
+            
+            // Create daily timeline
+            const days = [];
+            const toDay = (d) => d.toISOString().split('T')[0];
+            for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
+                days.push(toDay(d));
+            }
+            
+            const dailySeriesData = [];     // Cumulative Equity
+            const dailyPnLData = [];        // Daily Change
+            const drawdownData = [];        // Daily Drawdown
+            const benchmarkSeriesData = []; // Benchmark
+            
+            let eqIdx = 0;
+            let bmIdx = 0;
+            let lastEq = 0;
+            let lastBm = 0;
+            // Build Daily Series & Benchmark
+            let runningMaxEquity = 0;
+            let lastDayEquity = 0;
+            
+            // Need to align benchmark with equity timeline
+
+            days.forEach(day => {
+                // Find last equity point <= day 23:59:59
+                while(eqIdx < sortedEquity.length) {
+                    const pt = sortedEquity[eqIdx];
+                    const ptDate = toDay(new Date(pt.timestamp));
+                    if (ptDate > day) break; 
+                    lastEq = pt.value;
+                    eqIdx++;
+                }
+                
+                // Find last benchmark point <= day
+                while(bmIdx < sortedBenchmark.length) {
+                    const pt = sortedBenchmark[bmIdx];
+                    const ptDate = toDay(new Date(pt.timestamp));
+                    if (ptDate > day) break;
+                    lastBm = pt.value;
+                    bmIdx++;
+                }
+                
+                if (lastEq > runningMaxEquity) runningMaxEquity = lastEq;
+                const dd = runningMaxEquity - lastEq; // Positive value: Distance from peak
+                const dayPnL = lastEq - lastDayEquity;
+                
+                dailySeriesData.push({ time: day, value: lastEq });
+                dailyPnLData.push({ 
+                    time: day, 
+                    value: dayPnL, 
+                    color: dayPnL >= 0 ? 'rgba(76, 175, 80, 0.5)' : 'rgba(255, 82, 82, 0.5)' 
+                });
+                drawdownData.push({ time: day, value: dd });
+                benchmarkSeriesData.push({ time: day, value: lastBm });
+                
+                lastDayEquity = lastEq;
+            });
+
+            // Create Chart
+            if (equityChart) { equityChart.remove(); equityChart = null; }
+            
+            equityChart = LightweightCharts.createChart(container, {
+                width: container.clientWidth,
+                height: 300,
+                layout: { background: { color: '#ffffff' }, textColor: '#333' },
+                grid: { vertLines: { color: '#f0f0f0' }, horzLines: { color: '#f0f0f0' } },
+                rightPriceScale: { visible: true, borderColor: '#ddd' },
+                leftPriceScale: { visible: true, borderColor: '#ddd' },
+                timeScale: { borderColor: '#ddd' },
+            });
+            
+            // Series
+            const equitySeries = equityChart.addLineSeries({
+                color: '#2196F3',
+                lineWidth: 2,
+                title: 'Cumulative PnL',
+                priceScaleId: 'right',
+            });
+            equitySeries.setData(dailySeriesData);
+            
+            const benchmarkSeries = equityChart.addLineSeries({
+                color: '#9C27B0',
+                lineWidth: 2,
+                lineStyle: 2,
+                title: 'Buy & Hold',
+                priceScaleId: 'right',
+            });
+            benchmarkSeries.setData(benchmarkSeriesData);
+            
+            const drawdownSeries = equityChart.addLineSeries({
+                color: '#F44336',
+                lineWidth: 1,
+                title: 'Drawdown',
+                priceScaleId: 'left',
+            });
+            drawdownSeries.setData(drawdownData);
+            
+            equityChart.priceScale('pnl-scale').applyOptions({
+                scaleMargins: { top: 0.8, bottom: 0 },
+                visible: false, // Keep invisible to avoid clutter, label is enough
+            });
+            
+            const dailyPnLSeries = equityChart.addHistogramSeries({
+                priceScaleId: 'pnl-scale',
+                title: 'Daily PnL',
+                color: '#26a69a',
+            });
+            dailyPnLSeries.setData(dailyPnLData);
+            
+            // Legend
+            const updateLegend = (param) => {
+                const getVal = (series) => {
+                    if (param && param.seriesData) {
+                        const v = param.seriesData.get(series);
+                        return v !== undefined ? (v.value !== undefined ? v.value : v) : null;
+                    }
+                    return null;
+                };
+                
+                const eqVal = getVal(equitySeries);
+                const bmVal = getVal(benchmarkSeries);
+                const ddVal = getVal(drawdownSeries);
+                const pnlVal = getVal(dailyPnLSeries);
+                
+                const fmt = (v) => (v !== null && !isNaN(v)) ? v.toFixed(2) : '-';
+                
+                legend.innerHTML = `
+                    <div class="legend-item"><span class="legend-color" style="background:#2196F3"></span><span class="legend-label">Cumulative PnL: ${fmt(eqVal)}</span></div>
+                    <div class="legend-item"><span class="legend-color" style="background:#9C27B0"></span><span class="legend-label">Buy & Hold: ${fmt(bmVal)}</span></div>
+                    <div class="legend-item"><span class="legend-color" style="background:#F44336"></span><span class="legend-label">Drawdown: ${fmt(ddVal)}</span></div>
+                    <div class="legend-item"><span class="legend-color" style="background:#4CAF50"></span><span class="legend-label">Daily PnL: ${fmt(pnlVal)}</span></div>
+                `;
+            };
+            
+            updateLegend();
+            equityChart.subscribeCrosshairMove(updateLegend);
+        }
+        
+        async function setupChart(reportData) {
+            const container = document.getElementById('chart-container');
+            const intervalSelect = document.getElementById('interval-select');
+            
+            // Clear existing
+            container.innerHTML = '';
+            intervalSelect.innerHTML = '';
+            
+            // Populate intervals
+            let intervals = Object.keys(reportData.candles || {});
+            
+            // If no embedded candles, try to use configured intervals from meta
+            if (intervals.length === 0 && reportData.meta.intervals) {
+                intervals = reportData.meta.intervals;
+            }
+
+            if (intervals.length === 0) {
+                container.innerHTML = 'No candle data available';
+                return;
+            }
+            
+            intervals.forEach(intv => {
+                const opt = document.createElement('option');
+                opt.value = intv;
+                opt.text = intv;
+                intervalSelect.appendChild(opt);
+            });
+            
+            intervalSelect.onchange = () => {
+                renderCandleChart(reportData, intervalSelect.value);
+            };
+            
+            // Render first interval
+            await renderCandleChart(reportData, intervals[0]);
+        }
+        
+        async function renderCandleChart(reportData, interval) {
+            const container = document.getElementById('chart-container');
+            container.innerHTML = 'Loading chart data...';
+            
+            // Get candles: either from embedded data or fetch from API
+            let candles = (reportData.candles && reportData.candles[interval]) ? reportData.candles[interval] : [];
+            
+            if (candles.length === 0) {
+                try {
+                    // Normalize interval for API: 1m -> bar_1m
+                    const timeframe = `bar_${interval}`;
+                    const symbol = reportData.meta.symbol;
+                    const start = reportData.meta.start;
+                    const end = reportData.meta.end;
+                    
+                    // Try fetching from local market data service
+                    const url = `http://localhost:8102/market/historical?symbol=${symbol}&timeframe=${timeframe}&start=${start}&end=${end}`;
+                    const resp = await fetch(url);
+                    if (!resp.ok) throw new Error(`API Error: ${resp.status}`);
+                    const data = await resp.json();
+                    
+                    if (data.items) {
+                        candles = data.items.map(item => ({
+                            start: item.timestamp,
+                            open: item.open,
+                            high: item.high,
+                            low: item.low,
+                            close: item.close,
+                            volume: item.volume
+                        }));
+                    }
+                } catch (e) {
+                    console.error('Failed to fetch candles:', e);
+                    container.innerHTML = `Failed to load candle data: ${e.message}. <br>Ensure Market Data Service is running at http://localhost:8102`;
+                    return;
+                }
+            }
+            
+            container.innerHTML = ''; // Clear loading message
+            
+            if (candles.length === 0) {
+                container.innerHTML = 'No data found for this interval.';
+                return;
+            }
+
+            const chart = LightweightCharts.createChart(container, {
+                layout: { background: { color: '#ffffff' }, textColor: '#333' },
+                grid: { vertLines: { color: '#f0f0f0' }, horzLines: { color: '#f0f0f0' } },
+                timeScale: { timeVisible: true, secondsVisible: false },
+            });
+            currentChart = chart;
+            
+            const series = chart.addCandlestickSeries();
+            candleSeries = series;
+            
+            // Map to lightweight-charts format
+            const chartData = candles.map(c => ({
+                time: new Date(c.start).getTime() / 1000,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+            }));
+            
+            // Sort just in case
+            chartData.sort((a, b) => a.time - b.time);
+            series.setData(chartData);
+            
+            // Markers (Trades)
+            const markers = [];
+            const trades = reportData.trades || [];
+            
+            trades.forEach(trade => {
+                const entryTime = new Date(trade.entry_time).getTime() / 1000;
+                const exitTime = new Date(trade.exit_time).getTime() / 1000;
+                
+                // Entry Marker
+                markers.push({
+                    time: entryTime,
+                    position: trade.side === 'LONG' ? 'belowBar' : 'aboveBar',
+                    color: trade.side === 'LONG' ? '#4CAF50' : '#F44336',
+                    shape: trade.side === 'LONG' ? 'arrowUp' : 'arrowDown',
+                    text: '', // No text as requested
+                });
+                
+                // Exit Marker
+                markers.push({
+                    time: exitTime,
+                    position: trade.side === 'LONG' ? 'aboveBar' : 'belowBar',
+                    color: trade.side === 'LONG' ? '#F44336' : '#4CAF50',
+                    shape: trade.side === 'LONG' ? 'arrowDown' : 'arrowUp',
+                    text: '', // No text as requested
+                });
+            });
+            
+            // Sort markers by time
+            markers.sort((a, b) => a.time - b.time);
+            series.setMarkers(markers);
+            
+            chart.timeScale().fitContent();
+        }
+
+        // Delete Logic
+        async function deleteSelectedReports() {
+            const checkboxes = document.querySelectorAll('.report-checkbox:checked');
+            const ids = Array.from(checkboxes).map(cb => cb.dataset.id);
+            
+            if (ids.length === 0) {
+                alert('No reports selected.');
+                return;
+            }
+            
+            if (!confirm(`Are you sure you want to delete ${ids.length} reports?`)) {
+                return;
+            }
+            
+            let deletedCount = 0;
+            const errors = [];
+            
+            for (const id of ids) {
+                try {
+                    // Use API Gateway port 8000
+                    const response = await fetch(`http://localhost:8000/api/reports/${id}`, {
+                        method: 'DELETE'
+                    });
+                    
+                    if (response.ok) {
+                        deletedCount++;
+                    } else {
+                        errors.push(`Failed to delete ${id}: ${response.statusText}`);
+                    }
+                } catch (e) {
+                    errors.push(`Error deleting ${id}: ${e.message}`);
+                }
+            }
+            
+            if (deletedCount > 0) {
+                alert(`Successfully deleted ${deletedCount} reports.`);
+                // Reload page to refresh manifest
+                window.location.reload();
+            }
+            
+            if (errors.length > 0) {
+                alert('Errors occurred:\n' + errors.join('\n'));
+            }
+        }
+
+        // Comparison Logic
+        let comparisonData = [];
+        let compareSortField = 'total_pnl';
+        let compareSortDir = 'desc';
+
+        function compareSelectedReports() {
+            const checkboxes = document.querySelectorAll('.report-checkbox:checked');
+            const ids = Array.from(checkboxes).map(cb => cb.dataset.id);
+            
+            if (ids.length < 1) {
+                alert('Select at least 1 report to compare.');
+                return;
+            }
+            
+            console.log("Comparing IDs:", ids);
+
+            // Filter data
+            if (!window.reportManifest) {
+                alert("Report data not loaded.");
+                return;
+            }
+
+            comparisonData = window.reportManifest.filter(r => ids.includes(r.id));
+            console.log("Comparison Data:", comparisonData);
+            
+            if (comparisonData.length === 0) {
+                alert("No data found for selected reports.");
+                return;
+            }
+
+            // Default Sort
+            sortData();
+            
+            // Force remove old modal to ensure clean render
+            const oldModal = document.getElementById('compare-modal');
+            if (oldModal) oldModal.remove();
+
+            // Build Comparison Modal
+            const modal = document.createElement('div');
+            modal.id = 'compare-modal';
+            modal.className = 'modal-overlay';
+            document.body.appendChild(modal);
+            
+            modal.innerHTML = `
+                <div class="modal-content" style="width: 95%; max-width: 1400px; max-height: 90vh; display:flex; flex-direction:column; background: white; color: black;">
+                    <div class="modal-header">
+                        <h3 style="margin:0;">Performance Comparison</h3>
+                        <button onclick="document.getElementById('compare-modal').style.display='none'" style="border:none;background:none;font-size:20px;cursor:pointer;">&times;</button>
+                    </div>
+                    <div class="modal-body" style="padding:0; overflow:hidden; display:flex; flex-direction:column; min-height: 200px; flex: 1;">
+                        <div style="overflow: auto; flex:1; width: 100%;">
+                            <table id="comparison-table" style="width:100%; border-collapse: separate; border-spacing: 0; min-width: 800px;">
+                                <thead style="background: #f8f9fa; position: sticky; top: 0; z-index: 10;"></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            // Render Table
+            try {
+                // Small delay to ensure DOM is ready (though innerHTML is sync)
+                const tableEl = modal.querySelector('#comparison-table');
+                renderComparisonTable(tableEl);
+            } catch (e) {
+                console.error("Render error:", e);
+                modal.querySelector('.modal-body').innerHTML = `<div style="padding:20px; color:red;">Error rendering table: ${e.message}</div>`;
+            }
+            
+            modal.style.display = 'flex';
+        }
+
+        function sortComparison(field) {
+            if (compareSortField === field) {
+                compareSortDir = compareSortDir === 'asc' ? 'desc' : 'asc';
+            } else {
+                compareSortField = field;
+                compareSortDir = 'desc';
+            }
+            sortData();
+            renderComparisonTable();
+        }
+
+        function sortData() {
+            const columns = getComparisonColumns();
+            const colDef = columns.find(c => c.id === compareSortField);
+            if (!colDef) return;
+
+            comparisonData.sort((a, b) => {
+                let valA = colDef.getValue(a);
+                let valB = colDef.getValue(b);
+                
+                if (colDef.sortValue) {
+                    valA = colDef.sortValue(a);
+                    valB = colDef.sortValue(b);
+                }
+
+                if (valA == null) valA = -Infinity;
+                if (valB == null) valB = -Infinity;
+                
+                if (typeof valA === 'string') valA = valA.toLowerCase();
+                if (typeof valB === 'string') valB = valB.toLowerCase();
+                
+                if (valA < valB) return compareSortDir === 'asc' ? -1 : 1;
+                if (valA > valB) return compareSortDir === 'asc' ? 1 : -1;
+                return 0;
+            });
+        }
+
+        function getComparisonColumns() {
+            return [
+                { id: 'strategy', label: 'Strategy', getValue: m => m.meta?.strategy || '-' },
+                { id: 'symbol', label: 'Symbol', getValue: m => m.meta?.symbol || '-' },
+                { id: 'exit', label: 'Exit Params', getValue: m => formatExitParams(m.meta || {}) },
+                { id: 'total_pnl', label: 'Total PnL', getValue: m => m.summary?.total_pnl, fmt: v => `$${(v||0).toFixed(2)}`, cls: v => (v||0) >= 0 ? 'pnl-positive' : 'pnl-negative' },
+                { id: 'trade_count', label: 'Trades', getValue: m => m.summary?.trade_count },
+                { id: 'win_rate', label: 'Win Rate', getValue: m => m.summary?.win_rate, fmt: v => `${(v||0).toFixed(1)}%` },
+                { id: 'win_loss', label: 'W/L', getValue: m => `${m.summary?.win_count||0}/${m.summary?.loss_count||0}`, sortValue: m => m.summary?.win_count },
+                { id: 'avg_daily', label: 'Avg Daily', getValue: m => m.summary?.avg_daily_trades, fmt: v => (v||0).toFixed(1) },
+                { id: 'avg_hold', label: 'Avg Hold', getValue: m => m.summary?.avg_holding_time },
+                { id: 'profit_factor', label: 'PF', getValue: m => m.summary?.profit_factor, fmt: v => (v||0).toFixed(2) },
+                { id: 'max_drawdown', label: 'Max DD', getValue: m => m.summary?.max_drawdown, fmt: v => `$${(v||0).toFixed(2)}`, cls: () => 'pnl-negative' },
+                { id: 'sharpe_ratio', label: 'Sharpe', getValue: m => m.summary?.sharpe_ratio, fmt: v => (v||0).toFixed(2) },
+                { id: 'avg_win', label: 'Avg Win', getValue: m => (m.summary?.gross_profit / (m.summary?.win_count || 1)) || 0, fmt: v => `$${v.toFixed(2)}`, cls: () => 'pnl-positive' },
+                { id: 'avg_loss', label: 'Avg Loss', getValue: m => -1 * Math.abs(m.summary?.gross_loss / (m.summary?.loss_count || 1)) || 0, fmt: v => `$${v.toFixed(2)}`, cls: () => 'pnl-negative' }
+            ];
+        }
+
+        function renderComparisonTable(tableEl) {
+            const table = tableEl || document.getElementById('comparison-table');
+            if (!table) return;
+            const thead = table.querySelector('thead');
+            const tbody = table.querySelector('tbody');
+            const columns = getComparisonColumns();
+            
+            // Render Head
+            thead.innerHTML = '<tr>' + columns.map(col => {
+                const sortIcon = col.id === compareSortField ? (compareSortDir === 'asc' ? ' ↑' : ' ↓') : '';
+                return `<th onclick="sortComparison('${col.id}')" style="cursor:pointer; user-select:none; white-space:nowrap; padding:10px; border-bottom:2px solid #ddd; background:#f8f9fa;">${col.label}${sortIcon}</th>`;
+            }).join('') + '</tr>';
+            
+            // Render Body
+            tbody.innerHTML = comparisonData.map(m => {
+                return '<tr style="border-bottom:1px solid #eee;">' + columns.map(col => {
+                    const rawVal = col.getValue(m);
+                    const displayVal = col.fmt && rawVal != null ? col.fmt(rawVal) : rawVal;
+                    const cls = col.cls ? col.cls(rawVal) : '';
+                    const safeVal = (displayVal === undefined || displayVal === null) ? '-' : displayVal;
+                    return `<td class="${cls}" style="padding:8px 10px; white-space:nowrap; border-bottom:1px solid #eee;">${safeVal}</td>`;
+                }).join('') + '</tr>';
+            }).join('');
+        }
+
+        function formatExitParams(meta) {
+            const parts = [];
+            if (meta.exit_type) parts.push(meta.exit_type);
+            
+            if (meta.exit_type === 'fixed') {
+                if (meta.rr_ratio) parts.push(`RR:${meta.rr_ratio}`);
+                if (meta.risk_amount) parts.push(`Risk:${meta.risk_amount}`);
+            } else if (meta.exit_type === 'atr' || meta.exit_type === 'trail_atr') {
+                if (meta.atr_period) parts.push(`P:${meta.atr_period}`);
+                if (meta.atr_mult) parts.push(`M:${meta.atr_mult}`);
+                if (meta.atr_timeframe) parts.push(`TF:${meta.atr_timeframe}`);
+            }
+            return parts.join(' ');
+        }
+    </script>
+    <!-- Batch Config Modal -->
+    <div id="batch-modal" class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 style="margin:0;">Batch Simulation Generator</h3>
+                <button onclick="document.getElementById('batch-modal').style.display='none'" style="border:none;background:none;font-size:20px;cursor:pointer;">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-section">
+                    <h4>Fixed Parameters</h4>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Start Date</label>
+                            <input type="date" id="batch-start" value="2024-01-01">
+                        </div>
+                        <div class="form-group">
+                            <label>End Date</label>
+                            <input type="date" id="batch-end" value="2025-12-31">
+                        </div>
+                        <div class="form-group">
+                            <label>Warmup Days</label>
+                            <input type="number" id="batch-warmup" value="5">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Market Data URL</label>
+                            <input type="text" id="batch-url" value="http://localhost:8102">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <h4>Symbols</h4>
+                    <div class="symbol-input-container">
+                        <input type="text" id="new-symbol-input" placeholder="e.g. MNQ" style="flex:1; padding:6px; border:1px solid #ddd; border-radius:4px;">
+                        <button onclick="addBatchSymbol()" style="padding:6px 12px; cursor:pointer;">Add</button>
+                    </div>
+                    <div class="symbol-tags-container" id="batch-symbols">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <h4>Strategies</h4>
+                    <div id="batch-strategies">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                        <h4 style="margin:0; border:none;">Exit Scenarios</h4>
+                        <button onclick="addExitScenario()" style="padding:4px 8px; font-size:11px; cursor:pointer;">+ Add Scenario</button>
+                    </div>
+                    <div id="exit-scenarios-container">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <div id="batch-count" style="margin-right:auto; font-size:13px; color:#666;">Total Combinations: 0</div>
+                <button onclick="generateBatchConfig()" style="background:#1890ff; color:white; border:none; padding:8px 16px; border-radius:4px; cursor:pointer;">Generate JSON</button>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
