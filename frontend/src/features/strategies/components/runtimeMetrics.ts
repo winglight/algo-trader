@@ -29,6 +29,7 @@ export interface DomRuntimeMetricsViewModel {
   dataPushSubscription: string | null;
   dataPushSymbol: string | null;
   dataPushLastTimestamp: string | null;
+  subscriptionStatuses: DomSubscriptionStatusEntry[];
   runtimeSeconds: number | null;
   domMessages: number | null;
   thresholdHits: number | null;
@@ -39,6 +40,12 @@ export interface DomRuntimeMetricsViewModel {
   takeProfitEnabled: boolean | null;
   takeProfitPrice: number | null;
   dataFeedLogs: RuntimeLogEntry[];
+}
+
+export interface DomSubscriptionStatusEntry {
+  symbol: string;
+  interval: string | null;
+  subscribedAt: string | null;
 }
 
 export interface RuntimeMetricItem {
@@ -189,6 +196,38 @@ const resolveRuntimeLocale = (): string => {
     }
   }
   return 'zh-CN';
+};
+
+const normalizeIntervalText = (value: unknown): string | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value % 60 === 0 ? `${Math.floor(value / 60)}m` : `${value}s`;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (!text) return null;
+    let match = text.match(/^([0-9]+)\s*m(?:in(?:ute)?s?)?$/);
+    if (match) return `${Number(match[1])}m`;
+    match = text.match(/^([0-9]+)\s*s(?:ec(?:ond)?s?)?$/);
+    if (match) return `${Number(match[1])}s`;
+    match = text.match(/^([0-9]+)\s*h(?:our)?s?$/);
+    if (match) return `${Number(match[1])}h`;
+    match = text.match(/^(?:bar|candle|kline)[_\-\s]?([0-9]+)m$/);
+    if (match) return `${Number(match[1])}m`;
+    match = text.match(/^pt([0-9]+)m$/);
+    if (match) return `${Number(match[1])}m`;
+    match = text.match(/^pt([0-9]+)s$/);
+    if (match) return `${Number(match[1])}s`;
+    match = text.match(/^([0-9]+)$/);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > 0) return n % 60 === 0 ? `${Math.floor(n / 60)}m` : `${n}s`;
+    }
+    match = text.match(/^([0-9]+)m$/);
+    if (match) return `${Number(match[1])}m`;
+    match = text.match(/^([0-9]+)s$/);
+    if (match) return `${Number(match[1])}s`;
+  }
+  return null;
 };
 
 const pickNumber = (...values: unknown[]): number | null => {
@@ -1867,38 +1906,6 @@ export const buildKlineRuntimeMetrics = (
     | Record<string, unknown>
     | null;
 
-  const normalizeIntervalText = (value: unknown): string | null => {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-      return value % 60 === 0 ? `${Math.floor(value / 60)}m` : `${value}s`;
-    }
-    if (typeof value === 'string') {
-      const text = value.trim().toLowerCase();
-      if (!text) return null;
-      let m = text.match(/^([0-9]+)\s*m(?:in(?:ute)?s?)?$/);
-      if (m) return `${Number(m[1])}m`;
-      m = text.match(/^([0-9]+)\s*s(?:ec(?:ond)?s?)?$/);
-      if (m) return `${Number(m[1])}s`;
-      m = text.match(/^([0-9]+)\s*h(?:our)?s?$/);
-      if (m) return `${Number(m[1])}h`;
-      m = text.match(/^(?:bar|candle|kline)[_\-\s]?([0-9]+)m$/);
-      if (m) return `${Number(m[1])}m`;
-      m = text.match(/^pt([0-9]+)m$/);
-      if (m) return `${Number(m[1])}m`;
-      m = text.match(/^pt([0-9]+)s$/);
-      if (m) return `${Number(m[1])}s`;
-      m = text.match(/^([0-9]+)$/);
-      if (m) {
-        const n = Number(m[1]);
-        if (Number.isFinite(n) && n > 0) return n % 60 === 0 ? `${Math.floor(n / 60)}m` : `${n}s`;
-      }
-      m = text.match(/^([0-9]+)m$/);
-      if (m) return `${Number(m[1])}m`;
-      m = text.match(/^([0-9]+)s$/);
-      if (m) return `${Number(m[1])}s`;
-    }
-    return null;
-  };
-
   const rawInterval = pickString(
     summaryRecord?.['interval'],
     summaryRecord?.['candle_interval'],
@@ -2117,11 +2124,77 @@ const DATA_PUSH_SYMBOL_KEYS = [
   'code'
 ];
 
+const SUBSCRIPTION_INTERVAL_KEYS = [
+  'interval',
+  'timeframe',
+  'subscription_interval',
+  'bar_interval',
+  'barInterval',
+  'candle_interval',
+  'candleInterval',
+  'kline_interval',
+  'klineInterval'
+];
+
+const SUBSCRIPTION_TIMESTAMP_KEYS = [
+  'subscribed_at',
+  'subscribedAt',
+  'created_at',
+  'createdAt',
+  'timestamp',
+  'time',
+  'updated_at',
+  'updatedAt'
+];
+
 const extractDataPushSymbol = (record: Record<string, unknown> | null): string | null => {
   if (!record) {
     return null;
   }
   return pickString(...DATA_PUSH_SYMBOL_KEYS.map((key) => record[key]));
+};
+
+const collectSubscriptionStatuses = (
+  records: Record<string, unknown>[],
+  fallbackSymbol: string | null
+): DomSubscriptionStatusEntry[] => {
+  const entries: DomSubscriptionStatusEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const record of records) {
+    if (!record) {
+      continue;
+    }
+    const symbolValue = extractDataPushSymbol(record) ?? fallbackSymbol ?? '—';
+    const intervalRaw = pickString(...SUBSCRIPTION_INTERVAL_KEYS.map((key) => record[key]));
+    const intervalSeconds = pickNumber(record.intervalSeconds, record.interval_seconds, record.bar_seconds);
+    const barMinutes = pickNumber(record.bar_minutes, record.barMinutes);
+    const interval =
+      normalizeIntervalText(intervalRaw) ??
+      (typeof barMinutes === 'number' && Number.isFinite(barMinutes) && barMinutes > 0
+        ? `${Math.floor(barMinutes)}m`
+        : null) ??
+      normalizeIntervalText(intervalSeconds) ??
+      intervalRaw ??
+      null;
+    const subscribedAtRaw = SUBSCRIPTION_TIMESTAMP_KEYS.map((key) => record[key]).find(
+      (value) => value !== undefined && value !== null
+    );
+    const subscribedAt = parseDomTimestamp(subscribedAtRaw) ?? toStringOrNull(subscribedAtRaw);
+
+    const key = `${symbolValue}-${interval ?? ''}-${subscribedAt ?? ''}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    entries.push({
+      symbol: symbolValue,
+      interval,
+      subscribedAt
+    });
+  }
+
+  return entries;
 };
 
 const normalizeDataPushCollection = (value: unknown): Record<string, unknown>[] => {
@@ -2198,9 +2271,11 @@ const buildDomRuntimeMetricsEntry = (
   options: {
     dataPushRecord?: Record<string, unknown> | null;
     subscriptionRecord?: Record<string, unknown> | null;
+    subscriptionRecords?: Record<string, unknown>[];
     symbolOverride?: string | null;
     includeSnapshotLogs?: boolean;
     includeSnapshotDataPush?: boolean;
+    includeSnapshotSubscriptions?: boolean;
   }
 ): DomRuntimeMetricsViewModel => {
   const snapshot = runtime?.snapshot ?? null;
@@ -2218,6 +2293,12 @@ const buildDomRuntimeMetricsEntry = (
     options.subscriptionRecord ??
     (fallbackDataPush as Record<string, unknown> | null) ??
     null;
+  const fallbackSubscriptions =
+    options.includeSnapshotSubscriptions !== false
+      ? normalizeDataPushCollection((snapshot as Record<string, unknown> | null)?.['subscriptions'])
+      : [];
+  const subscriptionRecords =
+    options.subscriptionRecords ?? (options.subscriptionRecord ? [options.subscriptionRecord] : fallbackSubscriptions);
   const getDataPushValue = (key: string): unknown => {
     const dataPushValue = options.dataPushRecord ? options.dataPushRecord[key] : undefined;
     if (dataPushValue !== undefined) {
@@ -2296,6 +2377,8 @@ const buildDomRuntimeMetricsEntry = (
     getSummaryValue('data_push_symbol'),
     summary?.primary_symbol
   );
+
+  const subscriptionStatuses = collectSubscriptionStatuses(subscriptionRecords, dataPushSymbol);
 
   const dataPushLastTimestamp = parseDomTimestamp(
     getDataPushValue('last_data_timestamp') ?? getSummaryValue('last_data_timestamp')
@@ -2412,6 +2495,7 @@ const buildDomRuntimeMetricsEntry = (
     dataPushSubscription,
     dataPushSymbol,
     dataPushLastTimestamp,
+    subscriptionStatuses,
     runtimeSeconds,
     domMessages,
     thresholdHits,
@@ -2434,7 +2518,8 @@ export const buildDomRuntimeMetrics = (
     return [
       buildDomRuntimeMetricsEntry(runtime, {
         includeSnapshotLogs: true,
-        includeSnapshotDataPush: true
+        includeSnapshotDataPush: true,
+        includeSnapshotSubscriptions: true
       })
     ];
   }
@@ -2446,9 +2531,11 @@ export const buildDomRuntimeMetrics = (
     return buildDomRuntimeMetricsEntry(runtime, {
       dataPushRecord,
       subscriptionRecord,
+      subscriptionRecords: source.subscriptionRecords,
       symbolOverride: source.symbol,
       includeSnapshotLogs,
-      includeSnapshotDataPush: false
+      includeSnapshotDataPush: false,
+      includeSnapshotSubscriptions: false
     });
   });
 };

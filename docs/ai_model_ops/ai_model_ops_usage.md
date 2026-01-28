@@ -48,6 +48,9 @@ The FastAPI proxy builds the response by inspecting the dataset cache on disk, s
 
 **Preparation guidance:**
 - Keep the cache directory (`data.cache.path`) populated with recent parquet bars so the generator can honour your lookback without hitting upstream services.【F:config/ai_model_ops.yml†L8-L12】【F:src/server/routes/ai_model_ops.py†L1034-L1070】
+- Minimal local seed (downloads candles + writes dataset cache/metadata):  
+  `python scripts/ai/download_market_data.py --symbol BTC-USDT --interval 1h --start 2024-01-01T00:00:00+00:00 --end 2024-02-01T00:00:00+00:00`  
+  This command pulls bars from the Market Data service, persists parquet files under `data/market-data`, and caches a default dataset split under `data/cache/trend` for the workbench to preview.【F:scripts/ai/download_market_data.py†L1-L214】
 - Use synthetic gap filling sparingly: the toggle calls through to the model-ops service, which can stitch artificial rows but may mask data quality issues. The workbench exposes the toggle state so you can audit whether synthetic augmentation is active before submitting jobs.【F:frontend-model-ops/src/app/routes/trend/DatasetWorkbench.tsx†L133-L177】【F:src/server/routes/ai_model_ops.py†L760-L799】
 - Inspect the feature statistics table to spot skew or missing ratios before training. The proxy computes these metrics for every numeric feature so you can adjust the lookback or interval if anomalies appear.【F:src/server/routes/ai_model_ops.py†L400-L447】
 

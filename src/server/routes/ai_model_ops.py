@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 import json
-import math
-from statistics import mean
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -43,6 +41,16 @@ from ..security import AuthenticatedUser, get_current_user
 from ..ai_model_ops_store import JobEventStore, JobEvent
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from src.ai_model_ops.dataset_cache import (
+    extract_feature_names,
+    find_cached_split_path,
+    infer_time_bounds,
+    iter_cached_split_files,
+    load_cached_split_records,
+    load_split_metadata,
+    summarize_numeric_features,
+    write_split_metadata,
+)
 from src.market_data.storage import HistoricalDataProvider, LocalDataIndexer, DataUnavailableError
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 
@@ -366,16 +374,6 @@ def _resolve_artifact_dir(manager: DatasetManager, job_id: str) -> Path:
     return target
 
 
-def _resolve_cache_path(manager: DatasetManager, split: DatasetSplit) -> Path:
-    cache_base = Path(manager.cache_path).resolve()
-    target = (cache_base / f"{split.value}.json").resolve()
-    if cache_base not in target.parents and target != cache_base:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid cache path"
-        )
-    return target
-
-
 def _parse_split(value: str) -> DatasetSplit:
     try:
         return DatasetSplit(value)
@@ -405,170 +403,6 @@ def _build_cache_entry(path: Path, split: DatasetSplit) -> DatasetCacheEntry:
         size_bytes=stat_result.st_size,
         modified_at=modified_at,
     )
-
-
-_METADATA_SUFFIX = ".meta.json"
-
-
-def _metadata_path(cache_path: Path) -> Path:
-    return cache_path.with_suffix(_METADATA_SUFFIX)
-
-
-def _write_split_metadata(
-    cache_path: Path,
-    *,
-    symbol: str,
-    interval: str,
-    split: str,
-    lookback: int,
-    rows: int,
-    feature_count: int,
-    created_at: datetime,
-    start_at: datetime | None = None,
-    end_at: datetime | None = None,
-    features: Sequence[str] | None = None,
-    synthetic: bool = False,
-) -> None:
-    payload = {
-        "id": f"{symbol.lower()}-{interval}",
-        "symbol": symbol,
-        "interval": interval,
-        "split": split,
-        "lookback": lookback,
-        "synthetic": synthetic,
-        "lookbackWindow": f"{lookback} bars",
-        "rows": rows,
-        "featureCount": feature_count,
-        "createdAt": created_at.isoformat(),
-    }
-    if start_at is not None:
-        payload["startAt"] = start_at.isoformat()
-    if end_at is not None:
-        payload["endAt"] = end_at.isoformat()
-    if features is not None:
-        payload["features"] = [feature for feature in features]
-    try:
-        with _metadata_path(cache_path).open("w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-    except OSError:  # pragma: no cover - defensive persistence guard
-        return
-
-
-def _load_split_metadata(cache_path: Path) -> Mapping[str, Any] | None:
-    path = _metadata_path(cache_path)
-    if not path.exists():
-        return None
-    try:
-        with path.open("r", encoding="utf-8") as stream:
-            payload = json.load(stream)
-    except (OSError, ValueError, TypeError):  # pragma: no cover - defensive parsing guard
-        return None
-    if isinstance(payload, Mapping):
-        return payload
-    return None
-
-
-def _load_cached_split_records(path: Path) -> Sequence[Mapping[str, Any]]:
-    with path.open("r", encoding="utf-8") as stream:
-        payload = json.load(stream)
-    if not isinstance(payload, Sequence):
-        raise ValueError("cached split payload must be an array")
-    return tuple(
-        item
-        for item in payload
-        if isinstance(item, Mapping)
-    )
-
-
-def _normalise_timestamp(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if isinstance(value, (int, float)):
-        try:
-            return datetime.fromtimestamp(float(value), tz=timezone.utc)
-        except (OSError, OverflowError, ValueError):
-            return None
-    if isinstance(value, str):
-        try:
-            parsed = datetime.fromisoformat(value)
-        except ValueError:
-            return None
-        if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
-    return None
-
-
-def _infer_time_bounds(
-    records: Sequence[Mapping[str, Any]]
-) -> tuple[datetime | None, datetime | None]:
-    timestamps: list[datetime] = []
-    for entry in records:
-        ts_value = entry.get("timestamp")
-        ts = _normalise_timestamp(ts_value)
-        if ts is not None:
-            timestamps.append(ts)
-    if not timestamps:
-        return None, None
-    timestamps.sort()
-    return timestamps[0], timestamps[-1]
-
-
-def _extract_feature_names(records: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-    if not records:
-        return tuple()
-    feature_keys: set[str] = set()
-    for entry in records:
-        for key in entry.keys():
-            if isinstance(key, str):
-                feature_keys.add(key)
-    excluded = {"symbol", "interval", "timestamp"}
-    filtered = sorted(key for key in feature_keys if key not in excluded)
-    return tuple(filtered)
-
-
-def _compute_statistics(records: Sequence[Mapping[str, Any]]) -> Sequence[DatasetSplitFeatureStatistic]:
-    if not records:
-        return tuple()
-    feature_keys: set[str] = set()
-    for entry in records:
-        feature_keys.update(entry.keys())
-
-    statistics: list[DatasetSplitFeatureStatistic] = []
-    total_rows = len(records)
-    for feature in sorted(feature_keys):
-        values = [entry.get(feature) for entry in records]
-        numeric_values: list[float] = []
-        missing = 0
-        for value in values:
-            if value is None:
-                missing += 1
-                continue
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                numeric_values.append(float(value))
-            else:
-                numeric_values = []
-                break
-        if not numeric_values:
-            continue
-        mean_value = mean(numeric_values)
-        variance = 0.0
-        if len(numeric_values) > 1:
-            variance = sum((value - mean_value) ** 2 for value in numeric_values) / len(numeric_values)
-        std_value = math.sqrt(variance)
-        missing_ratio = missing / total_rows if total_rows else None
-        statistics.append(
-            DatasetSplitFeatureStatistic(
-                feature=feature,
-                mean=mean_value,
-                std=std_value,
-                min=min(numeric_values),
-                max=max(numeric_values),
-                missing_ratio=missing_ratio,
-            )
-        )
-    return tuple(statistics)
-
 
 
 @router.post(
@@ -1030,11 +864,9 @@ async def list_cached_datasets(
     cache_path = Path(manager.cache_path)
     entries: list[DatasetCacheEntry] = []
     if cache_path.exists():
-        for path in sorted(cache_path.glob("*.json")):
-            if not path.is_file():
-                continue
+        for path in iter_cached_split_files(cache_path):
             try:
-                split = DatasetSplit(path.stem)
+                split = DatasetSplit(path.stem.split("_")[0])
             except ValueError:
                 continue
             entries.append(_build_cache_entry(path, split))
@@ -1086,10 +918,19 @@ async def list_dataset_splits(
     cache_path = Path(manager.cache_path)
     splits: list[CachedDatasetSplit] = []
     if cache_path.exists():
-        for path in sorted(cache_path.glob("*.json")):
-            if not path.is_file():
+        for path in iter_cached_split_files(cache_path):
+            if path.suffix == ".npz":
+                metadata = load_split_metadata(path)
+                if not metadata:
+                    continue
+                try:
+                    entry = CachedDatasetSplit.model_validate(metadata)
+                except ValueError:
+                    entry = None
+                if entry is not None:
+                    splits.append(entry)
                 continue
-            metadata = _load_split_metadata(path)
+            metadata = load_split_metadata(path)
             if metadata:
                 metadata = dict(metadata)
                 metadata.setdefault("interval", manager.default_interval)
@@ -1115,19 +956,19 @@ async def list_dataset_splits(
                     continue
 
             try:
-                records = _load_cached_split_records(path)
-            except (OSError, ValueError):
+                records = load_cached_split_records(path)
+            except (OSError, ValueError, RuntimeError):
                 continue
 
             rows = len(records)
-            feature_names = _extract_feature_names(records)
+            feature_names = extract_feature_names(records)
             feature_count = len(feature_names)
             symbol = str(records[0].get("symbol", "")) if records else ""
             interval = str(records[0].get("interval", manager.default_interval)) if records else manager.default_interval
             stat_result = path.stat()
             created_at = datetime.fromtimestamp(stat_result.st_mtime, tz=timezone.utc)
             lookback_window = f"{rows} bars"
-            start_at, end_at = _infer_time_bounds(records)
+            start_at, end_at = infer_time_bounds(records)
             splits.append(
                 CachedDatasetSplit(
                     id=path.stem,
@@ -1170,10 +1011,10 @@ async def download_cached_dataset(
 ) -> FileResponse:
     manager = _get_dataset_manager(request)
     dataset_split = _parse_split(split)
-    path = _resolve_cache_path(manager, dataset_split)
-    if not path.exists():
+    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    if path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
-    return FileResponse(path, media_type="application/json")
+    return FileResponse(path)
 
 
 @router.get(
@@ -1188,19 +1029,34 @@ async def get_dataset_split_features(
 ) -> DatasetSplitFeatureResponse:
     manager = _get_dataset_manager(request)
     dataset_split = _parse_split(split)
-    path = _resolve_cache_path(manager, dataset_split)
-    if not path.exists():
+    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    if path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
-    try:
-        records = _load_cached_split_records(path)
-    except (OSError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to load cached dataset split",
-        ) from exc
-
-    statistics = _compute_statistics(records)
     warnings: list[str] = []
+    records: Sequence[Mapping[str, Any]] = ()
+    if path.suffix == ".npz":
+        warnings.append("Cached split uses tensor encoding; preview is not available.")
+    else:
+        try:
+            records = load_cached_split_records(path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to load cached dataset split",
+            ) from exc
+
+    statistics_payload = summarize_numeric_features(records)
+    statistics = [
+        DatasetSplitFeatureStatistic(
+            feature=str(entry["feature"]),
+            mean=float(entry["mean"]),
+            std=float(entry["std"]),
+            min=float(entry["min"]),
+            max=float(entry["max"]),
+            missing_ratio=entry.get("missing_ratio"),
+        )
+        for entry in statistics_payload
+    ]
     if not records:
         warnings.append("Cached split does not contain any rows")
     elif not statistics:
@@ -1209,26 +1065,20 @@ async def get_dataset_split_features(
     interval: str | None = None
     lookback: int | None = len(records) or None
     synthetic: bool | None = None
-    meta_path = _metadata_path(path)
-    if meta_path.exists():
-        try:
-            with meta_path.open("r", encoding="utf-8") as stream:
-                metadata = json.load(stream)
-        except (OSError, ValueError):  # pragma: no cover - best-effort metadata
-            metadata = None
-        if isinstance(metadata, Mapping):
-            raw_symbol = metadata.get("symbol")
-            if isinstance(raw_symbol, str) and raw_symbol:
-                symbol = raw_symbol
-            raw_interval = metadata.get("interval")
-            if isinstance(raw_interval, str) and raw_interval:
-                interval = raw_interval
-            raw_lookback = metadata.get("lookback")
-            if isinstance(raw_lookback, int) and raw_lookback > 0:
-                lookback = raw_lookback
-            raw_synthetic = metadata.get("synthetic")
-            if isinstance(raw_synthetic, bool):
-                synthetic = raw_synthetic
+    metadata = load_split_metadata(path)
+    if isinstance(metadata, Mapping):
+        raw_symbol = metadata.get("symbol")
+        if isinstance(raw_symbol, str) and raw_symbol:
+            symbol = raw_symbol
+        raw_interval = metadata.get("interval")
+        if isinstance(raw_interval, str) and raw_interval:
+            interval = raw_interval
+        raw_lookback = metadata.get("lookback")
+        if isinstance(raw_lookback, int) and raw_lookback > 0:
+            lookback = raw_lookback
+        raw_synthetic = metadata.get("synthetic")
+        if isinstance(raw_synthetic, bool):
+            synthetic = raw_synthetic
     if symbol is None and records:
         raw_symbol = records[0].get("symbol")
         if isinstance(raw_symbol, str) and raw_symbol:
@@ -1261,8 +1111,8 @@ async def delete_cached_dataset(
 ) -> Response:
     manager = _get_dataset_manager(request)
     dataset_split = _parse_split(split)
-    path = _resolve_cache_path(manager, dataset_split)
-    if not path.exists():
+    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    if path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
     path.unlink()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -1427,7 +1277,7 @@ async def generate_dataset_split(
     feature_names = _extract_feature_names(dataset)
     feature_count = len(feature_names)
     start_at, end_at = _infer_time_bounds(dataset)
-    _write_split_metadata(
+    write_split_metadata(
         cache_path,
         symbol=payload.symbol,
         interval=payload.interval,

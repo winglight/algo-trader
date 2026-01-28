@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping
 
+from celery import shared_task
+
 from .. import dependencies, schemas
 from ..runtime.checkpoint import CheckpointManager
 from ..runtime.event_publisher import StructuredEventPublisher
@@ -57,7 +59,8 @@ def _build_hyperparam_pipeline(training_pipeline: TrainingPipeline) -> Hyperpara
     )
 
 
-def run_training_job(job_id: str, request: Mapping[str, object]) -> TrainingResult:
+@shared_task(name="ai_model_ops.run_training_job")
+def run_training_job(job_id: str, request: Mapping[str, object]) -> Mapping[str, object]:
     """Entry point for executing a training job."""
 
     pipeline = _build_training_pipeline()
@@ -73,13 +76,19 @@ def run_training_job(job_id: str, request: Mapping[str, object]) -> TrainingResu
             model_request, _ = resolver.populate_request(model_request)
             payload = model_request.model_dump()
 
-    return pipeline.run(job_id, payload)
+    result = pipeline.run(job_id, payload)
+    return {
+        "job_id": result.job_id,
+        "job_type": result.job_type,
+        "stage_outputs": dict(result.stage_outputs),
+    }
 
 
-def run_optimize_job(job_id: str, request: Mapping[str, object]) -> HyperparameterSearchResult:
+@shared_task(name="ai_model_ops.run_optimize_job")
+def run_optimize_job(job_id: str, request: Mapping[str, object]) -> Mapping[str, object]:
     """Entry point for executing a hyper-parameter optimization job."""
 
     training_pipeline = _build_training_pipeline()
     pipeline = _build_hyperparam_pipeline(training_pipeline)
-    return pipeline.run(job_id, request)
-
+    result = pipeline.run(job_id, request)
+    return result.to_mapping()

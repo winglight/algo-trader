@@ -8,12 +8,19 @@ import os
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Mapping, MutableMapping, Optional, Sequence
 from urllib.parse import urljoin
 
 import httpx
 
 from src.ai_model_ops import schemas
+from src.ai_model_ops.dataset_cache import normalise_timestamp
+from src.ai.trend_probability.data.dataset_manager import (
+    DatasetManager,
+    DatasetSplit,
+)
+from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 from src.ai.trend_probability.models.config import TrainingLoopConfig
 from src.server.market_data import (
     MarketDataAvailability,
@@ -99,6 +106,15 @@ class HistoricalDataResult:
     availability: Optional[MarketDataAvailability]
 
 
+@dataclass(frozen=True)
+class ResolvedDatasetResult:
+    """Container describing locally resolved dataset splits."""
+
+    train_records: Sequence[Mapping[str, object]]
+    validation_records: Sequence[Mapping[str, object]]
+    data_fetch: Mapping[str, Any]
+
+
 def generate_synthetic_rows(count: int, *, seed: Optional[int] = None) -> list[Mapping[str, object]]:
     """Generate fallback OHLCV rows when the market service is unavailable."""
 
@@ -133,17 +149,30 @@ class HistoricalDataResolver:
         settings: MarketDataSourceSettings,
         *,
         loop_config: Optional[TrainingLoopConfig] = None,
+        dataset_manager: Optional[DatasetManager] = None,
+        local_provider: Optional[HistoricalDataProvider] = None,
     ) -> None:
         self._settings = settings
         self._loop_config = loop_config or TrainingLoopConfig()
+        self._dataset_manager = dataset_manager
+        self._local_provider = local_provider
 
     def populate_request(
         self, request: schemas.TrainingJobRequest
-    ) -> tuple[schemas.TrainingJobRequest, Optional[HistoricalDataResult]]:
+    ) -> tuple[schemas.TrainingJobRequest, Optional[HistoricalDataResult | ResolvedDatasetResult]]:
         """Augment ``request`` with historical data when configured."""
 
         if not self._settings.enabled:
-            return request, None
+            result = self._load_local_dataset(request)
+            if result is None:
+                return request, None
+            return request.model_copy(
+                update={
+                    "train_records": list(result.train_records),
+                    "validation_records": list(result.validation_records),
+                    "data_fetch": result.data_fetch,
+                }
+            ), result
 
         try:
             result = asyncio.run(self._load_historical(request))
@@ -152,7 +181,15 @@ class HistoricalDataResolver:
             return request, None
 
         if result is None:
-            return request, None
+            local_result = self._load_local_dataset(request)
+            if local_result is None:
+                return request, None
+            update: MutableMapping[str, object] = {
+                "train_records": list(local_result.train_records),
+                "validation_records": list(local_result.validation_records),
+                "data_fetch": local_result.data_fetch,
+            }
+            return request.model_copy(update=update), local_result
 
         update: MutableMapping[str, object] = {}
         update["train_records"] = list(result.train_records)
@@ -180,6 +217,114 @@ class HistoricalDataResolver:
             )
         update["data_fetch"] = metadata
         return request.model_copy(update=update), result
+
+    def _load_local_dataset(
+        self, request: schemas.TrainingJobRequest
+    ) -> Optional["ResolvedDatasetResult"]:
+        if self._dataset_manager is None:
+            return None
+
+        dataset = self._load_local_split(request)
+        if dataset is None:
+            return None
+
+        return dataset
+
+    def _load_local_split(
+        self, request: schemas.TrainingJobRequest
+    ) -> Optional["ResolvedDatasetResult"]:
+        provider = self._local_provider
+        indexer: LocalDataIndexer | None = None
+        if provider is None:
+            base_path = Path(self._dataset_manager.cache_path).parent / "market-data"
+            indexer = LocalDataIndexer(base_path)
+            provider = HistoricalDataProvider(base_path, indexer=indexer)
+            self._local_provider = provider
+        elif isinstance(provider, HistoricalDataProvider):
+            indexer = getattr(provider, "_indexer", None)
+
+        availability = None
+        try:
+            if indexer is not None:
+                availability = asyncio.run(
+                    indexer.query_availability(  # type: ignore[union-attr]
+                        request.symbol, request.timeframe, refresh=True
+                    )
+                )
+        except RuntimeError:
+            availability = None
+
+        try:
+            records = asyncio.run(
+                provider.fetch_bars(
+                    request.symbol,
+                    request.timeframe,
+                    start=_ensure_utc(request.start_at),
+                    end=_ensure_utc(request.end_at),
+                )
+            )
+        except (RuntimeError, DataUnavailableError):
+            records = []
+
+        if not records:
+            return None
+
+        normalized_records: list[Mapping[str, object]] = []
+        for entry in records:
+            candidate = dict(entry)
+            ts = normalise_timestamp(candidate.get("timestamp"))
+            if ts is not None:
+                candidate["timestamp"] = int(ts.timestamp())
+            normalized_records.append(candidate)
+
+        train_records, validation_records = self._split_records(normalized_records)
+        if not train_records or not validation_records:
+            return None
+
+        fusion = request.fusion
+        self._dataset_manager.prepare_split(
+            train_records, DatasetSplit.TRAIN, fusion=fusion
+        )
+        self._dataset_manager.prepare_split(
+            validation_records, DatasetSplit.VALIDATION, fusion=fusion
+        )
+
+        train_path = self._dataset_manager.cache_split(DatasetSplit.TRAIN)
+        validation_path = self._dataset_manager.cache_split(DatasetSplit.VALIDATION)
+
+        data_fetch = {
+            "provider": "local_cache",
+            "train_rows": len(train_records),
+            "validation_rows": len(validation_records),
+            "train_cache_path": str(train_path),
+            "validation_cache_path": str(validation_path),
+        }
+        if isinstance(availability, Mapping):
+            data_fetch["availability_status"] = availability.get("status")
+            data_fetch["availability_start"] = availability.get("start")
+            data_fetch["availability_end"] = availability.get("end")
+
+        return ResolvedDatasetResult(
+            train_records=train_records,
+            validation_records=validation_records,
+            data_fetch=data_fetch,
+        )
+
+    def _split_records(
+        self, records: Sequence[Mapping[str, object]]
+    ) -> tuple[Sequence[Mapping[str, object]], Sequence[Mapping[str, object]]]:
+        total = len(records)
+        if total < self._loop_config.minimum_rows:
+            return tuple(), tuple()
+        validation_target = max(
+            int(total * self._loop_config.validation_split),
+            max(1, self._loop_config.minimum_rows // 2),
+        )
+        if validation_target >= total:
+            return tuple(), tuple()
+        train_split = tuple(records[: total - validation_target])
+        validation_split = tuple(records[total - validation_target :])
+        return train_split, validation_split
 
     async def _load_historical(
         self, request: schemas.TrainingJobRequest
@@ -373,4 +518,3 @@ class HistoricalDataResolver:
             payload["end"],
         )
         return True
-
