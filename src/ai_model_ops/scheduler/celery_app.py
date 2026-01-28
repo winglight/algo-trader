@@ -25,6 +25,7 @@ def create_celery_app(settings: SchedulerSettings):  # pragma: no cover - thin w
         task_time_limit=settings.task_time_limit,
         worker_concurrency=settings.worker_concurrency,
     )
+    app.autodiscover_tasks(["ai_model_ops.scheduler"])
 
     return app
 
@@ -33,3 +34,5 @@ def app_from_config(mapping: Mapping[str, Any] | None = None):  # pragma: no cov
     settings = SchedulerSettings.from_mapping(mapping or {})
     return create_celery_app(settings)
 
+
+app = app_from_config()

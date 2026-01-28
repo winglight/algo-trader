@@ -19,8 +19,9 @@ news_integration:
   default_latency_ms: 250
   label_template: "{version} · range={score_min}-{score_max} · dim={embedding_dimension}"
 scheduler:
-  broker_url: redis://:jNrTO7gRcO6MN68LpR2IB51Sm@192.168.50.70:6379/0
-  result_backend: redis://:jNrTO7gRcO6MN68LpR2IB51Sm@192.168.50.70:6379/1
+  backend: celery
+  broker_url: redis://redis:6379/0
+  result_backend: redis://redis:6379/1
   train_queue: ai_model_ops.train
   optimize_queue: ai_model_ops.optimize
   task_soft_time_limit: 3600
