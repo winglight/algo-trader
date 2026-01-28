@@ -1327,24 +1327,75 @@ class StrategyMarketDataCoordinator:
         channel: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> bool:
-        LOGGER.debug(f"DEBUG: ensure_bar_subscription called for {strategy_id}, {symbol}, {timeframe}")
+        LOGGER.debug(
+            "DEBUG: ensure_bar_subscription called for %s, %s, %s",
+            strategy_id,
+            symbol,
+            timeframe,
+        )
         symbol_value = _normalise_symbol(symbol)
         if not symbol_value:
-            LOGGER.debug(f"DEBUG: ensure_bar_subscription failed - empty symbol for {strategy_id}")
+            LOGGER.debug(
+                "DEBUG: ensure_bar_subscription failed - empty symbol for %s",
+                strategy_id,
+            )
             return False
         resolved_timeframe = _normalise_timeframe(timeframe)
         channels: Mapping[str, str] = {}
         if channel:
             channels = {"bar": str(channel)}
-        demand = StrategySubscriptionDemand(
-            symbol=symbol_value,
-            timeframe=resolved_timeframe,
-            streams=frozenset({"bar"}),
-            channels=channels,
+        targets: list[tuple[str, str | None, Mapping[str, str]]] = [
+            (symbol_value, resolved_timeframe, channels),
+        ]
+        if metadata:
+            secondary_symbol = _normalise_symbol(
+                metadata.get("secondary_symbol")
+                or metadata.get("symbol2")
+                or metadata.get("secondarySymbol")
+            )
+            if secondary_symbol and secondary_symbol != symbol_value:
+                secondary_timeframe = _normalise_timeframe(
+                    metadata.get("secondary_timeframe")
+                    or metadata.get("timeframe2")
+                    or metadata.get("interval2")
+                    or metadata.get("bar_timeframe2")
+                )
+                if secondary_timeframe is None:
+                    secondary_timeframe = resolved_timeframe
+                secondary_channel = metadata.get("secondary_channel") or metadata.get("channel2")
+                secondary_channels: Mapping[str, str] = channels
+                if secondary_channel:
+                    secondary_channels = {"bar": str(secondary_channel)}
+                targets.append(
+                    (secondary_symbol, secondary_timeframe, secondary_channels)
+                )
+
+        overall_success = True
+        for target_symbol, target_timeframe, target_channels in targets:
+            demand = StrategySubscriptionDemand(
+                symbol=target_symbol,
+                timeframe=target_timeframe,
+                streams=frozenset({"bar"}),
+                channels=target_channels,
+            )
+            outcome = await self.ensure(strategy_id, demand, metadata=metadata)
+            success = bool(getattr(outcome, "success", False))
+            if success and not self._throttles:
+                normalised = _normalise_subscription_demand(demand)
+                if normalised is not None and normalised.is_active():
+                    self._record_subscription_status(
+                        strategy_id,
+                        normalised.symbol,
+                        normalised.timeframe,
+                        subscribed_at=datetime.now(timezone.utc),
+                    )
+            overall_success = overall_success and success
+        LOGGER.debug(
+            "DEBUG: ensure_bar_subscription outcome for %s: %s",
+            strategy_id,
+            overall_success,
         )
-        outcome = await self.ensure(strategy_id, demand, metadata=metadata)
-        LOGGER.debug(f"DEBUG: ensure_bar_subscription outcome for {strategy_id}: {outcome}")
-        return bool(getattr(outcome, "success", False))
+        return overall_success
 
     async def market_data_ready(self, strategy_id: str | None = None) -> tuple[bool, str | None]:
         now = time.monotonic()
@@ -2105,6 +2156,53 @@ class StrategyMarketDataCoordinator:
             await self._notify_state_change_async()
         return outcome
 
+    async def release_strategy_subscription(
+        self,
+        strategy_id: str,
+        demand: StrategySubscriptionDemand | None,
+        *,
+        lock_timeout: float | None = None,
+    ) -> bool:
+        normalised = _normalise_subscription_demand(demand)
+        if normalised is None or not normalised.is_active():
+            return False
+
+        self._maybe_start_reconciliation_task()
+        state_changed = False
+        self._capture_event_loop()
+        lock = self._lock
+        try:
+            if lock_timeout is not None:
+                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
+            else:
+                await lock.acquire()
+        except asyncio.TimeoutError:
+            LOGGER.warning(
+                "Failed to acquire lock for release_strategy_subscription within %ss",
+                lock_timeout,
+            )
+            return False
+
+        try:
+            current_targets = self._strategy_targets.get(strategy_id)
+            if not current_targets:
+                return False
+            key = (normalised.symbol or "", normalised.timeframe)
+            existing = current_targets.get(key)
+            if existing is None or not existing.is_active():
+                return False
+            await self._release_target_locked(strategy_id, existing)
+            current_targets.pop(key, None)
+            if not current_targets:
+                self._strategy_targets.pop(strategy_id, None)
+                self._strategy_health.pop(strategy_id, None)
+            state_changed = True
+        finally:
+            lock.release()
+        if state_changed:
+            await self._notify_state_change_async()
+        return state_changed
+
     async def release(
         self,
         strategy_id: str,
@@ -2816,7 +2914,7 @@ class StrategyMarketDataCoordinator:
             strategies_snapshot: dict[str, Any] = {}
             for sid, demands in self._strategy_targets.items():
                 targets: list[dict[str, Any]] = []
-                for demand in demands.values():
+                for idx, demand in enumerate(demands.values()):
                     targets.append(
                         {
                             "symbol": demand.symbol,
@@ -2824,17 +2922,23 @@ class StrategyMarketDataCoordinator:
                             "streams": sorted(demand.streams),
                             "channels": dict(demand.channels),
                             "active": demand.is_active(),
+                            "role": "primary" if idx == 0 else "secondary",
                         }
                     )
                 if not targets:
                     continue
                 primary = targets[0]
+                secondary = targets[1] if len(targets) > 1 else None
                 strategies_snapshot[sid] = {
                     "symbol": primary["symbol"],
                     "timeframe": primary["timeframe"],
                     "streams": primary["streams"],
                     "channels": primary["channels"],
                     "active": primary["active"],
+                    "primary_symbol": primary["symbol"],
+                    "primary_timeframe": primary["timeframe"],
+                    "secondary_symbol": secondary["symbol"] if secondary else None,
+                    "secondary_timeframe": secondary["timeframe"] if secondary else None,
                     "targets": targets,
                 }
             health_snapshot = {
@@ -5552,10 +5656,15 @@ class StrategyServiceResources:
 
         # Force release if stale to ensure fresh subscription recovery
         if reason and "stale" in str(reason) and coordinator is not None:
-            try:
-                await coordinator.release(strategy.name, lock_timeout=lock_timeout)
-            except Exception:
-                pass
+            for demand in dom_demands:
+                try:
+                    await coordinator.release_strategy_subscription(
+                        strategy.name,
+                        demand,
+                        lock_timeout=lock_timeout,
+                    )
+                except Exception:
+                    pass
 
         for demand in dom_demands:
             symbol = demand.symbol
@@ -5776,6 +5885,36 @@ class StrategyServiceResources:
                         cause_category="strategy",
                     )
         return overall_success
+
+    async def release_strategy_subscription(
+        self,
+        strategy: BaseStrategy,
+        *,
+        lock_timeout: float | None = None,
+    ) -> bool:
+        coordinator = self.subscription_coordinator
+        if coordinator is None:
+            return True
+        demands = self.derive_subscription_targets(strategy)
+        if not demands:
+            await coordinator.release(strategy.name, lock_timeout=lock_timeout)
+            return True
+        results: list[bool] = []
+        for demand in demands:
+            try:
+                released = await coordinator.release_strategy_subscription(
+                    strategy.name,
+                    demand,
+                    lock_timeout=lock_timeout,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to release subscription target for strategy %s",
+                    strategy.name,
+                )
+                released = False
+            results.append(released)
+        return all(results) if results else True
 
     def attach_market_data_handlers(self, runner: StrategyRunner) -> None:
         coordinator = self.subscription_coordinator
