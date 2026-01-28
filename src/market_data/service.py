@@ -1327,7 +1327,12 @@ class _SubscriptionHandle:
                     self.config.subscription_id,
                     exc,
                 )
-                break
+                if not self.config.should_auto_restart(self.service.settings):
+                    break
+                await asyncio.sleep(
+                    max(0.5, self.config.restart_delay(self.service.settings))
+                )
+                continue
             except IBMarketDataError as exc:
                 error_text = str(exc)
                 if _is_bar_stream_reset_error(error_text):
@@ -1417,7 +1422,12 @@ class _SubscriptionHandle:
                         self.config.subscription_id,
                         exc,
                     )
-                    break
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(
+                        max(0.5, self.config.restart_delay(self.service.settings))
+                    )
+                    continue
                 except IBMarketDataError as exc:
                     unsupported_detail = _detect_dom_unsupported(exc)
                     if unsupported_detail and not had_data:
@@ -1529,6 +1539,7 @@ class _SubscriptionHandle:
 
     async def _run_price_stream(self) -> None:
         snapshot_flag = False
+        had_data = False
         while True:
             self.ticker_request_id = None
             try:
@@ -1556,6 +1567,7 @@ class _SubscriptionHandle:
                     self.ticker_request_id = getattr(stream, "req_id", None)
                     try:
                         async for tick in stream:
+                            had_data = True
                             await self.service._handle_price_tick(self, tick)
                     finally:
                         self.ticker_request_id = None
@@ -1567,7 +1579,12 @@ class _SubscriptionHandle:
                     self.config.subscription_id,
                     exc,
                 )
-                break
+                if not self.config.should_auto_restart(self.service.settings):
+                    break
+                await asyncio.sleep(
+                    max(0.5, self.config.restart_delay(self.service.settings))
+                )
+                continue
             except Exception as exc:
                 LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
                 error_text = str(exc).lower()
