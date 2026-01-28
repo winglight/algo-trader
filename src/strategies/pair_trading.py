@@ -117,6 +117,87 @@ class PairTradingStrategy(StrategyTemplate):
         self._spread_history: Deque[float] = deque(maxlen=self.lookback)
         self._position: float = 0.0
 
+    def _telemetry(self) -> Any | None:
+        return getattr(self, "runtime_telemetry", None)
+
+    def _telemetry_strategy_id(self) -> Any:
+        identifier = getattr(self, "identifier", None)
+        return identifier if identifier is not None else self.name
+
+    def _telemetry_details(self, *, interval: str | None = None) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "symbol2": self.symbol2,
+            "interval": interval or self.interval,
+            "interval2": self.interval2,
+        }
+
+    def _telemetry_log_event(
+        self,
+        message: str,
+        *,
+        details: Mapping[str, Any] | None = None,
+        level: str = "INFO",
+        tone: str = "neutral",
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is not None:
+            try:
+                telemetry.log_event(
+                    self._telemetry_strategy_id(),
+                    message,
+                    level=level,
+                    tone=tone,
+                    details=details,
+                )
+            except KeyError:
+                return
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record telemetry event")
+            return
+        telemetry_log = getattr(self, "_telemetry_log", None)
+        if callable(telemetry_log):
+            try:
+                telemetry_log(
+                    message,
+                    level=level,
+                    tone=tone,
+                    details=details,
+                    deduplicate=False,
+                )
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record telemetry event via compat log")
+
+    def _telemetry_log_processing_step(
+        self,
+        *,
+        step: str,
+        metric: float | str | None = None,
+        threshold: float | str | None = None,
+        comparison: str | None = None,
+        passed: bool | None = None,
+        stage: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is not None:
+            try:
+                telemetry.log_processing_step(
+                    self._telemetry_strategy_id(),
+                    step=step,
+                    metric=metric,
+                    threshold=threshold,
+                    comparison=comparison,
+                    passed=passed,
+                    stage=stage,
+                    details=details,
+                )
+            except KeyError:
+                return
+            except Exception:  # pragma: no cover - defensive
+                self.logger.exception("Failed to record telemetry processing step")
+            return
+
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         bar, symbol, interval = self._extract_bar_payload(event)
         if bar is None or symbol is None:
@@ -138,6 +219,16 @@ class PairTradingStrategy(StrategyTemplate):
             "timestamp": bar.get("end") or bar.get("close_time") or bar.get("timestamp"),
             "interval": interval or bar.get("interval"),
         }
+        bar_details = self._telemetry_details(interval=interval)
+        bar_details.update(
+            {
+                "event_symbol": symbol,
+                "event_interval": interval,
+                "open": open_price,
+                "close": close_price,
+            }
+        )
+        self._telemetry_log_event("Pair trading bar received", details=bar_details)
 
         if self.symbol not in self._latest_bars or self.symbol2 not in self._latest_bars:
             return
@@ -148,6 +239,26 @@ class PairTradingStrategy(StrategyTemplate):
         secondary_return = self._return_rate(secondary)
         spread = primary_return - secondary_return
         self._spread_history.append(spread)
+        spread_details = self._telemetry_details(interval=interval)
+        spread_details.update(
+            {
+                "primary_return": primary_return,
+                "secondary_return": secondary_return,
+                "spread": spread,
+                "history_size": len(self._spread_history),
+                "lookback": self.lookback,
+            }
+        )
+        self._telemetry_log_event("Pair trading spread computed", details=spread_details)
+        self._telemetry_log_processing_step(
+            step="spread_history_ready",
+            metric=len(self._spread_history),
+            threshold=self.lookback,
+            comparison=">= lookback",
+            passed=len(self._spread_history) >= min(self.lookback, 2),
+            stage="processing",
+            details=spread_details,
+        )
 
         if len(self._spread_history) < min(self.lookback, 2):
             return
@@ -155,6 +266,27 @@ class PairTradingStrategy(StrategyTemplate):
         average_spread = mean(self._spread_history)
         deviation = spread - average_spread
         threshold = float(getattr(self, "spread_threshold", 0.0) or 0.0)
+        deviation_details = self._telemetry_details(interval=interval)
+        deviation_details.update(
+            {
+                "spread": spread,
+                "average_spread": average_spread,
+                "deviation": deviation,
+                "threshold": threshold,
+            }
+        )
+        self._telemetry_log_processing_step(
+            step="spread_deviation_check",
+            metric=abs(deviation),
+            threshold=threshold,
+            comparison=">= threshold",
+            passed=abs(deviation) >= threshold if threshold > 0 else None,
+            stage="signals",
+            details=deviation_details,
+        )
+        self._telemetry_log_event(
+            "Pair trading spread deviation evaluated", details=deviation_details
+        )
         if threshold <= 0.0:
             return
 
@@ -164,7 +296,19 @@ class PairTradingStrategy(StrategyTemplate):
         exit_threshold = threshold * 0.5
         reduce_threshold = threshold
 
+        position_details = dict(deviation_details)
+        position_details.update({"position": self._position})
+
         if abs(self._position) > 1e-6:
+            self._telemetry_log_processing_step(
+                step="exit_threshold_check",
+                metric=abs(deviation),
+                threshold=exit_threshold,
+                comparison="<= exit_threshold",
+                passed=abs(deviation) <= exit_threshold,
+                stage="signals",
+                details=position_details,
+            )
             if abs(deviation) <= exit_threshold:
                 self._enqueue_exit_signal(
                     deviation=deviation,
@@ -172,6 +316,15 @@ class PairTradingStrategy(StrategyTemplate):
                     average_spread=average_spread,
                 )
                 return
+            self._telemetry_log_processing_step(
+                step="reduce_threshold_check",
+                metric=abs(deviation),
+                threshold=reduce_threshold,
+                comparison="<= reduce_threshold",
+                passed=abs(deviation) <= reduce_threshold,
+                stage="signals",
+                details=position_details,
+            )
             if abs(deviation) <= reduce_threshold:
                 reduced = self._enqueue_reduce_signal(
                     deviation=deviation,
@@ -283,6 +436,20 @@ class PairTradingStrategy(StrategyTemplate):
                     "spread_deviation": deviation,
                 },
             )
+            details = self._telemetry_details(interval=self.interval)
+            details.update(
+                {
+                    "side": side,
+                    "quantity": quantity,
+                    "spread": spread,
+                    "average_spread": average_spread,
+                    "deviation": deviation,
+                    "threshold": float(getattr(self, "spread_threshold", 0.0) or 0.0),
+                }
+            )
+            self._telemetry_log_event(
+                "Pair trading entry signal queued", details=details
+            )
 
     def _enqueue_exit_signal(
         self,
@@ -317,6 +484,19 @@ class PairTradingStrategy(StrategyTemplate):
                     "average_spread": average_spread,
                     "spread_deviation": deviation,
                 },
+            )
+            details = self._telemetry_details(interval=self.interval)
+            details.update(
+                {
+                    "side": side,
+                    "quantity": max(1, int(abs(self._position))),
+                    "spread": spread,
+                    "average_spread": average_spread,
+                    "deviation": deviation,
+                }
+            )
+            self._telemetry_log_event(
+                "Pair trading exit signal queued", details=details
             )
 
     def _enqueue_reduce_signal(
@@ -353,6 +533,19 @@ class PairTradingStrategy(StrategyTemplate):
                     "average_spread": average_spread,
                     "spread_deviation": deviation,
                 },
+            )
+            details = self._telemetry_details(interval=self.interval)
+            details.update(
+                {
+                    "side": side,
+                    "quantity": reduce_quantity,
+                    "spread": spread,
+                    "average_spread": average_spread,
+                    "deviation": deviation,
+                }
+            )
+            self._telemetry_log_event(
+                "Pair trading reduce signal queued", details=details
             )
             return True
         return False
