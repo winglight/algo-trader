@@ -365,6 +365,7 @@
                             if (s.rr) card.querySelector('.sc-rr').value = s.rr;
                             if (s.risk) card.querySelector('.sc-risk').value = s.risk;
                         } else {
+                            if (s.rr) card.querySelector('.sc-rr').value = s.rr;
                             if (s.period) card.querySelector('.sc-period').value = s.period;
                             if (s.mult) card.querySelector('.sc-mult').value = s.mult;
                             if (s.tf) card.querySelector('.sc-tf').value = s.tf;
@@ -513,6 +514,7 @@
                     scenario.rr_ratio = parseFloat(card.querySelector('.sc-rr').value);
                     scenario.risk_amount = parseFloat(card.querySelector('.sc-risk').value);
                 } else {
+                    scenario.rr_ratio = parseFloat(card.querySelector('.sc-rr').value);
                     scenario.atr_period = parseInt(card.querySelector('.sc-period').value);
                     scenario.atr_mult = parseFloat(card.querySelector('.sc-mult').value);
                     scenario.atr_timeframe = card.querySelector('.sc-tf').value;
@@ -1451,6 +1453,7 @@
                 if (meta.rr_ratio) parts.push(`RR:${meta.rr_ratio}`);
                 if (meta.risk_amount) parts.push(`Risk:${meta.risk_amount}`);
             } else if (meta.exit_type === 'atr' || meta.exit_type === 'trail_atr') {
+                if (meta.rr_ratio) parts.push(`RR:${meta.rr_ratio}`);
                 if (meta.atr_period) parts.push(`P:${meta.atr_period}`);
                 if (meta.atr_mult) parts.push(`M:${meta.atr_mult}`);
                 if (meta.atr_timeframe) parts.push(`TF:${meta.atr_timeframe}`);
