@@ -2902,6 +2902,36 @@ function StrategyDetailPanel({
   );
   const domReceivingIsOff =
     primaryDomRuntimeMetrics.isReceivingData === false && !primaryDomRuntimeMetrics.awaitingData;
+
+  const renderSubscriptionStatus = (metrics: DomRuntimeMetricsViewModel): JSX.Element | null => {
+    if (!metrics.subscriptionStatuses.length) {
+      return null;
+    }
+    return (
+      <div className={styles.runtimeMetric}>
+        <div className={styles.runtimeMetricLabel}>订阅状态</div>
+        <ul className={styles.runtimeSubscriptionList}>
+          {metrics.subscriptionStatuses.map((entry, index) => {
+            const keyParts = [entry.symbol, entry.interval, entry.subscribedAt, index]
+              .filter((part) => part !== null && part !== undefined && part !== '');
+            const itemKey = keyParts.length ? keyParts.join('-') : `subscription-${index}`;
+            return (
+              <li key={itemKey} className={styles.runtimeSubscriptionItem}>
+                <span className={styles.runtimeSubscriptionSymbol}>{entry.symbol}</span>
+                {entry.interval ? (
+                  <span className={styles.runtimeSubscriptionMeta}>{entry.interval}</span>
+                ) : null}
+                {entry.subscribedAt ? (
+                  <span className={styles.runtimeSubscriptionMeta}>{entry.subscribedAt}</span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  };
+
   const runtimeResyncStatus = subscriptionResyncStatus;
   const runtimeResyncError = subscriptionResyncError;
   const runtimeResyncPending = runtimeResyncStatus === 'loading';
@@ -5663,6 +5693,7 @@ function StrategyDetailPanel({
                                     </div>
                                   ) : null}
                                 </div>
+                                {renderSubscriptionStatus(metrics)}
                               </div>
                               <div className={styles.runtimeLogSection}>
                                 <div className={styles.runtimeLogHeaderRow}>
@@ -5878,6 +5909,7 @@ function StrategyDetailPanel({
                             </div>
                           ) : null}
                         </div>
+                        {renderSubscriptionStatus(primaryDomRuntimeMetrics)}
                         {runnerMetricCard}
                         <div className={styles.runtimeMetric}>
                           <div className={styles.runtimeMetricLabel}>Runtime (s)</div>
