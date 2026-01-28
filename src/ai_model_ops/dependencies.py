@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, MutableMapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, MutableMapping, Optional, Protocol
 from uuid import uuid4
 
 try:
@@ -23,6 +23,8 @@ from fastapi import Depends
 from . import schemas
 from .news_integration import NewsActivationBridge, NewsModelCatalog
 from .runtime.event_publisher import InMemoryEventPublisher, StructuredEventPublisher
+from .scheduler.celery_app import create_celery_app
+from .scheduler.config import SchedulerSettings
 
 if TYPE_CHECKING:  # pragma: no cover - imported for type checking only.
     from src.ai.trend_probability.registry import TrendModelRegistry
@@ -1209,10 +1211,135 @@ class InMemoryScheduler:
         return tuple(ordered)
 
 
+class SchedulerClient(Protocol):
+    """Protocol representing the scheduler interface used by the API."""
+
+    def submit_training_job(self, request: schemas.TrainingJobRequest) -> str:
+        ...
+
+    def submit_optimize_job(self, request: schemas.OptimizeJobRequest) -> str:
+        ...
+
+    def get_job(self, job_id: str) -> Optional[Mapping[str, Any]]:
+        ...
+
+    def iter_jobs(self) -> Iterable[Mapping[str, Any]]:
+        ...
+
+
+class CeleryScheduler:
+    """Scheduler client that submits jobs to Celery queues."""
+
+    def __init__(
+        self,
+        *,
+        app,
+        scheduler_settings: SchedulerSettings,
+        event_publisher: StructuredEventPublisher,
+    ) -> None:
+        self._app = app
+        self._scheduler_settings = scheduler_settings
+        self._event_publisher = event_publisher
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._job_order: list[str] = []
+        self._lock = RLock()
+
+    def submit_training_job(self, request: schemas.TrainingJobRequest) -> str:
+        job_id = str(uuid4())
+        payload = request.model_dump()
+        self._submit_job(
+            job_id,
+            payload,
+            "training",
+            self._scheduler_settings.train_queue,
+            "ai_model_ops.run_training_job",
+        )
+        return job_id
+
+    def submit_optimize_job(self, request: schemas.OptimizeJobRequest) -> str:
+        job_id = str(uuid4())
+        payload = request.model_dump()
+        self._submit_job(
+            job_id,
+            payload,
+            "optimize",
+            self._scheduler_settings.optimize_queue,
+            "ai_model_ops.run_optimize_job",
+        )
+        return job_id
+
+    def _submit_job(
+        self,
+        job_id: str,
+        payload: Mapping[str, Any],
+        job_type: str,
+        queue: str,
+        task_name: str,
+    ) -> None:
+        self._app.send_task(task_name, args=[job_id, payload], queue=queue, task_id=job_id)
+        with self._lock:
+            self._jobs[job_id] = {
+                "id": job_id,
+                "type": job_type,
+                "status": "pending",
+                "request": dict(payload),
+                "submitted_at": datetime.now(UTC),
+            }
+            self._job_order.append(job_id)
+        self._event_publisher.publish_progress(
+            job_id,
+            stage="submission",
+            status="accepted",
+            job_type=job_type,
+        )
+
+    def get_job(self, job_id: str) -> Optional[Mapping[str, Any]]:
+        result = self._app.AsyncResult(job_id)
+        job = self._jobs.get(job_id)
+        if job is None and result.state == "PENDING":
+            return None
+        if job is None:
+            job = {
+                "id": job_id,
+                "type": "training",
+                "status": "pending",
+                "request": None,
+                "submitted_at": None,
+            }
+        updated = dict(job)
+        updated["status"] = self._map_state(result.state)
+        return updated
+
+    def iter_jobs(self) -> Iterable[Mapping[str, Any]]:
+        with self._lock:
+            ordered = [self._jobs.get(job_id) for job_id in reversed(self._job_order)]
+        results = []
+        for job in ordered:
+            if not job:
+                continue
+            result = self._app.AsyncResult(job["id"])
+            updated = dict(job)
+            updated["status"] = self._map_state(result.state)
+            results.append(updated)
+        return tuple(results)
+
+    def _map_state(self, state: str) -> str:
+        mapping = {
+            "PENDING": "pending",
+            "RECEIVED": "running",
+            "STARTED": "running",
+            "RETRY": "running",
+            "SUCCESS": "completed",
+            "FAILURE": "failed",
+            "REVOKED": "failed",
+        }
+        return mapping.get(state, "pending")
+
+
 @dataclass(frozen=True)
 class _Container:
     settings: AiModelOpsSettings
-    scheduler: InMemoryScheduler
+    scheduler: SchedulerClient
     registry: InMemoryModelRegistry
     event_publisher: StructuredEventPublisher
     news_catalog: NewsModelCatalog
@@ -1220,6 +1347,16 @@ class _Container:
     resource_templates: ResourceTemplateRepository
     trend_registry: "TrendModelRegistry"
     model_catalog_service: ModelCatalogService
+
+
+def _resolve_ai_model_ops_config_path() -> Path:
+    config_env = os.getenv("AI_MODEL_OPS_CONFIG")
+    if config_env:
+        config_path = Path(config_env)
+        if not config_path.is_absolute():
+            return (Path.cwd() / config_path).resolve()
+        return config_path
+    return Path(__file__).resolve().parents[2] / "config" / "ai_model_ops.yml"
 
 
 def _load_settings_from_file(path: Path) -> Mapping[str, Any]:
@@ -1240,18 +1377,15 @@ def _load_settings_from_file(path: Path) -> Mapping[str, Any]:
     return data
 
 
-def _build_settings() -> AiModelOpsSettings:
-    config_env = os.getenv("AI_MODEL_OPS_CONFIG")
-    if config_env:
-        config_path = Path(config_env)
-        if not config_path.is_absolute():
-            config_path = (Path.cwd() / config_path).resolve()
-    else:
-        config_path = Path(__file__).resolve().parents[2] / "config" / "ai_model_ops.yml"
+def _load_ai_model_ops_config() -> Mapping[str, Any]:
+    config_path = _resolve_ai_model_ops_config_path()
     if config_path.exists():
-        file_data = _load_settings_from_file(config_path)
-    else:
-        file_data = {}
+        return _load_settings_from_file(config_path)
+    return {}
+
+
+def _build_settings() -> AiModelOpsSettings:
+    file_data = _load_ai_model_ops_config()
 
     data_config = file_data.get("data", {})
     if not isinstance(data_config, Mapping):
@@ -1508,8 +1642,22 @@ def _build_settings() -> AiModelOpsSettings:
     return AiModelOpsSettings(**settings_data)
 
 
+def _resolve_scheduler_backend(config_data: Mapping[str, Any]) -> str:
+    env_backend = os.getenv("AI_MODEL_OPS_SCHEDULER")
+    if env_backend:
+        return env_backend.strip().lower()
+    scheduler_config = config_data.get("scheduler", {}) if isinstance(config_data, Mapping) else {}
+    backend = None
+    if isinstance(scheduler_config, Mapping):
+        backend = scheduler_config.get("backend") or scheduler_config.get("mode") or scheduler_config.get("scheduler")
+    if isinstance(backend, str) and backend.strip():
+        return backend.strip().lower()
+    return "celery"
+
+
 @lru_cache()
 def _get_container() -> _Container:
+    config_data = _load_ai_model_ops_config()
     settings = _build_settings()
     event_backend = InMemoryEventPublisher()
     event_publisher = StructuredEventPublisher(
@@ -1517,7 +1665,19 @@ def _get_container() -> _Container:
         result_channel=settings.result_channel,
         backend=event_backend,
     )
-    scheduler = InMemoryScheduler(event_publisher, settings)
+    scheduler_backend = _resolve_scheduler_backend(config_data)
+    scheduler_settings = SchedulerSettings.from_mapping(config_data)
+    if scheduler_backend == "celery":
+        scheduler_app = create_celery_app(scheduler_settings)
+        scheduler = CeleryScheduler(
+            app=scheduler_app,
+            scheduler_settings=scheduler_settings,
+            event_publisher=event_publisher,
+        )
+    elif scheduler_backend in {"memory", "inmemory", "in_memory"}:
+        scheduler = InMemoryScheduler(event_publisher, settings)
+    else:
+        raise ValueError(f"Unsupported AI Model Ops scheduler backend: {scheduler_backend}")
     registry = InMemoryModelRegistry()
     news_catalog = NewsModelCatalog()
     news_bridge = NewsActivationBridge(news_catalog, settings.news_integration.activation_channel)
@@ -1548,7 +1708,7 @@ def get_settings() -> AiModelOpsSettings:
     return _get_container().settings
 
 
-def get_scheduler() -> InMemoryScheduler:
+def get_scheduler() -> SchedulerClient:
     return _get_container().scheduler
 
 

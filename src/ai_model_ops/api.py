@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import OrderedDict, defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
@@ -28,158 +28,61 @@ from .dependencies import (
     TemplateNotFoundError,
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
+from .dataset_cache import (
+    extract_feature_names,
+    find_cached_split_path,
+    infer_time_bounds,
+    iter_cached_split_files,
+    load_cached_split_records,
+    load_split_metadata,
+    normalise_timestamp,
+    summarize_numeric_features,
+    write_split_metadata,
+)
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 from .dependencies import AiModelOpsSettings
+from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
 
 
-_DATASET_SPLITS: dict[str, schemas.CachedDatasetSplit] = {}
-_FEATURE_PREVIEWS: dict[str, list[schemas.FeatureStatistic]] = {}
 _SYNTHETIC_DATASET_ENABLED = False
+_DATASET_MANAGER: DatasetManager | None = None
+_LOCAL_DATA_PROVIDER: HistoricalDataProvider | None = None
 
 
 def _reset_dataset_state() -> None:
     """Reset cached dataset metadata for test isolation."""
 
-    _DATASET_SPLITS.clear()
-    _FEATURE_PREVIEWS.clear()
     global _SYNTHETIC_DATASET_ENABLED
     _SYNTHETIC_DATASET_ENABLED = False
+    global _DATASET_MANAGER
+    _DATASET_MANAGER = None
+    global _LOCAL_DATA_PROVIDER
+    _LOCAL_DATA_PROVIDER = None
 
 
-def _ensure_default_dataset(settings: "AiModelOpsSettings") -> None:
-    """Populate placeholder dataset metadata when none has been generated."""
-
-    if _DATASET_SPLITS:
-        return
-
-    now = datetime.now(UTC)
-    default_features = [
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume",
-        "base_return_rate",
-        "return_rate",
-        "news_sentiment",
-        "news_signal",
-        "news_confidence",
-        "news_weight_applied",
-        "news_enabled",
-        "fusion_strategy",
-        "news_model_version",
-    ]
-    split_id = f"{settings.data.default_symbol.lower()}-{settings.data.default_interval}"
-    start_at = now - timedelta(minutes=settings.data.sequence_length)
-    summary = schemas.CachedDatasetSplit(
-        id=split_id,
-        symbol=settings.data.default_symbol,
-        interval=settings.data.default_interval,
-        split="train",
-        lookback=settings.data.sequence_length,
-        synthetic=False,
-        lookback_window=f"{settings.data.sequence_length} bars",
-        created_at=now,
-        rows=settings.data.sequence_length,
-        feature_count=len(default_features),
-        start_at=start_at,
-        end_at=now,
-        features=default_features,
-    )
-    _DATASET_SPLITS[summary.id] = summary
-    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(summary.rows, summary.synthetic)
+def _get_dataset_manager(settings: AiModelOpsSettings) -> DatasetManager:
+    global _DATASET_MANAGER
+    if _DATASET_MANAGER is None:
+        _DATASET_MANAGER = DatasetManager.from_settings(settings)
+    return _DATASET_MANAGER
 
 
-def _generate_feature_statistics(
-    row_count: int, synthetic: bool
-) -> list[schemas.FeatureStatistic]:
-    """Return placeholder feature statistics for cached dataset splits."""
-
-    base = max(row_count, 1)
-    statistics = [
-        schemas.FeatureStatistic(
-            feature="close",
-            mean=0.0,
-            std=1.2,
-            min=-3.0,
-            max=3.0,
-        ),
-        schemas.FeatureStatistic(
-            feature="volume",
-            mean=float(base) * 0.75,
-            std=float(base) * 0.2,
-            min=0.0,
-            max=float(base),
-        ),
-        schemas.FeatureStatistic(
-            feature="signal_strength",
-            mean=0.48,
-            std=0.1,
-            min=0.1,
-            max=0.9,
-            missing_ratio=0.02,
-        ),
-    ]
-    if synthetic:
-        statistics.append(
-            schemas.FeatureStatistic(
-                feature="gap_fill_ratio",
-                mean=0.12,
-                std=0.03,
-                min=0.05,
-                max=0.2,
-                missing_ratio=0.0,
-            )
-        )
-    return statistics
-
-
-def _register_dataset_split(
-    payload: schemas.DatasetSplitCreateRequest,
-) -> schemas.CachedDatasetSplit:
-    """Record metadata for a generated dataset split."""
-
-    created_at = datetime.now(UTC)
-    start_at = created_at - timedelta(minutes=payload.lookback)
-    default_features = [
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume",
-        "base_return_rate",
-        "return_rate",
-        "news_sentiment",
-        "news_signal",
-        "news_confidence",
-        "news_weight_applied",
-        "news_enabled",
-        "fusion_strategy",
-        "news_model_version",
-    ]
-    identifier = f"{payload.symbol.lower()}-{payload.interval}"
-    if payload.synthetic:
-        default_features.append("gap_fill_ratio")
-    summary = schemas.CachedDatasetSplit(
-        id=identifier,
-        symbol=payload.symbol,
-        interval=payload.interval,
-        split=payload.split,
-        lookback=payload.lookback,
-        synthetic=payload.synthetic,
-        lookback_window=f"{payload.lookback} bars",
-        created_at=created_at,
-        rows=payload.lookback,
-        feature_count=len(default_features),
-        start_at=start_at,
-        end_at=created_at,
-        features=default_features,
-    )
-    _DATASET_SPLITS[summary.id] = summary
-    _FEATURE_PREVIEWS[summary.id] = _generate_feature_statistics(payload.lookback, payload.synthetic)
-    return summary
+def _get_local_data_provider(settings: AiModelOpsSettings) -> HistoricalDataProvider:
+    global _LOCAL_DATA_PROVIDER
+    if isinstance(_LOCAL_DATA_PROVIDER, HistoricalDataProvider):
+        return _LOCAL_DATA_PROVIDER
+    cache_base = Path(settings.data.cache_path)
+    parent = cache_base.parent
+    if parent != cache_base and parent != Path("."):
+        base_path = parent / "market-data"
+    else:
+        base_path = Path("data/market-data")
+    indexer = LocalDataIndexer(base_path)
+    _LOCAL_DATA_PROVIDER = HistoricalDataProvider(base_path, indexer=indexer)
+    return _LOCAL_DATA_PROVIDER
 
 
 def _normalise_stage_status(raw_status: object) -> str:
@@ -419,8 +322,12 @@ def create_training_job(
     payload = payload.model_copy(update={"resource_template": resource_template})
 
     data_settings = MarketDataSourceSettings.from_environment()
-    if data_settings.enabled and not payload.train_records:
-        resolver = HistoricalDataResolver(data_settings)
+    if not payload.train_records:
+        resolver = HistoricalDataResolver(
+            data_settings,
+            dataset_manager=_get_dataset_manager(settings),
+            local_provider=_get_local_data_provider(settings),
+        )
         payload, _ = resolver.populate_request(payload)
 
     job_id = scheduler.submit_training_job(payload)
@@ -717,12 +624,81 @@ def delete_resource_template(
 def list_cached_splits(settings=SettingsDependency) -> schemas.CachedDatasetSplitResponse:
     """Return cached dataset splits known to the service."""
 
-    _ensure_default_dataset(settings)
-    splits = sorted(
-        _DATASET_SPLITS.values(),
-        key=lambda entry: entry.created_at,
-        reverse=True,
-    )
+    manager = _get_dataset_manager(settings)
+    cache_path = Path(manager.cache_path)
+    splits: list[schemas.CachedDatasetSplit] = []
+    if cache_path.exists():
+        for path in iter_cached_split_files(cache_path):
+            if path.suffix == ".npz":
+                metadata = load_split_metadata(path)
+                if not metadata:
+                    continue
+                try:
+                    entry = schemas.CachedDatasetSplit.model_validate(metadata)
+                except ValueError:
+                    continue
+                splits.append(entry)
+                continue
+            metadata = load_split_metadata(path)
+            if metadata:
+                metadata = dict(metadata)
+                metadata.setdefault("interval", manager.default_interval)
+                raw_features = metadata.get("features")
+                if isinstance(raw_features, Iterable) and not isinstance(
+                    raw_features, (str, bytes)
+                ):
+                    metadata["features"] = [
+                        str(feature)
+                        for feature in raw_features
+                        if isinstance(feature, str)
+                    ]
+                else:
+                    metadata["features"] = []
+                for key in ("startAt", "endAt"):
+                    value = metadata.get(key)
+                    if isinstance(value, datetime):
+                        metadata[key] = value.isoformat()
+                try:
+                    entry = schemas.CachedDatasetSplit.model_validate(metadata)
+                except ValueError:
+                    entry = None
+                if entry is not None:
+                    splits.append(entry)
+                    continue
+
+            try:
+                records = load_cached_split_records(path)
+            except (OSError, ValueError, RuntimeError):
+                continue
+
+            rows = len(records)
+            feature_names = extract_feature_names(records)
+            feature_count = len(feature_names)
+            symbol = str(records[0].get("symbol", "")) if records else ""
+            interval = str(records[0].get("interval", manager.default_interval)) if records else manager.default_interval
+            stat_result = path.stat()
+            created_at = datetime.fromtimestamp(stat_result.st_mtime, tz=UTC)
+            lookback_window = f"{rows} bars"
+            start_at, end_at = infer_time_bounds(records)
+            splits.append(
+                schemas.CachedDatasetSplit(
+                    id=path.stem,
+                    symbol=symbol,
+                    interval=interval,
+                    split="train",
+                    lookback=rows,
+                    synthetic=False,
+                    lookback_window=lookback_window,
+                    created_at=created_at,
+                    rows=rows,
+                    feature_count=feature_count,
+                    start_at=start_at,
+                    end_at=end_at,
+                    features=feature_names,
+                )
+            )
+
+    splits.sort(key=lambda entry: entry.created_at, reverse=True)
     return schemas.CachedDatasetSplitResponse(
         splits=list(splits),
         synthetic_enabled=_SYNTHETIC_DATASET_ENABLED,
@@ -749,37 +725,66 @@ def get_synthetic_state() -> Mapping[str, bool]:
 def get_split_features(split_id: str, settings=SettingsDependency) -> schemas.FeaturePreviewResponse:
     """Return placeholder feature statistics for a cached split."""
 
-    _ensure_default_dataset(settings)
-    statistics = _FEATURE_PREVIEWS.get(split_id)
-    summary = _DATASET_SPLITS.get(split_id)
-    if summary is None:
-        summary = schemas.CachedDatasetSplit(
-            id=split_id,
-            symbol=settings.data.default_symbol,
-            interval=settings.data.default_interval,
-            split="train",
-            lookback=settings.data.sequence_length,
-            synthetic=False,
-            lookback_window="256 bars",
-            created_at=datetime.now(UTC),
-            rows=settings.data.sequence_length,
-            feature_count=max(8, settings.data.sequence_length // 4),
-        )
-        _DATASET_SPLITS.setdefault(split_id, summary)
-    if statistics is None:
-        statistics = _generate_feature_statistics(summary.rows, summary.synthetic)
-        _FEATURE_PREVIEWS[split_id] = statistics
+    manager = _get_dataset_manager(settings)
+    cache_path = Path(manager.cache_path)
+    cached_path = find_cached_split_path(cache_path, split_id)
+    if cached_path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Cached dataset split not found")
+
     warnings: list[str] = []
-    if not statistics:
-        warnings.append("No features available for the selected split.")
+    records: Sequence[Mapping[str, Any]] = ()
+    if cached_path.suffix == ".npz":
+        warnings.append("Cached split uses tensor encoding; preview is not available.")
+    else:
+        try:
+            records = load_cached_split_records(cached_path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "Failed to load cached dataset split",
+            ) from exc
+
+    summary = load_split_metadata(cached_path) or {}
+    symbol = summary.get("symbol")
+    interval = summary.get("interval")
+    split = summary.get("split")
+    lookback = summary.get("lookback")
+    synthetic = summary.get("synthetic")
+
+    if not symbol and records:
+        raw_symbol = records[0].get("symbol")
+        if isinstance(raw_symbol, str) and raw_symbol:
+            symbol = raw_symbol
+    if not interval and records:
+        raw_interval = records[0].get("interval")
+        if isinstance(raw_interval, str) and raw_interval:
+            interval = raw_interval
+
+    statistics_payload = summarize_numeric_features(records)
+    statistics = [
+        schemas.FeatureStatistic(
+            feature=str(entry["feature"]),
+            mean=float(entry["mean"]),
+            std=float(entry["std"]),
+            min=float(entry["min"]),
+            max=float(entry["max"]),
+            missing_ratio=entry.get("missing_ratio"),
+        )
+        for entry in statistics_payload
+    ]
+    if not records:
+        warnings.append("Cached split does not contain any rows.")
+    elif not statistics:
+        warnings.append("Cached split does not contain numeric features to summarise.")
+
     return schemas.FeaturePreviewResponse(
-        statistics=list(statistics),
+        statistics=statistics,
         warnings=warnings,
-        split=summary.split,
-        symbol=summary.symbol,
-        interval=summary.interval,
-        lookback=summary.lookback,
-        synthetic=summary.synthetic,
+        split=str(split) if isinstance(split, str) else None,
+        symbol=str(symbol) if isinstance(symbol, str) else None,
+        interval=str(interval) if isinstance(interval, str) else None,
+        lookback=int(lookback) if isinstance(lookback, int) else None,
+        synthetic=bool(synthetic) if isinstance(synthetic, bool) else None,
     )
 
 
@@ -803,9 +808,96 @@ def create_dataset_split(
 ) -> schemas.CachedDatasetSplit:
     """Record a cached dataset split generated from local data."""
 
-    _ensure_default_dataset(settings)
-    summary = _register_dataset_split(payload)
-    return summary
+    manager = _get_dataset_manager(settings)
+    provider = _get_local_data_provider(settings)
+    try:
+        records = asyncio.run(
+            provider.fetch_bars(payload.symbol, payload.interval)
+        )
+    except (RuntimeError, DataUnavailableError) as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+    if not records:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "No cached candles were found for the requested symbol and interval",
+        )
+
+    limited = list(records)[-payload.lookback :]
+    if not limited:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Requested lookback exceeds the available candle history",
+        )
+
+    normalized_records: list[Mapping[str, Any]] = []
+    for entry in limited:
+        candidate = dict(entry)
+        ts = normalise_timestamp(candidate.get("timestamp"))
+        if ts is not None:
+            candidate["timestamp"] = int(ts.timestamp())
+        normalized_records.append(candidate)
+
+    try:
+        dataset_split = DatasetSplit(payload.split)
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Invalid dataset split value",
+        ) from exc
+
+    try:
+        manager.prepare_split(
+            normalized_records,
+            dataset_split,
+            symbol=payload.symbol,
+            interval=payload.interval,
+        )
+    except Exception as exc:  # pragma: no cover - defensive guard for feature extraction failures
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Failed to prepare dataset split",
+        ) from exc
+
+    cache_path = manager.cache_split(dataset_split)
+    dataset = manager.get_split(dataset_split)
+    created_at = datetime.now(UTC)
+    rows = len(dataset)
+    feature_names = extract_feature_names(dataset)
+    feature_count = len(feature_names)
+    start_at, end_at = infer_time_bounds(dataset)
+    write_split_metadata(
+        cache_path,
+        symbol=payload.symbol,
+        interval=payload.interval,
+        split=payload.split,
+        lookback=payload.lookback,
+        rows=rows,
+        feature_count=feature_count,
+        created_at=created_at,
+        start_at=start_at,
+        end_at=end_at,
+        features=feature_names,
+        synthetic=payload.synthetic,
+    )
+
+    manager.to_artifact("cache", dataset_split)
+
+    return schemas.CachedDatasetSplit(
+        id=f"{payload.symbol.lower()}-{payload.interval}",
+        symbol=payload.symbol,
+        interval=payload.interval,
+        split=payload.split,
+        lookback=payload.lookback,
+        synthetic=payload.synthetic,
+        lookback_window=f"{payload.lookback} bars",
+        created_at=created_at,
+        rows=rows,
+        feature_count=feature_count,
+        start_at=start_at,
+        end_at=end_at,
+        features=feature_names,
+    )
 
 
 @router.get(
