@@ -1171,14 +1171,9 @@ function PnLCalendarPage() {
               {day}
             </div>
           ))}
+          <div className={styles.weekday}>周汇总</div>
         </div>
-        <div className={styles.calendarHeaderCell} role="columnheader" style={{ display: 'none' }}>
-          {/* Replaced by weekdayHeader above */}
-        </div>
-            <div className={styles.calendarHeaderCell} role="columnheader">
-              周汇总
-            </div>
-            {monthWeeks.map((week, weekIndex) => {
+        {monthWeeks.map((week, weekIndex) => {
               const summary = buildWeekSummary(week, dayMap);
               return (
                 <Fragment key={`week-${weekIndex}`}>
