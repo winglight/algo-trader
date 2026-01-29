@@ -23,11 +23,10 @@ from fastapi import Depends
 from . import schemas
 from .news_integration import NewsActivationBridge, NewsModelCatalog
 from .runtime.event_publisher import InMemoryEventPublisher, StructuredEventPublisher
-from .scheduler.celery_app import create_celery_app
-from .scheduler.config import SchedulerSettings
 
 if TYPE_CHECKING:  # pragma: no cover - imported for type checking only.
     from src.ai.trend_probability.registry import TrendModelRegistry
+    from .scheduler.config import SchedulerSettings
 
 
 @dataclass(frozen=True)
@@ -1666,8 +1665,10 @@ def _get_container() -> _Container:
         backend=event_backend,
     )
     scheduler_backend = _resolve_scheduler_backend(config_data)
+    from .scheduler.config import SchedulerSettings
     scheduler_settings = SchedulerSettings.from_mapping(config_data)
     if scheduler_backend == "celery":
+        from .scheduler.celery_app import create_celery_app
         scheduler_app = create_celery_app(scheduler_settings)
         scheduler = CeleryScheduler(
             app=scheduler_app,

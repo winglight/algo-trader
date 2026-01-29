@@ -1161,7 +1161,7 @@ class StrategyPerformanceService:
         std_dev = math.sqrt(variance)
         if math.isclose(std_dev, 0.0):
             return 0.0
-        return (mean / std_dev) * math.sqrt(len(pnls))
+        return mean / std_dev
 
     @staticmethod
     def _average_trade_duration_seconds(fills: Sequence[FillEvent]) -> float:

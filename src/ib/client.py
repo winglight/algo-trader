@@ -530,6 +530,12 @@ class IBAsyncClient:
             lowered_exc = text.lower()
             if "client id" in lowered_exc and "in use" in lowered_exc:
                 return True
+        
+        # Automatically retry on common connection failures which might mask a client ID conflict
+        # (e.g. peer closed connection immediately)
+        if isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError)):
+            return True
+            
         return False
 
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:

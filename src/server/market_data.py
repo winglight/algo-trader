@@ -2941,6 +2941,19 @@ class MarketDataServiceClient:
         payload = await self._request("GET", "/market/availability", params=params)
         return MarketDataAvailability.model_validate(payload)
 
+    async def get_scanner_parameters(self) -> str:
+        return await self._request("GET", "/market/scanner/parameters")
+
+    async def run_scanner(
+        self,
+        subscription: Mapping[str, Any],
+        filter_options: list[dict[str, Any]] | None = None,
+    ) -> list[Any]:
+        payload = {"subscription": subscription}
+        if filter_options:
+            payload["filter_options"] = filter_options
+        return await self._request("POST", "/market/scanner/run", json=payload)
+
     async def start_subscription(
         self, payload: MarketDataSubscriptionStartRequest | Mapping[str, Any]
     ) -> MarketDataSubscriptionResponse:

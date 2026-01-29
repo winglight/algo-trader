@@ -20,7 +20,7 @@ from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 import httpx
-from ib_async import Contract
+from ib_async import Contract, TagValue, ScannerSubscription
 
 from ..ib.client import IBAsyncClient
 from ..ib.supervisor import IBClientSupervisor
@@ -1759,6 +1759,38 @@ class MarketDataService:
             with suppress(asyncio.CancelledError):
                 await health_task
             self._ib_health_task = None
+
+    async def get_scanner_parameters(self) -> str:
+        """Fetch scanner parameters from IB."""
+        client = await self._ensure_ib_client()
+        if client is None:
+            raise MarketDataServiceError("IB client unavailable for scanner parameters")
+        return await client.reqScannerParameters()
+
+    async def run_scanner(
+        self,
+        subscription: Mapping[str, Any],
+        filter_options: list[dict[str, Any]] | None = None,
+    ) -> list[Any]:
+        """Run a scanner subscription."""
+        client = await self._ensure_ib_client()
+        if client is None:
+            raise MarketDataServiceError("IB client unavailable for scanner execution")
+
+        scan_sub = ScannerSubscription()
+        for k, v in subscription.items():
+            if hasattr(scan_sub, k):
+                setattr(scan_sub, k, v)
+
+        scanner_filters = []
+        if filter_options:
+            for item in filter_options:
+                tag = item.get("tag")
+                value = item.get("value")
+                if tag and value:
+                    scanner_filters.append(TagValue(tag, str(value)))
+
+        return await client.reqScannerSubscription(scan_sub, [], scanner_filters)
 
     async def upsert_subscription(
         self,
