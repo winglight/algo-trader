@@ -628,12 +628,16 @@ class CandleReplayEngine:
             atr = self._get_latest_atr(candle.get("start"))
             if atr is not None:
                 dist = atr * self.atr_mult
+                
+                # Default RR to 2.0 if not specified to avoid infinite hold (0 win rate)
+                rr = self.rr_ratio if self.rr_ratio is not None else 2.0
+                
                 if position > 0:
                     stop_loss = entry_price - dist
-                    take_profit = entry_price + (dist * self.rr_ratio) if self.rr_ratio else None
+                    take_profit = entry_price + (dist * rr)
                 else:
                     stop_loss = entry_price + dist
-                    take_profit = entry_price - (dist * self.rr_ratio) if self.rr_ratio else None
+                    take_profit = entry_price - (dist * rr)
                 
                 @dataclass
                 class SimpleExit:
@@ -938,6 +942,17 @@ class CandleReplayEngine:
             for order in orders:
                 self._apply_order(order, candle)
             self._check_exit(candle)
+        
+        # Force close any open position at the end of simulation
+        if abs(self.position_state.size) > 1e-9 and timeline:
+            last_candle = timeline[-1]
+            exit_price = float(last_candle.get("close") or 0.0)
+            self._record_exit(
+                candle=last_candle,
+                exit_price=exit_price,
+                reason="simulation_end",
+            )
+            
         return {
             "orders": self.orders,
             "exits": self.exit_events,
@@ -976,7 +991,7 @@ def _calculate_sharpe_ratio(pnls: Sequence[float]) -> float:
     std_dev = math.sqrt(variance)
     if math.isclose(std_dev, 0.0):
         return 0.0
-    return (mean / std_dev) * math.sqrt(len(pnls))
+    return mean / std_dev
 
 
 def _build_benchmark_curve(candles: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -1418,8 +1433,8 @@ def main() -> None:
     parser.add_argument(
         "--warmup-days",
         type=int,
-        default=2,
-        help="Days of historical data to pre-load for strategy warmup (default: 2).",
+        default=30,
+        help="Days of historical data to pre-load for strategy warmup (default: 30).",
     )
     parser.add_argument(
         "--param",

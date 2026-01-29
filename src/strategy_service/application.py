@@ -153,7 +153,7 @@ async def _refresh_dom_strategies(
             await resources.refresh_dom_stream(
                 strategy,
                 reason=reason,
-                lock_timeout=5.0,
+                lock_timeout=20.0,
             )
         except Exception:
             LOGGER.exception(
@@ -489,6 +489,8 @@ def create_app(
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
+        
+        LOGGER.warning("DEBUG_LIFESPAN: Logging setup complete")
 
         database_engine: AsyncEngine | None = None
         if repository is None and _should_auto_configure_database(os.environ):
@@ -714,6 +716,17 @@ def create_app(
                     },
                 )
 
+            # Ensure Market Data Service is available before proceeding.
+            # This prevents the Strategy Service from starting in a broken state or failing later.
+            if not market_data_config.base_url:
+                LOGGER.warning(
+                    "Market Data Service unavailable (attempt %d): base URL unresolved — retrying in %.1fs",
+                    attempt,
+                    _ORDER_EXECUTOR_RETRY_INTERVAL,
+                )
+                await asyncio.sleep(_ORDER_EXECUTOR_RETRY_INTERVAL)
+                continue
+
             effective_settings = replace(
                 settings,
                 orders_service_base_url=orders_config.base_url
@@ -793,14 +806,17 @@ def create_app(
             )
             _set_runner_status(False, last_reason)
             if attempt >= _ORDER_EXECUTOR_MAX_ATTEMPTS:
-                LOGGER.error(
-                    "Unable to initialise strategy order executor after %d attempts: %s",
+                LOGGER.warning(
+                    "Unable to initialise strategy order executor after %d attempts: %s — continuing to retry",
                     attempt,
                     last_reason,
                 )
-                raise RuntimeError(
-                    f"Strategy order executor unavailable: {last_reason}"
-                )
+                # Reset attempt counter to avoid integer overflow in very long runs (though unlikely)
+                # or just keep it high. Let's just keep retrying.
+                # We don't raise RuntimeError anymore.
+                await asyncio.sleep(_ORDER_EXECUTOR_RETRY_INTERVAL)
+                continue
+
             LOGGER.warning(
                 "Strategy order executor unavailable (attempt %d/%d): %s — retrying in %.1fs",
                 attempt,
@@ -835,7 +851,9 @@ def create_app(
         )
 
         if orders_endpoint is not None:
+            LOGGER.warning("DEBUG_LIFESPAN: Refreshing orders endpoint")
             await orders_endpoint.refresh(force=True)
+            LOGGER.warning("DEBUG_LIFESPAN: Orders endpoint refreshed")
         orders_url = settings.orders_service_base_url
         orders_client = resources.orders_client
         if orders_client is None and orders_url:

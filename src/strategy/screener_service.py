@@ -16,7 +16,6 @@ from .registry import StrategyScheduleModel
 from .schedule import StrategySchedule
 from .screener_repository import ScreenerResultRepository
 from .repository import StrategyRepository
-from ..ib import IBAsyncClient, IBGatewaySettings, IBMarketDataError
 from ..server.market_data import MarketDataServiceClient
 from ..redis_client.pubsub import PubSubChannel
 
@@ -363,7 +362,6 @@ class ScreenerService:
         results_channel: str | None = None,
         market_timezone: str | None = None,
         default_profile: Mapping[str, Any] | None = None,
-        ib_client_factory: Callable[[], IBAsyncClient] | None = None,
     ) -> None:
         self._strategy_repository = strategy_repository
         self._screener_repository = screener_repository
@@ -373,7 +371,6 @@ class ScreenerService:
         self._results_channel = results_channel or "strategy.screener"
         self._market_timezone = market_timezone or _DEFAULT_MARKET_TIMEZONE
         self._default_profile = dict(default_profile or {})
-        self._ib_client_factory = ib_client_factory or self._default_ib_client_factory
         self._schedule_entries: dict[int, ScreenerScheduleEntry] = {}
         self._last_run_dates: dict[int, date] = {}
         self._scheduler_task: asyncio.Task | None = None
@@ -445,18 +442,27 @@ class ScreenerService:
                 pass
             except Exception:
                 LOGGER.debug("Failed to read screener metadata cache", exc_info=True)
-        client = self._ib_client_factory()
+        
+        if self._market_data_client is None:
+             # Fallback or error if market data service is required but not available?
+             # Given user instruction, we should rely on MarketDataService.
+             # If client is None, we can't do anything.
+             LOGGER.error("MarketDataServiceClient not initialized, cannot fetch scanner metadata")
+             return _build_payload("error", None)
+
         try:
-            metadata = await client.request_scanner_parameters()
-        finally:
-            await client.disconnect()
+            metadata = await self._market_data_client.get_scanner_parameters()
+        except Exception:
+             LOGGER.exception("Failed to fetch scanner parameters from market data service")
+             return _build_payload("error", None)
+             
         if self._metadata_cache_path and metadata:
             try:
                 with open(self._metadata_cache_path, "w", encoding="utf-8") as handle:
                     handle.write(metadata)
             except Exception:
                 LOGGER.debug("Failed to write screener metadata cache", exc_info=True)
-        return _build_payload("ib", metadata)
+        return _build_payload("market_data_service", metadata)
 
     async def run_screener(
         self, strategy_id: int, *, manual: bool = False
@@ -579,21 +585,23 @@ class ScreenerService:
                 )
         except Exception:
             LOGGER.debug("Failed to log screener scan profile", exc_info=True)
-        client = self._ib_client_factory()
+        
+        if self._market_data_client is None:
+            LOGGER.error("MarketDataServiceClient not initialized, cannot execute scanner")
+            return []
+
         try:
-            results = await client.request_scanner_data(
+            results = await self._market_data_client.run_scanner(
                 payload,
-                tag_filters=tag_filters,
-                stream_seconds=10.0,
+                filter_options=tag_filters,
             )
-        except IBMarketDataError as exc:
-            LOGGER.exception("IB scanner request failed: %s", exc)
+        except Exception as exc:
+            LOGGER.exception("Scanner request failed via market data service: %s", exc)
             raise
-        finally:
-            await client.disconnect()
+        
         if not results:
             LOGGER.warning(
-                "IB scanner returned 0 results | payload=%s tag_filters=%s",
+                "Scanner returned 0 results | payload=%s tag_filters=%s",
                 payload,
                 tag_filters,
             )
@@ -759,8 +767,3 @@ class ScreenerService:
             await self._pubsub_channel.publish(self._results_channel, message)
         except Exception:
             LOGGER.debug("Failed to publish screener event", exc_info=True)
-
-    @staticmethod
-    def _default_ib_client_factory() -> IBAsyncClient:
-        settings = IBGatewaySettings.from_env()
-        return IBAsyncClient(settings)

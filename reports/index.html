@@ -7,10 +7,10 @@
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
     <style>
         body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; display: flex; height: 100vh; background: #f0f2f5; }
-        #sidebar { width: 300px; background: #fff; border-right: 1px solid #ddd; overflow-y: auto; display: flex; flex-direction: column; }
+        #sidebar { width: 300px; background: #fff; border-right: 1px solid #ddd; display: flex; flex-direction: column; overflow: hidden; }
         #sidebar-header { padding: 20px; border-bottom: 1px solid #eee; background: #f8f9fa; }
-        #sidebar-header h2 { margin: 0; font-size: 18px; color: #333; }
-        #report-list { list-style: none; padding: 0; margin: 0; }
+        #sidebar h2 { margin: 0; font-size: 18px; color: #333; }
+        #report-list { list-style: none; padding: 0; margin: 0; flex: 1; overflow-y: auto; }
         .report-item { padding: 15px 20px; border-bottom: 1px solid #eee; cursor: pointer; transition: background 0.2s; }
         .report-item:hover { background: #f5f5f5; }
         .report-item.active { background: #e6f7ff; border-right: 3px solid #1890ff; }
@@ -187,6 +187,7 @@
                                 <th>Entry Price</th>
                                 <th>Exit Time</th>
                                 <th>Exit Price</th>
+                                <th>Holding Time</th>
                                 <th>PnL</th>
                                 <th>Reason</th>
                             </tr>
@@ -872,13 +873,33 @@
                 const tr = document.createElement('tr');
                 const pnlClass = trade.pnl >= 0 ? 'tag-win' : 'tag-loss';
                 const formattedReason = formatExitReason(trade.exit_reason);
+                
+                // Calculate Holding Time
+                const entryTime = new Date(trade.entry_time);
+                const exitTime = new Date(trade.exit_time);
+                const diffMs = exitTime - entryTime;
+                
+                // Format: HH:mm:ss or similar
+                let holdingTimeStr = '';
+                const diffSec = Math.floor(diffMs / 1000);
+                const days = Math.floor(diffSec / 86400);
+                const hours = Math.floor((diffSec % 86400) / 3600);
+                const minutes = Math.floor((diffSec % 3600) / 60);
+                const seconds = diffSec % 60;
+                
+                if (days > 0) holdingTimeStr += `${days}d `;
+                if (hours > 0) holdingTimeStr += `${hours}h `;
+                if (minutes > 0) holdingTimeStr += `${minutes}m `;
+                if (seconds > 0 || holdingTimeStr === '') holdingTimeStr += `${seconds}s`;
+
                 tr.innerHTML = `
                     <td>${start + idx + 1}</td>
                     <td><span class="tag tag-${trade.side}">${trade.side}</span></td>
-                    <td>${new Date(trade.entry_time).toLocaleString()}</td>
+                    <td>${entryTime.toLocaleString()}</td>
                     <td>${trade.entry_price.toFixed(2)}</td>
-                    <td>${new Date(trade.exit_time).toLocaleString()}</td>
+                    <td>${exitTime.toLocaleString()}</td>
                     <td>${trade.exit_price.toFixed(2)}</td>
+                    <td>${holdingTimeStr}</td>
                     <td class="${pnlClass}">${trade.pnl.toFixed(2)}</td>
                     <td>${formattedReason}</td>
                 `;
@@ -908,6 +929,9 @@
             container.innerHTML = `
                 <span>Page ${tradePage} of ${totalPages}</span>
                 <button class="page-btn" onclick="changeTradePage(${tradePage - 1})" ${tradePage === 1 ? 'disabled' : ''}>Prev</button>
+                <input type="number" min="1" max="${totalPages}" value="${tradePage}" 
+                       style="width: 50px; text-align: center; padding: 4px; border: 1px solid #ddd; border-radius: 4px;"
+                       onkeydown="if(event.key === 'Enter') changeTradePage(parseInt(this.value))">
                 <button class="page-btn" onclick="changeTradePage(${tradePage + 1})" ${tradePage === totalPages ? 'disabled' : ''}>Next</button>
             `;
         }
@@ -1193,6 +1217,11 @@
                 layout: { background: { color: '#ffffff' }, textColor: '#333' },
                 grid: { vertLines: { color: '#f0f0f0' }, horzLines: { color: '#f0f0f0' } },
                 timeScale: { timeVisible: true, secondsVisible: false },
+                localization: {
+                    timeFormatter: (timestamp) => {
+                        return new Date(timestamp * 1000).toLocaleString();
+                    }
+                }
             });
             currentChart = chart;
             
@@ -1226,7 +1255,7 @@
                     position: trade.side === 'LONG' ? 'belowBar' : 'aboveBar',
                     color: trade.side === 'LONG' ? '#4CAF50' : '#F44336',
                     shape: trade.side === 'LONG' ? 'arrowUp' : 'arrowDown',
-                    text: '', // No text as requested
+                    text: 'O',
                 });
                 
                 // Exit Marker
@@ -1235,7 +1264,7 @@
                     position: trade.side === 'LONG' ? 'aboveBar' : 'belowBar',
                     color: trade.side === 'LONG' ? '#F44336' : '#4CAF50',
                     shape: trade.side === 'LONG' ? 'arrowDown' : 'arrowUp',
-                    text: '', // No text as requested
+                    text: 'C',
                 });
             });
             
@@ -1338,7 +1367,10 @@
                 <div class="modal-content" style="width: 95%; max-width: 1400px; max-height: 90vh; display:flex; flex-direction:column; background: white; color: black;">
                     <div class="modal-header">
                         <h3 style="margin:0;">Performance Comparison</h3>
-                        <button onclick="document.getElementById('compare-modal').style.display='none'" style="border:none;background:none;font-size:20px;cursor:pointer;">&times;</button>
+                        <div style="display:flex; gap:10px; align-items:center;">
+                            <button onclick="exportComparisonCSV()" style="padding: 5px 10px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 13px;">Export CSV</button>
+                            <button onclick="document.getElementById('compare-modal').style.display='none'" style="border:none;background:none;font-size:20px;cursor:pointer;">&times;</button>
+                        </div>
                     </div>
                     <div class="modal-body" style="padding:0; overflow:hidden; display:flex; flex-direction:column; min-height: 200px; flex: 1;">
                         <div style="overflow: auto; flex:1; width: 100%;">
@@ -1362,6 +1394,34 @@
             }
             
             modal.style.display = 'flex';
+        }
+
+        function exportComparisonCSV() {
+            if (!comparisonData || comparisonData.length === 0) return;
+            
+            const columns = getComparisonColumns();
+            const headers = columns.map(c => c.label).join(',');
+            
+            const rows = comparisonData.map(m => {
+                return columns.map(col => {
+                    let val = col.getValue(m);
+                    if (val === null || val === undefined) return '';
+                    // Handle commas in values by wrapping in quotes
+                    const strVal = String(val);
+                    return strVal.includes(',') ? `"${strVal}"` : strVal;
+                }).join(',');
+            });
+            
+            const csvContent = [headers, ...rows].join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.setAttribute("href", url);
+            link.setAttribute("download", "comparison_report.csv");
+            link.style.visibility = 'hidden';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
         }
 
         function sortComparison(field) {
@@ -1435,7 +1495,7 @@
             
             // Render Body
             tbody.innerHTML = comparisonData.map(m => {
-                return '<tr style="border-bottom:1px solid #eee;">' + columns.map(col => {
+                return `<tr style="border-bottom:1px solid #eee; cursor: pointer;" onclick="loadReportFromComparison('${m.id}')" onmouseover="this.style.background='#f0f0f0'" onmouseout="this.style.background='white'">` + columns.map(col => {
                     const rawVal = col.getValue(m);
                     const displayVal = col.fmt && rawVal != null ? col.fmt(rawVal) : rawVal;
                     const cls = col.cls ? col.cls(rawVal) : '';
@@ -1443,6 +1503,21 @@
                     return `<td class="${cls}" style="padding:8px 10px; white-space:nowrap; border-bottom:1px solid #eee;">${safeVal}</td>`;
                 }).join('') + '</tr>';
             }).join('');
+        }
+
+        function loadReportFromComparison(id) {
+             const item = window.reportManifest.find(r => r.id === id);
+             if (item) {
+                 loadReport(item);
+                 document.getElementById('compare-modal').style.display = 'none';
+                 // Also highlight in sidebar
+                 document.querySelectorAll('.report-item').forEach(el => el.classList.remove('active'));
+                 const checkbox = document.querySelector(`.report-checkbox[data-id="${id}"]`);
+                 if (checkbox) {
+                     checkbox.closest('.report-item').classList.add('active');
+                     checkbox.closest('.report-item').scrollIntoView({ behavior: 'smooth', block: 'center' });
+                 }
+             }
         }
 
         function formatExitParams(meta) {

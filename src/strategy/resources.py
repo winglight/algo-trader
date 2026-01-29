@@ -5923,22 +5923,22 @@ class StrategyServiceResources:
 
         async def _on_started(strategy: BaseStrategy) -> None:
             if getattr(strategy, "strategy_type", None) == "screener":
-                await coordinator.release(strategy.name, lock_timeout=5.0)
+                await coordinator.release(strategy.name, lock_timeout=10.0)
                 return
             demands = self.derive_subscription_targets(strategy)
             if not demands:
-                await coordinator.release(strategy.name, lock_timeout=5.0)
+                await coordinator.release(strategy.name, lock_timeout=10.0)
                 return
             metadata = self._strategy_metadata_payload(strategy.name)
             await coordinator.ensure_targets(
                 strategy.name,
                 demands,
                 metadata=metadata,
-                lock_timeout=10.0,
+                lock_timeout=20.0,
             )
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
-            await coordinator.release(strategy.name, lock_timeout=5.0)
+            await coordinator.release(strategy.name, lock_timeout=10.0)
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._market_data_handlers_attached = True
@@ -6256,7 +6256,7 @@ class StrategyServiceResources:
                 coordinator.sync(
                     desired,
                     metadata_provider=self._strategy_metadata_payload,
-                    lock_timeout=5.0,
+                    lock_timeout=20.0,
                 ),
                 target_loop,
             )
@@ -6264,7 +6264,7 @@ class StrategyServiceResources:
         return await coordinator.sync(
             desired,
             metadata_provider=self._strategy_metadata_payload,
-            lock_timeout=5.0,
+            lock_timeout=20.0,
         )
 
     def subscription_health_metrics(self) -> Mapping[str, int]:

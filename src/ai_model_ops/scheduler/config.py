@@ -7,7 +7,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..dependencies import _load_settings_from_file
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+
+def _load_settings_from_file(path: Path) -> Mapping[str, Any]:
+    if yaml is None:
+        return {}
+
+    with path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+
+    if not isinstance(data, Mapping):
+        raise ValueError("ai_model_ops.yml must define a mapping at the top level")
+
+    return data
 
 
 @dataclass(frozen=True)
