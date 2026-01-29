@@ -13,6 +13,10 @@ from src.strategies.templates import StrategySignal, StrategyTemplate
 class PairTradingStrategy(StrategyTemplate):
     """Pair trading strategy using relative 1m bar return differences."""
 
+    _PHASE_SUBSCRIPTION = "subscription"
+    _PHASE_SIGNAL_GENERATION = "signal_generation"
+    _PHASE_ORDER_EXECUTION = "order_execution"
+
     name: str = "Pair Trading Strategy"
     description: str = (
         "Compares 1m bar return spreads between MNQ and a secondary symbol, "
@@ -116,6 +120,27 @@ class PairTradingStrategy(StrategyTemplate):
         self._latest_bars: dict[str, dict[str, Any]] = {}
         self._spread_history: Deque[float] = deque(maxlen=self.lookback)
         self._position: float = 0.0
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="running",
+            status_code="monitoring",
+            status_reason="Awaiting market data subscription",
+            status_details=self._telemetry_details(),
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNAL_GENERATION,
+            status="idle",
+            status_code="ready",
+            status_reason="Waiting for spread history",
+            status_details=self._telemetry_details(),
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_ORDER_EXECUTION,
+            status="idle",
+            status_code="ready",
+            status_reason="No order signals yet",
+            status_details=self._telemetry_details(),
+        )
 
     def _telemetry(self) -> Any | None:
         return getattr(self, "runtime_telemetry", None)
@@ -198,6 +223,61 @@ class PairTradingStrategy(StrategyTemplate):
                 self.logger.exception("Failed to record telemetry processing step")
             return
 
+    def _telemetry_set_phase_status(
+        self,
+        phase: str,
+        *,
+        status: str | None,
+        status_code: str | None = None,
+        status_reason: str | None = None,
+        status_cause: str | None = None,
+        status_cause_code: str | None = None,
+        status_details: Mapping[str, Any] | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.set_phase_status(
+                self._telemetry_strategy_id(),
+                phase,
+                status=status,
+                status_code=status_code,
+                status_reason=status_reason,
+                status_cause=status_cause,
+                status_cause_code=status_cause_code,
+                status_details=status_details,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to set telemetry phase status")
+
+    def _telemetry_update_phase_metrics(
+        self,
+        phase: str,
+        updates: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        combined: dict[str, Any] = {}
+        if updates:
+            combined.update(dict(updates))
+        if kwargs:
+            combined.update(kwargs)
+        if not combined:
+            return
+        try:
+            telemetry.update_phase_metrics(
+                self._telemetry_strategy_id(), phase, combined
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to update telemetry metrics")
+
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         bar, symbol, interval = self._extract_bar_payload(event)
         if bar is None or symbol is None:
@@ -212,6 +292,23 @@ class PairTradingStrategy(StrategyTemplate):
         open_price, close_price = self._extract_bar_prices(bar)
         if open_price is None or close_price is None:
             return
+
+        phase_details = self._telemetry_details(interval=interval)
+        phase_details.update({"event_symbol": symbol, "event_interval": interval})
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="running",
+            status_code="event_received",
+            status_reason="Market bar received",
+            status_details=phase_details,
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNAL_GENERATION,
+            status="processing",
+            status_code="spread_update",
+            status_reason="Updating spread signals",
+            status_details=phase_details,
+        )
 
         self._latest_bars[symbol] = {
             "open": open_price,
@@ -249,6 +346,18 @@ class PairTradingStrategy(StrategyTemplate):
                 "lookback": self.lookback,
             }
         )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SIGNAL_GENERATION,
+            {
+                "symbol": self.symbol,
+                "interval": interval or self.interval,
+                "spread": spread,
+                "primary_return": primary_return,
+                "secondary_return": secondary_return,
+                "history_size": len(self._spread_history),
+                "lookback": self.lookback,
+            },
+        )
         self._telemetry_log_event("Pair trading spread computed", details=spread_details)
         self._telemetry_log_processing_step(
             step="spread_history_ready",
@@ -274,6 +383,17 @@ class PairTradingStrategy(StrategyTemplate):
                 "deviation": deviation,
                 "threshold": threshold,
             }
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SIGNAL_GENERATION,
+            {
+                "symbol": self.symbol,
+                "interval": interval or self.interval,
+                "spread": spread,
+                "average_spread": average_spread,
+                "deviation": deviation,
+                "threshold": threshold,
+            },
         )
         self._telemetry_log_processing_step(
             step="spread_deviation_check",
@@ -411,6 +531,26 @@ class PairTradingStrategy(StrategyTemplate):
         if quantity <= 0:
             return
         side = OrderSide.SELL.value if deviation > 0 else OrderSide.BUY.value
+        self._telemetry_set_phase_status(
+            self._PHASE_ORDER_EXECUTION,
+            status="processing",
+            status_code="entry_signal",
+            status_reason="Preparing entry order",
+            status_details=self._telemetry_details(interval=self.interval),
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_ORDER_EXECUTION,
+            {
+                "symbol": self.symbol,
+                "interval": self.interval,
+                "spread": spread,
+                "average_spread": average_spread,
+                "deviation": deviation,
+                "threshold": float(getattr(self, "spread_threshold", 0.0) or 0.0),
+                "side": side,
+                "quantity": quantity,
+            },
+        )
         signal = StrategySignal(
             side=side,
             quantity=quantity,
@@ -450,6 +590,13 @@ class PairTradingStrategy(StrategyTemplate):
             self._telemetry_log_event(
                 "Pair trading entry signal queued", details=details
             )
+            self._telemetry_set_phase_status(
+                self._PHASE_ORDER_EXECUTION,
+                status="queued",
+                status_code="entry_signal",
+                status_reason="Entry order signal queued",
+                status_details=details,
+            )
 
     def _enqueue_exit_signal(
         self,
@@ -460,6 +607,25 @@ class PairTradingStrategy(StrategyTemplate):
     ) -> None:
         side = (
             OrderSide.SELL.value if self._position > 0 else OrderSide.BUY.value
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_ORDER_EXECUTION,
+            status="processing",
+            status_code="exit_signal",
+            status_reason="Preparing exit order",
+            status_details=self._telemetry_details(interval=self.interval),
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_ORDER_EXECUTION,
+            {
+                "symbol": self.symbol,
+                "interval": self.interval,
+                "spread": spread,
+                "average_spread": average_spread,
+                "deviation": deviation,
+                "side": side,
+                "quantity": max(1, int(abs(self._position))),
+            },
         )
         signal = StrategySignal(
             side=side,
@@ -498,6 +664,13 @@ class PairTradingStrategy(StrategyTemplate):
             self._telemetry_log_event(
                 "Pair trading exit signal queued", details=details
             )
+            self._telemetry_set_phase_status(
+                self._PHASE_ORDER_EXECUTION,
+                status="queued",
+                status_code="exit_signal",
+                status_reason="Exit order signal queued",
+                status_details=details,
+            )
 
     def _enqueue_reduce_signal(
         self,
@@ -510,6 +683,25 @@ class PairTradingStrategy(StrategyTemplate):
         if reduce_quantity <= 0:
             return False
         side = OrderSide.SELL.value if self._position > 0 else OrderSide.BUY.value
+        self._telemetry_set_phase_status(
+            self._PHASE_ORDER_EXECUTION,
+            status="processing",
+            status_code="reduce_signal",
+            status_reason="Preparing reduce order",
+            status_details=self._telemetry_details(interval=self.interval),
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_ORDER_EXECUTION,
+            {
+                "symbol": self.symbol,
+                "interval": self.interval,
+                "spread": spread,
+                "average_spread": average_spread,
+                "deviation": deviation,
+                "side": side,
+                "quantity": reduce_quantity,
+            },
+        )
         signal = StrategySignal(
             side=side,
             quantity=reduce_quantity,
@@ -546,6 +738,13 @@ class PairTradingStrategy(StrategyTemplate):
             )
             self._telemetry_log_event(
                 "Pair trading reduce signal queued", details=details
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_ORDER_EXECUTION,
+                status="queued",
+                status_code="reduce_signal",
+                status_reason="Reduce order signal queued",
+                status_details=details,
             )
             return True
         return False
