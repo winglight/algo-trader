@@ -99,6 +99,28 @@ def _get_expiry_dates(start_dt: datetime, end_dt: datetime) -> list[datetime]:
     return expiries
 
 
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = (
+    "ES",
+    "MES",
+    "NQ",
+    "MNQ",
+    "YM",
+    "MYM",
+    "RTY",
+    "M2K",
+)
+
+
+def is_index_future_symbol(symbol: str) -> bool:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return False
+    if token.startswith("FUT:"):
+        token = token[4:]
+    root = re.sub(r"\d+.*", "", token)
+    return root in _INDEX_FUTURE_ROOTS
+
+
 def iter_future_chunk_ranges(
     start: datetime,
     end: datetime,
@@ -154,15 +176,24 @@ async def load_history_with_backoff(
         raise ValueError("config.max_span must be positive")
 
     aggregated: list[Mapping[str, Any]] = []
-    chunk_ranges = list(
-        iter_chunk_ranges(
+    if is_index_future_symbol(base_request.symbol):
+        chunk_iterator = iter_future_chunk_ranges(
             start,
             end,
             interval,
             max_bars=max_bars,
             max_span=max_span,
         )
-    )
+    else:
+        chunk_iterator = iter_chunk_ranges(
+            start,
+            end,
+            interval,
+            max_bars=max_bars,
+            max_span=max_span,
+        )
+
+    chunk_ranges = list(chunk_iterator)
 
     if not chunk_ranges:
         return aggregated

@@ -111,7 +111,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to record signal telemetry")
 
-    def _process_candle_event(self, candle: Mapping[str, Any]) -> None:
+    async def _process_candle_event(self, candle: Mapping[str, Any]) -> None:
         if candle.get("type") not in {None, "candle"}:
             return
 
@@ -239,16 +239,12 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             },
                         )
                         config = self._history_replay_config()
-                        records = self._run_coro(
-                            load_history_with_backoff(
-                                manager,
-                                request,
-                                start=start,
-                                end=now,
-                                interval=delta,
-                                config=config,
-                                logger=self.logger,
-                            )
+                        records = await self._load_history_records(
+                            request=request,
+                            start=start,
+                            end=now,
+                            interval=delta,
+                            config=config,
                         )
                         aggregated: list[Mapping[str, Any]] = []
                         self._history_replay_in_progress = True
@@ -266,7 +262,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             for snapshot in aggregated:
                                 normalised = self._normalise_candle(snapshot, is_closed=True)
                                 if normalised is not None:
-                                    self._invoke_candle_handlers(normalised)
+                                    await self._invoke_candle_handlers(normalised)
                         finally:
                             self._history_replay_in_progress = False
                         self._initial_backfill_requested = True
@@ -279,13 +275,13 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         have = len(self._history)
                         missing = max(self._history.maxlen - have, 1)
                         minutes_needed = int(max(1, (self._interval_delta.total_seconds() / 60))) * missing
-                        records = self._run_coro(loader(self.symbol, self.interval, minutes_needed))
+                        records = await loader(self.symbol, self.interval, minutes_needed)
                         self._history_replay_in_progress = True
                         try:
                             for item in list(records or [])[-minutes_needed:]:
                                 normalised = self._normalise_candle(item, is_closed=True)
                                 if normalised is not None:
-                                    self._invoke_candle_handlers(normalised)
+                                    await self._invoke_candle_handlers(normalised)
                         finally:
                             self._history_replay_in_progress = False
                         self._initial_backfill_requested = True
@@ -584,8 +580,8 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except Exception:
             self.logger.debug("Failed to refresh exit targets for mean reversion", exc_info=True)
 
-    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
-        self._process_candle_event(candle)
+    async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        await self._process_candle_event(candle)
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         await super().on_market_event(event)

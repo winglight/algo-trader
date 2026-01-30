@@ -1501,7 +1501,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             payload,
             timestamp=candle.get("end") if isinstance(candle, Mapping) else None,
         )
-        self._invoke_candle_handlers(payload)
+        await self._invoke_candle_handlers(payload)
 
     # ------------------------------------------------------------------
     def _build_event(

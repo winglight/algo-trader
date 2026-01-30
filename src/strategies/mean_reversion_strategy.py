@@ -113,11 +113,14 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         )
         
         try:
-            records = self._load_history_records(
-                request=request,
-                start=start_time,
-                end=now,
-                interval=delta,
+            records = await asyncio.wait_for(
+                self._load_history_records(
+                    request=request,
+                    start=start_time,
+                    end=now,
+                    interval=delta,
+                ),
+                timeout=60.0,
             )
 
             # Fallback to IB if empty or insufficient
@@ -130,12 +133,15 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "need": required_history
                     }
                 )
-                ib_records = self._load_history_records(
-                    request=request,
-                    start=start_time,
-                    end=now,
-                    interval=delta,
-                    force_ib=True,
+                ib_records = await asyncio.wait_for(
+                    self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                        force_ib=True,
+                    ),
+                    timeout=90.0,
                 )
                 if not records or (ib_records and len(ib_records) > len(records)):
                     records = ib_records
@@ -152,7 +158,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             # Handle list return from _ingest_bar_payload
                             closed_events = closed if isinstance(closed, list) else [closed]
                             for event in closed_events:
-                                self._process_candle_event(event)
+                                await self._process_candle_event(event)
                 finally:
                     self._history_replay_in_progress = False
                     
@@ -226,7 +232,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.logger.exception("Failed to record signal telemetry")
 
 
-    def _process_candle_event(self, candle: Mapping[str, Any]) -> None:
+    async def _process_candle_event(self, candle: Mapping[str, Any]) -> None:
         if self.logger.isEnabledFor(10):  # DEBUG
              self.logger.debug(f"MeanReversion received candle event: {candle.get('timestamp') or candle.get('start')}")
         if candle.get("type") not in {None, "candle"}:
@@ -396,7 +402,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         },
                     )
                     config = self._history_replay_config()
-                    records = self._load_history_records(
+                    records = await self._load_history_records(
                         request=request,
                         start=start,
                         end=now,
@@ -419,7 +425,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         for snapshot in aggregated:
                             normalised = self._normalise_candle(snapshot, is_closed=True)
                             if normalised is not None:
-                                self._invoke_candle_handlers(normalised)
+                                await self._invoke_candle_handlers(normalised)
                     finally:
                         self._history_replay_in_progress = False
                     self._initial_backfill_requested = True
@@ -438,7 +444,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             for item in list(records or [])[-minutes_needed:]:
                                 normalised = self._normalise_candle(item, is_closed=True)
                                 if normalised is not None:
-                                    self._invoke_candle_handlers(normalised)
+                                    await self._invoke_candle_handlers(normalised)
                         finally:
                             self._history_replay_in_progress = False
                         self._initial_backfill_requested = True
@@ -754,7 +760,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
         """Handle incoming candle events from the subscription manager."""
-        self._process_candle_event(candle)
+        await self._process_candle_event(candle)
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
         await super().on_market_event(event)

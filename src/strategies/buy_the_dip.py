@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
@@ -133,11 +134,14 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             
             try:
-                records = await self._load_history_records(
-                    request=request,
-                    start=start_time,
-                    end=now,
-                    interval=delta,
+                records = await asyncio.wait_for(
+                    self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                    ),
+                    timeout=60.0,
                 )
 
                 # Fallback to IB if empty or insufficient
@@ -150,12 +154,15 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "need": required_history
                         }
                     )
-                    ib_records = await self._load_history_records(
-                        request=request,
-                        start=start_time,
-                        end=now,
-                        interval=delta,
-                        force_ib=True,
+                    ib_records = await asyncio.wait_for(
+                        self._load_history_records(
+                            request=request,
+                            start=start_time,
+                            end=now,
+                            interval=delta,
+                            force_ib=True,
+                        ),
+                        timeout=90.0,
                     )
                     if not records or (ib_records and len(ib_records) > len(records)):
                         records = ib_records
@@ -184,7 +191,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                     # But since we are just filling the buffer, we might skip logic execution
                                     # However, for indicators like EMA/RSI to be correct, we SHOULD update them.
                                     # Since on_candle handles indicator updates, let's call it.
-                                    self.on_candle(event)
+                                    await self.on_candle(event)
                     finally:
                         self._history_replay_in_progress = False
                     

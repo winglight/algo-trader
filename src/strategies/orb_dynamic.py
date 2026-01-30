@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
@@ -618,11 +619,14 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             
             try:
-                records = await self._load_history_records(
-                    request=request,
-                    start=start_time,
-                    end=now,
-                    interval=delta,
+                records = await asyncio.wait_for(
+                    self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                    ),
+                    timeout=60.0,
                 )
 
                 # Fallback to IB if empty or insufficient
@@ -635,12 +639,15 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "need": required_history
                         }
                     )
-                    ib_records = await self._load_history_records(
-                        request=request,
-                        start=start_time,
-                        end=now,
-                        interval=delta,
-                        force_ib=True,
+                    ib_records = await asyncio.wait_for(
+                        self._load_history_records(
+                            request=request,
+                            start=start_time,
+                            end=now,
+                            interval=delta,
+                            force_ib=True,
+                        ),
+                        timeout=90.0,
                     )
                     if not records or (ib_records and len(ib_records) > len(records)):
                         records = ib_records
@@ -664,7 +671,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                         if not target or target[-1].get("end") != event.get("end"):
                                             target.append(event)
                                             ingested_count += 1
-                                    self.on_candle(event)
+                                    await self.on_candle(event)
                     finally:
                         self._history_replay_in_progress = False
                     
