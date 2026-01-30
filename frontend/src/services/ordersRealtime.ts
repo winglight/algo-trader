@@ -11,6 +11,7 @@ import {
   type OrderRecordPayload
 } from './ordersApi';
 import { refreshAccountPositions, refreshAccountSummary } from '@store/thunks/account';
+import { loadStrategies, loadStrategyRuntime } from '@store/thunks/strategies';
 import {
   isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
@@ -132,8 +133,12 @@ export class OrdersRealtimeClient {
   private pollingPromise: Promise<void> | null = null;
   private refreshTimer: number | null = null;
   private accountRefreshTimer: number | null = null;
+  private strategyRefreshTimer: number | null = null;
   private started = false;
   private snapshotAvailable = false;
+  private didInitialStrategyRefresh = false;
+  private refreshAllStrategiesPending = false;
+  private pendingStrategyRefreshes = new Set<string>();
 
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
@@ -285,6 +290,51 @@ export class OrdersRealtimeClient {
       void this.dispatch(refreshAccountPositions());
       void this.dispatch(refreshAccountSummary());
     }, this.refreshDebounceMs);
+  }
+
+  private queueAllStrategiesRefresh() {
+    this.refreshAllStrategiesPending = true;
+    this.scheduleStrategyRefresh();
+  }
+
+  private queueStrategyRefresh(strategyId: string | null): boolean {
+    if (!strategyId) {
+      return false;
+    }
+    this.pendingStrategyRefreshes.add(strategyId);
+    this.scheduleStrategyRefresh();
+    return true;
+  }
+
+  private scheduleStrategyRefresh() {
+    if (this.strategyRefreshTimer) {
+      return;
+    }
+    this.strategyRefreshTimer = window.setTimeout(() => {
+      this.strategyRefreshTimer = null;
+      this.performStrategyRefresh();
+    }, this.refreshDebounceMs);
+  }
+
+  private cancelPendingStrategyRefresh() {
+    if (this.strategyRefreshTimer) {
+      window.clearTimeout(this.strategyRefreshTimer);
+      this.strategyRefreshTimer = null;
+    }
+  }
+
+  private performStrategyRefresh() {
+    if (this.refreshAllStrategiesPending) {
+      this.refreshAllStrategiesPending = false;
+      this.pendingStrategyRefreshes.clear();
+      void this.dispatch(loadStrategies({ refresh: true }));
+    } else {
+      const ids = Array.from(this.pendingStrategyRefreshes);
+      this.pendingStrategyRefreshes.clear();
+      for (const id of ids) {
+        void this.dispatch(loadStrategyRuntime({ strategyId: id }));
+      }
+    }
   }
 
   private emitOrderNotification(payload: OrderEventPayload, timestamp?: string) {
