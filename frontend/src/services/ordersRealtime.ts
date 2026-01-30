@@ -4,8 +4,6 @@ import { logout } from '@store/slices/authSlice';
 import { setOrdersSnapshot, upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
 import type { FetchOrdersResult } from '@store/thunks/orders';
-import { loadStrategyPerformanceSummary, loadStrategyMetrics } from '@store/thunks/strategies';
-import { isScreenerStrategy } from '../features/strategies/utils/strategyKind';
 import {
   mapOrderEventToChanges,
   mapOrderRecord,
@@ -20,7 +18,6 @@ import {
 } from './websocketHub';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import type { NotificationItem } from '@features/dashboard/types';
-import { SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 
 interface OrdersRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -41,7 +38,6 @@ interface WebSocketEnvelope {
 
 const DEFAULT_POLL_INTERVAL = 15000;
 const DEFAULT_REFRESH_DEBOUNCE = 1200;
-const DEFAULT_STRATEGY_REFRESH_DEBOUNCE = 1000;
 
 const ORDER_STATUS_EVENTS = new Set(['filled', 'cancelled', 'canceled', 'apicancelled', 'rejected', 'inactive']);
 
@@ -144,10 +140,6 @@ export class OrdersRealtimeClient {
   private readonly stateProvider?: () => RootState;
   private readonly pollIntervalMs: number;
   private readonly refreshDebounceMs: number;
-  private readonly strategyRefreshDebounceMs: number;
-  private strategyRefreshTimers = new Map<string, number>();
-  private strategyRefreshAllTimer: number | null = null;
-  private didInitialStrategyRefresh = false;
 
   constructor(options: OrdersRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -155,7 +147,6 @@ export class OrdersRealtimeClient {
     this.stateProvider = options.stateProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.refreshDebounceMs = options.refreshDebounceMs ?? DEFAULT_REFRESH_DEBOUNCE;
-    this.strategyRefreshDebounceMs = DEFAULT_STRATEGY_REFRESH_DEBOUNCE;
   }
 
   async connect() {
@@ -175,16 +166,9 @@ export class OrdersRealtimeClient {
       window.clearTimeout(this.accountRefreshTimer);
       this.accountRefreshTimer = null;
     }
-    this.strategyRefreshTimers.forEach((timer) => window.clearTimeout(timer));
-    this.strategyRefreshTimers.clear();
-    if (this.strategyRefreshAllTimer) {
-      window.clearTimeout(this.strategyRefreshAllTimer);
-      this.strategyRefreshAllTimer = null;
-    }
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
-    this.didInitialStrategyRefresh = false;
   }
 
   private openSocket() {
@@ -456,9 +440,6 @@ export class OrdersRealtimeClient {
           }
           this.scheduleRefresh();
           this.triggerAccountRefresh();
-          if (!this.queueStrategyRefresh(this.resolveStrategyId(payload))) {
-            this.queueAllStrategiesRefresh();
-          }
         }
         break;
       case 'orders.snapshot':
@@ -523,74 +504,6 @@ export class OrdersRealtimeClient {
       return idMatch || nameMatch || templateMatch;
     });
     return match ? match.id : null;
-  }
-
-  private queueStrategyRefresh(strategyId: string | null) {
-    if (!strategyId) {
-      return false;
-    }
-
-    // 针对单个策略刷新
-    if (this.stateProvider) {
-      const strategy = this.stateProvider().strategies.items.find(s => s.id === strategyId);
-      if (strategy && isScreenerStrategy(strategy)) {
-        return true;
-      }
-      // 如果找不到策略，可能是因为策略列表还没加载完成，或者策略ID无效
-      // 在这种情况下，我们保守起见，不进行刷新，避免对 screener 策略或其他无效ID发起请求
-      if (!strategy) {
-        return false;
-      }
-    }
-
-    if (this.strategyRefreshTimers.has(strategyId)) {
-      return true;
-    }
-    const timer = window.setTimeout(() => {
-      this.strategyRefreshTimers.delete(strategyId);
-      const token = this.tokenProvider();
-      if (!token) {
-        return;
-      }
-
-      if (this.stateProvider) {
-        const state = this.stateProvider();
-        const strategy = state.strategies.items.find((s) => s.id === strategyId);
-        if (strategy && isScreenerStrategy(strategy)) {
-          return;
-        }
-        // Double check: if strategy is still missing, don't refresh
-        if (!strategy) {
-          return;
-        }
-      }
-
-      this.dispatch(loadStrategyPerformanceSummary({ strategyId, period: 'day', page: 1, pageSize: 10 }));
-      this.dispatch(loadStrategyMetrics({ strategyId, period: 'day' }));
-    }, this.strategyRefreshDebounceMs);
-    this.strategyRefreshTimers.set(strategyId, timer);
-    return true;
-  }
-
-  private queueAllStrategiesRefresh() {
-    if (this.strategyRefreshAllTimer || !this.stateProvider) {
-      return;
-    }
-    this.strategyRefreshAllTimer = window.setTimeout(() => {
-      this.strategyRefreshAllTimer = null;
-      const token = this.tokenProvider();
-      if (!token || !this.stateProvider) {
-        return;
-      }
-      const items = this.stateProvider().strategies.items;
-      for (const item of items) {
-        if (isScreenerStrategy(item)) {
-          continue;
-        }
-        this.dispatch(loadStrategyPerformanceSummary({ strategyId: item.id, period: 'day', page: 1, pageSize: 10 }));
-        this.dispatch(loadStrategyMetrics({ strategyId: item.id, period: 'day' }));
-      }
-    }, this.strategyRefreshDebounceMs);
   }
 
   private markHeartbeat(timestamp?: string) {

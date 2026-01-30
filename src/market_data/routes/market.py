@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 import asyncio
+import json
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+
 from src.common.market_data import aggregate_records, ensure_utc_datetime
 from ..config import _coerce_supported_bar_timeframe
 from ..query import MarketDataQueryError, MarketDataQueryService
@@ -421,6 +424,169 @@ def _aggregate_fallback_records(
     return result
 
 
+async def _stream_historical_generator(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime | None,
+    end: datetime | None,
+    timezone: str | None = None,
+    use_fallback: bool = False,
+    query_service: MarketDataQueryService | None = None,
+) -> Any:
+    """Generate streaming response with heartbeats while fetching data."""
+    # Try fetching from local cache first if not explicitly forcing IB and service is available
+    if not use_fallback and query_service:
+        try:
+            items = await query_service.fetch_range(
+                symbol, timeframe=timeframe, start=start, end=end
+            )
+            if items:
+                response = _build_historical_response(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    items=items,
+                    start=start,
+                    end=end,
+                )
+                yield json.dumps(response, default=str)
+                return
+        except MarketDataQueryError as exc:
+            if not _should_use_ib_fallback(exc):
+                yield json.dumps({"error": str(exc), "status_code": exc.status_code})
+                return
+            # If fallback needed, proceed to IB fetch
+            pass
+
+    # Fetch from IB with heartbeats
+    global _IB_BACKOFF_DELAY_SECONDS, _IB_BACKOFF_NEXT_ALLOWED
+    now_mono = time.monotonic()
+    
+    if now_mono < _IB_BACKOFF_NEXT_ALLOWED:
+        yield json.dumps({
+            "items": [], 
+            "count": 0, 
+            "symbol": symbol, 
+            "timeframe": timeframe,
+            "warning": "IB backoff active"
+        })
+        return
+
+    market_service = _get_market_service(request)
+    if market_service is None:
+        yield json.dumps({"error": "Market data service unavailable", "status_code": 503})
+        return
+
+    timeout_seconds = _resolve_ib_timeout(market_service)
+    
+    # Create the fetch task
+    fetch_coro = market_service.fetch_direct_bars(
+        symbol,
+        timeframe=timeframe,
+        start=start,
+        end=end,
+        timezone=timezone,
+        use_rth=False,
+    )
+    task = asyncio.create_task(fetch_coro)
+    start_mono = time.monotonic()
+
+    # Yield heartbeats while waiting
+    while not task.done():
+        if time.monotonic() - start_mono > timeout_seconds:
+            task.cancel()
+            _IB_BACKOFF_DELAY_SECONDS = min(
+                _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+            )
+            _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+            yield json.dumps({"error": "IB request timed out", "status_code": 504})
+            return
+        
+        yield " "  # Heartbeat (whitespace)
+        await asyncio.sleep(1.0)
+
+    # Process result
+    try:
+        items = await task
+        _IB_BACKOFF_DELAY_SECONDS = 5.0
+        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        
+        # Cache logic (similar to _historical_ib_fallback)
+        provider = _get_historical_provider(request)
+        if provider is not None and items:
+            normalized: list[dict[str, Any]] = []
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                record = dict(item)
+                timestamp = record.get("timestamp")
+                if isinstance(timestamp, str):
+                    text = timestamp.strip()
+                    if text.endswith("Z"):
+                        text = text[:-1] + "+00:00"
+                    try:
+                        parsed = datetime.fromisoformat(text)
+                    except ValueError:
+                        continue
+                    record["timestamp"] = ensure_utc_datetime(parsed)
+                elif isinstance(timestamp, datetime):
+                    record["timestamp"] = ensure_utc_datetime(timestamp)
+                else:
+                    continue
+                normalized.append(record)
+            
+            if normalized:
+                try:
+                    await provider.cache_bars(symbol, normalized, timeframe=timeframe)
+                except Exception:
+                    LOGGER.debug("Failed to cache IB fallback bars locally", exc_info=True)
+
+        response = _build_historical_response(
+            symbol=symbol,
+            timeframe=timeframe,
+            items=items,
+            start=start,
+            end=end,
+        )
+        yield json.dumps(response, default=str)
+
+    except Exception as exc:
+        # Handle errors similarly to _fetch_ib_bars
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        
+        # Backoff logic
+        _IB_BACKOFF_DELAY_SECONDS = min(
+            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+        )
+        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        
+        error_msg = str(exc)
+        if isinstance(exc, MarketDataServiceError):
+             cause = exc.__cause__
+             if isinstance(cause, SymbolSubscriptionError):
+                 LOGGER.warning("IB request failed due to missing subscription config")
+                 # Return empty result as per original logic
+                 yield json.dumps({
+                     "items": [], 
+                     "count": 0, 
+                     "symbol": symbol, 
+                     "timeframe": timeframe,
+                     "error": error_msg
+                 })
+                 return
+
+        LOGGER.warning(f"IB historical request failed: {error_msg}")
+        yield json.dumps({
+             "items": [], 
+             "count": 0, 
+             "symbol": symbol, 
+             "timeframe": timeframe,
+             "error": error_msg
+        })
+
+
 @router.get("/historical", summary="Fetch cached historical bars")
 async def get_historical(
     request: Request,
@@ -430,9 +596,10 @@ async def get_historical(
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
     source: str | None = Query(None, description="Preferred data source (e.g. ib)"),
     timezone: str | None = Query(None, description="Explicit timezone for IB date-time (e.g. America/New_York)"),
+    stream: bool = Query(False, description="Use streaming response with heartbeats to prevent timeouts"),
     service: MarketDataQueryService = Depends(_get_query_service),
     default_timeframe: str = Depends(_get_default_timeframe),
-) -> dict[str, object]:
+) -> Any:
     if start and end and end < start:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -441,6 +608,22 @@ async def get_historical(
 
     timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     source_value = (source or "").strip().lower() or None
+    
+    if stream:
+        return StreamingResponse(
+            _stream_historical_generator(
+                request,
+                symbol=symbol,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+                timezone=timezone,
+                use_fallback=(source_value == "ib"),
+                query_service=service
+            ),
+            media_type="application/json"
+        )
+
     if source_value == "ib":
         items = await _fetch_ib_bars(
             request,

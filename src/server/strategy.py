@@ -1255,14 +1255,24 @@ class StrategyServiceClient:
             detail = self._extract_error_detail(response)
             try:
                 snippet = (response.text or "")[:200]
-                LOGGER.warning(
-                    "strategy.client.http_error method=%s path=%s status=%s detail=%s body_snippet=%s",
-                    method,
-                    path,
-                    response.status_code,
-                    detail,
-                    snippet,
-                )
+                if response.status_code == 404:
+                    LOGGER.debug(
+                        "strategy.client.http_error method=%s path=%s status=%s detail=%s body_snippet=%s",
+                        method,
+                        path,
+                        response.status_code,
+                        detail,
+                        snippet,
+                    )
+                else:
+                    LOGGER.warning(
+                        "strategy.client.http_error method=%s path=%s status=%s detail=%s body_snippet=%s",
+                        method,
+                        path,
+                        response.status_code,
+                        detail,
+                        snippet,
+                    )
             except Exception:
                 pass
             raise StrategyServiceResponseError(response.status_code, detail)

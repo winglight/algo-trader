@@ -56,7 +56,7 @@ _MARKET_DATA_API_BASELINE: Mapping[str, object] = {
     "ib_connection_timeout": 30.0,
     "ib_connection_retry_attempts": 3,
     "ib_connection_retry_delay": 2.0,
-    "ib_historical_timeout_seconds": 180.0,
+    "ib_historical_timeout_seconds": 300.0,
     "allow_degraded_mode": False,
 }
 
@@ -393,7 +393,7 @@ def _resolve_market_data_api_settings(
     )
     ib_historical_timeout_seconds = _coerce_float(
         env.get("MARKET_DATA_IB_HISTORICAL_TIMEOUT_SECONDS"),
-        default=float(defaults.get("ib_historical_timeout_seconds", 180.0)),
+        default=float(defaults.get("ib_historical_timeout_seconds", 300.0)),
     )
     allow_degraded_mode = _coerce_bool(
         env.get("MARKET_DATA_ALLOW_DEGRADED_MODE"),
@@ -710,7 +710,7 @@ def _resolve_market_data_service_settings(
     )
     ib_historical_timeout_seconds = _coerce_float(
         env.get("MARKET_DATA_IB_HISTORICAL_TIMEOUT_SECONDS"),
-        default=float(defaults.get("ib_historical_timeout_seconds", 180.0)),
+        default=float(defaults.get("ib_historical_timeout_seconds", 300.0)),
     )
     allow_degraded_mode = _coerce_bool(
         env.get("MARKET_DATA_ALLOW_DEGRADED_MODE"),
