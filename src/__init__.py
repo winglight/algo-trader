@@ -65,6 +65,19 @@ def _enable_structured_logging() -> None:
     logging.Logger._algo_trader_structured = True  # type: ignore[attr-defined]
 
 
+def _suppress_ib_cancelled_error() -> None:
+    """Suppress noisy CancelledError logs from ib_async."""
+
+    class IBCancelledErrorFilter(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            # Suppress "API connection failed: CancelledError()" logs
+            # These occur when connection tasks are cancelled during shutdown/restart
+            return "API connection failed: CancelledError()" not in record.getMessage()
+
+    logging.getLogger("ib_async.client").addFilter(IBCancelledErrorFilter())
+
+
 _enable_structured_logging()
+_suppress_ib_cancelled_error()
 
 __all__ = ["_enable_structured_logging"]

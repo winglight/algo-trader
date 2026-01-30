@@ -346,6 +346,11 @@ def create_app(
         app.state.resources = resources
         app.state.settings = settings
 
+        # Ensure IBGatewaySettings picks up the historical timeout from market settings
+        # if not explicitly set via IB_HISTORICAL_TIMEOUT
+        if "IB_HISTORICAL_TIMEOUT" not in env_map and market_settings.ib_historical_timeout_seconds > 0:
+            env_map["IB_HISTORICAL_TIMEOUT"] = str(market_settings.ib_historical_timeout_seconds)
+
         ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env(env=env_map)
         publisher = resources.redis_pubsub
         if publisher is None and active_redis_manager is not None:

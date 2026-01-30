@@ -24,8 +24,8 @@ Commands:
   -h, --help            Show this help message
 
 Options:
-  --reload        Enable uvicorn autoreload (default)
-  --no-reload     Disable uvicorn autoreload
+  --reload        Enable uvicorn autoreload
+  --no-reload     Disable uvicorn autoreload (default)
 
 Any additional arguments after the command are forwarded to the underlying
 "python -m uvicorn" invocation(s).
