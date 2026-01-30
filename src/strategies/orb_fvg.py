@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -141,12 +142,19 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             )
             
             try:
-                records = await self._load_history_records(
-                    request=request,
-                    start=start_time,
-                    end=now,
-                    interval=delta,
-                )
+                try:
+                    records = await asyncio.wait_for(
+                        self._load_history_records(
+                            request=request,
+                            start=start_time,
+                            end=now,
+                            interval=delta,
+                        ),
+                        timeout=60.0,
+                    )
+                except asyncio.TimeoutError:
+                    self.logger.warning("Backfill timed out")
+                    records = []
 
                 # Fallback to IB if empty or insufficient
                 if not records or len(records) < missing:
@@ -158,15 +166,21 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                             "need": missing
                         }
                     )
-                    ib_records = await self._load_history_records(
-                        request=request,
-                        start=start_time,
-                        end=now,
-                        interval=delta,
-                        force_ib=True,
-                    )
-                    if not records or (ib_records and len(ib_records) > len(records)):
-                        records = ib_records
+                    try:
+                        ib_records = await asyncio.wait_for(
+                            self._load_history_records(
+                                request=request,
+                                start=start_time,
+                                end=now,
+                                interval=delta,
+                                force_ib=True,
+                            ),
+                            timeout=90.0,
+                        )
+                        if not records or (ib_records and len(ib_records) > len(records)):
+                            records = ib_records
+                    except asyncio.TimeoutError:
+                        self.logger.warning("IB Backfill timed out")
                 
                 ingested_count = 0
                 if records:

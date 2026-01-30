@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 import collections
@@ -220,11 +221,14 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             
             try:
-                records = await self._load_history_records(
-                    request=request,
-                    start=start_time,
-                    end=now,
-                    interval=delta,
+                records = await asyncio.wait_for(
+                    self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                    ),
+                    timeout=60.0,
                 )
 
                 # Fallback to IB if empty or insufficient
@@ -237,12 +241,15 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "need": missing
                         }
                     )
-                    ib_records = await self._load_history_records(
-                        request=request,
-                        start=start_time,
-                        end=now,
-                        interval=delta,
-                        force_ib=True,
+                    ib_records = await asyncio.wait_for(
+                        self._load_history_records(
+                            request=request,
+                            start=start_time,
+                            end=now,
+                            interval=delta,
+                            force_ib=True,
+                        ),
+                        timeout=90.0,
                     )
                     if not records or (ib_records and len(ib_records) > len(records)):
                         records = ib_records
@@ -524,7 +531,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         interval = normalize_interval_token(normalized.get("interval")) or entry_interval
         if interval == entry_interval:
             self._history[entry_interval].append(normalized)
-            self._handle_entry_candle(entry_interval, normalized)
+            await self._handle_entry_candle(entry_interval, normalized)
             # Continue to aggregation
         elif interval == trend_interval:
             self._history[trend_interval].append(normalized)
@@ -539,7 +546,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             for bucket in buckets:
                 self._history[token].append(bucket)
                 if token == entry_interval:
-                    self._handle_entry_candle(entry_interval, bucket)
+                    await self._handle_entry_candle(entry_interval, bucket)
                 elif token == trend_interval:
                     self._update_trend(trend_interval, bucket)
 
@@ -642,7 +649,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
              self.logger.info(f"Trend updated: {timeframe} -> {self._trend_bias[timeframe]} (EMA21={ema21:.2f}, EMA50={ema50:.2f}, Close={close_price:.2f})")
 
 
-    def _handle_entry_candle(self, timeframe: str, candle: Mapping[str, Any]) -> None:
+    async def _handle_entry_candle(self, timeframe: str, candle: Mapping[str, Any]) -> None:
         history = self._history.get(timeframe)
         if not history:
             return
@@ -804,7 +811,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     pass
                 state.reset()
                 continue
-            self._update_pattern(state, timeframe, candle)
+            await self._update_pattern(state, timeframe, candle)
 
     def evaluate_exit_signal(
         self,
@@ -839,7 +846,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.logger.info(f"  {key}: {value}")
         self.logger.info("===============================")
 
-    def _update_pattern(
+    async def _update_pattern(
         self,
         state: BRRPatternState,
         timeframe: str,
@@ -876,7 +883,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 state.reset()
             return
         if state.stage == "idle":
-            breakout = self._detect_breakout(state.direction, history, candle, timeframe)
+            breakout = await self._detect_breakout(state.direction, history, candle, timeframe)
             if breakout is None:
                 return
             state.stage = "await_retest"
@@ -1012,7 +1019,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 self._execute_entry(state, timeframe, candle)
                 state.reset()
 
-    def _detect_breakout(
+    async def _detect_breakout(
         self,
         direction: str,
         history: Deque[Dict[str, Any]],
@@ -1053,7 +1060,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     },
                 )
                 config = self._history_replay_config()
-                records = self._load_history_records(
+                records = await self._load_history_records(
                     request=request,
                     start=start,
                     end=now,
@@ -1101,7 +1108,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     for snapshot in aggregated:
                         normalised = self._normalise_candle(snapshot, is_closed=True)
                         if normalised is not None:
-                            self._invoke_candle_handlers(normalised)
+                            await self._invoke_candle_handlers(normalised)
                 finally:
                     self._history_replay_in_progress = previous_replay_state
                 have_after = len(history)

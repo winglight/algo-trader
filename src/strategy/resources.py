@@ -1121,8 +1121,6 @@ class StrategyMarketDataCoordinator:
                 return
         if loop is None or loop.is_closed():
             return
-        if not loop.is_running():
-            return
         self._event_loop = loop
         if getattr(self, "_lock_loop", None) is not loop:
             self._lock = asyncio.Lock()

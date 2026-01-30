@@ -867,6 +867,15 @@ class CandleReplayEngine:
             if self.position_state.size > 0
             else (entry_price - exit_price) * quantity
         ) * self.point_value
+        
+        # Log PnL calculation details for debugging
+        if abs(pnl) > 5000: # Threshold for large PnL investigation
+             logging.getLogger("Simulation").warning(
+                 f"Large PnL detected: {pnl:.2f}. "
+                 f"Entry={entry_price}, Exit={exit_price}, Qty={quantity}, "
+                 f"PointValue={self.point_value}, Symbol={self.symbol}"
+             )
+        
         self.trades.append(
             Trade(
                 entry_time=entry_time,

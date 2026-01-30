@@ -40,6 +40,13 @@ from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from ..common.market_data.aggregation import floor_timestamp, normalize_interval_token
 from .persistence import ParquetPersistenceWorker
+from .history_chunks import (
+    is_index_future_symbol,
+    iter_future_chunk_ranges,
+    iter_chunk_ranges,
+    DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
+    DEFAULT_HISTORY_MAX_SPAN,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -3409,33 +3416,37 @@ class MarketDataService:
                 },
             )
 
-        # Clone config to avoid polluting shared state and to force contract resolution
-        # context-sensitive to the requested time range (e.g. for historical futures).
-        req_config = replace(config)
-        if req_config.metadata:
-             req_config.metadata = req_config.metadata.copy()
+        # Determine chunking strategy
+        match = _TIMEFRAME_TOKEN.match(timeframe_token)
+        if match:
+            val = int(match.group("value"))
+            u = match.group("unit").lower()
+            if u == "s":
+                interval_td = timedelta(seconds=val)
+            elif u == "m":
+                interval_td = timedelta(minutes=val)
+            elif u == "h":
+                interval_td = timedelta(hours=val)
+            elif u == "d":
+                interval_td = timedelta(days=val)
+            elif u == "w":
+                interval_td = timedelta(weeks=val)
+            else:
+                interval_td = timedelta(minutes=1)
         else:
-             req_config.metadata = {}
+            interval_td = timedelta(minutes=1)
 
-        # If fetching historical futures, inject reference date to help infer correct expiry
-        if req_config.sec_type == "FUT" and (start_utc or end_utc):
-            # Use the midpoint or end of the requested range to infer the contract.
-            # Using end_utc is generally safer for "historical" lookups to find the contract valid at that time.
-            # However, for a long range (e.g. Jan-Mar), if we are at Jan, we want the Mar contract.
-            # If we are at Mar 20, we want Jun contract.
-            # Our run_backfill script splits by expiry, so the end_utc should be the expiry date (or close to it).
-            ref_dt = end_utc
-            if ref_dt:
-                req_config.metadata["reference_date"] = ref_dt.date().isoformat()
-                req_config.metadata["include_expired"] = True
-                LOGGER.debug(f"Injecting reference_date={req_config.metadata['reference_date']} and include_expired=True for symbol={symbol}")
-                # Clear existing contract to force re-resolution with new metadata
-                req_config.contract = None
-
-        contract = await self._resolve_contract(req_config)
-        LOGGER.debug(f"Resolved contract for historical fetch: {contract}")
-        client = await self._ensure_ib_client()
+        is_index_future = is_index_future_symbol(symbol)
+        chunks: list[tuple[datetime, datetime]] = []
         
+        if is_index_future:
+            chunks = list(iter_future_chunk_ranges(fetch_start, end_utc, interval_td))
+        elif (end_utc - fetch_start) > DEFAULT_HISTORY_MAX_SPAN:
+            chunks = list(iter_chunk_ranges(fetch_start, end_utc, interval_td))
+        else:
+            chunks = [(fetch_start, end_utc)]
+
+        client = await self._ensure_ib_client()
         if client is None:
             if self.settings.allow_degraded_mode:
                 LOGGER.warning(
@@ -3446,39 +3457,90 @@ class MarketDataService:
             else:
                 raise MarketDataServiceError("IB client unavailable for historical bars")
 
-        duration = _duration_from_bounds(fetch_start, end_utc)
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
-        end_stamp = _format_ib_timestamp(end_utc, tz=timezone)
-        use_regular_trading_hours = (
-            config.resolved_bar_use_rth(self.settings)
-            if use_rth is None
-            else use_rth
-        )
+        all_bars: list[Any] = []
 
-        try:
-            bars = await client.get_historical_data(
-                contract,
-                end_datetime=end_stamp,
-                duration=duration,
-                bar_size=bar_size,
-                what_to_show=config.resolved_bar_what_to_show(self.settings),
-                use_rth=use_regular_trading_hours,
+        for chunk_start, chunk_end in chunks:
+            # Clone config for this chunk
+            req_config = replace(config)
+            if req_config.metadata:
+                req_config.metadata = req_config.metadata.copy()
+            else:
+                req_config.metadata = {}
+
+            # Handle futures expiry logic
+            if is_index_future or req_config.sec_type == "FUT":
+                # Use chunk_end as reference date to find the contract valid for this chunk
+                req_config.metadata["reference_date"] = chunk_end.date().isoformat()
+                req_config.metadata["include_expired"] = True
+                # Clear existing contract to force re-resolution
+                req_config.contract = None
+
+            try:
+                contract = await self._resolve_contract(req_config)
+            except Exception as exc:
+                LOGGER.warning(
+                    "Failed to resolve contract for historical chunk",
+                    extra={
+                        "symbol": symbol,
+                        "chunk_start": chunk_start,
+                        "chunk_end": chunk_end,
+                        "error": str(exc),
+                    },
+                )
+                continue
+
+            duration = _duration_from_bounds(chunk_start, chunk_end)
+            end_stamp = _format_ib_timestamp(chunk_end, tz=timezone)
+
+            use_regular_trading_hours = (
+                req_config.resolved_bar_use_rth(self.settings)
+                if use_rth is None
+                else use_rth
             )
-        except Exception as exc:  # pragma: no cover - network failures
-            raise MarketDataServiceError("Failed to fetch historical bars from IB") from exc
 
+            try:
+                chunk_bars = await client.get_historical_data(
+                    contract,
+                    end_datetime=end_stamp,
+                    duration=duration,
+                    bar_size=bar_size,
+                    what_to_show=req_config.resolved_bar_what_to_show(self.settings),
+                    use_rth=use_regular_trading_hours,
+                )
+                if chunk_bars:
+                    all_bars.extend(chunk_bars)
+                else:
+                    LOGGER.debug(
+                        "IB historical request returned no bars for chunk",
+                        extra={
+                            "symbol": symbol,
+                            "start": chunk_start,
+                            "end": chunk_end,
+                            "contract": _contract_debug_snapshot(contract),
+                        },
+                    )
+            except Exception as exc:
+                LOGGER.warning(
+                    "Failed to fetch historical bars for chunk",
+                    extra={
+                        "symbol": symbol,
+                        "start": chunk_start,
+                        "end": chunk_end,
+                        "error": str(exc),
+                    },
+                )
+
+        bars = all_bars
         if not bars:
             LOGGER.warning(
-                "IB historical request returned no bars",
+                "IB historical request returned no bars (all chunks)",
                 extra={
                     "symbol": symbol,
                     "timeframe": timeframe_token,
                     "start": start_utc,
                     "end": end_utc,
-                    "duration": duration,
-                    "bar_size": bar_size,
-                    "use_rth": use_regular_trading_hours,
-                    "contract": _contract_debug_snapshot(contract),
+                    "chunks_count": len(chunks),
                 },
             )
 

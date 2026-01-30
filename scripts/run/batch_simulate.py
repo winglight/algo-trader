@@ -29,7 +29,7 @@ def main():
     market_data_url = config.get("market_data_url", "http://localhost:8102")
     start = config.get("start")
     end = config.get("end")
-    warmup_days = config.get("warmup_days", 5)
+    warmup_days = config.get("warmup_days", 30)
     symbols = config.get("symbols", [])
     strategies = config.get("strategies", [])
     exit_scenarios = config.get("exit_scenarios", [])

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator, normalize_interval_token
+from src.common.pricing_defaults import resolve_index_future_point_value
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from src.strategy.exit import ExitEvaluationResult, ExitMode
@@ -47,6 +48,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     bias_tolerance: float = 0.0005
     min_hourly_bars: int = 200
     min_five_bars: int = 200
+    allow_pyramiding: bool = False
 
     _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
     _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
@@ -96,6 +98,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.bias_tolerance = max(0.0, float(self.bias_tolerance))
         self.min_hourly_bars = max(1, int(self.min_hourly_bars))
         self.min_five_bars = max(1, int(self.min_five_bars))
+        self.allow_pyramiding = bool(self.allow_pyramiding)
         self.summary_points = [
             "自适应将1分钟原始数据聚合为5分钟和1小时K线",
             "以1小时EMA偏向筛选多空方向，并在5分钟EMA顺序与RSI共振时寻找动能K线",
@@ -246,6 +249,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "max": 0.01,
                 "step": 0.0005,
                 "label": "Hourly Bias Tolerance",
+            },
+            "allow_pyramiding": {
+                "type": "bool",
+                "default": self.allow_pyramiding,
+                "label": "Allow Pyramiding",
             },
         }
         self.set_parameter_definitions(definitions)
@@ -617,7 +625,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         interval=delta,
                         config=config,
                     ),
-                    timeout=15.0
+                    timeout=60.0
                 )
             except asyncio.TimeoutError:
                 records = []
@@ -640,7 +648,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 interval=delta,
                                 config=config,
                             ),
-                            timeout=15.0
+                            timeout=60.0
                         )
                     except asyncio.TimeoutError:
                          pass
@@ -656,7 +664,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             config=config,
                             force_ib=True,
                         ),
-                        timeout=30.0
+                        timeout=90.0
                     )
                     if not records or (ib_records and len(ib_records) > len(records)):
                         records = ib_records
@@ -1161,6 +1169,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         risk = getattr(self, "risk_manager", None)
         if risk is None:
+            risk = self._dependencies.get("risk_manager")
+        if risk is None:
             return 0.0
         identifier = getattr(self, "identifier", None) or self.name
         try:
@@ -1353,9 +1363,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     ) -> None:
         # Check for existing position to prevent pyramiding/overwriting
         if allow_order:
-            ok, reason = self.can_open_new_trade("SELL")
-            if not ok:
-                allow_order = False
+            # Strict pyramiding check: if already short and pyramiding not allowed, block
+            if not self.allow_pyramiding and self._get_current_position() < 0:
+                 allow_order = False
+            else:
+                ok, reason = self.can_open_new_trade("SELL")
+                if not ok:
+                    allow_order = False
 
         body = candle["close"] - candle["open"]
         range_size = candle["high"] - candle["low"]
@@ -1550,7 +1564,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     )
                     return
         stop, target = self._apply_fixed_rr_exit(side, entry, stop, target)
-        quantity = self._determine_quantity(entry)
+        quantity = self._determine_quantity(entry, stop)
         if quantity <= 0:
             return
         exchange, sec_type = self._resolve_instrument(self.symbol)
@@ -1656,8 +1670,27 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         except Exception:
             self.logger.exception("Failed to record stop levels telemetry")
 
-    def _determine_quantity(self, price: float) -> int:
-        return max(1, int(self.default_quantity))
+    def _determine_quantity(self, price: float, stop_loss_price: float | None = None) -> int:
+        # Try risk-based sizing first if configured
+        risk_amount = None
+        config = getattr(self, "exit_config", None)
+        if config and hasattr(config, "risk_amount") and config.risk_amount is not None:
+            try:
+                risk_amount = float(config.risk_amount)
+            except (ValueError, TypeError):
+                pass
+
+        if risk_amount is not None and risk_amount > 0 and stop_loss_price is not None:
+            point_value = resolve_index_future_point_value(self.symbol) or 1.0
+            dist = abs(price - stop_loss_price)
+            if dist > 1e-9:
+                # Calculate quantity based on risk: Risk = Dist * PV * Qty  =>  Qty = Risk / (Dist * PV)
+                raw_qty = risk_amount / (dist * point_value)
+                return max(1, int(raw_qty))
+
+        qty = max(1, int(self.default_quantity))
+        # self.logger.debug(f"Determined quantity: {qty} (default={self.default_quantity})")
+        return qty
 
     def _resolve_instrument(self, symbol: str) -> tuple[str, str]:
         base = (symbol or "").upper()
