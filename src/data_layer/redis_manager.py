@@ -325,7 +325,7 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
             raise DataSourceError("Historical requests require an interval")
         interval = _coerce_supported_interval(str(raw_interval))
         if str(raw_interval) != interval:
-            LOGGER.warning(
+            LOGGER.debug(
                 "Coerced historical interval to supported base timeframe",
                 extra={
                     "event": "data_layer.history.interval_coerced",

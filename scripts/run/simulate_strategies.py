@@ -700,30 +700,101 @@ class CandleReplayEngine:
         side = str(order.get("side") or "").strip().upper()
         quantity = float(order.get("quantity") or 0.0)
         metadata = order.get("metadata")
+        
+        # Determine execution price
+        # Default to Close, unless hint provided (e.g. Limit order simulation)
+        execution_price = float(candle.get("close") or 0.0)
+        if isinstance(metadata, Mapping) and metadata.get("entry_price_hint"):
+             execution_price = float(metadata.get("entry_price_hint"))
+
         if self._is_explicit_exit(order):
             if abs(self.position_state.size) > 1e-9:
-                exit_price = float(candle.get("close") or 0.0)
                 self._record_exit(
                     candle=candle,
-                    exit_price=exit_price,
+                    exit_price=execution_price,
                     reason=str(order.get("reason") or "explicit_exit"),
                 )
                 self._reset_position()
             return
+
         if quantity <= 0 or side not in {OrderSide.BUY.value, OrderSide.SELL.value}:
             return
+            
         direction = 1.0 if side == OrderSide.BUY.value else -1.0
-        entry_price = None
-        if isinstance(metadata, Mapping):
-            entry_price = metadata.get("entry_price_hint")
-        entry_price = float(entry_price) if entry_price is not None else float(candle.get("close") or 0.0)
-        self.position_state.size = quantity * direction
-        self.position_state.entry_price = entry_price
-        self.position_state.entry_time = ensure_utc_datetime(
-            candle.get("end") or candle.get("start")
-        )
+        order_signed_qty = quantity * direction
+        current_size = self.position_state.size
+        
+        # Case 1: No current position, or adding to same side
+        if abs(current_size) < 1e-9 or (current_size > 0 and order_signed_qty > 0) or (current_size < 0 and order_signed_qty < 0):
+            # Weighted average entry price if adding? 
+            # For simplicity in this simulator, if adding, we might keep original entry or average.
+            # Let's average it for correctness.
+            new_size = current_size + order_signed_qty
+            total_cost = (abs(current_size) * (self.position_state.entry_price or execution_price)) + (abs(order_signed_qty) * execution_price)
+            avg_price = total_cost / abs(new_size)
+            
+            self.position_state.size = new_size
+            self.position_state.entry_price = avg_price
+            if self.position_state.entry_time is None:
+                self.position_state.entry_time = ensure_utc_datetime(candle.get("end") or candle.get("start"))
 
-        # Check for explicit SL/TP in order metadata
+        # Case 2: Reducing position or Closing (Partial or Full)
+        elif (current_size > 0 > order_signed_qty) or (current_size < 0 < order_signed_qty):
+            # Determine if it's a flip or just a reduce
+            remaining = current_size + order_signed_qty
+            
+            # Check for flip: signs changed
+            is_flip = (remaining > 0 and current_size < 0) or (remaining < 0 and current_size > 0)
+            
+            # 2a. Close the portion that overlaps
+            close_qty = min(abs(current_size), abs(order_signed_qty))
+            # We record a "Trade" for the closed portion
+            # Temporarily adjust state to represent the closed portion for _record_exit logic
+            # But _record_exit assumes full close of self.position_state. 
+            # We need a partial exit recorder or hack it.
+            # Let's use _record_trade directly.
+            
+            pnl = (
+                (execution_price - (self.position_state.entry_price or execution_price)) * close_qty
+                if current_size > 0
+                else ((self.position_state.entry_price or execution_price) - execution_price) * close_qty
+            ) * self.point_value
+            
+            entry_time = self.position_state.entry_time
+            exit_time = ensure_utc_datetime(candle.get("end") or candle.get("start")) or entry_time
+            
+            self.trades.append(
+                Trade(
+                    entry_time=entry_time,
+                    exit_time=exit_time,
+                    entry_price=self.position_state.entry_price or execution_price,
+                    exit_price=execution_price,
+                    side="LONG" if current_size > 0 else "SHORT",
+                    quantity=close_qty,
+                    pnl=pnl,
+                    exit_reason=str(order.get("reason") or "trade_match"),
+                    stop_loss=self.position_state.stop_loss,
+                    take_profit=self.position_state.take_profit,
+                )
+            )
+            
+            # Update State
+            if is_flip:
+                # We closed the full current_size, now open the remainder
+                new_size = remaining # This is the flip amount
+                self.position_state.size = new_size
+                self.position_state.entry_price = execution_price
+                self.position_state.entry_time = exit_time
+                # Reset SL/TP as it's a new position
+                self.position_state.stop_loss = None
+                self.position_state.take_profit = None
+            else:
+                # Just reduced
+                self.position_state.size = remaining
+                if abs(remaining) < 1e-9:
+                    self._reset_position()
+
+        # Check for explicit SL/TP in order metadata (applied to resulting position)
         meta_sl = metadata.get("stop_loss") if isinstance(metadata, Mapping) else None
         meta_tp = metadata.get("take_profit") if isinstance(metadata, Mapping) else None
         
@@ -745,10 +816,11 @@ class CandleReplayEngine:
             explicit_exit_set = True
 
         # Evaluate exit targets if not set explicitly OR if we are overriding
-        if not explicit_exit_set:
+        if not explicit_exit_set and abs(self.position_state.size) > 1e-9:
+            # Only evaluate if we have a position
             exit_targets = self._evaluate_exit_targets(
                 position=self.position_state.size,
-                entry_price=entry_price,
+                entry_price=self.position_state.entry_price, # Use avg price
                 candle=candle,
             )
             if exit_targets is not None:
@@ -826,6 +898,12 @@ class CandleReplayEngine:
         
         high = float(candle.get("high") or 0.0)
         low = float(candle.get("low") or 0.0)
+        open_price = float(candle.get("open") or 0.0)
+        
+        # Robustness: Ensure High >= Low, Open within range
+        # If bad data (e.g. Open > High), we rely on High/Low as limits
+        if high < low:
+            high, low = low, high # Swap if inverted
         
         exit_triggered = False
         
@@ -833,22 +911,38 @@ class CandleReplayEngine:
             stop_hit = stop_loss is not None and low <= stop_loss
             take_hit = take_profit is not None and high >= take_profit
             if stop_hit:
-                self._record_exit(candle=candle, exit_price=float(stop_loss), reason="stop_loss")
+                # Long SL: Fill at min(SL, Open) to account for gaps down
+                raw_fill = min(stop_loss, open_price)
+                # Clamp to bar limits to handle bad data (e.g. Open < Low)
+                fill_price = max(low, min(high, raw_fill))
+                self._record_exit(candle=candle, exit_price=float(fill_price), reason="stop_loss")
                 self._reset_position()
                 exit_triggered = True
             elif take_hit:
-                self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
+                # Long TP: Fill at max(TP, Open) to account for gaps up
+                raw_fill = max(take_profit, open_price)
+                # Clamp to bar limits to handle bad data (e.g. Open > High)
+                fill_price = max(low, min(high, raw_fill))
+                self._record_exit(candle=candle, exit_price=float(fill_price), reason="take_profit")
                 self._reset_position()
                 exit_triggered = True
         else:
             stop_hit = stop_loss is not None and high >= stop_loss
             take_hit = take_profit is not None and low <= take_profit
             if stop_hit:
-                self._record_exit(candle=candle, exit_price=float(stop_loss), reason="stop_loss")
+                # Short SL: Fill at max(SL, Open) to account for gaps up
+                raw_fill = max(stop_loss, open_price)
+                # Clamp to bar limits to handle bad data (e.g. Open > High)
+                fill_price = max(low, min(high, raw_fill))
+                self._record_exit(candle=candle, exit_price=float(fill_price), reason="stop_loss")
                 self._reset_position()
                 exit_triggered = True
             elif take_hit:
-                self._record_exit(candle=candle, exit_price=float(take_profit), reason="take_profit")
+                # Short TP: Fill at min(TP, Open) to account for gaps down
+                raw_fill = min(take_profit, open_price)
+                # Clamp to bar limits to handle bad data (e.g. Open < Low)
+                fill_price = max(low, min(high, raw_fill))
+                self._record_exit(candle=candle, exit_price=float(fill_price), reason="take_profit")
                 self._reset_position()
                 exit_triggered = True
                 
