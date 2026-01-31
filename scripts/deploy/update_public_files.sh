@@ -6,7 +6,7 @@
 
 set -e
 
-PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PUBLIC_DIR="${PROJECT_ROOT}/public"
 
 echo "Updating public directory files from project sources..."
