@@ -28,12 +28,6 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.11"
-files = [
-    "scripts/debug/compare_backtest_artifacts.py",
-    "scripts/debug/check_backtest_coverage.py",
-    "src/backtest_service/validation",
-    "tests/backtest/test_flow.py",
-]
 ignore_missing_imports = true
 follow_imports = "skip"
 warn_redundant_casts = true

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Mapping
 
-from _env_shared import load_shared_env_values
+from scripts.env._env_shared import load_shared_env_values
 from src.account.config import (
     load_account_example_defaults,
     load_account_settings,
@@ -111,4 +111,3 @@ def resolve_account_channels(env: Mapping[str, str] | None = None) -> dict[str, 
         "ACCOUNT_REDIS_ACCOUNT_CHANNEL": settings.redis_account_channel,
         "ACCOUNT_REDIS_POSITIONS_CHANNEL": settings.redis_positions_channel,
     }
-

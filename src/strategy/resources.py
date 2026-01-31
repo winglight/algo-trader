@@ -68,7 +68,7 @@ from src.data_layer import (
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 
-from src.ai_model_ops import schemas
+from src.strategies.predictive_strategy import FusionConfig
 from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
@@ -4708,7 +4708,7 @@ class StrategyServiceResources:
                 provider = candidate  # type: ignore[assignment]
 
         fusion_defaults_cfg = predictive_settings.fusion_defaults
-        fusion_defaults = schemas.FusionConfig(
+        fusion_defaults = FusionConfig(
             enable_news_features=fusion_defaults_cfg.enable_news_features,
             strategy=fusion_defaults_cfg.strategy,
             news_weight=fusion_defaults_cfg.news_weight,
@@ -4720,7 +4720,7 @@ class StrategyServiceResources:
             PredictiveRuntimeConfig,
             PredictiveLiveStrategyRunner,
         )
-        
+
         runtime_config = PredictiveRuntimeConfig(
             result_channel=predictive_settings.result_channel,
             activation_channel=predictive_settings.activation_channel,

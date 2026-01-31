@@ -13,7 +13,6 @@ Scripts for generating configuration and environment files.
 ### 2. Deployment (`scripts/deploy/`)
 Scripts for building, pushing, and deploying Docker images and services.
 - `build_and_push_*.sh`: Build and push Docker images.
-- `deploy_*.sh`: Deploy specific environments (e.g., backtest).
 - `update_dockerfiles.py`: Update Dockerfiles with new base image versions.
 
 ### 3. Execution (`scripts/run/`)
@@ -21,7 +20,6 @@ Scripts for running services locally, in simulations, or specific modes.
 - `backend.sh`: Control script for backend services (start, stop, restart).
 - `frontend.sh`: Frontend development and build script.
 - `run_local_compose.sh`: Run the full stack locally using Docker Compose.
-- `run_backtest_*.sh`: Scripts to run backtest scenarios.
 
 ### 4. AI Operations (`scripts/ai/`)
 Scripts for AI model lifecycle management: training, validation, and pipeline execution.
@@ -37,7 +35,6 @@ Scripts for data management, backfilling, and verification.
 
 ### 6. Debug & Test (`scripts/debug/`)
 Scripts for debugging, testing, and benchmarking.
-- `check_backtest_coverage.py`: Analyze backtest coverage.
 - `debug_*.py`: Debugging helpers for contracts, paths, etc.
 - `loadtest_integration.py`: Integration load testing.
 - `run_optimizer_benchmark.py`: Benchmark optimizer performance.
@@ -47,7 +44,6 @@ Scripts for debugging, testing, and benchmarking.
 Scripts for system maintenance, cleanup, and migration.
 - `cleanup_old_logs.sh`: Rotate and clean logs.
 - `migrate_*.py`: Database or configuration migration scripts.
-- `recover_failed_run.py`: Tools to recover from failed runs.
 
 ## Usage
 

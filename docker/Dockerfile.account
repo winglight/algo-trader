@@ -18,7 +18,6 @@ COPY src/queue_manager ./src/queue_manager
 COPY src/server ./src/server
 COPY src/shared ./src/shared
 COPY src/ib ./src/ib
-RUN rm -rf ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

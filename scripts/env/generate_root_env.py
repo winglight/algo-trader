@@ -11,7 +11,7 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from _env_shared import load_env_file, render_env_template
+from scripts.env._env_shared import load_env_file, render_env_template
 
 TEMPLATE_PATH = ROOT_DIR / ".env.example"
 OUTPUT_PATH = ROOT_DIR / ".env"

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Deque, Iterable, Mapping, MutableMapping, Protocol, Sequence
 
-from src.news_service.client import NewsImpactFlag
 from src.orders.models import OrderSide, OrderSource
 from .config import RiskEngineSettings
 from .engine import (
@@ -61,6 +60,27 @@ class NewsHaltConfig:
 
     def normalized_sentiment_threshold(self) -> float:
         return abs(self.sentiment_threshold)
+
+
+@dataclass(slots=True, frozen=True)
+class NewsImpactFlag:
+    """Signal emitted when a news item is deemed high impact."""
+
+    symbol: str | None
+    impact_score: float
+    trigger: str
+    published_at: datetime
+    headline: str | None = None
+    sentiment: float | None = None
+    source: str | None = None
+    scheduled_event: str | None = None
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+    @property
+    def is_global(self) -> bool:
+        """Return ``True`` when the flag should halt all symbols."""
+
+        return self.symbol is None
 
 
 @dataclass(slots=True)

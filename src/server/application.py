@@ -51,7 +51,6 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
 from .orders_stream import OrdersSnapshotBroadcaster
-from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient, extract_stop_levels_from_runtime, merge_stop_levels_into_metrics
 from .ai_model_ops import ModelOpsServiceClient
@@ -474,10 +473,6 @@ def _merge_settings_with_discovery(
             settings.strategy_service_url,
             discovered_settings.strategy_service_url,
         ),
-        optimizer_service_url=_pick(
-            settings.optimizer_service_url,
-            discovered_settings.optimizer_service_url,
-        ),
         ai_model_ops_service_url=_pick(
             settings.ai_model_ops_service_url,
             discovered_settings.ai_model_ops_service_url,
@@ -543,7 +538,6 @@ def create_app(
             "market-data",
             "risk",
             "strategy",
-            "optimizer",
             "ai-model-ops",
             "news-service",
         ),
@@ -565,7 +559,6 @@ def create_app(
             "market-data": settings.market_data_service_url,
             "risk": settings.risk_service_url,
             "strategy": settings.strategy_service_url,
-            "optimizer": settings.optimizer_service_url,
             "ai-model-ops": settings.ai_model_ops_service_url,
             "news-service": settings.news_service_url,
         }
@@ -623,7 +616,6 @@ def create_app(
                 "market-data": base_settings.market_data_service_url,
                 "risk": base_settings.risk_service_url,
                 "strategy": base_settings.strategy_service_url,
-                "optimizer": base_settings.optimizer_service_url,
                 "ai-model-ops": base_settings.ai_model_ops_service_url,
                 "news-service": base_settings.news_service_url,
             }
@@ -632,7 +624,7 @@ def create_app(
             if optional_env:
                 tokens = optional_env.replace(";", ",").split(",")
                 optional_env_names = {t.strip() for t in tokens if t.strip()}
-            default_optional = {"optimizer", "ai-model-ops", "news-service"}
+            default_optional = {"ai-model-ops", "news-service"}
             optional_names = {
                 k
                 for k, v in optional_map.items()
@@ -1145,9 +1137,6 @@ def create_app(
             current_strategy_client = getattr(app.state, "strategy_client", None)
             if current_strategy_client is not None:
                 await current_strategy_client.aclose()
-            current_optimizer_client = getattr(app.state, "optimizer_client", None)
-            if current_optimizer_client is not None:
-                await current_optimizer_client.aclose()
             current_ai_model_ops_client = getattr(
                 app.state, "ai_model_ops_client", None
             )
@@ -1986,15 +1975,6 @@ def create_app(
         else:
             app.state.strategy_client_url = None
             app.state.strategy_client_timeout = None
-
-        optimizer_client = resources.optimizer_client
-        if optimizer_client is None and settings.optimizer_service_url:
-            optimizer_client = OptimizerServiceClient(
-                settings.optimizer_service_url,
-                timeout=settings.optimizer_request_timeout,
-            )
-            resources.optimizer_client = optimizer_client
-        app.state.optimizer_client = optimizer_client
 
         ai_model_ops_client = resources.ai_model_ops_client
         configured_ai_url = settings.ai_model_ops_service_url
