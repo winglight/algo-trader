@@ -10,6 +10,7 @@ COPY src/config.py ./src/config.py
 COPY src/server ./src/server
 COPY src/shared ./src/shared
 COPY src/common ./src/common
+COPY src/market_data ./src/market_data
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
 COPY src/database ./src/database

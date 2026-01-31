@@ -8,6 +8,7 @@ WORKDIR /app
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/market_data ./src/market_data
+COPY src/orders ./src/orders
 COPY src/common ./src/common
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
