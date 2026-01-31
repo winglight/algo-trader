@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, MutableMapping, Sequence
 
-from ..trainer import PredictionResult, PredictiveModelStage
+from src.ai.training.trainer import PredictionResult, PredictiveModelStage
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 
 

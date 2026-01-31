@@ -22,7 +22,7 @@ from .market_data import (
     MarketDataSubscriptionSubscriber,
     MarketDataSymbolState,
 )
-from ..market_data.config import _coerce_supported_bar_timeframe
+from src.market_data.config import _coerce_supported_bar_timeframe
 
 LOGGER = logging.getLogger(__name__)
 

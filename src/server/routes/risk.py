@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
-from ..risk import (
+from src.server.risk import (
     OrderEvaluationRequest,
     OrderEvaluationResponse,
     PositionEvaluationRequest,
@@ -19,7 +19,7 @@ from ..risk import (
     RiskServiceResponseError,
     RiskServiceUnavailable,
 )
-from ..security import AuthenticatedUser, get_current_user
+from src.server.security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
 

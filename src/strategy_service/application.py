@@ -16,47 +16,47 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..app_logging.environment import build_logging_config
-from ..app_logging.setup import setup_logging
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from ..common.service_config import (
+from src.app_logging.environment import build_logging_config
+from src.app_logging.setup import setup_logging
+from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from ..database.engine import AsyncEngine, create_async_engine
-from ..database.settings import DatabaseSettings
-from ..server.docs_ui import configure_redoc_docs
-from ..server.middleware import RequestIdMiddleware
-from ..strategy.registry import StrategyRegistrationError
-from ..strategy.repository import (
+from src.database.engine import AsyncEngine, create_async_engine
+from src.database.settings import DatabaseSettings
+from src.server.docs_ui import configure_redoc_docs
+from src.server.middleware import RequestIdMiddleware
+from src.strategy.registry import StrategyRegistrationError
+from src.strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
 )
-from ..strategy.screener_repository import ScreenerResultRepository
-from ..strategy.screener_service import ScreenerService
-from ..redis_client.manager import RedisClientManager, RedisDependencyError
-from ..redis_client.pubsub import PubSubChannel
-from ..redis_client.settings import RedisSettings
-from ..redis_client.service_registry import (
+from src.strategy.screener_repository import ScreenerResultRepository
+from src.strategy.screener_service import ScreenerService
+from src.redis_client.manager import RedisClientManager, RedisDependencyError
+from src.redis_client.pubsub import PubSubChannel
+from src.redis_client.settings import RedisSettings
+from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.discovery import RedisServiceDiscovery
-from ..server.market_data import MarketDataServiceClient, MarketDataServiceUnavailable
-from ..data_layer import reset_data_source_manager
-from ..strategy.resources import StrategyServiceResources, ProtectiveStopHandler
-from ..strategy.runner import StrategyRunner
-from ..strategy.orders_client import AsyncOrdersClient, OrdersEventBridge
-from ..server.account import AccountServiceClient
-from ..strategy.routes import include_routes
-from ..shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
+from src.server.discovery import RedisServiceDiscovery
+from src.server.market_data import MarketDataServiceClient, MarketDataServiceUnavailable
+from src.data_layer import reset_data_source_manager
+from src.strategy.resources import StrategyServiceResources, ProtectiveStopHandler
+from src.strategy.runner import StrategyRunner
+from src.strategy.orders_client import AsyncOrdersClient, OrdersEventBridge
+from src.server.account import AccountServiceClient
+from src.strategy.routes import include_routes
+from src.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
-from ..server.risk import RiskServiceClient
-from ..risk.strategy_manager import StrategyRiskManager
+from src.server.risk import RiskServiceClient
+from src.risk.strategy_manager import StrategyRiskManager
 
 __all__ = ["create_app"]
 

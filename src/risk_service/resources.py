@@ -5,18 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
-from ..app_logging.config import LoggingConfig
-from ..redis_client.manager import RedisClientManager
-from ..risk.engine import RiskEngine
-from ..risk.repository import RiskRuleRepository
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from ..server.discovery import ServiceDiscovery
-from ..shared import ServiceConfigResolver
+from src.app_logging.config import LoggingConfig
+from src.redis_client.manager import RedisClientManager
+from src.risk.engine import RiskEngine
+from src.risk.repository import RiskRuleRepository
+from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.server.discovery import ServiceDiscovery
+from src.shared import ServiceConfigResolver
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only
-    from ..database.engine import AsyncEngine
-    from ..redis_client.pubsub import PubSubChannel
-    from ..strategy.orders_client import AsyncOrdersClient
+    from src.database.engine import AsyncEngine
+    from src.redis_client.pubsub import PubSubChannel
+    from src.strategy.orders_client import AsyncOrdersClient
     from .state import RiskStateStore
     from .subscribers import RiskDataMonitor
 

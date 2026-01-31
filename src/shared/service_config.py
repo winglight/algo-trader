@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Mapping, Sequence
 
-from ..server.discovery import (
+from src.server.discovery import (
     ServiceDiscovery,
     ServiceEndpointResolver,
     ServiceInstance,

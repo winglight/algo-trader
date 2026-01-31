@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status
 
-from ..schemas import (
+from src.risk_service.schemas import (
     OrderEvaluationPayload,
     OrderEvaluationResponse,
     PositionEvaluationPayload,
     RiskEventModel,
 )
-from ..state import compute_unrealized_pnl
+from src.risk_service.state import compute_unrealized_pnl
 
 __all__ = ["router"]
 

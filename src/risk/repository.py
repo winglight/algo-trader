@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict
 from typing import Any, Mapping
 
-from ..database import BaseRepository
+from src.database import BaseRepository
 from .models import AtrTrailingConfig, LossLimit, PositionLimit, RiskRule, TrailingStopConfig
 
 __all__ = ["RiskRuleRepository"]

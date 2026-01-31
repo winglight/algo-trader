@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 
-from ..documentation import (
+from src.server.documentation import (
     ServiceDocResult,
     ServiceDocsAggregator,
     summarise_openapi_spec,

@@ -38,11 +38,11 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
-from ..server.market_data import (
+from src.server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
-from ..server.logs import LogReader, LogEntry
+from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
 

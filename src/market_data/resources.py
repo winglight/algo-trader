@@ -6,15 +6,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from ..app_logging.config import LoggingConfig
-from ..redis_client.manager import RedisClientManager
-from ..ib.supervisor import IBClientSupervisor
+from src.app_logging.config import LoggingConfig
+from src.redis_client.manager import RedisClientManager
+from src.ib.supervisor import IBClientSupervisor
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
-    from ..ib.client import IBAsyncClient
-    from ..ib.config import IBGatewaySettings
-    from ..redis_client.pubsub import PubSubChannel
+    from src.ib.client import IBAsyncClient
+    from src.ib.config import IBGatewaySettings
+    from src.redis_client.pubsub import PubSubChannel
     from .config import MarketDataServiceSettings
     from .persistence import ParquetPersistenceWorker
     from .service import MarketDataService

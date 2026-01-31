@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from datetime import timedelta
 
-from ..security import AuthenticatedUser, create_access_token, get_current_user
+from src.server.security import AuthenticatedUser, create_access_token, get_current_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])

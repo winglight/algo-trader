@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 try:  # pragma: no cover - prefer shared implementation when available
-    from ..market_data.pricing import PriceNormalizationContext as _Context
-    from ..market_data.pricing import PriceNormalizer as _Normalizer
+    from src.market_data.pricing import PriceNormalizationContext as _Context
+    from src.market_data.pricing import PriceNormalizer as _Normalizer
 except Exception:  # pragma: no cover - optional dependency may be missing
     _Context = None
     _Normalizer = None

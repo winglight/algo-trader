@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 __all__ = ["router", "compat_router"]
 
 
-from ..account import (
+from src.server.account import (
     AccountField,
     AccountPositionsResponse,
     AccountServiceClient,
@@ -19,8 +19,8 @@ from ..account import (
     AccountSubscriptionStatus,
     AccountSummaryResponse,
 )
-from ..discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
-from ..security import AuthenticatedUser, get_current_user
+from src.server.discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
+from src.server.security import AuthenticatedUser, get_current_user
 
 LOGGER = logging.getLogger(__name__)
 

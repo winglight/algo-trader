@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from ..news import (
+from src.server.news import (
     ModelMetadata,
     NewsOverviewResponse,
     NewsQueryParams,
@@ -18,7 +18,7 @@ from ..news import (
     TrainJobAcceptedResponse,
     TrainNewsModelRequest,
 )
-from ..security import AuthenticatedUser, get_current_user
+from src.server.security import AuthenticatedUser, get_current_user
 
 __all__ = ["router"]
 

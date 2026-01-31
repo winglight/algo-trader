@@ -11,31 +11,31 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..app_logging.environment import build_logging_config
-from ..app_logging.setup import setup_logging
-from ..common.service_config import (
+from src.app_logging.environment import build_logging_config
+from src.app_logging.setup import setup_logging
+from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from ..shared import ServiceConfigResolver
-from ..server.discovery import RedisServiceDiscovery, ServiceDiscoveryError
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from ..ib.client import IBAsyncClient
-from ..ib.supervisor import IBClientSupervisor
-from ..ib.config import IBGatewaySettings
-from ..redis_client.manager import RedisDependencyError
-from ..redis_client.manager import RedisClientManager
-from ..redis_client.settings import RedisSettings
-from ..redis_client.service_registry import (
+from src.shared import ServiceConfigResolver
+from src.server.discovery import RedisServiceDiscovery, ServiceDiscoveryError
+from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.ib.client import IBAsyncClient
+from src.ib.supervisor import IBClientSupervisor
+from src.ib.config import IBGatewaySettings
+from src.redis_client.manager import RedisDependencyError
+from src.redis_client.manager import RedisClientManager
+from src.redis_client.settings import RedisSettings
+from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.docs_ui import configure_redoc_docs
-from ..server.middleware import RequestIdMiddleware
+from src.server.docs_ui import configure_redoc_docs
+from src.server.middleware import RequestIdMiddleware
 
 from .config import (
     AccountServiceSettings,

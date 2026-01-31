@@ -10,7 +10,7 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
 
-from ..orders.models import OrderSide
+from src.orders.models import OrderSide
 
 ACCOUNT_POSITION_UNAVAILABLE_CODE = "account_position_unavailable"
 ACCOUNT_POSITION_UNAVAILABLE_MESSAGE = (

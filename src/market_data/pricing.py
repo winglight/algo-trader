@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
-from ..common.pricing_defaults import extract_index_future_root
+from src.common.pricing_defaults import extract_index_future_root
 
 __all__ = ["PriceNormalizationContext", "PriceNormalizer"]
 

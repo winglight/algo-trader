@@ -5,15 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Mapping
 
-from ..app_logging.config import LoggingConfig
-from ..queue_manager.queue import TaskQueue
-from ..redis_client.manager import RedisClientManager
-from ..ib.supervisor import IBClientSupervisor
+from src.app_logging.config import LoggingConfig
+from src.queue_manager.queue import TaskQueue
+from src.redis_client.manager import RedisClientManager
+from src.ib.supervisor import IBClientSupervisor
 
 if TYPE_CHECKING:  # pragma: no cover - for type hints only
-    from ..database.engine import AsyncEngine
-    from ..ib.client import IBAsyncClient
-    from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+    from src.database.engine import AsyncEngine
+    from src.ib.client import IBAsyncClient
+    from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 __all__ = ["AccountServiceResources"]
 

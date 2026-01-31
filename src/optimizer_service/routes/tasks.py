@@ -16,7 +16,7 @@ from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
-from ..schemas import (
+from src.optimizer_service.schemas import (
     OptimizerChunkResultModel,
     OptimizerChunkStateModel,
     OptimizerJobListResponse,

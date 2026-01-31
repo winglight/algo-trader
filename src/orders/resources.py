@@ -4,15 +4,15 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
-from ..app_logging.config import LoggingConfig
-from ..redis_client.manager import RedisClientManager
-from ..ib.supervisor import IBClientSupervisor
+from src.app_logging.config import LoggingConfig
+from src.redis_client.manager import RedisClientManager
+from src.ib.supervisor import IBClientSupervisor
 from .repository import OrderRepository, TradeLogRepository
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only
-    from ..database.engine import AsyncEngine
-    from ..ib.client import IBAsyncClient
-    from ..redis_client.pubsub import PubSubChannel
+    from src.database.engine import AsyncEngine
+    from src.ib.client import IBAsyncClient
+    from src.redis_client.pubsub import PubSubChannel
 
 __all__ = ["OrdersServiceResources"]
 

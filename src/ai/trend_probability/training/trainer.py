@@ -11,11 +11,11 @@ from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 
-from ..data.dataset_manager import DatasetManager, DatasetSplit
-from ..models.bnn import BNNModel, summarise_predictions
-from ..models.config import BNNConfig, RLConfig, TrainingLoopConfig
-from ..models.rl import RLAgent
-from ..registry import TrendModelRegistry
+from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from src.ai.trend_probability.models.bnn import BNNModel, summarise_predictions
+from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
+from src.ai.trend_probability.models.rl import RLAgent
+from src.ai.trend_probability.registry import TrendModelRegistry
 from .evaluator import Evaluator
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle safe typing

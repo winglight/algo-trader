@@ -8,7 +8,7 @@ from typing import Callable, Iterable, Mapping, MutableMapping, Optional, Sequen
 from .checkpoint import CheckpointManager
 from .event_publisher import StructuredEventPublisher
 
-from ..dependencies import AiModelOpsSettings
+from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai.trend_probability.registry import TrendModelRegistry
 
 

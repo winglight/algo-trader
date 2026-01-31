@@ -8,8 +8,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Deque, Iterable, Mapping, MutableMapping, Protocol, Sequence
 
-from ..news_service.client import NewsImpactFlag
-from ..orders.models import OrderSide, OrderSource
+from src.news_service.client import NewsImpactFlag
+from src.orders.models import OrderSide, OrderSource
 from .config import RiskEngineSettings
 from .engine import (
     OrderEvaluationContext,

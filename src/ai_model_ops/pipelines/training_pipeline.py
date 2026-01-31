@@ -6,11 +6,11 @@ from typing import Mapping, Optional
 
 from src.ai.trend_probability.registry import TrendModelRegistry
 
-from ..dependencies import AiModelOpsSettings
-from ..runtime.checkpoint import CheckpointManager
-from ..runtime.event_publisher import StructuredEventPublisher
-from ..runtime.training_runner import TrainingResult, TrainingRunner, default_training_stages
-from ..metrics import record_job_run
+from src.ai_model_ops.dependencies import AiModelOpsSettings
+from src.ai_model_ops.runtime.checkpoint import CheckpointManager
+from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
+from src.ai_model_ops.runtime.training_runner import TrainingResult, TrainingRunner, default_training_stages
+from src.ai_model_ops.metrics import record_job_run
 
 
 class TrainingPipeline:

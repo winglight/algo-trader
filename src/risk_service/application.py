@@ -13,36 +13,36 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..app_logging.environment import build_logging_config
-from ..app_logging.setup import setup_logging
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from ..server.market_data import MarketDataServiceUnavailable
-from ..common.service_config import (
+from src.app_logging.environment import build_logging_config
+from src.app_logging.setup import setup_logging
+from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.server.market_data import MarketDataServiceUnavailable
+from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from ..database.engine import AsyncEngine, create_async_engine
-from ..database.settings import DatabaseSettings
-from ..redis_client.manager import RedisDependencyError
-from ..redis_client.manager import RedisClientManager
-from ..redis_client.settings import RedisSettings
-from ..redis_client.pubsub import PubSubChannel
-from ..redis_client.service_registry import (
+from src.database.engine import AsyncEngine, create_async_engine
+from src.database.settings import DatabaseSettings
+from src.redis_client.manager import RedisDependencyError
+from src.redis_client.manager import RedisClientManager
+from src.redis_client.settings import RedisSettings
+from src.redis_client.pubsub import PubSubChannel
+from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.discovery import RedisServiceDiscovery
-from ..server.docs_ui import configure_redoc_docs
-from ..server.middleware import RequestIdMiddleware
-from ..risk.config import load_risk_settings
-from ..risk.engine import RiskEngine
-from ..risk.repository import RiskRuleRepository
-from ..strategy.orders_client import AsyncOrdersClient
-from ..shared import ServiceConfigResolver
+from src.server.discovery import RedisServiceDiscovery
+from src.server.docs_ui import configure_redoc_docs
+from src.server.middleware import RequestIdMiddleware
+from src.risk.config import load_risk_settings
+from src.risk.engine import RiskEngine
+from src.risk.repository import RiskRuleRepository
+from src.strategy.orders_client import AsyncOrdersClient
+from src.shared import ServiceConfigResolver
 from .config import (
     RiskServiceSettings,
     load_risk_example_defaults,
@@ -53,7 +53,7 @@ from .routes import include_routes
 from .service import RiskService
 from .state import RiskStateStore
 from .global_state import GlobalRiskRuntime
-from ..server.orders import OrderServiceClient
+from src.server.orders import OrderServiceClient
 from .subscribers import RiskDataMonitor
 
 __all__ = ["create_app"]

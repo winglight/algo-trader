@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
-from ..database import BaseModel
+from src.database import BaseModel
 
 
 class OrderSide(str, Enum):

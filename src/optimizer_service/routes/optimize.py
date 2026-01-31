@@ -19,17 +19,17 @@ except ImportError:  # pragma: no cover - pyarrow not installed
     pa = None  # type: ignore[assignment]
     ds = None  # type: ignore[assignment]
 
-from .. import combinations_store
-from ..chunk_utils import extract_chunk_combinations, normalise_chunk_payload
-from ..metadata import describe_dom_storage, list_dom_symbols
-from ..models import OptimizerJobRequest, OptimizerParameterSpace
-from ..config import OptimizerServiceSettings
-from ..plan_store import (
+from src.optimizer_service import combinations_store
+from src.optimizer_service.chunk_utils import extract_chunk_combinations, normalise_chunk_payload
+from src.optimizer_service.metadata import describe_dom_storage, list_dom_symbols
+from src.optimizer_service.models import OptimizerJobRequest, OptimizerParameterSpace
+from src.optimizer_service.config import OptimizerServiceSettings
+from src.optimizer_service.plan_store import (
     OptimizerPlan,
     OptimizerPlanStore,
 )
-from ..streaming_sink import load_streamed_combinations
-from ..schemas import (
+from src.optimizer_service.streaming_sink import load_streamed_combinations
+from src.optimizer_service.schemas import (
     OptimizerMetadataResponse,
     PlanCombinationEntry,
     PlanCombinationListResponse,
@@ -50,7 +50,7 @@ from ..schemas import (
     OptimizerTaskStopResponse,
     StrategyGenerationResponse,
 )
-from ..generation import StrategyGenerationError
+from src.optimizer_service.generation import StrategyGenerationError
 from .tasks import _get_service
 
 _SIMULATOR_STRATEGY_ID = "VECTOR_SIGNAL_ENGINE"
