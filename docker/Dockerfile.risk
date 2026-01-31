@@ -21,7 +21,7 @@ COPY src/shared ./src/shared
 COPY src/orders ./src/orders
 COPY src/strategy ./src/strategy
 COPY src/account ./src/account
-RUN rm -rf ./src/server/ai_model_ops_store ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
+RUN rm -rf ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
