@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse
 
 from . import schemas
 from .dependencies import (
@@ -83,6 +84,59 @@ def _get_local_data_provider(settings: AiModelOpsSettings) -> HistoricalDataProv
     indexer = LocalDataIndexer(base_path)
     _LOCAL_DATA_PROVIDER = HistoricalDataProvider(base_path, indexer=indexer)
     return _LOCAL_DATA_PROVIDER
+
+
+_JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
+
+
+def _validate_job_id(job_id: str) -> str:
+    normalized = job_id.strip()
+    if not normalized or not _JOB_ID_PATTERN.fullmatch(normalized):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid job identifier"
+        )
+    return normalized
+
+
+def _resolve_artifact_dir(manager: DatasetManager, job_id: str) -> Path:
+    base_path = Path(manager.artifact_base_path).resolve()
+    target = (base_path / job_id / "datasets").resolve()
+    if base_path not in target.parents and target != base_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dataset path"
+        )
+    return target
+
+
+def _parse_split(value: str) -> DatasetSplit:
+    try:
+        return DatasetSplit(value)
+    except ValueError as exc:  # pragma: no cover - defensive guard
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown dataset split"
+        ) from exc
+
+
+def _build_artifact_summary(path: Path, split: DatasetSplit) -> schemas.DatasetArtifactSummary:
+    stat_result = path.stat()
+    modified_at = datetime.fromtimestamp(stat_result.st_mtime, tz=UTC)
+    return schemas.DatasetArtifactSummary(
+        split=split,
+        file_name=path.name,
+        size_bytes=stat_result.st_size,
+        modified_at=modified_at,
+    )
+
+
+def _build_cache_entry(path: Path, split: DatasetSplit) -> schemas.DatasetCacheEntry:
+    stat_result = path.stat()
+    modified_at = datetime.fromtimestamp(stat_result.st_mtime, tz=UTC)
+    return schemas.DatasetCacheEntry(
+        split=split,
+        file_name=path.name,
+        size_bytes=stat_result.st_size,
+        modified_at=modified_at,
+    )
 
 
 def _normalise_stage_status(raw_status: object) -> str:
@@ -898,6 +952,151 @@ def create_dataset_split(
         end_at=end_at,
         features=feature_names,
     )
+
+
+@router.get(
+    "/datasets/cache",
+    response_model=schemas.DatasetCacheListResponse,
+    summary="List cached dataset splits",
+)
+def list_cached_datasets(settings=SettingsDependency) -> schemas.DatasetCacheListResponse:
+    manager = _get_dataset_manager(settings)
+    cache_path = Path(manager.cache_path)
+    entries: list[schemas.DatasetCacheEntry] = []
+    if cache_path.exists():
+        for path in iter_cached_split_files(cache_path):
+            try:
+                split = DatasetSplit(path.stem.split("_")[0])
+            except ValueError:
+                continue
+            entries.append(_build_cache_entry(path, split))
+    return schemas.DatasetCacheListResponse(splits=tuple(entries))
+
+
+@router.get(
+    "/datasets/cache/{split}",
+    response_class=FileResponse,
+    summary="Download a cached dataset split",
+)
+def download_cached_dataset(
+    split: str,
+    settings=SettingsDependency,
+) -> FileResponse:
+    manager = _get_dataset_manager(settings)
+    dataset_split = _parse_split(split)
+    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    if path is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
+    return FileResponse(path)
+
+
+@router.delete(
+    "/datasets/cache/{split}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a cached dataset split",
+)
+def delete_cached_dataset(
+    split: str,
+    settings=SettingsDependency,
+) -> Response:
+    manager = _get_dataset_manager(settings)
+    dataset_split = _parse_split(split)
+    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    if path is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
+    path.unlink()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/datasets/{job_id}",
+    response_model=schemas.DatasetArtifactListResponse,
+    summary="List materialised datasets for a job",
+)
+def list_job_datasets(
+    job_id: str,
+    settings=SettingsDependency,
+) -> schemas.DatasetArtifactListResponse:
+    normalized_id = _validate_job_id(job_id)
+    manager = _get_dataset_manager(settings)
+    target_dir = _resolve_artifact_dir(manager, normalized_id)
+    if not target_dir.exists():
+        return schemas.DatasetArtifactListResponse(job_id=normalized_id, artifacts=())
+    artifacts: list[schemas.DatasetArtifactSummary] = []
+    for path in sorted(target_dir.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            split = DatasetSplit(path.stem)
+        except ValueError:
+            continue
+        artifacts.append(_build_artifact_summary(path, split))
+    return schemas.DatasetArtifactListResponse(job_id=normalized_id, artifacts=tuple(artifacts))
+
+
+@router.get(
+    "/datasets/{job_id}/{split}",
+    response_class=FileResponse,
+    summary="Download a materialised dataset split",
+)
+def download_job_dataset(
+    job_id: str,
+    split: str,
+    settings=SettingsDependency,
+) -> FileResponse:
+    normalized_id = _validate_job_id(job_id)
+    manager = _get_dataset_manager(settings)
+    dataset_split = _parse_split(split)
+    target_dir = _resolve_artifact_dir(manager, normalized_id)
+    path = target_dir / f"{dataset_split.value}.json"
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset artifact not found")
+    return FileResponse(path, media_type="application/json")
+
+
+@router.delete(
+    "/datasets/{job_id}/{split}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a materialised dataset split",
+)
+def delete_job_dataset(
+    job_id: str,
+    split: str,
+    settings=SettingsDependency,
+) -> Response:
+    normalized_id = _validate_job_id(job_id)
+    manager = _get_dataset_manager(settings)
+    dataset_split = _parse_split(split)
+    target_dir = _resolve_artifact_dir(manager, normalized_id)
+    path = target_dir / f"{dataset_split.value}.json"
+    if not path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset artifact not found")
+    path.unlink()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/datasets/{job_id}/materialize",
+    response_model=schemas.DatasetArtifactSummary,
+    status_code=status.HTTP_201_CREATED,
+    summary="Materialise a cached dataset split for a job",
+)
+def materialize_dataset(
+    job_id: str,
+    payload: schemas.DatasetMaterializeRequest,
+    settings=SettingsDependency,
+) -> schemas.DatasetArtifactSummary:
+    normalized_id = _validate_job_id(job_id)
+    manager = _get_dataset_manager(settings)
+    try:
+        manager.load_cached_split(payload.split)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Cached dataset split not found",
+        ) from None
+    artifact = manager.to_artifact(normalized_id, payload.split)
+    return _build_artifact_summary(artifact.path, payload.split)
 
 
 @router.get(

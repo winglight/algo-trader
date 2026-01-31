@@ -27,7 +27,7 @@ from typing import Mapping
 
 from dotenv import dotenv_values, load_dotenv
 
-from _env_shared import load_shared_env_values
+from scripts.env._env_shared import load_shared_env_values
 
 __all__ = [
     "Settings",

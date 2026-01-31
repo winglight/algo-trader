@@ -20,7 +20,6 @@ COPY src/server ./src/server
 COPY src/shared ./src/shared
 COPY src/ib ./src/ib
 COPY src/dom ./src/dom
-RUN rm -rf ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
@@ -33,7 +32,6 @@ RUN python ./cleanup_source.py
 # Copy only required scripts
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
-COPY scripts/env/_env_shared.py ./_env_shared.py
 COPY scripts/debug/pubsub_channels.py ./scripts/debug/pubsub_channels.py
 COPY scripts/env/generate_market_data_env.py ./scripts/env/generate_market_data_env.py
 

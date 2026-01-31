@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 import httpx
@@ -44,6 +46,17 @@ __all__ = [
     "ModelLatestTraining",
     "CatalogModel",
     "ModelCatalogResponse",
+    "DatasetArtifactSummary",
+    "DatasetArtifactListResponse",
+    "DatasetCacheEntry",
+    "DatasetCacheListResponse",
+    "DatasetMaterializeRequest",
+    "DatasetSplitCreateRequest",
+    "CachedDatasetSplit",
+    "DatasetDefaults",
+    "DatasetSplitListResponse",
+    "DatasetSplitFeatureStatistic",
+    "DatasetSplitFeatureResponse",
     "ModelOpsServiceClient",
     "ModelOpsServiceError",
     "ModelOpsServiceResponseError",
@@ -573,6 +586,136 @@ class ModelCatalogResponse(BaseModel):
     total: int = 0
 
 
+class DatasetArtifactSummary(BaseModel):
+    """Metadata describing a materialised dataset artifact."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    split: str
+    file_name: str = Field(alias="file_name")
+    size_bytes: int = Field(alias="size_bytes")
+    modified_at: datetime = Field(alias="modified_at")
+
+
+class DatasetArtifactListResponse(BaseModel):
+    """Response returned when listing dataset artifacts for a job."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    job_id: str
+    artifacts: Sequence[DatasetArtifactSummary] = Field(default_factory=tuple)
+
+
+class DatasetCacheEntry(BaseModel):
+    """Metadata describing a cached dataset split."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    split: str
+    file_name: str = Field(alias="file_name")
+    size_bytes: int = Field(alias="size_bytes")
+    modified_at: datetime = Field(alias="modified_at")
+
+
+class DatasetCacheListResponse(BaseModel):
+    """Response returned when listing cached dataset splits."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    splits: Sequence[DatasetCacheEntry] = Field(default_factory=tuple)
+
+
+class DatasetMaterializeRequest(BaseModel):
+    """Request payload used to materialise cached datasets for a job."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    split: str
+
+
+class DatasetSplitCreateRequest(BaseModel):
+    """Request payload for triggering dataset split generation."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    symbol: str
+    interval: str
+    lookback: int
+    split: str
+    synthetic: bool = False
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+class CachedDatasetSplit(BaseModel):
+    """Metadata about a cached dataset split."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    symbol: str
+    interval: str
+    split: str
+    lookback: int
+    synthetic: bool = False
+    lookback_window: str = Field(alias="lookbackWindow")
+    rows: int
+    feature_count: int = Field(alias="featureCount")
+    created_at: datetime = Field(alias="createdAt")
+    start_at: datetime | None = Field(default=None, alias="startAt")
+    end_at: datetime | None = Field(default=None, alias="endAt")
+    features: Sequence[str] = Field(default_factory=tuple)
+
+
+class DatasetDefaults(BaseModel):
+    """Dataset preparation defaults."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    cache_path: str = Field(alias="cachePath")
+    default_symbol: str = Field(alias="defaultSymbol")
+    default_interval: str = Field(alias="defaultInterval")
+    sequence_length: int = Field(alias="sequenceLength")
+
+
+class DatasetSplitListResponse(BaseModel):
+    """Response payload returned when listing prepared dataset splits."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    splits: Sequence[CachedDatasetSplit] = Field(default_factory=tuple)
+    synthetic_enabled: bool = Field(alias="syntheticEnabled", default=False)
+    defaults: DatasetDefaults | None = None
+
+
+class DatasetSplitFeatureStatistic(BaseModel):
+    """Describes aggregated statistics for a single feature column."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    feature: str
+    mean: float
+    std: float
+    min: float
+    max: float
+    missing_ratio: float | None = Field(alias="missingRatio", default=None)
+
+
+class DatasetSplitFeatureResponse(BaseModel):
+    """Response payload for feature preview requests."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    statistics: Sequence[DatasetSplitFeatureStatistic] = Field(default_factory=tuple)
+    warnings: Sequence[str] = Field(default_factory=tuple)
+    split: str | None = None
+    symbol: str | None = None
+    interval: str | None = None
+    lookback: int | None = None
+    synthetic: bool | None = None
+
+
 class ModelOpsServiceError(RuntimeError):
     """Base exception raised when the AI Model Ops service proxy fails."""
 
@@ -779,6 +922,87 @@ class ModelOpsServiceClient:
             raise ModelOpsServiceUnavailable(
                 "AI Model Ops service request failed"
             ) from exc
+
+        if response.status_code >= 400:
+            detail = await self._extract_stream_error_detail(response)
+            await stream_ctx.__aexit__(None, None, None)
+            raise ModelOpsServiceResponseError(response.status_code, detail)
+
+        async def iterator() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_raw():
+                    if chunk:
+                        yield chunk
+            finally:
+                await stream_ctx.__aexit__(None, None, None)
+
+        return iterator()
+
+    async def list_cached_datasets(self) -> DatasetCacheListResponse:
+        response = await self._request("GET", "/ai-model-ops/datasets/cache")
+        return DatasetCacheListResponse.model_validate(response)
+
+    async def download_cached_dataset(self, split: str) -> AsyncIterator[bytes]:
+        return await self._stream_request("GET", f"/ai-model-ops/datasets/cache/{split}")
+
+    async def delete_cached_dataset(self, split: str) -> None:
+        await self._request(
+            "DELETE",
+            f"/ai-model-ops/datasets/cache/{split}",
+            expected_status={204},
+        )
+
+    async def list_job_datasets(self, job_id: str) -> DatasetArtifactListResponse:
+        response = await self._request("GET", f"/ai-model-ops/datasets/{job_id}")
+        return DatasetArtifactListResponse.model_validate(response)
+
+    async def download_job_dataset(self, job_id: str, split: str) -> AsyncIterator[bytes]:
+        return await self._stream_request("GET", f"/ai-model-ops/datasets/{job_id}/{split}")
+
+    async def delete_job_dataset(self, job_id: str, split: str) -> None:
+        await self._request(
+            "DELETE",
+            f"/ai-model-ops/datasets/{job_id}/{split}",
+            expected_status={204},
+        )
+
+    async def materialize_dataset(self, job_id: str, split: str) -> DatasetArtifactSummary:
+        response = await self._request(
+            "POST",
+            f"/ai-model-ops/datasets/{job_id}/materialize",
+            json={"split": split},
+            expected_status={201},
+        )
+        return DatasetArtifactSummary.model_validate(response)
+
+    async def create_dataset_split(
+        self, payload: DatasetSplitCreateRequest
+    ) -> CachedDatasetSplit:
+        response = await self._request(
+            "POST",
+            "/ai-model-ops/datasets/splits",
+            json=payload.to_payload(),
+            expected_status={201},
+        )
+        return CachedDatasetSplit.model_validate(response)
+
+    async def list_dataset_splits(self) -> DatasetSplitListResponse:
+        response = await self._request("GET", "/ai-model-ops/datasets/splits")
+        return DatasetSplitListResponse.model_validate(response)
+
+    async def get_dataset_split_features(self, split: str) -> DatasetSplitFeatureResponse:
+        response = await self._request(
+            "GET", f"/ai-model-ops/datasets/splits/{split}/features"
+        )
+        return DatasetSplitFeatureResponse.model_validate(response)
+
+    async def _stream_request(self, method: str, path: str) -> AsyncIterator[bytes]:
+        client = await self._ensure_client()
+        stream_ctx = client.stream(method, path)
+        try:
+            response = await stream_ctx.__aenter__()
+        except httpx.RequestError as exc:
+            raise ModelOpsServiceUnavailable("AI Model Ops service request failed") from exc
 
         if response.status_code >= 400:
             detail = await self._extract_stream_error_detail(response)

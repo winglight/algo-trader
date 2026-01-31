@@ -15,7 +15,6 @@ from . import (
     news,
     notifications,
     orders,
-    optimizer,
     reports,
     risk,
     strategy,
@@ -50,8 +49,6 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(websocket.router)
     app.include_router(account.router)
     app.include_router(account.compat_router)
-    app.include_router(optimizer.router)
-    app.include_router(optimizer.compat_router)
     app.include_router(reports.router)
     app.include_router(ai_model_ops.router)
     app.include_router(ai_model_ops.compat_router)

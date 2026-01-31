@@ -14,7 +14,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import re
 from urllib.parse import urlparse
-from _env_shared import (
+from scripts.env._env_shared import (
     apply_overrides,
     apply_root_env_overrides,
     load_env_file,

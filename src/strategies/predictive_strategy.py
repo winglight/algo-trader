@@ -4,17 +4,81 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Callable, Mapping, MutableSequence, Optional, Sequence
-
-from src.ai_model_ops import schemas
 from src.strategy.base import StrategyError
 
 from .templates import StrategySignal, StrategyTemplate
 
-__all__ = ["PredictiveModelState", "PredictiveModelRepository", "PredictiveStrategy"]
+__all__ = [
+    "FusionStrategy",
+    "FusionConfig",
+    "PredictiveModelState",
+    "PredictiveModelRepository",
+    "PredictiveStrategy",
+]
 
 
 NewsSignalProvider = Callable[[str, str, Optional[int]], Sequence[Mapping[str, object]]]
+
+
+class FusionStrategy(str, Enum):
+    EARLY = "early"
+    MID = "mid"
+    LATE = "late"
+
+
+@dataclass(slots=True)
+class FusionConfig:
+    enable_news_features: bool = False
+    strategy: FusionStrategy | str = FusionStrategy.LATE
+    confidence_threshold: float = 0.6
+    news_weight: float = 0.5
+    weights: Mapping[str, float] | None = None
+    news_model_version: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.strategy, str):
+            try:
+                self.strategy = FusionStrategy(self.strategy)
+            except ValueError:
+                self.strategy = FusionStrategy.LATE
+        if self.news_model_version:
+            cleaned = self.news_model_version.strip()
+            self.news_model_version = cleaned or None
+        if not self.enable_news_features:
+            self.strategy = FusionStrategy.LATE
+            if self.news_model_version:
+                self.news_model_version = None
+
+    def resolved_news_weight(self) -> float:
+        if self.weights and "news" in self.weights:
+            try:
+                value = float(self.weights["news"])
+            except (TypeError, ValueError):
+                value = self.news_weight
+            else:
+                if value < 0.0:
+                    value = 0.0
+                if value > 1.0:
+                    value = 1.0
+            return value
+        return self.news_weight
+
+    def is_default(self) -> bool:
+        if self.enable_news_features:
+            return False
+        if self.strategy is not FusionStrategy.LATE:
+            return False
+        if self.confidence_threshold != 0.6:
+            return False
+        if self.news_weight != 0.5:
+            return False
+        if self.news_model_version is not None:
+            return False
+        if self.weights:
+            return False
+        return True
 
 
 @dataclass(frozen=True)
@@ -25,7 +89,7 @@ class PredictiveModelState:
     posterior_mean: float
     posterior_std: float
     policy_score: float
-    fusion_config: schemas.FusionConfig
+    fusion_config: FusionConfig
     metrics: Mapping[str, float] = field(default_factory=dict)
 
     @classmethod
@@ -35,7 +99,7 @@ class PredictiveModelState:
             posterior_mean=0.0,
             posterior_std=1.0,
             policy_score=0.0,
-            fusion_config=schemas.FusionConfig(),
+            fusion_config=FusionConfig(),
             metrics={},
         )
 
@@ -135,7 +199,7 @@ class PredictiveStrategy(StrategyTemplate):
         )
         self._model_state = PredictiveModelState.empty()
         self._repository: PredictiveModelRepository | None = None
-        self._fusion_defaults = schemas.FusionConfig()
+        self._fusion_defaults = FusionConfig()
         self._news_provider: NewsSignalProvider = lambda *args, **kwargs: ()
         self._last_price: Optional[float] = None
         self._pending_orders: list[Mapping[str, object]] = []
@@ -167,7 +231,7 @@ class PredictiveStrategy(StrategyTemplate):
         if isinstance(repository, PredictiveModelRepository):
             self._repository = repository
         defaults = dependencies.get("predictive_fusion_defaults")
-        if isinstance(defaults, schemas.FusionConfig):
+        if isinstance(defaults, FusionConfig):
             self._fusion_defaults = defaults
         provider = dependencies.get("news_signal_provider")
         if callable(provider):
@@ -255,7 +319,7 @@ class PredictiveStrategy(StrategyTemplate):
         if config.is_default():
             config = self._fusion_defaults
 
-        if not config.enable_news_features or config.strategy is schemas.FusionStrategy.LATE:
+        if not config.enable_news_features or config.strategy is FusionStrategy.LATE:
             news_probability = base_probability
             news_confidence = 0.0
         else:
@@ -263,7 +327,7 @@ class PredictiveStrategy(StrategyTemplate):
                 timestamp, base_probability, config
             )
 
-        if config.enable_news_features and config.strategy is schemas.FusionStrategy.LATE:
+        if config.enable_news_features and config.strategy is FusionStrategy.LATE:
             news_probability, news_confidence = self._apply_late_adjustment(
                 timestamp, base_probability, config
             )
@@ -274,7 +338,7 @@ class PredictiveStrategy(StrategyTemplate):
         self,
         timestamp: Optional[int],
         base_probability: float,
-        config: schemas.FusionConfig,
+        config: FusionConfig,
     ) -> tuple[float, float]:
         aggregated = self._aggregate_news(timestamp, config)
         if aggregated is None:
@@ -282,7 +346,7 @@ class PredictiveStrategy(StrategyTemplate):
 
         news_probability = 0.5 * (aggregated["sentiment"] + 1.0)
         weight = config.resolved_news_weight()
-        if config.strategy is schemas.FusionStrategy.MID:
+        if config.strategy is FusionStrategy.MID:
             weight = min(1.0, weight * aggregated["confidence"])
         fused = base_probability * (1.0 - weight) + news_probability * weight
         fused = max(0.0, min(1.0, fused))
@@ -292,7 +356,7 @@ class PredictiveStrategy(StrategyTemplate):
         self,
         timestamp: Optional[int],
         base_probability: float,
-        config: schemas.FusionConfig,
+        config: FusionConfig,
     ) -> tuple[float, float]:
         aggregated = self._aggregate_news(timestamp, config)
         if aggregated is None:
@@ -311,7 +375,7 @@ class PredictiveStrategy(StrategyTemplate):
         return adjusted, aggregated["confidence"]
 
     def _aggregate_news(
-        self, timestamp: Optional[int], config: schemas.FusionConfig
+        self, timestamp: Optional[int], config: FusionConfig
     ) -> Mapping[str, float] | None:
         provider = self._news_provider
         if provider is None or timestamp is None:
@@ -382,4 +446,3 @@ class PredictiveStrategy(StrategyTemplate):
             metadata=metadata,
         )
         return signal.as_dict()
-

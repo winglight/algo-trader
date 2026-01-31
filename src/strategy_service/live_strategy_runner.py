@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Mapping, MutableMapping, Optional
 
-from src.ai_model_ops import schemas
 from src.strategies.predictive_strategy import (
+    FusionConfig,
+    FusionStrategy,
     PredictiveModelRepository,
     PredictiveModelState,
 )
@@ -22,7 +23,7 @@ class PredictiveRuntimeConfig:
     result_channel: str
     activation_channel: str
     model_name: str
-    fusion_defaults: schemas.FusionConfig
+    fusion_defaults: FusionConfig
 
 
 class PredictiveLiveStrategyRunner:
@@ -42,7 +43,7 @@ class PredictiveLiveStrategyRunner:
             result_channel="ai_model_ops.result",
             activation_channel="ai_model_ops.model.activated",
             model_name="trend_probability",
-            fusion_defaults=schemas.FusionConfig(),
+            fusion_defaults=FusionConfig(),
         )
         self._manager.set_shared_dependencies(
             predictive_model_repository=self._repository,
@@ -64,7 +65,7 @@ class PredictiveLiveStrategyRunner:
         return self._config.activation_channel
 
     @property
-    def fusion_defaults(self) -> schemas.FusionConfig:
+    def fusion_defaults(self) -> FusionConfig:
         return self._config.fusion_defaults
 
     @property
@@ -151,18 +152,18 @@ def _extract_stage(result: Mapping[str, object], stage: str) -> Mapping[str, obj
 def _build_fusion_config(
     data_stage: Mapping[str, object],
     evaluation_stage: Mapping[str, object],
-    defaults: schemas.FusionConfig,
-) -> schemas.FusionConfig:
+    defaults: FusionConfig,
+) -> FusionConfig:
     enabled = bool(data_stage.get("news_features_enabled", defaults.enable_news_features))
     strategy_value = data_stage.get("fusion_strategy") or evaluation_stage.get("fusion_strategy")
     try:
-        strategy = schemas.FusionStrategy(str(strategy_value)) if strategy_value else defaults.strategy
+        strategy = FusionStrategy(str(strategy_value)) if strategy_value else defaults.strategy
     except ValueError:
         strategy = defaults.strategy
     weight = float(data_stage.get("news_weight", defaults.news_weight))
     confidence = float(data_stage.get("news_confidence_threshold", defaults.confidence_threshold))
     news_model_version = data_stage.get("news_model_version") or defaults.news_model_version
-    config = schemas.FusionConfig(
+    config = FusionConfig(
         enable_news_features=enabled,
         strategy=strategy,
         news_weight=weight,
@@ -170,7 +171,7 @@ def _build_fusion_config(
         news_model_version=news_model_version,
     )
     if not enabled:
-        config = schemas.FusionConfig()
+        config = FusionConfig()
     return config
 
 
@@ -180,4 +181,3 @@ def _extract_numeric_metrics(stage: Mapping[str, object]) -> Mapping[str, float]
         if isinstance(value, (int, float)):
             metrics[key] = float(value)
     return metrics
-
