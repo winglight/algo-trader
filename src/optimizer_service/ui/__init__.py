@@ -10,7 +10,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..config import OptimizerServiceSettings
+from src.optimizer_service.config import OptimizerServiceSettings
 
 __all__ = ["mount_optimizer_ui"]
 

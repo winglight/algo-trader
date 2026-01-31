@@ -6,9 +6,9 @@ import asyncio
 import logging
 from typing import Iterable, Mapping, Sequence
 
-from ..redis_client.pubsub import PubSubChannel
-from ..risk.engine import PositionRiskContext
-from ..risk.models import RiskRule
+from src.redis_client.pubsub import PubSubChannel
+from src.risk.engine import PositionRiskContext
+from src.risk.models import RiskRule
 from .config import RiskServiceSettings
 from .service import RiskService
 from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl

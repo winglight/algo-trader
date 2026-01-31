@@ -9,8 +9,8 @@ import logging
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 
-from ..orders import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
-from ..security import AuthenticatedUser, get_current_user
+from src.server.orders import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
+from src.server.security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
 

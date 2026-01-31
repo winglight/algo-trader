@@ -7,16 +7,16 @@ from typing import Mapping
 
 from celery import shared_task
 
-from .. import dependencies, schemas
-from ..runtime.checkpoint import CheckpointManager
-from ..runtime.event_publisher import StructuredEventPublisher
-from ..pipelines import (
+from src.ai_model_ops import dependencies, schemas
+from src.ai_model_ops.runtime.checkpoint import CheckpointManager
+from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
+from src.ai_model_ops.pipelines import (
     HyperparameterPipeline,
     HyperparameterSearchResult,
     TrainingPipeline,
 )
-from ..runtime.training_runner import TrainingResult
-from ..data_sources import HistoricalDataResolver, MarketDataSourceSettings
+from src.ai_model_ops.runtime.training_runner import TrainingResult
+from src.ai_model_ops.data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from src.ai.trend_probability.registry import TrendModelRegistry
 
 

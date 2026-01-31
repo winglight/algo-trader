@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Tuple
 
-from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 from scripts.env._env_shared import _parse_env_file
 from scripts.debug.pubsub_channels import (
     resolve_account_channels,

@@ -13,8 +13,8 @@ from .plan_repository import OptimizerPlanRepository
 from .repository import OptimizerJobRepository
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from ..database.engine import AsyncEngine
-    from ..redis_client.pubsub import PubSubChannel
+    from src.database.engine import AsyncEngine
+    from src.redis_client.pubsub import PubSubChannel
     from .service import OptimizerEngine
     from .generation import StrategyGenerator
 

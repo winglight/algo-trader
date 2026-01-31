@@ -26,7 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing helpers
 try:  # pragma: no cover - optional queue manager dependency
     from queue_manager.queue import TaskQueue
 except ModuleNotFoundError:  # pragma: no cover - fallback when running inside repo
-    from ..queue_manager.queue import TaskQueue  # type: ignore[no-redef]
+    from src.queue_manager.queue import TaskQueue  # type: ignore[no-redef]
 
 from src.common.market_data import aggregate_records
 

@@ -12,26 +12,26 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..app_logging.environment import build_logging_config
-from ..app_logging.setup import setup_logging
-from ..common.service_config import (
+from src.app_logging.environment import build_logging_config
+from src.app_logging.setup import setup_logging
+from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from ..ib import IBAsyncClient, IBClientSupervisor, IBGatewaySettings
-from ..redis_client.manager import RedisClientManager, RedisDependencyError
-from ..redis_client.service_registry import (
+from src.ib import IBAsyncClient, IBClientSupervisor, IBGatewaySettings
+from src.redis_client.manager import RedisClientManager, RedisDependencyError
+from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..redis_client.pubsub import PubSubChannel
-from ..redis_client.settings import RedisSettings
-from ..server.docs_ui import configure_redoc_docs
-from ..server.middleware import RequestIdMiddleware
+from src.redis_client.pubsub import PubSubChannel
+from src.redis_client.settings import RedisSettings
+from src.server.docs_ui import configure_redoc_docs
+from src.server.middleware import RequestIdMiddleware
 from .config import (
     MarketDataApiSettings,
     MarketDataServiceSettings,

@@ -6,9 +6,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import Mapping
 
-from ..redis_client.manager import RedisClientManager
-from ..redis_client.pubsub import PubSubChannel
-from ..server.orders import OrderServiceClient
+from src.redis_client.manager import RedisClientManager
+from src.redis_client.pubsub import PubSubChannel
+from src.server.orders import OrderServiceClient
 from .config import RiskServiceSettings
 
 

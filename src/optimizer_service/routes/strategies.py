@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status
 
-from ..generation import StrategyGenerationError
-from ..schemas import StrategyGenerationPayload, StrategyGenerationResponse
+from src.optimizer_service.generation import StrategyGenerationError
+from src.optimizer_service.schemas import StrategyGenerationPayload, StrategyGenerationResponse
 from .tasks import _get_service
 
 __all__ = ["router"]

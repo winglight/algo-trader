@@ -6,14 +6,14 @@ from typing import Iterable
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from ..dependencies import (
+from src.news_service.dependencies import (
     PredictionCacheDependency,
     PredictorDependency,
     RepositoryDependency,
     SignalPublisherDependency,
     SettingsDependency,
 )
-from ..schemas import (
+from src.news_service.schemas import (
     ModelMetadata,
     PredictionItemPayload,
     PredictionRequest,

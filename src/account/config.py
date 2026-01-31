@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Tuple
 
-from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 from scripts.env._env_shared import _parse_env_file
 
 __all__ = [

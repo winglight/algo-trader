@@ -12,8 +12,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..security import AuthenticatedUser, get_current_user
-from ..strategy import (
+from src.server.security import AuthenticatedUser, get_current_user
+from src.server.strategy import (
     StrategyDetailResponse,
     StrategyFileList,
     StrategyListResponse,
@@ -34,9 +34,9 @@ from ..strategy import (
     merge_stop_levels_into_metrics,
     extract_stop_levels_from_runtime,
 )
-from ..discovery import build_service_url
-from ..strategy_files import discover_strategy_files
-from ..strategy_templates import discover_local_strategy_templates
+from src.server.discovery import build_service_url
+from src.server.strategy_files import discover_strategy_files
+from src.server.strategy_templates import discover_local_strategy_templates
 
 __all__ = ["router", "compat_router"]
 

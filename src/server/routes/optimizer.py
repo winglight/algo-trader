@@ -5,7 +5,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ..optimizer import (
+from src.server.optimizer import (
     OptimizerDomCoveragePayload,
     OptimizerMetadataResponse,
     OptimizerJobListResponse,
@@ -24,7 +24,7 @@ from ..optimizer import (
     OptimizerServiceResponseError,
     OptimizerServiceUnavailable,
 )
-from ..security import AuthenticatedUser, get_current_user
+from src.server.security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
 

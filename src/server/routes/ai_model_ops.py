@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
 
-from ..ai_model_ops import (
+from src.server.ai_model_ops import (
     ActivateModelRequest,
     ActivationOverview,
     AiModelOpsOverviewResponse,
@@ -37,8 +37,8 @@ from ..ai_model_ops import (
     OptimizeJobRequestPayload,
     TrainingJobRequestPayload,
 )
-from ..security import AuthenticatedUser, get_current_user
-from ..ai_model_ops_store import JobEventStore, JobEvent
+from src.server.security import AuthenticatedUser, get_current_user
+from src.server.ai_model_ops_store import JobEventStore, JobEvent
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
 from src.ai_model_ops.dataset_cache import (
@@ -264,7 +264,7 @@ def _get_dataset_manager(request: Request) -> DatasetManager:
     if manager is not None:
         return manager
     try:
-        from ...ai_model_ops.dependencies import get_settings
+        from src.ai_model_ops.dependencies import get_settings
     except Exception as exc:  # pragma: no cover - configuration guard
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -327,7 +327,7 @@ def _get_app_settings(request: Request) -> AiModelOpsSettings:
     if isinstance(settings, AiModelOpsSettings):
         return settings
     try:
-        from ...ai_model_ops.dependencies import get_settings
+        from src.ai_model_ops.dependencies import get_settings
     except Exception as exc:  # pragma: no cover - configuration guard
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

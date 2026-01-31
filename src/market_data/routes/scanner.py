@@ -8,7 +8,7 @@ from typing import Any, Mapping
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from ..service import MarketDataService
+from src.market_data.service import MarketDataService
 
 router = APIRouter(prefix="/market/scanner", tags=["market-data-scanner"])
 LOGGER = logging.getLogger(__name__)

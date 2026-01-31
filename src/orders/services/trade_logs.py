@@ -4,8 +4,8 @@
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
-from ..models import OrderFillRecord
-from ..repository import OrderRepository
+from src.orders.models import OrderFillRecord
+from src.orders.repository import OrderRepository
 
 __all__ = ["compute_weekly_trade_log_metrics"]
 

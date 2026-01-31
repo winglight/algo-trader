@@ -8,8 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from ..training.model import SentimentModelWrapper
-from ..training.tokenizer import SimpleTokenizer
+from src.news_service.training.model import SentimentModelWrapper
+from src.news_service.training.tokenizer import SimpleTokenizer
 from .cache import SentimentSignal
 
 

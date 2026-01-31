@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
-from ..service import AccountDataUnavailable, AccountDataService
+from src.account.service import AccountDataUnavailable, AccountDataService
 
 router = APIRouter(tags=["account"])
 

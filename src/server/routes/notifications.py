@@ -8,9 +8,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, ConfigDict
 
-from ..notification_settings import NotificationSettings, NotificationSettingsManager
-from ..notifications import NotificationManager
-from ..security import AuthenticatedUser, get_current_user
+from src.server.notification_settings import NotificationSettings, NotificationSettingsManager
+from src.server.notifications import NotificationManager
+from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 

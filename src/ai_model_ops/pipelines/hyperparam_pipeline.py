@@ -6,11 +6,11 @@ import itertools
 from dataclasses import dataclass
 from typing import List, Mapping, MutableMapping, Optional, Sequence
 
-from ..dependencies import AiModelOpsSettings
-from ..runtime.checkpoint import CheckpointManager
-from ..runtime.event_publisher import StructuredEventPublisher
+from src.ai_model_ops.dependencies import AiModelOpsSettings
+from src.ai_model_ops.runtime.checkpoint import CheckpointManager
+from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 from .training_pipeline import TrainingPipeline
-from ..metrics import record_job_run
+from src.ai_model_ops.metrics import record_job_run
 
 
 @dataclass(frozen=True)

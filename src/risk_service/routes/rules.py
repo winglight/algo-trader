@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
-from ..schemas import (
+from src.risk_service.schemas import (
     RiskEventModel,
     RiskRuleCreatePayload,
     RiskRulePayload,
     RiskRuleResponse,
 )
-from ..service import RiskRuleConflictError
-from ...risk.models import RiskActionType
+from src.risk_service.service import RiskRuleConflictError
+from src.risk.models import RiskActionType
 
 __all__ = ["router"]
 

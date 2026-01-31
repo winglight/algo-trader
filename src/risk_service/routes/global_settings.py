@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from ..global_state import GlobalRiskSettings, GlobalRiskCache
+from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
 
 router = APIRouter(tags=["risk-global"])
 

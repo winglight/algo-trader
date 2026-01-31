@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Iterable, Mapping, MutableSequence, Sequence
 from uuid import uuid4
 
-from ..config import IngestionSettings
+from src.news_service.config import IngestionSettings
 
 
 @dataclass(frozen=True)

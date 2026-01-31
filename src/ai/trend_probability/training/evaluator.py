@@ -8,7 +8,7 @@ from typing import Mapping, Optional, Sequence
 
 from src.ai_model_ops.dependencies import RegistrySettings
 
-from ..registry import TrendModelRegistry
+from src.ai.trend_probability.registry import TrendModelRegistry
 
 
 @dataclass(frozen=True)

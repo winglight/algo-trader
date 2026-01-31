@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
-from ..schemas import RiskEventModel, RiskPerformanceSummary
+from src.risk_service.schemas import RiskEventModel, RiskPerformanceSummary
 
 __all__ = ["router"]
 
