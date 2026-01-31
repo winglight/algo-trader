@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator, normalize_interval_token
-from src.common.pricing_defaults import resolve_index_future_point_value
+from src.common.pricing_defaults import resolve_index_future_point_value, extract_index_future_root
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from src.strategy.exit import ExitEvaluationResult, ExitMode
@@ -1673,24 +1673,54 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _determine_quantity(self, price: float, stop_loss_price: float | None = None) -> int:
         # Try risk-based sizing first if configured
         risk_amount = None
+        max_quantity = 10
+        
         config = getattr(self, "exit_config", None)
-        if config and hasattr(config, "risk_amount") and config.risk_amount is not None:
-            try:
-                risk_amount = float(config.risk_amount)
-            except (ValueError, TypeError):
-                pass
+        if config:
+             if hasattr(config, "risk_amount") and config.risk_amount is not None:
+                try:
+                    risk_amount = float(config.risk_amount)
+                except (ValueError, TypeError):
+                    pass
+             if hasattr(config, "max_quantity") and config.max_quantity is not None:
+                 try:
+                     max_quantity = int(config.max_quantity)
+                 except (ValueError, TypeError):
+                     pass
 
         if risk_amount is not None and risk_amount > 0 and stop_loss_price is not None:
-            point_value = resolve_index_future_point_value(self.symbol) or 1.0
-            dist = abs(price - stop_loss_price)
-            if dist > 1e-9:
-                # Calculate quantity based on risk: Risk = Dist * PV * Qty  =>  Qty = Risk / (Dist * PV)
-                raw_qty = risk_amount / (dist * point_value)
-                return max(1, int(raw_qty))
+                point_value = resolve_index_future_point_value(self.symbol) or 1.0
+                dist = abs(price - stop_loss_price)
+                if dist > 1e-9:
+                    # Calculate quantity based on risk: Risk = Dist * PV * Qty  =>  Qty = Risk / (Dist * PV)
+                    raw_qty = risk_amount / (dist * point_value)
+                    
+                    self.logger.info(
+                        "Risk sizing: Risk=%s, Dist=%s, PV=%s, RawQty=%s, StopLoss=%s, Price=%s",
+                        risk_amount, dist, point_value, raw_qty, stop_loss_price, price
+                    )
+
+                    # Check for extreme over-sizing due to tight stops
+                    if raw_qty > max_quantity:
+                         self.logger.warning(
+                             "Calculated quantity %s exceeds max %s (Risk=%s, Dist=%s, PV=%s). Capping.", 
+                             raw_qty, max_quantity, risk_amount, dist, point_value
+                         )
+                    
+                    qty = min(max_quantity, max(1, int(raw_qty)))
+                
+                # Log if forced to 1 despite risk violation
+                if raw_qty < 1.0:
+                     actual_risk = dist * point_value * 1
+                     self.logger.warning(
+                         "Forcing quantity to 1 despite risk violation. ConfigRisk=%s, ActualRisk=%s (Dist=%s, PV=%s)",
+                         risk_amount, actual_risk, dist, point_value
+                     )
+                return qty
 
         qty = max(1, int(self.default_quantity))
         # self.logger.debug(f"Determined quantity: {qty} (default={self.default_quantity})")
-        return qty
+        return min(max_quantity, qty)
 
     def _resolve_instrument(self, symbol: str) -> tuple[str, str]:
         base = (symbol or "").upper()

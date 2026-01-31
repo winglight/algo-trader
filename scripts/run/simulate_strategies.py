@@ -1250,6 +1250,9 @@ async def _fetch_interval_candles(
             end=end,
         )
         logger.info(f"Loaded {len(items)} bars from local storage for {timeframe}")
+        if not items:
+            logger.info("Local storage returned 0 items; falling back to service.")
+            raise DataUnavailableError("Local storage empty")
     except (DataUnavailableError, ImportError, Exception) as exc:
         logger.info(f"Local storage load failed ({exc}); falling back to service.")
         response = await client.fetch_historical(
