@@ -18,7 +18,7 @@ COPY src/redis_client ./src/redis_client
 COPY src/queue_manager ./src/queue_manager
 COPY src/strategy ./src/strategy
 ## Do not copy strategies; they are mounted from host via compose
-RUN rm -rf ./src/server/ai_model_ops_store ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/ai_model_ops.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
+RUN rm -rf ./src/server/ai_model_ops_store ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
 
 # Copy only required configuration
 COPY config/scanner_metadata_fallback.json ./config/
