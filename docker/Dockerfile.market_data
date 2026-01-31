@@ -20,6 +20,7 @@ COPY src/server ./src/server
 COPY src/shared ./src/shared
 COPY src/ib ./src/ib
 COPY src/dom ./src/dom
+RUN rm -rf ./src/server/ai_model_ops_store ./src/server/ai_model_ops.py ./src/server/news.py ./src/server/optimizer.py ./src/server/routes/ai_model_ops.py ./src/server/routes/news.py ./src/server/routes/optimizer.py
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
