@@ -13,15 +13,10 @@ CREATE TABLE IF NOT EXISTS config (
     CONSTRAINT uq_config_config_key UNIQUE KEY (config_key)
 );
 
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    version VARCHAR(255) NOT NULL,
-    applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_schema_migrations_version UNIQUE KEY (version)
-);
-
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    command_id VARCHAR(191) NULL,
+    client_order_id VARCHAR(191) NULL,
     ib_order_id VARCHAR(191) NULL,
     ib_perm_id VARCHAR(191) NULL,
     symbol VARCHAR(64) NOT NULL,
@@ -36,13 +31,16 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     executed_at DATETIME NULL,
+    order_timestamp DATETIME NULL,
     fill_price DOUBLE NULL,
     filled_quantity DOUBLE NULL,
     remaining_quantity DOUBLE NULL,
+    avg_fill_price DOUBLE NULL,
     order_source VARCHAR(32) NULL,
     strategy VARCHAR(191) NULL,
     strategy_name VARCHAR(191) NULL,
     metrics_owner_id VARCHAR(191) NULL,
+    rule_id VARCHAR(191) NULL,
     parent_order_id VARCHAR(191) NULL,
     exchange VARCHAR(64) NULL,
     sec_type VARCHAR(64) NULL,
@@ -51,15 +49,66 @@ CREATE TABLE IF NOT EXISTS orders (
     pnl DOUBLE NULL,
     realized_pnl DOUBLE NULL,
     unrealized_pnl DOUBLE NULL,
+    rejection_reason TEXT NULL,
+    invoker VARCHAR(191) NULL,
+    invoker_type VARCHAR(191) NULL,
+    invoker_status VARCHAR(191) NULL,
+    invoker_price DOUBLE NULL,
+    account VARCHAR(191) NULL,
+    source VARCHAR(191) NULL,
+    raw_payload JSON NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
 
-CREATE INDEX idx_orders_symbol_status ON orders (symbol, status);
-CREATE INDEX idx_orders_strategy ON orders (strategy);
-CREATE INDEX idx_orders_metrics_owner ON orders (metrics_owner_id);
-CREATE INDEX idx_orders_created_at ON orders (created_at);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_symbol_status'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_orders_symbol_status ON orders (symbol, status)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_strategy'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_orders_strategy ON orders (strategy)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_metrics_owner'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_orders_metrics_owner ON orders (metrics_owner_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_created_at'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_orders_created_at ON orders (created_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 DELIMITER //
 CREATE PROCEDURE backfill_orders_metrics_owner()
@@ -126,15 +175,6 @@ CREATE TABLE IF NOT EXISTS order_fills (
         ON UPDATE CASCADE
 );
 
--- Ensure columns exist when upgrading an existing database
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS realized_pnl DOUBLE NULL;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS unrealized_pnl DOUBLE NULL;
-ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS commission_currency VARCHAR(16) NULL;
-ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS pnl_currency VARCHAR(16) NULL;
-ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS price_multiplier DOUBLE NULL;
-ALTER TABLE order_fills ADD COLUMN IF NOT EXISTS source_hash VARCHAR(64) NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_order_fills_source_hash ON order_fills(source_hash);
-
 CREATE TABLE IF NOT EXISTS risk_rules (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     symbol VARCHAR(191) NULL,
@@ -156,8 +196,29 @@ CREATE TABLE IF NOT EXISTS risk_rules (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol);
-CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'risk_rules'
+      AND INDEX_NAME = 'ux_risk_rules_symbol'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'risk_rules'
+      AND INDEX_NAME = 'idx_risk_rules_enabled'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS optimizer_plans (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -192,9 +253,41 @@ CREATE TABLE IF NOT EXISTS optimizer_jobs (
     CONSTRAINT fk_optimizer_jobs_plan FOREIGN KEY (optimizer_plan_id) REFERENCES optimizer_plans (id)
 );
 
-CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
-CREATE INDEX idx_optimizer_jobs_optimizer_plan_id ON optimizer_jobs (optimizer_plan_id);
-CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'optimizer_jobs'
+      AND INDEX_NAME = 'idx_optimizer_jobs_status'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'optimizer_jobs'
+      AND INDEX_NAME = 'idx_optimizer_jobs_optimizer_plan_id'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_optimizer_jobs_optimizer_plan_id ON optimizer_jobs (optimizer_plan_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'optimizer_jobs'
+      AND INDEX_NAME = 'idx_optimizer_jobs_created_at'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -209,8 +302,29 @@ CREATE TABLE IF NOT EXISTS notifications (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_notifications_created_at ON notifications (created_at);
-CREATE INDEX idx_notifications_is_read ON notifications (is_read);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'notifications'
+      AND INDEX_NAME = 'idx_notifications_created_at'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_notifications_created_at ON notifications (created_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'notifications'
+      AND INDEX_NAME = 'idx_notifications_is_read'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_notifications_is_read ON notifications (is_read)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS strategies (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -232,8 +346,29 @@ CREATE TABLE IF NOT EXISTS strategies (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_strategies_enabled ON strategies (enabled);
-CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'strategies'
+      AND INDEX_NAME = 'idx_strategies_enabled'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_strategies_enabled ON strategies (enabled)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'strategies'
+      AND INDEX_NAME = 'idx_strategies_updated_at'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_strategies_updated_at ON strategies (updated_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS screener_results (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -248,7 +383,17 @@ CREATE TABLE IF NOT EXISTS screener_results (
     CONSTRAINT fk_screener_results_strategy FOREIGN KEY (strategy_ref_id) REFERENCES strategies (id)
 );
 
-CREATE INDEX idx_screener_results_strategy ON screener_results (strategy_ref_id, run_at);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'screener_results'
+      AND INDEX_NAME = 'idx_screener_results_strategy'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_screener_results_strategy ON screener_results (strategy_ref_id, run_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS screener_result_symbols (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -264,7 +409,17 @@ CREATE TABLE IF NOT EXISTS screener_result_symbols (
     CONSTRAINT fk_screener_symbols_result FOREIGN KEY (result_ref_id) REFERENCES screener_results (id) ON DELETE CASCADE
 );
 
-CREATE INDEX idx_screener_result_symbols_result ON screener_result_symbols (result_ref_id, rank);
+SET @idx_exists := (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'screener_result_symbols'
+      AND INDEX_NAME = 'idx_screener_result_symbols_result'
+);
+SET @sql := IF(@idx_exists = 0, 'CREATE INDEX idx_screener_result_symbols_result ON screener_result_symbols (result_ref_id, rank)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
