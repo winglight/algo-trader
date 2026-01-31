@@ -24,7 +24,6 @@ DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_news_service_env.py",
     "generate_account_env.py",
     "generate_market_data_env.py",
-    "generate_optimizer_env.py",
     "generate_orders_env.py",
     "generate_risk_env.py",
     "generate_strategy_env.py",
