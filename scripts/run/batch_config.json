@@ -4,8 +4,8 @@
   "end": "2025-12-31",
   "warmup_days": 5,
   "symbols": [
-    "MNQ",
-    "MES"
+    "MNQ-4",
+    "MES-8"
   ],
   "strategies": [
     {
@@ -73,5 +73,9 @@
       "atr_mult": 3,
       "atr_timeframe": "5m"
     }
+  ],
+  "forbid_pyramiding_options": [
+    true,
+    false
   ]
 }

@@ -543,6 +543,8 @@ class CandleReplayEngine:
         atr_period: int = 14,
         atr_mult: float = 2.0,
         atr_timeframe: str = "5m",
+        forbid_pyramiding: bool = False,
+        max_position: float | None = None,
     ) -> None:
         self.strategy = strategy
         self.candles_by_interval = {
@@ -554,6 +556,9 @@ class CandleReplayEngine:
         self.atr_period = atr_period
         self.atr_mult = atr_mult
         self.atr_timeframe = atr_timeframe
+        self.forbid_pyramiding = bool(forbid_pyramiding)
+        self.max_position = float(max_position) if max_position is not None else None
+        self.exit_check_interval = self._resolve_exit_interval()
 
         self.atrs: Mapping[datetime, float] = {}
         self.sorted_atr_keys: List[datetime] = []
@@ -577,11 +582,25 @@ class CandleReplayEngine:
         self.orders: list[Mapping[str, Any]] = []
         self.exit_events: list[Dict[str, Any]] = []
         self.trades: list[Trade] = []
-        self.point_value = resolve_index_future_point_value(getattr(strategy, "symbol", None)) or 1.0
+        self.symbol = getattr(strategy, "symbol", None)
+        self.point_value = resolve_index_future_point_value(self.symbol) or 1.0
         self.strategy.set_dependencies(position_provider=self._current_position)
 
     def _current_position(self, _: str) -> float:
         return float(self.position_state.size)
+
+    def _resolve_exit_interval(self) -> str:
+        candidates: list[tuple[int, str]] = []
+        for interval in self.candles_by_interval.keys():
+            try:
+                spec = resolve_interval_spec(interval)
+            except Exception:
+                continue
+            candidates.append((spec.seconds, interval))
+        if not candidates:
+            return "1m"
+        candidates.sort(key=lambda item: item[0])
+        return candidates[0][1]
 
     def _build_timeline(self) -> List[Mapping[str, Any]]:
         timeline: list[tuple[datetime, int, Mapping[str, Any]]] = []
@@ -658,18 +677,20 @@ class CandleReplayEngine:
         # Direct Fixed RR Calculation if overrides are present
         # This bypasses potential strategy implementation issues
         if self.risk_amount is not None:
-            quantity = abs(position)
-            if quantity > 1e-9:
-                dist = float(self.risk_amount) / (quantity * self.point_value)
+            try:
+                dist = abs(float(self.risk_amount))
+            except (TypeError, ValueError):
+                dist = 0.0
+            if dist > 1e-9:
                 rr = float(self.rr_ratio) if self.rr_ratio is not None else 1.0
-                
+
                 if position > 0:
                     stop_loss = entry_price - dist
                     take_profit = entry_price + (dist * rr)
                 else:
                     stop_loss = entry_price + dist
                     take_profit = entry_price - (dist * rr)
-                
+
                 @dataclass
                 class SimpleExit:
                     stop_loss: float
@@ -723,6 +744,16 @@ class CandleReplayEngine:
         direction = 1.0 if side == OrderSide.BUY.value else -1.0
         order_signed_qty = quantity * direction
         current_size = self.position_state.size
+
+        if self.forbid_pyramiding and abs(current_size) > 1e-9:
+            if (current_size > 0 and order_signed_qty > 0) or (
+                current_size < 0 and order_signed_qty < 0
+            ):
+                return
+        if self.max_position is not None:
+            projected = current_size + order_signed_qty
+            if abs(projected) > self.max_position + 1e-9 and abs(projected) > abs(current_size) + 1e-9:
+                return
         
         # Case 1: No current position, or adding to same side
         if abs(current_size) < 1e-9 or (current_size > 0 and order_signed_qty > 0) or (current_size < 0 and order_signed_qty < 0):
@@ -828,6 +859,10 @@ class CandleReplayEngine:
                 self.position_state.take_profit = exit_targets.take_profit
         
         logging.getLogger("Simulation").debug(f"Position state after apply: SL={self.position_state.stop_loss}, TP={self.position_state.take_profit}")
+        if hasattr(self.strategy, "_position"):
+            setattr(self.strategy, "_position", self.position_state.size)
+        if hasattr(self.strategy, "_entry_price"):
+            setattr(self.strategy, "_entry_price", self.position_state.entry_price)
 
     def _reset_position(self) -> None:
         self.position_state = ReplayPositionState()
@@ -1044,7 +1079,8 @@ class CandleReplayEngine:
                 logging.debug(f"Generated {len(orders)} orders at {candle.get('start')}")
             for order in orders:
                 self._apply_order(order, candle)
-            self._check_exit(candle)
+            if candle.get("interval") == self.exit_check_interval:
+                self._check_exit(candle)
         
         # Force close any open position at the end of simulation
         if abs(self.position_state.size) > 1e-9 and timeline:
@@ -1140,6 +1176,8 @@ def _compute_trade_metrics(
             "sharpe_ratio": 0.0,
             "avg_holding_time": "0s",
             "avg_daily_trades": 0.0,
+            "avg_position_size": 0.0,
+            "median_position_size": 0.0,
             "equity_curve": [],
         }
 
@@ -1191,6 +1229,17 @@ def _compute_trade_metrics(
     if days_span > 0:
         avg_daily_trades = trade_count / days_span
 
+    position_sizes = [abs(trade.quantity) for trade in trades]
+    position_sizes.sort()
+    avg_position_size = sum(position_sizes) / len(position_sizes) if position_sizes else 0.0
+    median_position_size = 0.0
+    if position_sizes:
+        mid = len(position_sizes) // 2
+        if len(position_sizes) % 2 == 1:
+            median_position_size = position_sizes[mid]
+        else:
+            median_position_size = (position_sizes[mid - 1] + position_sizes[mid]) / 2
+
     return {
         "trade_count": trade_count,
         "win_count": win_count,
@@ -1205,6 +1254,8 @@ def _compute_trade_metrics(
         "sharpe_ratio": sharpe_ratio,
         "avg_holding_time": avg_holding_time_str,
         "avg_daily_trades": avg_daily_trades,
+        "avg_position_size": avg_position_size,
+        "median_position_size": median_position_size,
         "equity_curve": equity_curve,
     }
 
@@ -1220,6 +1271,8 @@ def _log_metrics_table(metrics: Mapping[str, Any]) -> None:
         ("Profit Factor", f"{metrics.get('profit_factor', 0.0):.2f}"),
         ("Max Drawdown", f"{metrics.get('max_drawdown', 0.0):.2f}"),
         ("Sharpe", f"{metrics.get('sharpe_ratio', 0.0):.2f}"),
+        ("Avg Position", f"{metrics.get('avg_position_size', 0.0):.2f}"),
+        ("Median Position", f"{metrics.get('median_position_size', 0.0):.2f}"),
     ]
     logger.info("Performance Summary")
     for label, value in rows:
@@ -1543,6 +1596,18 @@ def main() -> None:
         help="Days of historical data to pre-load for strategy warmup (default: 30).",
     )
     parser.add_argument(
+        "--forbid-pyramiding",
+        action="store_true",
+        default=False,
+        help="Forbid adding to existing positions (pyramiding). Default: false.",
+    )
+    parser.add_argument(
+        "--max-position",
+        type=float,
+        default=None,
+        help="Maximum absolute position size allowed during simulation.",
+    )
+    parser.add_argument(
         "--param",
         action="append",
         help="Strategy parameter in key=value format (e.g., stop_loss_atr_multiple=2.0). Can be used multiple times.",
@@ -1565,8 +1630,6 @@ def main() -> None:
         async def _run() -> None:
             if args.replay:
                 warmup_start = start - timedelta(days=args.warmup_days)
-                await _ensure_market_data(args, intervals, warmup_start, end)
-                
                 params = _parse_params(args.param)
                 strategy_map = {
                     "mean_reversion": MeanReversionStrategy,
@@ -1581,6 +1644,23 @@ def main() -> None:
                 # Filter valid params for this strategy class
                 sig = inspect.signature(strategy_cls)
                 valid_params = {k: v for k, v in params.items() if k in sig.parameters}
+                local_intervals = list(intervals)
+                preferred_interval = valid_params.get("interval") or getattr(strategy_cls, "interval", None)
+                if preferred_interval:
+                    normalized_interval = normalize_interval_token(str(preferred_interval)) or str(preferred_interval)
+                    if normalized_interval not in local_intervals:
+                        local_intervals.append(normalized_interval)
+                    if local_intervals[0] != normalized_interval:
+                        local_intervals = [
+                            normalized_interval,
+                            *[item for item in local_intervals if item != normalized_interval],
+                        ]
+                if args.exit_type in ("atr", "trail_atr"):
+                    normalized_atr = normalize_interval_token(str(args.atr_timeframe)) or str(args.atr_timeframe)
+                    if normalized_atr not in local_intervals:
+                        local_intervals.append(normalized_atr)
+
+                await _ensure_market_data(args, local_intervals, warmup_start, end)
                 
                 if args.strategy == "orb_fvg":
                     strategy = strategy_cls(
@@ -1595,7 +1675,7 @@ def main() -> None:
                     # Tell strategy we are replaying history to prevent auto-backfill
                     setattr(strategy, "_history_replay_in_progress", True)
                     # Set entry_timeframe to match the first interval provided
-                    setattr(strategy, "entry_timeframe", intervals[0])
+                    setattr(strategy, "entry_timeframe", local_intervals[0])
                     
                     # Force update of internal interval state including trend trackers
                     if hasattr(strategy, "_setup_state"):
@@ -1609,14 +1689,14 @@ def main() -> None:
                 elif args.strategy == "momentum":
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        interval=intervals[0]
+                        interval=local_intervals[0]
                     )
                     setattr(strategy, "symbol", args.symbol)
                     setattr(strategy, "_history_replay_in_progress", True)
                 elif args.strategy == "mean_reversion":
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        interval=intervals[0]
+                        interval=local_intervals[0]
                     )
                     setattr(strategy, "symbol", args.symbol)
                     setattr(strategy, "_history_replay_in_progress", True)
@@ -1629,7 +1709,7 @@ def main() -> None:
                         
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        interval=intervals[0],
+                        interval=local_intervals[0],
                         symbol=args.symbol,
                         **valid_params,
                     )
@@ -1637,7 +1717,7 @@ def main() -> None:
                 elif args.strategy == "buy_the_dip":
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        interval=intervals[0],
+                        interval=local_intervals[0],
                         symbol=args.symbol,
                         **valid_params,
                     )
@@ -1645,13 +1725,15 @@ def main() -> None:
                 else:
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
                     setattr(strategy, "symbol", args.symbol)
-                    # Tell strategy we are replaying history to prevent auto-backfill
                     setattr(strategy, "_history_replay_in_progress", True)
+                setattr(strategy, "forbid_pyramiding", bool(args.forbid_pyramiding))
+                if args.max_position is not None:
+                    setattr(strategy, "max_position", float(args.max_position))
                 client = MarketDataServiceClient(args.market_data_url)
                 try:
                     # Fetch data including warmup period
                     all_candles_by_interval: dict[str, List[Dict[str, Any]]] = {}
-                    for interval in intervals:
+                    for interval in local_intervals:
                         all_candles_by_interval[interval] = await _fetch_interval_candles(
                             client,
                             symbol=args.symbol,
@@ -1705,6 +1787,8 @@ def main() -> None:
                         atr_period=args.atr_period,
                         atr_mult=args.atr_mult,
                         atr_timeframe=args.atr_timeframe,
+                        forbid_pyramiding=args.forbid_pyramiding,
+                        max_position=args.max_position,
                     )
                     
                     # Start replay from the simulation start time
@@ -1726,8 +1810,10 @@ def main() -> None:
                     
                     # Compute Benchmark Curve (Buy and Hold)
                     benchmark_curve = []
-                    if intervals and intervals[0] in sim_candles_by_interval:
-                        benchmark_curve = _build_benchmark_curve(sim_candles_by_interval[intervals[0]])
+                    if local_intervals and local_intervals[0] in sim_candles_by_interval:
+                        benchmark_curve = _build_benchmark_curve(
+                            sim_candles_by_interval[local_intervals[0]]
+                        )
 
                     # Convert candles to serializable format (dates to strings)
                     serializable_candles = {}
@@ -1748,7 +1834,7 @@ def main() -> None:
                             "timestamp": datetime.now().isoformat(),
                             "strategy": args.strategy,
                             "symbol": args.symbol,
-                            "intervals": intervals,
+                            "intervals": local_intervals,
                             "start": start.isoformat(),
                             "end": end.isoformat(),
                             "exit_type": args.exit_type,

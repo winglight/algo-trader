@@ -3213,7 +3213,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
         # Use _resolve_position_state which is standard in StrategyTemplate
         current_pos, _ = self._resolve_position_state()
         if abs(current_pos) > 1e-9:
-            return False, f"Existing position {current_pos}"
+            forbid_pyramiding = bool(getattr(self, "forbid_pyramiding", False))
+            if forbid_pyramiding:
+                side_upper = str(side or "").strip().upper()
+                same_direction = (current_pos > 0 and side_upper == "BUY") or (
+                    current_pos < 0 and side_upper == "SELL"
+                )
+                if same_direction:
+                    return False, f"Existing position {current_pos}"
 
         # 2. Check risk manager circuit breaker
         risk_manager = getattr(self, "risk_manager", None)
