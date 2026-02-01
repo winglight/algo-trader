@@ -463,7 +463,7 @@ def activate_model(
 ) -> Response:
     """Activate the specified model version."""
 
-    registry.activate_model(
+    activation_record = registry.activate_model(
         model_name, model_version, metadata=payload.model_dump(exclude_none=True)
     )
     publisher.publish(
@@ -473,6 +473,18 @@ def activate_model(
             "version": model_version,
             "status": "activated",
             "reason": payload.reason,
+            "activated_at": activation_record.activated_at.isoformat(),
+        },
+    )
+    publisher.publish(
+        settings.activation_channel,
+        {
+            "model": model_name,
+            "version": model_version,
+            "status": "activated",
+            "reason": payload.reason,
+            "activated_at": activation_record.activated_at.isoformat(),
+            "metadata": activation_record.metadata,
         },
     )
     return Response(status_code=status.HTTP_202_ACCEPTED)

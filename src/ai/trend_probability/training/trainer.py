@@ -204,10 +204,13 @@ class Trainer:
 
         probabilities = self._bnn_model.predict(validation_split)
         report = self._evaluator.evaluate(probabilities, validation_split)
+        metadata = {"policy_score": self._rl_agent.state.value}
+        if self._artifacts.artifact_manifest_path:
+            metadata["artifact_path"] = self._artifacts.artifact_manifest_path
         version = self._evaluator.persist_report(
             job_id,
             report,
-            metadata={"policy_score": self._rl_agent.state.value},
+            metadata=metadata,
         )
 
         metrics = dict(report.to_mapping())
