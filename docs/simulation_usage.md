@@ -31,6 +31,8 @@ python scripts/simulate_strategies.py \
   --strategy <STRATEGY_NAME> \
   --replay \
   [--auto-backfill] \
+  [--forbid-pyramiding] \
+  [--max-position <SIZE>] \
   [--rr-ratio <RATIO>] \
   [--risk-amount <AMOUNT>]
 ```
@@ -49,6 +51,8 @@ python scripts/simulate_strategies.py \
 | `--auto-backfill` | No | Automatically run backfill for missing data ranges before simulation. | (flag) |
 | `--rr-ratio` | No | Override strategy exit logic with a Fixed Risk-Reward ratio. | `2.0` |
 | `--risk-amount` | No | Override strategy exit logic with a Fixed Risk Amount (currency). | `500` |
+| `--forbid-pyramiding` | No | Disallow adding to existing positions during replay. | (flag) |
+| `--max-position` | No | Maximum absolute position size allowed during replay. | `4` |
 | `--data-root` | No | Directory for local data cache. Default: `data/market-data`. | `/tmp/data` |
 
 ## Supported Strategies
@@ -140,6 +144,10 @@ python scripts/simulate_strategies.py \
   --strategy buy_the_dip \
   --replay
 ```
+
+## Batch Symbol Max Position
+
+When generating batch configs, you can attach a max position to each symbol using `SYMBOL-N`, for example `MNQ-4` or `MES-8`. The batch runner will pass `--max-position` with the provided value for that symbol.
 
 ## Output
 

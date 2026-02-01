@@ -12,7 +12,7 @@ from src.common.market_data import MinuteBarAggregator, normalize_interval_token
 from src.common.pricing_defaults import resolve_index_future_point_value, extract_index_future_root
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
-from src.strategy.exit import ExitEvaluationResult, ExitMode
+from src.strategy.exit import ExitConfig, ExitEvaluationResult, ExitMode
 
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
 from .candle import CandleSubscriptionStrategy
@@ -83,6 +83,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.intervals = ["1m", "5m", "1h"]
         super().__post_init__()
         
+        exit_config = getattr(self, "exit_config", None)
+        if exit_config is None:
+            self.exit_config = ExitConfig(mode=ExitMode.FIXED_RR)
+        elif exit_config.mode == ExitMode.NONE:
+            exit_config.mode = ExitMode.FIXED_RR
+
         self._refresh_interval_state()
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
@@ -879,6 +885,16 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         bar: Mapping[str, Any] | None = None,
         is_dom: bool | None = None,
     ) -> ExitEvaluationResult | None:
+        exit_config = getattr(self, "exit_config", None)
+        mode = getattr(exit_config, "mode", ExitMode.NONE)
+        if mode != ExitMode.FIXED_RR:
+            return super().evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=account_equity,
+                bar=bar,
+                is_dom=is_dom,
+            )
         if self._active_stop_loss is None and self._active_take_profit is None:
             return super().evaluate_exit_signal(
                 position=position,
