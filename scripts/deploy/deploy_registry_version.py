@@ -22,12 +22,22 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_version_metadata(registry: TrendModelRegistry, version: str) -> Mapping[str, object]:
-    artifact_path = registry.storage_path / f"{version}.json"
-    if not artifact_path.exists():
-        raise FileNotFoundError(f"Version '{version}' not found under {registry.storage_path}")
-    with artifact_path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
+def _load_version_metadata(
+    registry: TrendModelRegistry,
+    *,
+    model_name: str,
+    version: str,
+) -> Mapping[str, object]:
+    record = registry.get_version(model_name, version)
+    if record is None:
+        raise FileNotFoundError(f"Version '{version}' not found in registry for {model_name}")
+    metadata: dict[str, object] = {}
+    if record.metadata:
+        metadata.update(record.metadata)
+    metadata["metrics"] = dict(record.metrics)
+    metadata["job_id"] = record.job_id
+    metadata["version"] = record.version
+    return metadata
 
 
 def _append_deployment_log(entry: Mapping[str, object]) -> Path:
@@ -45,7 +55,13 @@ def main() -> int:
 
     settings = dependencies.get_settings()
     registry = TrendModelRegistry.from_settings(settings)
-    metadata = _load_version_metadata(registry, args.version)
+    model_name = registry.default_model_name
+    metadata = _load_version_metadata(registry, model_name=model_name, version=args.version)
+    artifact_path = (
+        metadata.get("artifact_path")
+        or metadata.get("artifact_uri")
+        or metadata.get("source")
+    )
 
     entry = {
         "action": "deploy",
@@ -53,7 +69,8 @@ def main() -> int:
         "target_env": args.target_env,
         "notes": args.notes,
         "timestamp": datetime.now(UTC).isoformat(),
-        "artifact_path": str(registry.storage_path / f"{args.version}.json"),
+        "model_name": model_name,
+        "artifact_path": artifact_path,
         "metrics": metadata.get("metrics"),
     }
 

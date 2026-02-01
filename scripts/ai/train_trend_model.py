@@ -215,8 +215,11 @@ def _write_training_summary(
     }
     artifact_path = evaluation.get("artifact_path")
     if version and registry is not None:
-        candidate = registry.storage_path / f"{version}.json"
-        artifact_path = artifact_path or str(candidate)
+        record = registry.get_version(registry.default_model_name, str(version))
+        if record and record.metadata:
+            artifact_path = artifact_path or record.metadata.get("artifact_path")
+        if artifact_path is None:
+            artifact_path = str(registry.artifact_base_path / registry.default_model_name / str(version))
 
     hyperparameters = payload.get("hyperparameters") or payload.get("model_parameters") or {}
     if not isinstance(hyperparameters, Mapping):
@@ -382,7 +385,7 @@ def _handle_self_check(args: argparse.Namespace) -> int:
             "ok",
             {
                 "artifact_base_path": settings.artifact_base_path,
-                "registry_storage": str(registry.storage_path) if registry else None,
+                "registry_storage": str(registry.artifact_base_path) if registry else None,
             },
         )
 
