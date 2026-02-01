@@ -213,10 +213,14 @@ def _write_training_summary(
         for key, value in evaluation.items()
         if isinstance(value, (int, float))
     }
-    artifact_path = None
+    artifact_path = evaluation.get("artifact_path")
     if version and registry is not None:
         candidate = registry.storage_path / f"{version}.json"
-        artifact_path = str(candidate)
+        artifact_path = artifact_path or str(candidate)
+
+    hyperparameters = payload.get("hyperparameters") or payload.get("model_parameters") or {}
+    if not isinstance(hyperparameters, Mapping):
+        hyperparameters = {}
 
     summary = {
         "job_id": job_id,
@@ -225,11 +229,17 @@ def _write_training_summary(
         "requested_at": datetime.now(UTC).isoformat(),
         "payload": payload,
         "stages": stages,
+        "evaluation_metrics": metrics,
+        "hyperparameters": dict(hyperparameters),
         "log_path": str(log_path),
         "registered_model": {
             "version": version,
             "metrics": metrics,
             "artifact_path": artifact_path,
+        },
+        "artifacts": {
+            "artifact_path": artifact_path,
+            "evaluation_artifact_path": evaluation.get("artifact_path"),
         },
     }
 
