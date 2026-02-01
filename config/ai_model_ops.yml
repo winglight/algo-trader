@@ -2,6 +2,7 @@
 namespace: ai_model_ops
 progress_channel: ai_model_ops.progress
 result_channel: ai_model_ops.result
+activation_channel: ai_model_ops.model.activated
 artifact_base_path: artifacts
 default_resource_template: standard-gpu
 default_hyperparam_algorithm: bayesian
