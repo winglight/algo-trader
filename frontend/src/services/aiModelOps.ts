@@ -341,21 +341,58 @@ export const listAvailableNewsModels = async (token: string): Promise<NewsModelS
   }
 };
 
-export const activateModelVersion = async (
-  modelName: string,
+const postModelVersionAction = async (
+  action: 'activate' | 'rollback',
   version: string,
   token: string,
-  payload: ActivateModelPayload = {}
+  payload: ActivateModelPayload = {},
+  modelName?: string
 ): Promise<void> => {
+  const body = JSON.stringify({ reason: payload.reason ?? null });
+  const errorMessage = action === 'activate' ? '激活模型版本失败' : '模型回滚失败';
+  try {
+    await requestJson<ActivateModelResponsePayload>(
+      `/ai-model-ops/models/${encodeURIComponent(version)}/${action}`,
+      token,
+      {
+        method: 'POST',
+        body
+      },
+      { errorMessage }
+    );
+    return;
+  } catch (error) {
+    if (!modelName) {
+      throw error;
+    }
+  }
   await requestJson<ActivateModelResponsePayload>(
-    `/ai-model-ops/models/${encodeURIComponent(modelName)}/${encodeURIComponent(version)}/activate`,
+    `/ai-model-ops/models/${encodeURIComponent(modelName)}/${encodeURIComponent(version)}/${action}`,
     token,
     {
       method: 'POST',
-      body: JSON.stringify({ reason: payload.reason ?? null })
+      body
     },
-    { errorMessage: '激活模型版本失败' }
+    { errorMessage }
   );
+};
+
+export const activateModelVersion = async (
+  version: string,
+  token: string,
+  payload: ActivateModelPayload = {},
+  modelName?: string
+): Promise<void> => {
+  await postModelVersionAction('activate', version, token, payload, modelName);
+};
+
+export const rollbackModelVersion = async (
+  version: string,
+  token: string,
+  payload: ActivateModelPayload = {},
+  modelName?: string
+): Promise<void> => {
+  await postModelVersionAction('rollback', version, token, payload, modelName);
 };
 
 export interface ModelOpsProgressEvent {
@@ -533,4 +570,3 @@ export const subscribeToModelOpsEvents = (
     }
   };
 };
-
