@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Modal from './Modal';
 import styles from './ConfigurationModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -58,7 +58,7 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
         .catch(() => {})
         .finally(() => setGlobalRiskLoading(false));
     }
-  }, [dispatch, infoStatus, servicesStatus, open]);
+  }, [dispatch, infoStatus, servicesStatus, open, token]);
 
   // 左侧操作与服务状态面板已移除，此处无需刷新按钮状态
 
@@ -99,44 +99,6 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
     { label: t('settings.info.last_updated'), value: formatTimestamp(infoUpdatedAt ?? info?.timestamp ?? null) }
   ];
 
-  const riskDefaults = info?.riskDefaults ?? null;
-
-  const riskItems = useMemo(() => {
-    if (!riskDefaults) {
-      return [];
-    }
-
-    const percent = (value: number): string => `${(value * 100).toFixed(2)}%`;
-
-    return [
-      { label: t('settings.risk.stop_loss_ratio'), value: percent(riskDefaults.stopLossRatio) },
-      { label: t('settings.risk.take_profit_ratio'), value: percent(riskDefaults.takeProfitRatio) },
-      { label: t('settings.risk.price_threshold'), value: percent(riskDefaults.priceThreshold) },
-      { label: t('settings.risk.trailing_sl_tp'), value: riskDefaults.enableTrailingSlTp ? t('common.boolean.yes') : t('common.boolean.no') },
-      { label: t('settings.risk.leverage_index'), value: `${riskDefaults.leverageIndexDefault.toFixed(0)}x` },
-      { label: t('settings.risk.leverage_index_micro'), value: `${riskDefaults.leverageIndexMicroDefault.toFixed(0)}x` },
-      { label: t('settings.risk.leverage_es'), value: `${(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_mes'), value: `${(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_nq'), value: `${(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_mnq'), value: `${(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_ym'), value: `${(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_mym'), value: `${(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_rty'), value: `${(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_m2k'), value: `${(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault).toFixed(0)}x` },
-      { label: t('settings.risk.leverage_vx'), value: `${(riskDefaults.leverageOverrides.VX ?? 10).toFixed(0)}x` },
-      { label: t('settings.risk.cb_daily_r'), value: riskDefaults.cbDailyR.toFixed(2) },
-      { label: t('settings.risk.cb_streak'), value: `${riskDefaults.cbStreak}` },
-      { label: t('settings.risk.risk_per_trade_r'), value: riskDefaults.riskPerTradeR.toFixed(3) },
-      { label: t('settings.risk.rv_ref_value'), value: riskDefaults.rvRefValue.toFixed(2) },
-      { label: t('settings.risk.rv_ref_method'), value: riskDefaults.rvRefMethod || 'static' },
-      { label: t('settings.risk.vol_window'), value: `${riskDefaults.volWindow}` },
-      { label: t('settings.risk.dd_step'), value: riskDefaults.ddStep.toFixed(2) },
-      { label: t('settings.risk.dd_max_steps'), value: `${riskDefaults.ddMaxSteps}` },
-      { label: t('settings.risk.dd_scale'), value: riskDefaults.ddScale.toFixed(2) },
-      { label: t('settings.risk.contract_rounding'), value: riskDefaults.contractRounding }
-    ];
-  }, [riskDefaults]);
-
   const updateGlobalRisk = (patch: Partial<GlobalRiskSettingsPayload>) => {
     setGlobalRiskForm((prev) => ({ ...prev, ...patch }));
   };
@@ -174,22 +136,6 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
               </div>
             ))}
           </div>
-        </div>
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>{t('modals.configuration.risk.title')}</div>
-          <div className={styles.sectionSubtitle}>{t('modals.configuration.risk.subtitle')}</div>
-          {riskItems.length ? (
-            <div className={styles.infoGrid}>
-              {riskItems.map((item) => (
-                <div key={item.label} className={styles.infoCard}>
-                  <span className={styles.infoLabel}>{item.label}</span>
-                  <span>{item.value}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.empty}>{t('settings.risk.empty')}</div>
-          )}
         </div>
         <div className={styles.section}>
           <div className={styles.sectionTitle}>全局风控设置</div>
@@ -237,6 +183,45 @@ function ConfigurationModal({ open, onClose }: ConfigurationModalProps) {
                 disabled={globalRiskLoading || globalRiskSaving}
                 value={globalRiskForm.halt_duration_days}
                 onChange={(e) => updateGlobalRisk({ halt_duration_days: Math.max(1, Math.floor(Number(e.target.value))) })}
+              />
+            </div>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>单笔最大允许亏损 (Hard Cap)</span>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                placeholder="不限制"
+                disabled={globalRiskLoading || globalRiskSaving}
+                value={globalRiskForm.single_trade_max_loss ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  updateGlobalRisk({ single_trade_max_loss: val ? Number(val) : null });
+                }}
+              />
+            </div>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>日内最大亏损停手 (金额)</span>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                placeholder="不限制"
+                disabled={globalRiskLoading || globalRiskSaving}
+                value={globalRiskForm.daily_max_loss ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  updateGlobalRisk({ daily_max_loss: val ? Number(val) : null });
+                }}
+              />
+            </div>
+            <div className={styles.infoCard}>
+              <span className={styles.infoLabel}>周末/例行停盘前强制平仓</span>
+              <input
+                type="checkbox"
+                disabled={globalRiskLoading || globalRiskSaving}
+                checked={globalRiskForm.weekend_force_close ?? false}
+                onChange={(e) => updateGlobalRisk({ weekend_force_close: e.target.checked })}
               />
             </div>
           </div>

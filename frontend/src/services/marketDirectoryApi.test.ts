@@ -1,6 +1,6 @@
 import { __TESTING__ } from './marketDirectoryApi.js';
 
-const assert = (condition: unknown, message: string): void => {
+const _assert = (condition: unknown, message: string): void => {
   if (!condition) {
     throw new Error(message);
   }

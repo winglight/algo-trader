@@ -19,9 +19,7 @@ const resolveBrowserTimeZone = (): string | null => {
   return null;
 };
 
-const detectedTimeZone = resolveBrowserTimeZone();
-
-export const DEFAULT_MARKET_TIMEZONE = detectedTimeZone ?? null;
+export const DEFAULT_MARKET_TIMEZONE = 'America/New_York';
 
 let runtimeResolvedTimeZone: string | null | undefined;
 
@@ -36,7 +34,7 @@ export const getBrowserResolvedTimeZone = (): string | null => {
     return runtimeResolvedTimeZone;
   }
 
-  runtimeResolvedTimeZone = DEFAULT_MARKET_TIMEZONE ?? null;
+  runtimeResolvedTimeZone = DEFAULT_MARKET_TIMEZONE;
   return runtimeResolvedTimeZone;
 };
 

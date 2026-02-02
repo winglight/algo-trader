@@ -9,11 +9,6 @@ import type { StrategyScheduleWindow } from '@features/dashboard/types';
 import panelStyles from '../StrategyDetailPanel.module.css';
 import styles from './KlineSummarySection.module.css';
 
-interface OptimizerAssessment {
-  issues: string[];
-  filePath: string | null;
-}
-
 interface KlineSummarySectionProps {
   summarySymbol: string;
   resolvedSymbol: string;
@@ -72,7 +67,6 @@ interface KlineSummarySectionProps {
   canEditInterval?: boolean;
   canEditLookback?: boolean;
   canEditAggregation?: boolean;
-  optimizerAssessment?: OptimizerAssessment | null;
   placeholder?: string;
   exitModeLabel?: string | null;
   exitModeOptions?: Array<{ label: string; value: string }>;
@@ -156,7 +150,6 @@ const KlineSummarySection = ({
   canEditInterval = true,
   canEditLookback = true,
   canEditAggregation = true,
-  optimizerAssessment,
   placeholder = '例如：MNQ'
   ,
   exitModeLabel,
@@ -299,7 +292,7 @@ const KlineSummarySection = ({
                   onBlur={onSymbolBlur}
                   onKeyDown={onSymbolKeyDown}
                   disabled={summarySaving || !canEditSymbol}
-                  placeholder={t('strategies.kline.summary.placeholders.symbol')}
+                  placeholder={placeholder}
                 />
               ) : (
                 resolvedSymbol.trim() || '—'
@@ -422,22 +415,6 @@ const KlineSummarySection = ({
       ) : null}
       {summaryMessage ? (
         <div className={clsx(panelStyles.statusMessage, summaryToneClassName)}>{summaryMessage}</div>
-      ) : null}
-      {optimizerAssessment ? (
-        <div
-          className={clsx(
-            panelStyles.statusMessage,
-            optimizerAssessment.issues.length
-              ? panelStyles.statusError
-              : panelStyles.statusSuccess
-          )}
-        >
-          {optimizerAssessment.issues.length
-            ? optimizerAssessment.issues.join('；')
-            : optimizerAssessment.filePath
-              ? t('strategies.kline.summary.optimizer.saved_with_path', { path: optimizerAssessment.filePath })
-              : t('strategies.kline.summary.optimizer.saved')}
-        </div>
       ) : null}
     </section>
   );

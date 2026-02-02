@@ -363,6 +363,18 @@ def create_training_job(
 ) -> schemas.JobAcceptedResponse:
     """Submit a training job to the AI Model Ops scheduler."""
 
+    if payload.news_model_version and not payload.fusion.news_model_version:
+        payload = payload.model_copy(
+            update={
+                "fusion": payload.fusion.model_copy(
+                    update={
+                        "enable_news_features": True,
+                        "news_model_version": payload.news_model_version,
+                    }
+                )
+            }
+        )
+
     fusion = _resolve_fusion_configuration(
         payload.fusion,
         catalog=catalog,
@@ -371,6 +383,18 @@ def create_training_job(
     )
     if fusion is not payload.fusion:
         payload = payload.model_copy(update={"fusion": fusion})
+    if fusion.news_model_version and payload.news_model_version != fusion.news_model_version:
+        payload = payload.model_copy(update={"news_model_version": fusion.news_model_version})
+
+    if payload.news_signal_window is None and fusion.enable_news_features:
+        payload = payload.model_copy(
+            update={
+                "news_signal_window": schemas.NewsSignalWindow(
+                    start_at=payload.start_at,
+                    end_at=payload.end_at,
+                )
+            }
+        )
 
     resource_template = payload.resource_template or settings.default_resource_template
     payload = payload.model_copy(update={"resource_template": resource_template})
@@ -463,7 +487,7 @@ def activate_model(
 ) -> Response:
     """Activate the specified model version."""
 
-    registry.activate_model(
+    activation_record = registry.activate_model(
         model_name, model_version, metadata=payload.model_dump(exclude_none=True)
     )
     publisher.publish(
@@ -473,6 +497,18 @@ def activate_model(
             "version": model_version,
             "status": "activated",
             "reason": payload.reason,
+            "activated_at": activation_record.activated_at.isoformat(),
+        },
+    )
+    publisher.publish(
+        settings.activation_channel,
+        {
+            "model": model_name,
+            "version": model_version,
+            "status": "activated",
+            "reason": payload.reason,
+            "activated_at": activation_record.activated_at.isoformat(),
+            "metadata": activation_record.metadata,
         },
     )
     return Response(status_code=status.HTTP_202_ACCEPTED)
@@ -1476,6 +1512,7 @@ def list_news_models(catalog=NewsCatalogDependency) -> schemas.NewsModelListResp
 def activate_news_model_version(
     version: str,
     bridge=NewsActivationBridgeDependency,
+    publisher=EventPublisherDependency,
 ) -> Response:
     """Mark a news sentiment model version as the active selection for fusion defaults."""
 
@@ -1483,6 +1520,14 @@ def activate_news_model_version(
         bridge.mark_active(version)
     except KeyError as exc:  # pragma: no cover - defensive branch
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    publisher.publish(
+        bridge.activation_channel,
+        {
+            "type": "model_activation",
+            "version": version,
+            "activated_at": datetime.now(UTC).isoformat(),
+        },
+    )
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 

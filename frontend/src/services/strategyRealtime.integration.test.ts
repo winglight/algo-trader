@@ -29,10 +29,7 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
 
 import type { RootState } from '@store/index';
 import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashboard/types';
-import strategiesReducer from '@store/slices/strategiesSlice';
 import { StrategyRealtimeClient } from './strategyRealtime';
-
-type StrategyCandlesSnapshotFetcher = typeof import('@services/strategyApi').getStrategyCandlesSnapshot;
 
 interface CloseEventLike {
   code: number;

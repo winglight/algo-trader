@@ -144,7 +144,6 @@ const monitorSlice = createSlice({
   extraReducers: (builder) => {
     builder
       .addCase(initializeDashboard.fulfilled, (state, action) => {
-        state.active = state.active;
         state.domSeries = [];
         state.signals = [];
         state.hasInitialSnapshot = false;

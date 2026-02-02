@@ -777,7 +777,8 @@ const computeDistribution = (
     position,
     riskRuleActive,
     stopLossPrice,
-    takeProfitPrice
+    takeProfitPrice,
+    t
   ]);
 
   const distributionMarkers = useMemo<EnrichedDistributionMarker[]>(

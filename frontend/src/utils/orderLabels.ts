@@ -142,7 +142,6 @@ export const resolveOrderActionStatus = (order: OrderItem): string => {
   const sources = [order.source, order.orderSource]
     .map((value) => (typeof value === 'string' ? value.trim().toLowerCase() : ''))
     .filter((value) => value.length > 0);
-  const rawSource = sources[0] ?? '';
   const notes = (order.notes ?? '').toLowerCase();
 
   const labelOpen = i18n.language === 'zh' ? '开仓' : 'Entry';

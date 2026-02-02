@@ -3,27 +3,7 @@ type EnvRecord = Record<string, string | undefined>;
 interface RuntimeConfig {
   apiBaseUrl?: string;
   wsBaseUrl?: string;
-  optimizerEnabled?: boolean;
 }
-
-const parseBooleanFlag = (value: unknown): boolean | null => {
-  if (typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (!normalized) {
-      return null;
-    }
-    if (['1', 'true', 'yes', 'on', 'enabled'].includes(normalized)) {
-      return true;
-    }
-    if (['0', 'false', 'no', 'off', 'disabled'].includes(normalized)) {
-      return false;
-    }
-  }
-  return null;
-};
 
 const readMetaEnv = (): EnvRecord => {
   const metaEnv = (import.meta as unknown as { env?: EnvRecord })?.env;
@@ -46,11 +26,6 @@ const readRuntimeConfig = (): RuntimeConfig => {
     .__ALGOTRADER_RUNTIME_CONFIG__;
   const runtimeConfig: RuntimeConfig = { ...globalConfig };
 
-  if (runtimeConfig.optimizerEnabled != null && typeof runtimeConfig.optimizerEnabled !== 'boolean') {
-    const parsed = parseBooleanFlag(runtimeConfig.optimizerEnabled);
-    runtimeConfig.optimizerEnabled = parsed ?? undefined;
-  }
-
   if (typeof document !== 'undefined') {
     const readMetaTag = (name: string): string => {
       const element = document.querySelector(`meta[name="${name}"]`);
@@ -72,13 +47,6 @@ const readRuntimeConfig = (): RuntimeConfig => {
       }
     }
 
-    if (typeof runtimeConfig.optimizerEnabled !== 'boolean') {
-      const metaValue = readMetaTag('algo-trader:optimizer-enabled');
-      const parsed = parseBooleanFlag(metaValue);
-      if (parsed != null) {
-        runtimeConfig.optimizerEnabled = parsed;
-      }
-    }
   }
 
   return runtimeConfig;
@@ -105,29 +73,6 @@ const resolveConfiguredApiBaseUrl = (): string => {
 const resolveConfiguredWsBaseUrl = (): string => {
   const runtimeConfig = readRuntimeConfig();
   return pickConfiguredBaseUrl(runtimeConfig.wsBaseUrl, metaEnv.VITE_WS_URL);
-};
-
-export const isOptimizerIntegrationEnabled = (): boolean => {
-  const runtimeConfig = readRuntimeConfig();
-  const runtimeFlag = parseBooleanFlag(runtimeConfig.optimizerEnabled);
-  if (runtimeFlag != null) {
-    return runtimeFlag;
-  }
-
-  const envCandidates = [
-    metaEnv.VITE_ENABLE_OPTIMIZER,
-    metaEnv.VITE_OPTIMIZER_ENABLED,
-    metaEnv.VITE_FEATURE_OPTIMIZER
-  ];
-
-  for (const candidate of envCandidates) {
-    const parsed = parseBooleanFlag(candidate);
-    if (parsed != null) {
-      return parsed;
-    }
-  }
-
-  return false;
 };
 
 const inferLocalBackendBaseUrl = (): string => {

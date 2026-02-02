@@ -416,7 +416,7 @@ class DomRuntimeTelemetryService:
         session.active = True
         now = self._now()
         event_ts = self._normalise_timestamp(timestamp) if timestamp else now
-        session.last_dom_at = now
+        session.last_dom_at = event_ts
         session.last_payload_at = event_ts
         session.processed_count += 1
         if subscription_id is not None:
@@ -426,7 +426,7 @@ class DomRuntimeTelemetryService:
             data_state = session.get_data_push_state(symbol)
             if subscription_id is not None:
                 data_state.subscription_id = subscription_id
-            data_state.last_data_at = now
+            data_state.last_data_at = event_ts
             data_state.last_event_at = event_ts
             data_state.status_reason = None
             data_state.status_cause = None

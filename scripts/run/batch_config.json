@@ -4,29 +4,15 @@
   "end": "2025-12-31",
   "warmup_days": 5,
   "symbols": [
-    "MNQ",
-    "MES"
+    "MNQ-4",
+    "MES-8",
+    "MNQ-2",
+    "MES-4"
   ],
   "strategies": [
     {
-      "name": "mean_reversion",
-      "interval": "5m"
-    },
-    {
-      "name": "orb_fvg",
-      "interval": "1m"
-    },
-    {
-      "name": "brr",
-      "interval": "5m,30m"
-    },
-    {
       "name": "momentum",
       "interval": "1m,5m,1h"
-    },
-    {
-      "name": "dynamic_orb_breakout",
-      "interval": "5m"
     },
     {
       "name": "buy_the_dip",
@@ -35,9 +21,10 @@
   ],
   "exit_scenarios": [
     {
-      "exit_type": "fixed",
-      "rr_ratio": 2,
-      "risk_amount": 40
+      "exit_type": "atr",
+      "atr_period": 14,
+      "atr_mult": 1.5,
+      "atr_timeframe": "5m"
     },
     {
       "exit_type": "atr",
@@ -46,32 +33,44 @@
       "atr_timeframe": "5m"
     },
     {
-      "exit_type": "trail_atr",
+      "exit_type": "atr",
       "atr_period": 14,
+      "atr_mult": 2.5,
+      "atr_timeframe": "5m"
+    },
+    {
+      "exit_type": "atr",
+      "atr_period": 14,
+      "atr_mult": 2,
+      "atr_timeframe": "15m"
+    },
+    {
+      "exit_type": "atr",
+      "atr_period": 10,
+      "atr_mult": 1.5,
+      "atr_timeframe": "5m"
+    },
+    {
+      "exit_type": "atr",
+      "atr_period": 21,
       "atr_mult": 2,
       "atr_timeframe": "5m"
     },
     {
-      "exit_type": "fixed",
-      "rr_ratio": 2,
-      "risk_amount": 20
-    },
-    {
-      "exit_type": "fixed",
-      "rr_ratio": 2,
-      "risk_amount": 80
-    },
-    {
       "exit_type": "atr",
-      "atr_period": 41,
-      "atr_mult": 3,
-      "atr_timeframe": "5m"
-    },
-    {
-      "exit_type": "trail_atr",
       "atr_period": 14,
       "atr_mult": 3,
       "atr_timeframe": "5m"
+    },
+    {
+      "exit_type": "atr",
+      "atr_period": 14,
+      "atr_mult": 2.5,
+      "atr_timeframe": "15m"
     }
+  ],
+  "forbid_pyramiding_options": [
+    true,
+    false
   ]
 }

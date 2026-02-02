@@ -150,41 +150,6 @@ function SettingsPage() {
 
   const servicesEmpty = services.length === 0;
 
-  const riskDefaults = info?.riskDefaults ?? null;
-
-  const pct = (value: number) => `${(value * 100).toFixed(2)}%`;
-  const leverage = (value: number) => `${Number(value.toFixed(2))}x`;
-
-  const riskItems: InfoItem[] = riskDefaults
-    ? [
-        { label: t('settings.risk.stop_loss_ratio'), value: pct(riskDefaults.stopLossRatio) },
-        { label: t('settings.risk.take_profit_ratio'), value: pct(riskDefaults.takeProfitRatio) },
-        { label: t('settings.risk.price_threshold'), value: pct(riskDefaults.priceThreshold) },
-        { label: t('settings.risk.trailing_sl_tp'), value: formatBoolean(riskDefaults.enableTrailingSlTp) },
-        { label: t('settings.risk.leverage_index'), value: leverage(riskDefaults.leverageIndexDefault) },
-        { label: t('settings.risk.leverage_index_micro'), value: leverage(riskDefaults.leverageIndexMicroDefault) },
-        { label: t('settings.risk.leverage_es'), value: leverage(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault) },
-        { label: t('settings.risk.leverage_mes'), value: leverage(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: t('settings.risk.leverage_nq'), value: leverage(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault) },
-        { label: t('settings.risk.leverage_mnq'), value: leverage(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: t('settings.risk.leverage_ym'), value: leverage(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault) },
-        { label: t('settings.risk.leverage_mym'), value: leverage(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: t('settings.risk.leverage_rty'), value: leverage(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault) },
-        { label: t('settings.risk.leverage_m2k'), value: leverage(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault) },
-        { label: t('settings.risk.leverage_vx'), value: leverage(riskDefaults.leverageOverrides.VX ?? 10) },
-        { label: t('settings.risk.cb_daily_r'), value: riskDefaults.cbDailyR.toFixed(2) },
-        { label: t('settings.risk.cb_streak'), value: riskDefaults.cbStreak },
-        { label: t('settings.risk.risk_per_trade_r'), value: riskDefaults.riskPerTradeR.toFixed(3) },
-        { label: t('settings.risk.rv_ref_value'), value: riskDefaults.rvRefValue.toFixed(2) },
-        { label: t('settings.risk.rv_ref_method'), value: riskDefaults.rvRefMethod },
-        { label: t('settings.risk.vol_window'), value: riskDefaults.volWindow },
-        { label: t('settings.risk.dd_step'), value: riskDefaults.ddStep.toFixed(2) },
-        { label: t('settings.risk.dd_max_steps'), value: riskDefaults.ddMaxSteps },
-        { label: t('settings.risk.dd_scale'), value: riskDefaults.ddScale.toFixed(2) },
-        { label: t('settings.risk.contract_rounding'), value: riskDefaults.contractRounding }
-      ]
-    : [];
-
   return (
     <div className={layoutStyles.page}>
       <PageHeader
@@ -204,23 +169,6 @@ function SettingsPage() {
             ))}
           </div>
         </section>
-        <section className={styles.riskSection}>
-          <h2>{t('settings.risk.title')}</h2>
-          <p className={styles.riskSubtitle}>{t('settings.risk.subtitle')}</p>
-          {riskItems.length ? (
-            <div className={styles.infoGrid}>
-              {riskItems.map((item) => (
-                <div key={item.label} className={styles.infoCard}>
-                  <span className={styles.cardLabel}>{item.label}</span>
-                  <span className={styles.cardValue}>{item.value}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.emptyState}>{t('settings.risk.empty')}</div>
-          )}
-        </section>
-
         <section className={styles.servicesSection}>
           <div className={styles.servicesHeader}>
             <h2>{t('settings.services.title')}</h2>

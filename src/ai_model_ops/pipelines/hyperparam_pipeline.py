@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import itertools
+import math
+import random
 from dataclasses import dataclass
-from typing import List, Mapping, MutableMapping, Optional, Sequence
+from typing import Any, List, Mapping, MutableMapping, Optional, Sequence
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 from .training_pipeline import TrainingPipeline
 from src.ai_model_ops.metrics import record_job_run
+from src.ai_model_ops import schemas
+from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from src.ai.trend_probability.models.bnn import BNNModel
+from src.ai.trend_probability.models.config import BNNConfig, TrainingLoopConfig
 
 
 @dataclass(frozen=True)
@@ -95,12 +101,18 @@ class HyperparameterPipeline:
     ) -> HyperparameterSearchResult:
         algorithm = str(request.get("algorithm") or self._settings.default_hyperparam_algorithm)
         search_space = self._normalise_search_space(request.get("search_space", {}))
-        candidates = self._expand_candidates(search_space)
+        requested_trials = int(request.get("num_trials", 0))
+        seed = int(request.get("seed", 42))
+        candidates = self._expand_candidates(
+            search_space,
+            algorithm=algorithm,
+            num_trials=requested_trials,
+            seed=seed,
+        )
         if not candidates:
             candidates = [dict()]
 
         total_candidates = len(candidates)
-        requested_trials = int(request.get("num_trials", 0))
         max_trials = total_candidates if requested_trials <= 0 else min(requested_trials, total_candidates)
         metadata = self._checkpoint_manager.get_stage_metadata(job_id, "hyperparam") if resume else None
 
@@ -221,48 +233,248 @@ class HyperparameterPipeline:
 
         return result
 
-    def _normalise_search_space(self, raw: object) -> Mapping[str, Sequence[object]]:
+    def _normalise_search_space(self, raw: object) -> Mapping[str, object]:
         if not isinstance(raw, Mapping):
             return {}
-        normalised: MutableMapping[str, Sequence[object]] = {}
+        normalised: MutableMapping[str, object] = {}
         for key, value in raw.items():
-            if isinstance(value, Mapping) and "values" in value:
-                sequence = value.get("values")
+            if isinstance(value, Mapping):
+                normalised[key] = dict(value)
             else:
-                sequence = value
-            if isinstance(sequence, Sequence) and not isinstance(sequence, (str, bytes)):
-                normalised[key] = list(sequence)
-            else:
-                normalised[key] = [sequence]
+                normalised[key] = value
         return normalised
 
-    def _expand_candidates(self, search_space: Mapping[str, Sequence[object]]) -> List[Mapping[str, object]]:
+    def _expand_candidates(
+        self,
+        search_space: Mapping[str, object],
+        *,
+        algorithm: str,
+        num_trials: int,
+        seed: int,
+    ) -> List[Mapping[str, object]]:
         if not search_space:
             return []
-        keys = sorted(search_space.keys())
-        values = [tuple(search_space[key]) for key in keys]
-        combinations = itertools.product(*values) if values else []
-        candidates: List[Mapping[str, object]] = []
-        for combination in combinations:
-            candidate = {key: combination[idx] for idx, key in enumerate(keys)}
+        if algorithm.lower() == "grid":
+            keys = sorted(search_space.keys())
+            values = [tuple(self._grid_values(search_space[key])) for key in keys]
+            combinations = itertools.product(*values) if values else []
+            candidates: List[Mapping[str, object]] = []
+            for combination in combinations:
+                candidate = {key: combination[idx] for idx, key in enumerate(keys)}
+                candidates.append(candidate)
+            return candidates
+
+        trials = num_trials if num_trials > 0 else 10
+        rng = random.Random(seed)
+        candidates = []
+        for _ in range(trials):
+            candidate = {key: self._sample_value(rng, value) for key, value in search_space.items()}
             candidates.append(candidate)
         return candidates
 
     def _score_candidate(self, candidate: Mapping[str, object], request: Mapping[str, object]) -> float:
-        base = float(request.get("baseline_score", 0.0))
-        score = base
-        for key in sorted(candidate.keys()):
-            score += self._coerce_value(candidate[key])
-        return score
+        loop_config = TrainingLoopConfig()
+        fusion_config = self._extract_fusion_config(request)
+        rng = random.Random(int(request.get("seed", loop_config.data_seed)))
 
-    def _coerce_value(self, value: object) -> float:
-        if isinstance(value, bool):
-            return 1.0 if value else 0.0
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            return float(sum(ord(ch) for ch in value) % 100) / 100.0
-        return 0.0
+        synthetic_rows = max(int(request.get("synthetic_rows", loop_config.synthetic_rows)), loop_config.minimum_rows)
+        train_records = self._resolve_records(request, "train_records", synthetic_rows, rng=rng)
+        validation_records = self._resolve_records(
+            request,
+            "validation_records",
+            max(int(synthetic_rows * loop_config.validation_split), loop_config.minimum_rows // 2),
+            rng=rng,
+        )
+
+        dataset_manager = DatasetManager.from_settings(self._settings)
+        news_window = self._extract_news_signal_window(request)
+        prepared_train = dataset_manager.prepare_split(
+            train_records,
+            DatasetSplit.TRAIN,
+            fusion=fusion_config,
+            news_signal_window=news_window,
+        )
+        prepared_val = dataset_manager.prepare_split(
+            validation_records,
+            DatasetSplit.VALIDATION,
+            fusion=fusion_config,
+            news_signal_window=news_window,
+        )
+
+        bnn_config = self._build_bnn_config(candidate, request)
+        bnn_model = BNNModel(bnn_config)
+        metrics = bnn_model.train(prepared_train, prepared_val)
+        probabilities = bnn_model.predict(prepared_val)
+        accuracy = self._evaluate_accuracy(probabilities, prepared_val)
+
+        validation_loss = float(metrics.get("validation_loss", 0.0))
+        score = accuracy - validation_loss
+        return float(score)
+
+
+    def _grid_values(self, value: object) -> Sequence[object]:
+        if isinstance(value, Mapping):
+            if "values" in value:
+                values = value.get("values")
+                if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
+                    return list(values)
+                return [values]
+            if "min" in value and "max" in value:
+                minimum = float(value["min"])
+                maximum = float(value["max"])
+                steps = int(value.get("steps", 2))
+                if steps <= 1:
+                    return [minimum]
+                step = (maximum - minimum) / (steps - 1)
+                return [minimum + idx * step for idx in range(steps)]
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return list(value)
+        return [value]
+
+    def _sample_value(self, rng: random.Random, value: object) -> object:
+        if isinstance(value, Mapping):
+            if "values" in value:
+                candidates = value.get("values")
+                if isinstance(candidates, Sequence) and not isinstance(candidates, (str, bytes)):
+                    return rng.choice(list(candidates))
+                return candidates
+            if "min" in value and "max" in value:
+                minimum = float(value["min"])
+                maximum = float(value["max"])
+                distribution = str(value.get("distribution", "uniform")).lower()
+                if distribution == "log_uniform":
+                    minimum = max(minimum, 1e-12)
+                    maximum = max(maximum, minimum + 1e-12)
+                    sample = math.exp(rng.uniform(math.log(minimum), math.log(maximum)))
+                else:
+                    sample = rng.uniform(minimum, maximum)
+                dtype = str(value.get("type", value.get("dtype", "float"))).lower()
+                if dtype in {"int", "integer"}:
+                    return int(round(sample))
+                return float(sample)
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return rng.choice(list(value))
+        return value
+
+    def _resolve_records(
+        self,
+        request: Mapping[str, object],
+        key: str,
+        fallback_rows: int,
+        *,
+        rng: random.Random,
+    ) -> Sequence[Mapping[str, object]]:
+        explicit = request.get(key)
+        if isinstance(explicit, Sequence) and explicit:
+            return list(explicit)
+        return self._generate_synthetic_records(fallback_rows, rng=rng)
+
+    def _generate_synthetic_records(
+        self,
+        count: int,
+        *,
+        rng: random.Random,
+    ) -> Sequence[Mapping[str, object]]:
+        price = 100.0
+        records = []
+        for index in range(count):
+            drift = rng.uniform(-1.5, 1.5)
+            price = max(1.0, price + drift)
+            open_price = price - drift * 0.25
+            close_price = price + drift * 0.25
+            high_price = max(open_price, close_price) + abs(drift) * 0.5
+            low_price = min(open_price, close_price) - abs(drift) * 0.5
+            records.append(
+                {
+                    "open": round(open_price, 6),
+                    "high": round(high_price, 6),
+                    "low": round(low_price, 6),
+                    "close": round(close_price, 6),
+                    "volume": round(1000 + abs(drift) * 25, 6),
+                    "timestamp": index,
+                }
+            )
+        return records
+
+    def _evaluate_accuracy(
+        self,
+        probabilities: Sequence[float],
+        validation_split: Sequence[Mapping[str, object]],
+    ) -> float:
+        if not probabilities:
+            return 0.0
+        returns = [float(row.get("return_rate", 0.0)) for row in validation_split[: len(probabilities)]]
+        if not returns:
+            returns = [0.0 for _ in probabilities]
+        hits = 0
+        for prob, realised in zip(probabilities, returns):
+            if realised >= 0 and prob >= 0.5:
+                hits += 1
+            elif realised < 0 and prob < 0.5:
+                hits += 1
+        return hits / len(probabilities)
+
+    def _build_bnn_config(self, candidate: Mapping[str, object], request: Mapping[str, object]) -> BNNConfig:
+        feature_fields = request.get("feature_fields")
+        if isinstance(feature_fields, Sequence) and feature_fields:
+            fields = tuple(str(field) for field in feature_fields)
+        else:
+            fields = BNNConfig(input_size=6).feature_fields
+
+        base = BNNConfig(
+            input_size=len(fields),
+            feature_fields=fields,
+            seed=int(request.get("seed", 7)),
+        )
+
+        overrides: dict[str, Any] = {}
+        for key, value in candidate.items():
+            normalised_key = key
+            if "." in key:
+                prefix, suffix = key.split(".", 1)
+                if prefix not in {"bnn", "model"}:
+                    continue
+                normalised_key = suffix
+            if hasattr(base, normalised_key):
+                overrides[normalised_key] = self._coerce_type(getattr(base, normalised_key), value)
+
+        return BNNConfig(**{**base.__dict__, **overrides})
+
+    def _coerce_type(self, reference: object, value: object) -> object:
+        if isinstance(reference, bool):
+            return bool(value)
+        if isinstance(reference, int):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return reference
+        if isinstance(reference, float):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return reference
+        if isinstance(reference, tuple):
+            if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                return tuple(value)
+        return value
+
+    def _extract_fusion_config(self, request: Mapping[str, object]) -> schemas.FusionConfig:
+        fusion_payload = request.get("fusion")
+        if isinstance(fusion_payload, schemas.FusionConfig):
+            return fusion_payload
+        if isinstance(fusion_payload, Mapping):
+            return schemas.FusionConfig.model_validate(dict(fusion_payload))
+        return schemas.FusionConfig()
+
+    def _extract_news_signal_window(
+        self, request: Mapping[str, object]
+    ) -> Optional[Mapping[str, object]]:
+        payload = request.get("news_signal_window") or request.get("newsSignalWindow")
+        if isinstance(payload, schemas.NewsSignalWindow):
+            return payload.model_dump()
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return None
 
     def _restore_state(
         self,
@@ -326,4 +538,3 @@ class HyperparameterPipeline:
             merged_hyperparams = dict(best_parameters)
             merged["hyperparameters"] = merged_hyperparams
         return dict(merged)
-

@@ -94,6 +94,46 @@ export const GlobalRiskSettingsModal = ({ open, onClose, onSaved }: Props) => {
             onChange={(e) => update({ halt_duration_days: Math.max(1, Math.floor(Number(e.target.value))) })}
           />
         </div>
+        <div>
+          <label>单笔最大允许亏损 (Hard Cap)</label>
+          <input
+            type="number"
+            min={0}
+            step={1}
+            placeholder="不限制"
+            disabled={loading || saving}
+            value={form.single_trade_max_loss ?? ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              update({ single_trade_max_loss: val ? Number(val) : null });
+            }}
+          />
+        </div>
+        <div>
+          <label>日内最大亏损停手 (金额)</label>
+          <input
+            type="number"
+            min={0}
+            step={1}
+            placeholder="不限制"
+            disabled={loading || saving}
+            value={form.daily_max_loss ?? ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              update({ daily_max_loss: val ? Number(val) : null });
+            }}
+          />
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <input
+            type="checkbox"
+            id="weekend_close"
+            disabled={loading || saving}
+            checked={form.weekend_force_close ?? false}
+            onChange={(e) => update({ weekend_force_close: e.target.checked })}
+          />
+          <label htmlFor="weekend_close" style={{ marginBottom: 0 }}>周末/例行停盘前强制平仓</label>
+        </div>
         <div className={styles.actions}>
           <button className={styles.actionButton} disabled={saving} onClick={submit}>保存</button>
           <button className={styles.actionButton} disabled={saving} onClick={onClose}>取消</button>

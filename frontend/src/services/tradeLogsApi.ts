@@ -106,15 +106,15 @@ const requestJson = async <T>(
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
-      // ignore parsing errors
+    } catch (_error) {
+      void _error;
     }
     throw new TradeLogsApiError(detail, response.status);
   }
 
   try {
     return (await response.json()) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new TradeLogsApiError('解析交易日志响应失败', response.status);
   }
 };
@@ -162,7 +162,7 @@ const normalizeAssociatedTrades = (value: unknown): unknown => {
     }
     try {
       return JSON.parse(trimmed);
-    } catch (error) {
+    } catch (_error) {
       return trimmed;
     }
   }
@@ -186,8 +186,8 @@ const normalizeMultiSelect = (value: unknown): string[] | string | null => {
       if (typeof parsed === 'string') {
         return parsed.trim() ? parsed.trim() : null;
       }
-    } catch (error) {
-      // ignore JSON parsing errors
+    } catch (_error) {
+      void _error;
     }
     return trimmed;
   }

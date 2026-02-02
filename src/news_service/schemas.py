@@ -155,6 +155,30 @@ class SentimentSignalSummary(BaseModel):
     created_at: datetime
 
 
+class SignalExportItem(BaseModel):
+    """Exportable sentiment signal payload for downstream training jobs."""
+
+    timestamp: int
+    sentiment: float
+    confidence: float
+    tag: Optional[str] = None
+    model_version: Optional[str] = None
+    probability: float
+    rating: int
+    symbols: list[str] = Field(default_factory=list)
+    created_at: datetime
+    published_at: Optional[datetime] = None
+
+
+class SignalExportResponse(BaseModel):
+    """Response returning exported signals within a time window."""
+
+    start_at: datetime
+    end_at: datetime
+    model_version: Optional[str] = None
+    signals: list[SignalExportItem]
+
+
 class LabelDistributionEntry(BaseModel):
     """Distribution entry representing aggregated label coverage."""
 
@@ -219,6 +243,8 @@ __all__ = [
     "SymbolHeatEntry",
     "NewsHeadlineSummary",
     "SentimentSignalSummary",
+    "SignalExportItem",
+    "SignalExportResponse",
     "NewsOverviewResponse",
     "LabelDistributionEntry",
     "NewsSeedItem",

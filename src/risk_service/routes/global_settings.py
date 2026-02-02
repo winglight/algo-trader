@@ -31,11 +31,18 @@ async def get_global_settings(request: Request) -> dict[str, Any]:
 async def update_global_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     cache = _get_cache(request)
     try:
+        single_trade = payload.get("single_trade_max_loss")
+        daily_max = payload.get("daily_max_loss")
+        weekend = payload.get("weekend_force_close")
+        
         settings = GlobalRiskSettings(
             max_drawdown_ratio=float(payload.get("max_drawdown_ratio", 0.05)),
             max_loss_streak_trades=int(payload.get("max_loss_streak_trades", 3)),
             consecutive_loss_days_threshold=int(payload.get("consecutive_loss_days_threshold", 2)),
             halt_duration_days=int(payload.get("halt_duration_days", 1)),
+            single_trade_max_loss=float(single_trade) if single_trade is not None and str(single_trade).strip() != "" else None,
+            daily_max_loss=float(daily_max) if daily_max is not None and str(daily_max).strip() != "" else None,
+            weekend_force_close=bool(weekend) if weekend is not None else False,
         )
     except Exception:
         settings = GlobalRiskSettings(0.05, 3, 2, 1)

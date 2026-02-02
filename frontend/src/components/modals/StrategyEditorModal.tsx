@@ -1200,7 +1200,10 @@ function StrategyEditorModal({
       .filter((tag) => tag.length > 0);
   }, [formState.tags]);
 
-  const allScreenerFilterDefinitions = screenerMetadata?.filters ?? [];
+  const allScreenerFilterDefinitions = useMemo(
+    () => screenerMetadata?.filters ?? [],
+    [screenerMetadata?.filters]
+  );
   const screenerInstrumentOptions = useMemo(() => {
     const options = screenerMetadata?.instruments ?? [];
     const seen = new Set<string>();
@@ -1493,7 +1496,12 @@ function StrategyEditorModal({
         screenerScanCode: ''
       }));
     }
-  }, [formState.screenerScanCode, normalizedOptionText, screenerScanCodeOptions]);
+  }, [
+    formState.screenerScanCode,
+    normalizedOptionText,
+    screenerScanCodeOptions,
+    screenerInstrumentTokens.length
+  ]);
 
   const scanCodeHelpDescription = useMemo(() => {
     if (!screenerScanCodeOptions.length) {

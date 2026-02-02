@@ -49,14 +49,6 @@ const defaultState: OrderFormState = {
   transmit: true
 };
 
-const securityTypeLabels: Record<string, string> = {
-  STK: '股票 · STK',
-  FUT: '期货 · FUT',
-  OPT: '期权 · OPT',
-  CFD: '差价合约 · CFD',
-  CRYPTO: '加密货币 · CRYPTO'
-};
-
 const futuresRootSymbols = [
   'ES',
   'MES',

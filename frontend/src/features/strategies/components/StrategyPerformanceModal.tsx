@@ -3,7 +3,7 @@ import Modal from '../../../components/modals/Modal';
 import styles from './StrategyPerformanceModal.module.css';
 import { useAppSelector } from '@store/hooks';
 import { fetchStrategiesPerformanceEvaluate } from '@services/strategyApi';
-import type { StrategyItem, StrategyOrderItem } from '@features/dashboard/types';
+import type { StrategyItem } from '@features/dashboard/types';
 import { buildZonedDate, formatDateKey, getLocalTimezone, getZonedDateParts } from '../utils/dateAggregation';
 import { isScreenerStrategy } from '../utils/strategyKind';
 
@@ -71,7 +71,7 @@ export default function StrategyPerformanceModal({
   const [loading, setLoading] = useState<boolean>(false);
   const [sortKey, setSortKey] = useState<keyof AggregatedMetrics>('pnl');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-  const [chartKey, setChartKey] = useState<MetricKey>('pnl');
+  const [chartKey, _setChartKey] = useState<MetricKey>('pnl');
   const [chartType, setChartType] = useState<'bar' | 'line'>('bar');
   const [chartGroup, setChartGroup] = useState<ChartGroupId>('ability');
 

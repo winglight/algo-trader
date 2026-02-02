@@ -277,7 +277,7 @@ function ServiceStatusPanel() {
       handle?.dispose();
       socketHandleRef.current = null;
     };
-  }, [dispatch, handleSocketMessage, token]);
+  }, [dispatch, handleSocketMessage, token, closeDropdown]);
 
   useEffect(() => {
     if (nextRefreshTarget == null) {

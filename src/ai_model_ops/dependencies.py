@@ -163,6 +163,7 @@ class AiModelOpsSettings:
     namespace: str = "ai_model_ops"
     progress_channel: str = "ai_model_ops.progress"
     result_channel: str = "ai_model_ops.result"
+    activation_channel: str = "ai_model_ops.model.activated"
     artifact_base_path: str = "artifacts"
     default_resource_template: str = "standard-gpu"
     default_hyperparam_algorithm: str = "bayesian"
@@ -870,125 +871,6 @@ def _parse_model_catalog_configuration(
     )
 
 
-class InMemoryModelRegistry:
-    """Placeholder Model Registry used by the API during development."""
-
-    def __init__(self) -> None:
-        self._activated_models: MutableMapping[str, str] = {}
-        self._activation_records: MutableMapping[str, "ActivationRecord"] = {}
-        self._versions: MutableMapping[str, list[Dict[str, Any]]] = {}
-
-    def activate_model(self, model_name: str, model_version: str, *, metadata: Optional[Mapping[str, Any]] = None) -> None:
-        key = f"{model_name}:{model_version}"
-        if metadata:
-            metadata = dict(metadata)
-        reason = metadata.get("reason") if metadata else None
-        self._activated_models[key] = reason or "activated"
-        self._activation_records[model_name] = ActivationRecord(
-            model_name=model_name,
-            version=model_version,
-            activated_at=datetime.now(UTC),
-            reason=reason,
-            metadata=metadata or {},
-        )
-        self._register_version(model_name, model_version, metadata)
-
-    @property
-    def activated_models(self) -> Mapping[str, str]:
-        return dict(self._activated_models)
-
-    def latest_activation(self, model_name: str) -> Optional["ActivationRecord"]:
-        """Return details about the last activation for ``model_name``."""
-
-        record = self._activation_records.get(model_name)
-        if record is None:
-            return None
-        return record
-
-    def activation_records(self) -> Iterable["ActivationRecord"]:
-        """Iterate over activation records stored in-memory."""
-
-        return tuple(self._activation_records.values())
-
-    def list_versions(self, model_name: str) -> Iterable[Mapping[str, Any]]:
-        """Return registered versions for ``model_name``."""
-
-        entries = self._versions.get(model_name, [])
-        return tuple(dict(entry) for entry in entries)
-
-    def clear(self) -> None:
-        """Reset stored activation state and registered versions."""
-
-        self._activated_models.clear()
-        self._activation_records.clear()
-        self._versions.clear()
-
-    def list_models(self) -> Iterable[Mapping[str, Any]]:
-        """Return registered model names and metadata about their latest versions."""
-
-        models: list[Mapping[str, Any]] = []
-        for model_name, versions in self._versions.items():
-            latest_entry: Optional[Mapping[str, Any]] = None
-            if versions:
-                latest_entry = dict(versions[-1])
-                metadata = latest_entry.get("metadata") or {}
-                latest_entry = {
-                    "version": latest_entry.get("version"),
-                    "metrics": dict(latest_entry.get("metrics") or {}),
-                    "job_id": latest_entry.get("job_id"),
-                    "metadata": dict(metadata),
-                }
-            metadata = latest_entry.get("metadata") if latest_entry else {}
-            display_name = None
-            if isinstance(metadata, Mapping):
-                display_name = metadata.get("display_name") or metadata.get("name")
-            if not display_name:
-                display_name = model_name.replace("_", " ").title()
-            models.append(
-                {
-                    "name": model_name,
-                    "display_name": display_name,
-                    "latest_version": latest_entry["version"] if latest_entry else None,
-                    "latest_version_metadata": latest_entry,
-                }
-            )
-        models.sort(key=lambda entry: entry["name"].lower())
-        return tuple(models)
-
-    def _register_version(
-        self,
-        model_name: str,
-        model_version: str,
-        metadata: Optional[Mapping[str, Any]],
-    ) -> None:
-        entries = self._versions.setdefault(model_name, [])
-        normalised_metadata = dict(metadata) if metadata else {}
-        for entry in entries:
-            if entry.get("version") == model_version:
-                entry.setdefault("metadata", normalised_metadata)
-                return
-        entries.append(
-            {
-                "model_name": model_name,
-                "version": model_version,
-                "metrics": {},
-                "job_id": None,
-                "metadata": normalised_metadata,
-            }
-        )
-
-
-@dataclass(frozen=True)
-class ActivationRecord:
-    """Container describing the last activation of a model."""
-
-    model_name: str
-    version: str
-    activated_at: datetime
-    reason: Optional[str]
-    metadata: Mapping[str, Any]
-
-
 class ModelCatalogError(Exception):
     """Raised when the model catalog cannot be assembled."""
 
@@ -1339,7 +1221,7 @@ class CeleryScheduler:
 class _Container:
     settings: AiModelOpsSettings
     scheduler: SchedulerClient
-    registry: InMemoryModelRegistry
+    registry: "TrendModelRegistry"
     event_publisher: StructuredEventPublisher
     news_catalog: NewsModelCatalog
     news_bridge: NewsActivationBridge
@@ -1618,6 +1500,8 @@ def _build_settings() -> AiModelOpsSettings:
         "namespace": file_data.get("namespace", "ai_model_ops"),
         "progress_channel": file_data.get("progress_channel", "ai_model_ops.progress"),
         "result_channel": file_data.get("result_channel", "ai_model_ops.result"),
+        "activation_channel": _env("AI_MODEL_OPS_ACTIVATION_CHANNEL")
+        or file_data.get("activation_channel", "ai_model_ops.model.activated"),
         "artifact_base_path": artifact_base_path,
         "default_resource_template": file_data.get("default_resource_template", "standard-gpu"),
         "default_hyperparam_algorithm": file_data.get("default_hyperparam_algorithm", "bayesian"),
@@ -1679,7 +1563,6 @@ def _get_container() -> _Container:
         scheduler = InMemoryScheduler(event_publisher, settings)
     else:
         raise ValueError(f"Unsupported AI Model Ops scheduler backend: {scheduler_backend}")
-    registry = InMemoryModelRegistry()
     news_catalog = NewsModelCatalog()
     news_bridge = NewsActivationBridge(news_catalog, settings.news_integration.activation_channel)
     templates_path = _resolve_templates_path(settings.resource_templates_path)
@@ -1691,6 +1574,7 @@ def _get_container() -> _Container:
     from src.ai.trend_probability.registry import TrendModelRegistry as _TrendModelRegistry
 
     trend_registry = _TrendModelRegistry.from_settings(settings)
+    registry = trend_registry
     model_catalog_service = ModelCatalogService(settings=settings, registry=trend_registry)
     return _Container(
         settings=settings,
@@ -1717,7 +1601,7 @@ def get_event_publisher() -> StructuredEventPublisher:
     return _get_container().event_publisher
 
 
-def get_model_registry() -> InMemoryModelRegistry:
+def get_model_registry() -> "TrendModelRegistry":
     return _get_container().registry
 
 

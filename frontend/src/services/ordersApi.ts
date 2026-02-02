@@ -140,15 +140,15 @@ const requestJson = async <T>(
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
-      // ignore parsing errors
+    } catch (_error) {
+      void _error;
     }
     throw new OrdersApiError(detail, response.status);
   }
 
   try {
     return (await response.json()) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new OrdersApiError('解析订单服务响应失败', response.status);
   }
 };

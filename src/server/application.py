@@ -53,6 +53,7 @@ from .orders import OrderServiceClient
 from .orders_stream import OrdersSnapshotBroadcaster
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient, extract_stop_levels_from_runtime, merge_stop_levels_into_metrics
+from .predictive_inference import PredictiveInferenceClient, PredictiveInferenceEngine
 from .ai_model_ops import ModelOpsServiceClient
 from .ai_model_ops_store import JobEventStore
 from .news import NewsServiceClient
@@ -114,6 +115,12 @@ from .websocket import (
 )
 from .telemetry import track_server_start
 from .routes import include_routes
+from src.strategies.predictive_strategy import (
+    FusionConfig,
+    FusionStrategy,
+    PredictiveModelRepository,
+    PredictiveModelState,
+)
 
 
 __all__ = ["create_app"]
@@ -125,6 +132,74 @@ _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
 
 _DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
+
+
+def _predictive_extract_stage(
+    result: Mapping[str, object], stage: str
+) -> Mapping[str, object]:
+    payload = result.get(stage)
+    if isinstance(payload, Mapping):
+        return payload
+    return {}
+
+
+def _predictive_extract_metrics(stage: Mapping[str, object]) -> Mapping[str, float]:
+    metrics: dict[str, float] = {}
+    for key, value in stage.items():
+        if isinstance(value, (int, float)):
+            metrics[key] = float(value)
+    return metrics
+
+
+def _predictive_build_state(
+    payload: Mapping[str, object],
+    defaults: FusionConfig,
+) -> PredictiveModelState | None:
+    status = payload.get("status")
+    if status != "succeeded":
+        return None
+    result = payload.get("result")
+    if not isinstance(result, Mapping):
+        return None
+
+    data_stage = _predictive_extract_stage(result, "data")
+    bnn_stage = _predictive_extract_stage(result, "bnn")
+    rl_stage = _predictive_extract_stage(result, "rl")
+    evaluation_stage = _predictive_extract_stage(result, "evaluation")
+
+    version = evaluation_stage.get("model_version")
+    if not isinstance(version, str) or not version:
+        return None
+
+    enabled = bool(data_stage.get("news_features_enabled", defaults.enable_news_features))
+    strategy_value = data_stage.get("fusion_strategy") or evaluation_stage.get("fusion_strategy")
+    try:
+        fusion_strategy = FusionStrategy(str(strategy_value)) if strategy_value else defaults.strategy
+    except ValueError:
+        fusion_strategy = defaults.strategy
+
+    fusion_config = FusionConfig(
+        enable_news_features=enabled,
+        strategy=fusion_strategy,
+        news_weight=float(data_stage.get("news_weight", defaults.news_weight)),
+        confidence_threshold=float(
+            data_stage.get("news_confidence_threshold", defaults.confidence_threshold)
+        ),
+        news_model_version=(
+            data_stage.get("news_model_version") or defaults.news_model_version
+        ),
+    )
+    if not enabled:
+        fusion_config = FusionConfig()
+
+    return PredictiveModelState(
+        version=version,
+        posterior_mean=float(bnn_stage.get("posterior_mean", 0.0)),
+        posterior_std=max(float(bnn_stage.get("posterior_std", 1.0)), 1e-6),
+        policy_score=float(rl_stage.get("policy_score", 0.0)),
+        fusion_config=fusion_config,
+        metrics=_predictive_extract_metrics(evaluation_stage),
+    )
 
 
 def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
@@ -505,6 +580,10 @@ def create_app(
     resources = resources or AppResources()
     if resources.ai_model_ops_event_store is None:
         resources.ai_model_ops_event_store = JobEventStore()
+    if resources.predictive_model_repository is None:
+        resources.predictive_model_repository = PredictiveModelRepository()
+    if resources.predictive_inference_engine is None:
+        resources.predictive_inference_engine = PredictiveInferenceEngine()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
     metrics: ObservabilityMetrics = resources.metrics or get_metrics()
     resources.metrics = metrics
@@ -780,6 +859,8 @@ def create_app(
         strategy_push_task: asyncio.Task | None = None
         strategy_push_stop: asyncio.Event | None = None
         orders_snapshot_broadcaster: OrdersSnapshotBroadcaster | None = None
+        predictive_listeners: list[Any] = []
+        predictive_listener_tasks: list[asyncio.Task] = []
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -1102,6 +1183,98 @@ def create_app(
                 )
                 await orders_snapshot_broadcaster.start()
                 app.state.orders_snapshot_broadcaster = orders_snapshot_broadcaster
+            predictive_repo = resources.predictive_model_repository
+            if predictive_repo is None:
+                predictive_repo = PredictiveModelRepository()
+                resources.predictive_model_repository = predictive_repo
+            predictive_defaults = FusionConfig()
+            predictive_pubsub = PubSubChannel(resources.redis_manager)
+            prefix = settings.websocket_channel_prefix or ""
+
+            def _resolve_predictive_channel(channel: str) -> str:
+                base = channel.strip()
+                if not prefix:
+                    return base
+                if base.startswith(prefix):
+                    return base
+                return f"{prefix}{base}"
+
+            async def _start_predictive_listener(
+                channel: str,
+                label: str,
+                handler: Callable[[Mapping[str, object]], None],
+            ) -> None:
+                try:
+                    listener = await predictive_pubsub.listen(channel)
+                except Exception:  # pragma: no cover - defensive guard
+                    LOGGER.exception(
+                        "Failed to subscribe to predictive %s channel %s", label, channel
+                    )
+                    return
+                predictive_listeners.append(listener)
+
+                async def _consume() -> None:
+                    try:
+                        async for message in listener:
+                            if isinstance(message, Mapping):
+                                handler(message)
+                    except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                        raise
+                    except Exception:  # pragma: no cover - defensive guard
+                        LOGGER.exception(
+                            "Predictive %s listener for channel %s failed", label, channel
+                        )
+                    finally:
+                        close = getattr(listener, "aclose", None)
+                        if callable(close):
+                            with suppress(Exception):
+                                await close()
+
+                predictive_listener_tasks.append(
+                    asyncio.create_task(
+                        _consume(),
+                        name=f"predictive-{label}-listener",
+                    )
+                )
+
+            def _handle_predictive_result(payload: Mapping[str, object]) -> None:
+                state = _predictive_build_state(payload, predictive_defaults)
+                if state is None:
+                    return
+                predictive_repo.upsert(state)
+
+            def _handle_predictive_activation(payload: Mapping[str, object]) -> None:
+                version = payload.get("model_version") or payload.get("version")
+                if not isinstance(version, str) or not version:
+                    return
+                existing = predictive_repo.get(version)
+                if existing is None:
+                    predictive_repo.upsert(
+                        PredictiveModelState(
+                            version=version,
+                            posterior_mean=0.0,
+                            posterior_std=1.0,
+                            policy_score=0.0,
+                            fusion_config=FusionConfig(),
+                            metrics={},
+                        )
+                    )
+                try:
+                    predictive_repo.activate(version)
+                except KeyError:
+                    return
+
+            await _start_predictive_listener(
+                _resolve_predictive_channel("ai_model_ops.result"),
+                "result",
+                _handle_predictive_result,
+            )
+            for activation_channel in ("ai_model_ops.model.activated", "model.activated"):
+                await _start_predictive_listener(
+                    _resolve_predictive_channel(activation_channel),
+                    "activation",
+                    _handle_predictive_activation,
+                )
 
         # Start analytics telemetry
         asyncio.create_task(track_server_start())
@@ -1160,6 +1333,18 @@ def create_app(
                 redis_forward_stop.set()
             if redis_forward_task is not None:
                 await redis_forward_task
+            if predictive_listener_tasks:
+                for task in predictive_listener_tasks:
+                    task.cancel()
+                for task in predictive_listener_tasks:
+                    with suppress(asyncio.CancelledError):
+                        await task
+            if predictive_listeners:
+                for listener in predictive_listeners:
+                    close = getattr(listener, "aclose", None)
+                    if callable(close):
+                        with suppress(Exception):
+                            await close()
             if strategy_push_stop is not None:
                 strategy_push_stop.set()
             if strategy_push_task is not None:
@@ -1189,6 +1374,8 @@ def create_app(
     app.state.resources = resources
     app.state.service_discovery_snapshot = discovery_snapshot
     app.state.metrics = metrics
+    app.state.predictive_model_repository = resources.predictive_model_repository
+    app.state.predictive_inference_engine = resources.predictive_inference_engine
 
     hub = resources.websocket_hub or WebSocketHub()
 
@@ -2047,6 +2234,36 @@ def create_app(
         else:
             app.state.news_service_client_url = None
             app.state.news_service_client_timeout = None
+
+        predictive_repository = resources.predictive_model_repository
+        if predictive_repository is None:
+            predictive_repository = PredictiveModelRepository()
+            resources.predictive_model_repository = predictive_repository
+        app.state.predictive_model_repository = predictive_repository
+
+        inference_engine = resources.predictive_inference_engine
+        if inference_engine is None:
+            inference_engine = PredictiveInferenceEngine()
+            resources.predictive_inference_engine = inference_engine
+        app.state.predictive_inference_engine = inference_engine
+
+        predictive_inference_client = None
+        if ai_model_ops_client is not None:
+            predictive_inference_client = PredictiveInferenceClient(
+                ai_model_ops_client,
+                inference_engine,
+            )
+        app.state.predictive_inference_client = predictive_inference_client
+
+        runtime_dependencies = getattr(app.state, "strategy_runtime_dependencies", None)
+        if runtime_dependencies is None:
+            runtime_dependencies = {}
+            app.state.strategy_runtime_dependencies = runtime_dependencies
+        runtime_dependencies["predictive_model_repository"] = predictive_repository
+        if predictive_inference_client is not None:
+            runtime_dependencies["predictive_inference_client"] = predictive_inference_client
+        else:
+            runtime_dependencies.pop("predictive_inference_client", None)
 
         if backfill_worker is not None and not backfill_handlers_registered:
             app.add_event_handler("startup", _start_backfill_worker)

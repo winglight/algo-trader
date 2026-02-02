@@ -312,11 +312,11 @@ await (async () => {
   const originalSetTimeout = timerHost.setTimeout;
   const originalClearTimeout = timerHost.clearTimeout;
   let scheduledReconnects = 0;
-  timerHost.setTimeout = ((callback: TimerHandler, delay?: number | string) => {
+  timerHost.setTimeout = ((_callback: TimerHandler, _delay?: number | string) => {
     scheduledReconnects += 1;
     return scheduledReconnects as unknown as ReturnType<typeof setTimeout>;
   }) as unknown as typeof setTimeout;
-  timerHost.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+  timerHost.clearTimeout = ((_id: ReturnType<typeof setTimeout>) => {
     /* noop */
   }) as unknown as typeof clearTimeout;
 
@@ -913,11 +913,11 @@ await (async () => {
   const timeouts: number[] = [];
   const originalSetTimeout = timerHost.setTimeout;
   const originalClearTimeout = timerHost.clearTimeout;
-  timerHost.setTimeout = ((callback: TimerHandler, delay?: number | string) => {
+  timerHost.setTimeout = ((_callback: TimerHandler, delay?: number | string) => {
     timeouts.push(Number(delay ?? 0));
     return timeouts.length as number;
   }) as typeof setTimeout;
-  timerHost.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+  timerHost.clearTimeout = ((_id: ReturnType<typeof setTimeout>) => {
     /* noop */
   }) as typeof clearTimeout;
 

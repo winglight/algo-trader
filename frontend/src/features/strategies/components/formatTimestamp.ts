@@ -74,7 +74,7 @@ export const formatTimestamp = (
     if (!Number.isNaN(date.getTime())) {
       return date.toLocaleString(locale, { ...TIMESTAMP_FORMAT, timeZone: preferredTimeZone ?? undefined });
     }
-  } catch (error) {
+  } catch (_error) {
     // Ignore parsing fallback errors and return the original value below.
   }
 

@@ -69,7 +69,7 @@ const requestJson = async <T>(
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
+    } catch (_error) {
       // ignore parsing errors
     }
     throw new NotificationSettingsApiError(detail, response.status);
@@ -77,7 +77,7 @@ const requestJson = async <T>(
 
   try {
     return (await response.json()) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new NotificationSettingsApiError('解析通知设置响应失败', response.status);
   }
 };
