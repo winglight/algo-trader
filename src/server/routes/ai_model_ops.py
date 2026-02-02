@@ -137,8 +137,10 @@ def _get_event_store(request: Request) -> JobEventStore:
 def _get_inference_engine(request: Request) -> PredictiveInferenceEngine:
     engine = getattr(request.app.state, "predictive_inference_engine", None)
     if engine is None:
-        engine = PredictiveInferenceEngine()
-        request.app.state.predictive_inference_engine = engine
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Predictive inference engine is not available on this server instance.",
+        )
     return engine
 
 
