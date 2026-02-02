@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import random
 import json
+import os
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping, MutableMapping, Optional, Sequence
@@ -14,14 +15,14 @@ from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from src.ai.trend_probability.models.bnn import BNNModel, summarise_predictions
 from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
-from src.ai.trend_probability.models.rl import RLAgent
 from src.ai.trend_probability.registry import TrendModelRegistry
 from .evaluator import Evaluator
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle safe typing
     from src.ai_model_ops.runtime.training_runner import StageDefinition
+    from src.ai.trend_probability.models.bnn import BNNModel
+    from src.ai.trend_probability.models.rl import RLAgent
 
 
 @dataclass
@@ -41,8 +42,8 @@ class Trainer:
         *,
         dataset_manager: DatasetManager,
         event_publisher: StructuredEventPublisher,
-        bnn_model: BNNModel,
-        rl_agent: RLAgent,
+        bnn_model: "BNNModel | None",
+        rl_agent: "RLAgent | None",
         evaluator: Evaluator,
         loop_config: TrainingLoopConfig,
     ) -> None:
@@ -69,8 +70,22 @@ class Trainer:
         bnn_config = BNNConfig(input_size=6)
         rl_config = RLConfig(state_size=6)
         loop_config = TrainingLoopConfig()
-        bnn_model = BNNModel(bnn_config)
-        rl_agent = RLAgent(rl_config)
+        bnn_model = None
+        rl_agent = None
+        try:
+            from src.ai.trend_probability.models.bnn import BNNModel
+            from src.ai.trend_probability.models.rl import RLAgent
+            device_override = os.environ.get("TORCH_DEVICE")
+            if device_override:
+                resolved_device = device_override
+            else:
+                import torch
+                resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
+            bnn_model = BNNModel(BNNConfig(**{**bnn_config.__dict__, "device": resolved_device}))
+            rl_agent = RLAgent(RLConfig(**{**rl_config.__dict__, "device": resolved_device}))
+        except Exception:
+            bnn_model = None
+            rl_agent = None
         evaluator = Evaluator(registry, registry_settings=settings.registry)
         return cls(
             dataset_manager=dataset_manager,
@@ -84,12 +99,13 @@ class Trainer:
     def build_stage_definitions(self) -> Sequence[StageDefinition]:
         from src.ai_model_ops.runtime.training_runner import StageDefinition
 
-        return (
-            StageDefinition(name="data", handler=self._data_stage),
-            StageDefinition(name="bnn", handler=self._bnn_stage),
-            StageDefinition(name="rl", handler=self._rl_stage),
-            StageDefinition(name="evaluation", handler=self._evaluation_stage),
-        )
+        stages = [StageDefinition(name="data", handler=self._data_stage)]
+        if self._bnn_model is not None:
+            stages.append(StageDefinition(name="bnn", handler=self._bnn_stage))
+        if self._rl_agent is not None:
+            stages.append(StageDefinition(name="rl", handler=self._rl_stage))
+        stages.append(StageDefinition(name="evaluation", handler=self._evaluation_stage))
+        return tuple(stages)
 
     def start_training(
         self,
@@ -209,6 +225,10 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
+        if self._bnn_model is None:
+            self._artifacts.probabilities = tuple()
+            return {"status": "skipped", "reason": "torch_unavailable"}
+        from src.ai.trend_probability.models.bnn import summarise_predictions
         self._apply_hyperparameters(request)
         train_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
         val_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
@@ -232,6 +252,8 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
+        if self._rl_agent is None:
+            return {"status": "skipped", "reason": "torch_unavailable"}
         train_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
         rewards = [float(row.get("return_rate", 0.0)) for row in train_split]
         metrics = self._rl_agent.improve_policy(self._artifacts.probabilities, rewards)
@@ -262,14 +284,19 @@ class Trainer:
             eval_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
             split_name = "train"
 
-        probabilities = self._bnn_model.predict(eval_split)
+        probabilities = tuple()
+        if self._bnn_model is not None:
+            probabilities = self._bnn_model.predict(eval_split)
         report = self._evaluator.evaluate(probabilities, eval_split)
         
         # Add split info to metadata
+        policy_score = 0.0
+        if self._rl_agent is not None:
+            policy_score = self._rl_agent.state.value
         metadata = {
-            "policy_score": self._rl_agent.state.value,
+            "policy_score": policy_score,
             "evaluation_split": split_name,
-            "evaluation_rows": len(eval_split)
+            "evaluation_rows": len(eval_split),
         }
         if self._artifacts.artifact_manifest_path:
             metadata["artifact_path"] = self._artifacts.artifact_manifest_path
@@ -282,7 +309,7 @@ class Trainer:
 
         metrics = dict(report.to_mapping())
         metrics["model_version"] = version
-        metrics["policy_score"] = self._rl_agent.state.value
+        metrics["policy_score"] = policy_score
         metrics["evaluation_split"] = split_name
         metrics["fusion_strategy"] = self._fusion_config.strategy.value
         if self._artifacts.artifact_manifest_path:
@@ -333,6 +360,11 @@ class Trainer:
         if not isinstance(raw_params, Mapping):
             return
 
+        bnn_available = self._bnn_model is not None
+        rl_available = self._rl_agent is not None
+        if not bnn_available and not rl_available:
+            return
+
         bnn_overrides: dict[str, object] = {}
         rl_overrides: dict[str, object] = {}
 
@@ -343,25 +375,27 @@ class Trainer:
             elif key.startswith("rl."):
                 field = key.split(".", 1)[1]
                 rl_overrides[field] = value
-            elif hasattr(self._bnn_model.config, key):
+            elif bnn_available and hasattr(self._bnn_model.config, key):
                 bnn_overrides[key] = value
-            elif hasattr(self._rl_agent.config, key):
+            elif rl_available and hasattr(self._rl_agent.config, key):
                 rl_overrides[key] = value
 
-        if bnn_overrides:
+        if bnn_overrides and bnn_available:
             base = self._bnn_model.config
             coerced = {
                 field: self._coerce_type(getattr(base, field), value)
                 for field, value in bnn_overrides.items()
             }
+            from src.ai.trend_probability.models.bnn import BNNModel
             self._bnn_model = BNNModel(BNNConfig(**{**base.__dict__, **coerced}))
 
-        if rl_overrides:
+        if rl_overrides and rl_available:
             base = self._rl_agent.config
             coerced = {
                 field: self._coerce_type(getattr(base, field), value)
                 for field, value in rl_overrides.items()
             }
+            from src.ai.trend_probability.models.rl import RLAgent
             self._rl_agent = RLAgent(RLConfig(**{**base.__dict__, **coerced}))
 
     @staticmethod

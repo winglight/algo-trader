@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import textwrap
 from datetime import UTC, datetime, timedelta
@@ -42,7 +43,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--timeframe", default="1h", help="Candle timeframe identifier.")
     train_parser.add_argument("--rows", type=int, default=256, help="Number of synthetic rows when generating mock data")
     train_parser.add_argument("--job-id", default=None, help="Optional job identifier to reuse.")
-    train_parser.add_argument("--output-dir", default="training_summaries", help="Directory where summaries should be written")
+    train_parser.add_argument("--output-dir", default="data/training_summaries", help="Directory where summaries should be written")
     train_parser.add_argument(
         "--use-ai-model-ops",
         action="store_true",
@@ -81,6 +82,41 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     self_check_parser.add_argument("--strict", action="store_true", help="Treat warnings as failures")
 
     return parser
+
+
+def _collect_runtime_environment() -> Mapping[str, object]:
+    info: dict[str, object] = {
+        "python_executable": sys.executable,
+        "python_version": sys.version.split()[0],
+        "cwd": str(Path.cwd()),
+    }
+    device_override = os.environ.get("TORCH_DEVICE")
+    if device_override:
+        info["torch_device_override"] = device_override
+    try:
+        import torch
+    except Exception as exc:
+        info["torch_available"] = False
+        info["torch_error"] = f"{type(exc).__name__}: {exc}"
+        return info
+
+    info["torch_available"] = True
+    info["torch_version"] = torch.__version__
+    info["cuda_available"] = torch.cuda.is_available()
+    info["cuda_version"] = getattr(torch.version, "cuda", None)
+    if torch.cuda.is_available():
+        device_count = torch.cuda.device_count()
+        info["cuda_device_count"] = device_count
+        if device_count:
+            info["cuda_device_name"] = torch.cuda.get_device_name(0)
+    return info
+
+
+def _ensure_torch_ready() -> None:
+    runtime = _collect_runtime_environment()
+    print(json.dumps({"runtime": runtime}, indent=2, ensure_ascii=False))
+    if not runtime.get("torch_available"):
+        raise SystemExit(f"Torch import failed: {runtime.get('torch_error')}")
 
 
 def _load_model_config(model: str, config_path: str | None) -> tuple[Mapping[str, Any], Path]:
@@ -301,6 +337,7 @@ def _load_prediction_payload(path: Path) -> Mapping[str, PredictionResult]:
 
 
 def _handle_train(args: argparse.Namespace) -> int:
+    _ensure_torch_ready()
     model_config, config_path = _load_model_config(args.model, args.config)
     job_id = args.job_id or str(uuid4())
     payload = _build_training_payload(args, model_config, job_id=job_id)

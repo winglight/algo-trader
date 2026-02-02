@@ -5,7 +5,6 @@ numpy
 redis
 pyyaml
 httpx
-torch
 celery
 pyarrow
 mlflow

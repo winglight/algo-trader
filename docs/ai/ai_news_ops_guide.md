@@ -4,6 +4,15 @@
 
 ---
 
+## 0. 环境准备
+
+确保已安装所有必要的依赖项。可以使用 `requirements/ai_news_requirements.txt` 安装：
+
+```bash
+pip install -r requirements/ai_news_requirements.txt
+conda install -y pytorch torchvision torchaudio pytorch-cuda=12.4 -c pytorch -c nvidia
+```
+
 ## 1. 数据集准备 (Dataset Preparation)
 
 在开始训练之前，必须先准备好训练集（Train）、验证集（Validation）和测试集（Test）。系统提供了 **Generate Training Split** 功能来完成此工作。
