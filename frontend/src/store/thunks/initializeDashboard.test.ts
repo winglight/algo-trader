@@ -7,12 +7,6 @@ import type {
 
 const { resolveInitialSymbol } = __TESTING__;
 
-const assert = (condition: unknown, message: string): void => {
-  if (!condition) {
-    throw new Error(message);
-  }
-};
-
 const assertEqual = (actual: unknown, expected: unknown, message: string): void => {
   if (actual !== expected) {
     throw new Error(`${message}\nExpected: ${expected}\nReceived: ${actual}`);

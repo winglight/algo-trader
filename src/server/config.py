@@ -21,7 +21,6 @@ from .websocket import MARKET_DATA_BACKFILL_TOPIC_PREFIX
 __all__ = [
     "AppSettings",
     "ManagedServiceConfig",
-    "RiskDefaults",
     "ServiceDocConfig",
     "WebSocketChannelMapping",
     "load_app_settings",
@@ -42,57 +41,6 @@ class WebSocketChannelMapping:
 
     source: str
     target: str
-
-
-@dataclass(slots=True, frozen=True)
-class RiskDefaults:
-    """Expose backend-configured risk defaults to the frontend."""
-
-    stop_loss_ratio: float = 0.05
-    take_profit_ratio: float = 0.05
-    price_threshold: float = 0.02
-    enable_trailing_sl_tp: bool = True
-    leverage_index_default: float = 20.0
-    leverage_index_micro_default: float = 20.0
-    leverage_es: float = 20.0
-    leverage_mes: float = 20.0
-    leverage_nq: float = 20.0
-    leverage_mnq: float = 20.0
-    leverage_ym: float = 20.0
-    leverage_mym: float = 20.0
-    leverage_rty: float = 20.0
-    leverage_m2k: float = 20.0
-    leverage_vx: float = 10.0
-    cb_daily_r: float = 3.0
-    cb_streak: int = 3
-    risk_per_trade_r: float = 0.005
-    rv_ref_value: float = 1.0
-    rv_ref_method: str = "static"
-    vol_window: int = 20
-    dd_step: float = 0.05
-    dd_max_steps: int = 4
-    dd_scale: float = 0.5
-    contract_rounding: str = "floor"
-
-    def leverage_overrides(self) -> dict[str, float]:
-        """Return explicit leverage overrides keyed by common futures symbols."""
-
-        overrides: dict[str, float] = {}
-        pairs = {
-            "ES": self.leverage_es,
-            "MES": self.leverage_mes,
-            "NQ": self.leverage_nq,
-            "MNQ": self.leverage_mnq,
-            "YM": self.leverage_ym,
-            "MYM": self.leverage_mym,
-            "RTY": self.leverage_rty,
-            "M2K": self.leverage_m2k,
-            "VX": self.leverage_vx,
-        }
-        for symbol, value in pairs.items():
-            if value > 0:
-                overrides[symbol] = value
-        return overrides
 
 
 @dataclass(slots=True, frozen=True)
@@ -166,7 +114,6 @@ class AppSettings:
     ai_model_ops_request_timeout: float = 5.0
     news_service_url: str | None = None
     news_service_request_timeout: float = 5.0
-    risk_defaults: RiskDefaults = field(default_factory=RiskDefaults)
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -821,81 +768,6 @@ def load_app_settings(
         default=defaults.price_normalization_rules,
     )
 
-    risk_defaults = RiskDefaults(
-        stop_loss_ratio=_coerce_float(
-            env.get("STOP_LOSS_RATIO"), defaults.risk_defaults.stop_loss_ratio
-        ),
-        take_profit_ratio=_coerce_float(
-            env.get("TAKE_PROFIT_RATIO"), defaults.risk_defaults.take_profit_ratio
-        ),
-        price_threshold=_coerce_float(
-            env.get("PRICE_THRESHOLD"), defaults.risk_defaults.price_threshold
-        ),
-        enable_trailing_sl_tp=_coerce_bool(
-            env.get("ENABLE_TRAILING_SL_TP"),
-            defaults.risk_defaults.enable_trailing_sl_tp,
-        ),
-        leverage_index_default=_coerce_float(
-            env.get("LEVERAGE_INDEX_DEFAULT"),
-            defaults.risk_defaults.leverage_index_default,
-        ),
-        leverage_index_micro_default=_coerce_float(
-            env.get("LEVERAGE_INDEX_MICRO_DEFAULT"),
-            defaults.risk_defaults.leverage_index_micro_default,
-        ),
-        leverage_es=_coerce_float(
-            env.get("LEVERAGE_ES"), defaults.risk_defaults.leverage_es
-        ),
-        leverage_mes=_coerce_float(
-            env.get("LEVERAGE_MES"), defaults.risk_defaults.leverage_mes
-        ),
-        leverage_nq=_coerce_float(
-            env.get("LEVERAGE_NQ"), defaults.risk_defaults.leverage_nq
-        ),
-        leverage_mnq=_coerce_float(
-            env.get("LEVERAGE_MNQ"), defaults.risk_defaults.leverage_mnq
-        ),
-        leverage_ym=_coerce_float(
-            env.get("LEVERAGE_YM"), defaults.risk_defaults.leverage_ym
-        ),
-        leverage_mym=_coerce_float(
-            env.get("LEVERAGE_MYM"), defaults.risk_defaults.leverage_mym
-        ),
-        leverage_rty=_coerce_float(
-            env.get("LEVERAGE_RTY"), defaults.risk_defaults.leverage_rty
-        ),
-        leverage_m2k=_coerce_float(
-            env.get("LEVERAGE_M2K"), defaults.risk_defaults.leverage_m2k
-        ),
-        leverage_vx=_coerce_float(
-            env.get("LEVERAGE_VX"), defaults.risk_defaults.leverage_vx
-        ),
-        cb_daily_r=_coerce_float(
-            env.get("CB_DAILY_R"), defaults.risk_defaults.cb_daily_r
-        ),
-        cb_streak=_coerce_int(env.get("CB_STREAK"), defaults.risk_defaults.cb_streak),
-        risk_per_trade_r=_coerce_float(
-            env.get("RISK_PER_TRADE_R"), defaults.risk_defaults.risk_per_trade_r
-        ),
-        rv_ref_value=_coerce_float(
-            env.get("RV_REF_VALUE"), defaults.risk_defaults.rv_ref_value
-        ),
-        rv_ref_method=_coerce_str(
-            env.get("RV_REF_METHOD"), defaults.risk_defaults.rv_ref_method
-        ),
-        vol_window=_coerce_int(
-            env.get("VOL_WINDOW"), defaults.risk_defaults.vol_window
-        ),
-        dd_step=_coerce_float(env.get("DD_STEP"), defaults.risk_defaults.dd_step),
-        dd_max_steps=_coerce_int(
-            env.get("DD_MAX_STEPS"), defaults.risk_defaults.dd_max_steps
-        ),
-        dd_scale=_coerce_float(env.get("DD_SCALE"), defaults.risk_defaults.dd_scale),
-        contract_rounding=_coerce_str(
-            env.get("CONTRACT_ROUNDING"), defaults.risk_defaults.contract_rounding
-        ),
-    )
-
     return AppSettings(
         app_name=app_name,
         version=version,
@@ -961,6 +833,5 @@ def load_app_settings(
         ai_model_ops_request_timeout=ai_model_ops_request_timeout,
         news_service_url=news_service_url,
         news_service_request_timeout=news_service_request_timeout,
-        risk_defaults=risk_defaults,
         price_normalization_rules=price_normalization_rules,
     )

@@ -59,7 +59,7 @@ const formatAssociatedTrades = (value: unknown): string => {
   if (value && typeof value === 'object') {
     try {
       return JSON.stringify(value);
-    } catch (error) {
+    } catch (_error) {
       return '';
     }
   }

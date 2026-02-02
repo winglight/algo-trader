@@ -76,17 +76,6 @@ const formatTimestamp = (value: string | null | undefined): string => {
   return new Date(parsed).toLocaleString();
 };
 
-const formatDateLabel = (value: string | null | undefined): string | null => {
-  if (!value) {
-    return null;
-  }
-  const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) {
-    return value;
-  }
-  return new Date(parsed).toISOString().slice(0, 10);
-};
-
 const formatFileSize = (value: number | null | undefined): string => {
   if (value == null || !Number.isFinite(value)) {
     return '—';
@@ -1045,7 +1034,7 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
       const message = err instanceof Error ? err.message : '刷新订阅列表失败';
       dispatch(setMarketDataSubscriptionsStatus({ status: 'idle', error: message }));
     }
-  }, [dispatch, token]);
+  }, [dispatch, token, memoizedSubscriptions, mergeSubscriptionLists]);
 
   const handleToggleStreaming = useCallback(() => {
     dispatch(setMarketDataSubscriptionsStreamingEnabled(!streamingEnabled));

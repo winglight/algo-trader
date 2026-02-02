@@ -127,7 +127,7 @@ const fetchJson = async <T>(
       data: JSON.parse(text) as T,
       serviceStatus: response.headers.get('X-Account-Service-Status')
     };
-  } catch (error) {
+  } catch (_error) {
     throw new AccountApiError('解析账户服务响应失败');
   }
 };

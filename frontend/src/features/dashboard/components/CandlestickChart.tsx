@@ -179,7 +179,7 @@ function CandlestickChart({
     return medianDelta;
   }, [data, intervalSeconds]);
 
-  const deriveMarkerPrice = (bar: MarketBar, side: 'buy' | 'sell', markerPrice?: number | null) => {
+  const deriveMarkerPrice = useCallback((bar: MarketBar, side: 'buy' | 'sell', markerPrice?: number | null) => {
     const explicitPrice = typeof markerPrice === 'number' && Number.isFinite(markerPrice)
       ? markerPrice
       : null;
@@ -198,7 +198,7 @@ function CandlestickChart({
       : high ?? open ?? close;
 
     return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : null;
-  };
+  }, []);
 
   // 计算可见数据范围
   const { visibleData, maxScrollOffset } = useMemo(() => {

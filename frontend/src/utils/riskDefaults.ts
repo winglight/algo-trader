@@ -1,5 +1,3 @@
-import type { RiskDefaults } from '@services/systemApi';
-
 const FALLBACK_STOP_LOSS_RATIO = 0.05;
 const FALLBACK_TAKE_PROFIT_RATIO = 0.05;
 const FALLBACK_DEFAULT_LEVERAGE = 1;
@@ -15,6 +13,13 @@ const FALLBACK_LEVERAGE_OVERRIDES: Record<string, number> = {
   M2K: 20,
   VX: 10
 };
+
+export interface RiskDefaults {
+  stopLossRatio: number;
+  takeProfitRatio: number;
+  leverageIndexDefault: number;
+  leverageOverrides: Record<string, number>;
+}
 
 const extractRootSymbol = (symbol: string | null | undefined): string | null => {
   if (!symbol) {

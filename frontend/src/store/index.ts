@@ -8,8 +8,6 @@ import ordersReducer from './slices/ordersSlice';
 import realtimeReducer from './slices/realtimeSlice';
 import riskReducer from './slices/riskSlice';
 import strategiesReducer from './slices/strategiesSlice';
-import optimizerReducer from './slices/optimizerSlice';
-import optimizerPlansReducer from './slices/optimizerPlansSlice';
 import uiReducer from './slices/uiSlice';
 import documentationReducer from './slices/documentationSlice';
 import systemReducer from './slices/systemSlice';
@@ -30,8 +28,6 @@ export const store = configureStore({
     notificationSettings: notificationSettingsReducer,
     market: marketReducer,
     realtime: realtimeReducer,
-    optimizer: optimizerReducer,
-    optimizerPlans: optimizerPlansReducer,
     documentation: documentationReducer,
     system: systemReducer,
     logs: logsReducer,

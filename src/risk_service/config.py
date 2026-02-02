@@ -85,7 +85,7 @@ class RiskServiceSettings:
     account_positions_channel: str = "account.positions"
     account_snapshots_channel: str = "account.snapshots"
     orders_poll_interval_seconds: float = 10.0
-    market_timezone: str = "UTC"
+    market_timezone: str = "America/New_York"
     exit_cooldown_seconds: float = 60.0
     exit_position_epsilon: float = 1e-4
     price_normalization_rules: Mapping[str, float] = field(

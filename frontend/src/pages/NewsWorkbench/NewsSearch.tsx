@@ -26,7 +26,7 @@ const formatDateTime = (value: string): string => {
       return value;
     }
     return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  } catch (error) {
+  } catch (_error) {
     return value;
   }
 };
@@ -216,4 +216,3 @@ function NewsSearch({ filters, loading, news, total, lastUpdated, recentSignals,
 }
 
 export default NewsSearch;
-

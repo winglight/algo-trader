@@ -62,10 +62,6 @@ export default defineConfig({
       '/market': {
         target: devProxyTarget,
         changeOrigin: true
-      },
-      '/optimizer': {
-        target: devProxyTarget,
-        changeOrigin: true
       }
     }
   }

@@ -5925,6 +5925,16 @@ class StrategyServiceResources:
                 return
             demands = self.derive_subscription_targets(strategy)
             if not demands:
+                fallback = self.derive_subscription_target(strategy)
+                if fallback.is_active():
+                    metadata = self._strategy_metadata_payload(strategy.name)
+                    await coordinator.ensure(
+                        strategy.name,
+                        fallback,
+                        metadata=metadata,
+                        lock_timeout=20.0,
+                    )
+                    return
                 await coordinator.release(strategy.name, lock_timeout=10.0)
                 return
             metadata = self._strategy_metadata_payload(strategy.name)
@@ -6232,7 +6242,7 @@ class StrategyServiceResources:
         coordinator = self.subscription_coordinator
         if coordinator is None:
             return True
-        desired: dict[str, Sequence[StrategySubscriptionDemand] | None] = {}
+        desired: dict[str, Any] = {}
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
                 continue
@@ -6241,6 +6251,13 @@ class StrategyServiceResources:
                 continue
             demands = self.derive_subscription_targets(strategy)
             if not demands:
+                fallback = self.derive_subscription_target(strategy)
+                if fallback.is_active():
+                    if isinstance(coordinator, StrategyMarketDataCoordinator):
+                        desired[strategy.name] = [fallback]
+                    else:
+                        desired[strategy.name] = fallback
+                    continue
                 desired[strategy.name] = []
                 continue
             desired[strategy.name] = demands

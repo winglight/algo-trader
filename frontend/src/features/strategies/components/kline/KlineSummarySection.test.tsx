@@ -115,7 +115,6 @@ const aggregationOptions = [
       onIntervalCancel={() => undefined}
       onLookbackCancel={() => undefined}
       onAggregationCancel={() => undefined}
-      optimizerAssessment={{ issues: [], filePath: '/tmp/optimizer.json' }}
     />
   );
 
@@ -133,8 +132,6 @@ const aggregationOptions = [
     assert(screen.getByText('测试策略描述'), 'should render description');
     assert(screen.getByText('19:00 → 20:00'), 'should render secondary schedule badge');
     assert(screen.getByText('保存成功'), 'should render summary status message');
-    assert(screen.getByText('优化器输出已保存：/tmp/optimizer.json'), 'should render optimizer success message');
-
     const editButton = screen.getByRole('button', { name: '编辑' });
     await user.click(editButton);
     assert(startEditCalls.length === 1, 'clicking edit should invoke handler');
@@ -216,7 +213,6 @@ const aggregationOptions = [
       onIntervalCancel={() => undefined}
       onLookbackCancel={() => undefined}
       onAggregationCancel={() => undefined}
-      optimizerAssessment={{ issues: ['参数缺失', '数据不足'], filePath: null }}
       placeholder="例如：MNQ"
     />
   );
@@ -237,8 +233,6 @@ const aggregationOptions = [
     assert(screen.getByText('未配置'), 'should render fallback interval label');
     assert(screen.getByText('默认全天'), 'should render default schedule hint');
     assert(screen.getByText('暂无描述'), 'should render description fallback');
-    assert(screen.getByText('参数缺失；数据不足'), 'should render optimizer issues message');
-
     const editButton = screen.getByRole('button', { name: '编辑' });
     assert(editButton.hasAttribute('disabled'), 'edit button should be disabled while editing');
   } finally {
@@ -370,7 +364,6 @@ const aggregationOptions = [
         canEditInterval={true}
         canEditLookback={true}
         canEditAggregation={true}
-        optimizerAssessment={null}
         placeholder="例如：MNQ"
       />
     );
@@ -420,4 +413,3 @@ const aggregationOptions = [
     container.remove();
   }
 })();
-

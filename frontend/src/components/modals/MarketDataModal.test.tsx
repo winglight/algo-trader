@@ -218,14 +218,11 @@ await (async () => {
   );
   const user = userEvent.setup({ document: window.document });
   await clickCoverageTab(user);
-  let initialLastRefreshedText = '';
-
   await waitFor(() => {
     const refreshValue = document.querySelector('.refreshValue') as HTMLElement | null;
     if (!refreshValue || !refreshValue.textContent || refreshValue.textContent.trim() === '—') {
       throw new Error('Coverage refresh timestamp should be visible');
     }
-    initialLastRefreshedText = refreshValue.textContent.trim();
   });
 
   const symbolButton = (await waitFor(() => {

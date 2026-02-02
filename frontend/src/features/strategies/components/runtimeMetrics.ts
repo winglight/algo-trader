@@ -647,7 +647,7 @@ const formatPhaseMetricValue = (value: unknown): string => {
   if (typeof value === 'object') {
     try {
       return JSON.stringify(value);
-    } catch (error) {
+    } catch (_error) {
       return '[object]';
     }
   }
@@ -681,7 +681,7 @@ const formatLogMetricValue = (value: unknown): string => {
   if (typeof value === 'object') {
     try {
       return JSON.stringify(value);
-    } catch (error) {
+    } catch (_error) {
       return '[object]';
     }
   }

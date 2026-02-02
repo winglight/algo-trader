@@ -31,7 +31,7 @@ const withJson = async <T>(response: Response): Promise<T> => {
   }
   try {
     return JSON.parse(text) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new AuthApiError('Failed to parse authentication response');
   }
 };

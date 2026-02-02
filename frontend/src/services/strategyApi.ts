@@ -439,8 +439,8 @@ const requestJson = async <T>(
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
-      // ignore parsing errors, keep default detail
+    } catch (_error) {
+      void _error;
     }
     throw new StrategyApiError(detail, response.status);
   }
@@ -452,7 +452,7 @@ const requestJson = async <T>(
 
   try {
     return JSON.parse(text) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new StrategyApiError('解析策略服务响应失败', response.status);
   }
 };
@@ -3614,7 +3614,7 @@ const parseScreenerMetadataPayload = (
     }
     try {
       return JSON.parse(rawText) as Record<string, unknown>;
-    } catch (error) {
+    } catch (_error) {
       return null;
     }
   })();
@@ -3681,7 +3681,7 @@ const parseScreenerMetadataPayload = (
       scanCodes,
       filters
     };
-  } catch (error) {
+  } catch (_error) {
     return {
       source,
       raw,

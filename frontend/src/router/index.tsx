@@ -1,15 +1,11 @@
 import { lazy } from 'react';
-import { useRoutes, RouteObject, Navigate } from 'react-router-dom';
+import { useRoutes, RouteObject } from 'react-router-dom';
 import RouteError from '@components/layout/RouteError';
 import DashboardPage from '@pages/DashboardPage';
 
 const OrdersPage = lazy(() => import('@pages/OrdersPage'));
 const RiskRulesPage = lazy(() => import('@pages/RiskRulesPage'));
 const StrategiesPage = lazy(() => import('@pages/StrategiesPage'));
-const OptimizerPlansPage = lazy(() => import('@pages/OptimizerPlansPage'));
-const OptimizerPlanComparePage = lazy(() => import('@pages/OptimizerPlanComparePage'));
-const OptimizerPlanDetailPage = lazy(() => import('@pages/OptimizerPlanDetailPage'));
-const OptimizerPlanEditPage = lazy(() => import('@pages/OptimizerPlanEditPage'));
 const SettingsPage = lazy(() => import('@pages/SettingsPage'));
 const LogsPage = lazy(() => import('@pages/LogsPage'));
 const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
@@ -52,11 +48,6 @@ const baseRoutes: RouteObject[] = [
     errorElement: <RouteError />
   },
   {
-    path: '/optimizer',
-    element: <Navigate to="/optimizer/plans" replace />,
-    errorElement: <RouteError />
-  },
-  {
     path: '/model-ops',
     element: <ModelOpsWorkbenchPage />,
     errorElement: <RouteError />
@@ -64,31 +55,6 @@ const baseRoutes: RouteObject[] = [
   {
     path: '/news-workbench',
     element: <NewsWorkbenchPage />,
-    errorElement: <RouteError />
-  },
-  {
-    path: '/optimizer/plans',
-    element: <OptimizerPlansPage />,
-    errorElement: <RouteError />
-  },
-  {
-    path: '/optimizer/compare',
-    element: <OptimizerPlanComparePage />,
-    errorElement: <RouteError />
-  },
-  {
-    path: '/optimizer/plans/new',
-    element: <OptimizerPlanEditPage />,
-    errorElement: <RouteError />
-  },
-  {
-    path: '/optimizer/plans/:planId/edit',
-    element: <OptimizerPlanEditPage />,
-    errorElement: <RouteError />
-  },
-  {
-    path: '/optimizer/plans/:planId',
-    element: <OptimizerPlanDetailPage />,
     errorElement: <RouteError />
   },
   {

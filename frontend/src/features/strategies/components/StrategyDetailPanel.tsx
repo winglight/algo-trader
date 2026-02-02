@@ -981,7 +981,7 @@ const formatRiskDetailValue = (value: unknown): string => {
   }
   try {
     return JSON.stringify(value);
-  } catch (error) {
+  } catch (_error) {
     return String(value);
   }
 };
@@ -1412,7 +1412,7 @@ const toParameterInputString = (value: unknown): string => {
   if (typeof value === 'object') {
     try {
       return JSON.stringify(value);
-    } catch (error) {
+    } catch (_error) {
       return '';
     }
   }
@@ -1432,7 +1432,7 @@ const formatParameterValueDisplay = (value: unknown): string => {
   if (typeof value === 'object') {
     try {
       return JSON.stringify(value);
-    } catch (error) {
+    } catch (_error) {
       return '—';
     }
   }
@@ -1490,7 +1490,7 @@ const parseParameterInputValue = (
         throw new Error('请输入有效的 JSON 对象');
       }
       return parsed;
-    } catch (error) {
+    } catch (_error) {
       throw new Error('请输入有效的 JSON 对象');
     }
   }
@@ -1502,7 +1502,7 @@ const parseParameterInputValue = (
           throw new Error('请输入有效的列表');
         }
         return parsed;
-      } catch (error) {
+      } catch (_error) {
         throw new Error('请输入有效的列表');
       }
     }
@@ -1785,7 +1785,7 @@ const CalendarView = ({
       monthIndex,
       days: monthEntry?.days ?? []
     };
-  }, [calendar, selectedPeriod]);
+  }, [calendar, selectedPeriod, timezone]);
 
   const cells = useMemo(
     () =>
@@ -2346,24 +2346,27 @@ function StrategyDetailPanel({
       ? (detailParameters['strategy_type'] as string)
       : null;
 
-  const getParameterValue = (name: string): string | null => {
-    if (detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, name)) {
-      const value = detailParameters[name];
-      if (value === null || value === undefined) {
-        return null;
+  const getParameterValue = useCallback(
+    (name: string): string | null => {
+      if (detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, name)) {
+        const value = detailParameters[name];
+        if (value === null || value === undefined) {
+          return null;
+        }
+        return typeof value === 'string' ? value : String(value);
       }
-      return typeof value === 'string' ? value : String(value);
-    }
-    const parameterEntry = strategy?.parameters?.find((parameter) => parameter.name === name);
-    if (parameterEntry) {
-      const value = parameterEntry.value ?? parameterEntry.defaultValue ?? null;
-      if (value === null || value === undefined) {
-        return null;
+      const parameterEntry = strategy?.parameters?.find((parameter) => parameter.name === name);
+      if (parameterEntry) {
+        const value = parameterEntry.value ?? parameterEntry.defaultValue ?? null;
+        if (value === null || value === undefined) {
+          return null;
+        }
+        return typeof value === 'string' ? value : String(value);
       }
-      return typeof value === 'string' ? value : String(value);
-    }
-    return null;
-  };
+      return null;
+    },
+    [detailParameters, strategy?.parameters]
+  );
 
   const parameterDataSource = getParameterValue('data_source');
 
@@ -2534,7 +2537,7 @@ function StrategyDetailPanel({
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
-  }, [strategy?.id]);
+  }, [strategy?.id, setSelectedPeriod]);
 
   useEffect(() => {
     setLoadedSections({});
@@ -2641,7 +2644,7 @@ function StrategyDetailPanel({
         setSectionLoading((prev) => ({ ...prev, [section]: false }));
       }
     },
-    [dispatch, strategy?.id, selectedPeriod, performanceFromStore?.calendar]
+    [dispatch, strategy?.id, selectedPeriod, performanceFromStore?.calendar, isScreenerStrategy]
   );
 
   const detailRequestingRef = useRef<boolean>(false);
@@ -2728,9 +2731,11 @@ function StrategyDetailPanel({
     ordersPage,
     ordersSectionLoading,
     loadedSections.orders,
+    performanceFromStore?.page,
     performanceFromStore?.period,
     selectedPeriod,
-    requestPerformanceSection
+    requestPerformanceSection,
+    active
   ]);
 
   // REMOVED: This effect was causing unnecessary reloads on page changes
@@ -3086,10 +3091,6 @@ function StrategyDetailPanel({
     isKlineStrategy,
     resubscribePending,
     resubscribeSymbol,
-    resubscribeInstrument,
-    resubscribeConId,
-    resubscribeConIdDirty,
-    baselineResubscribeConId,
     getSecondarySubscription
   ]);
 
@@ -3275,14 +3276,14 @@ function StrategyDetailPanel({
       runtimeMode === 'kline'
         ? klineRuntimeMetrics.phases.find((phase) => phase.key === 'signal_generation') ?? null
         : null,
-    [klineRuntimeMetrics.phases, runtimeMode, runtimeRefreshedAt]
+    [klineRuntimeMetrics.phases, runtimeMode]
   );
   const subscriptionPhase = useMemo(
     () =>
       runtimeMode === 'kline'
         ? klineRuntimeMetrics.phases.find((phase) => phase.key === 'subscription') ?? null
         : null,
-    [klineRuntimeMetrics.phases, runtimeMode, runtimeRefreshedAt]
+    [klineRuntimeMetrics.phases, runtimeMode]
   );
   const headerLogPreview = useMemo<{ subscription: RuntimeLogEntry[]; stage: RuntimeLogEntry[]; processing: RuntimeLogEntry[] }>(
     () => ({
@@ -3290,7 +3291,7 @@ function StrategyDetailPanel({
       stage: signalGenerationPhase?.stageSignals ?? [],
       processing: signalGenerationPhase?.dataProcessingLogs ?? []
     }),
-    [signalGenerationPhase, subscriptionPhase, runtimeRefreshedAt]
+    [signalGenerationPhase, subscriptionPhase]
   );
   const headerLogColumns = useMemo(
     () => [
@@ -3469,31 +3470,6 @@ function StrategyDetailPanel({
     const stripped = normalised.replace(/^\.?\/*/, '');
     return stripped ? `${STRATEGY_FILE_BASE}/${stripped}` : STRATEGY_FILE_BASE;
   }, [strategyFilePath]);
-
-  const optimizerAssessment = useMemo(() => {
-    const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
-    if (origin !== 'optimizer') {
-      return null;
-    }
-    const templateRaw = detail?.strategyType ?? strategy?.templateId ?? '';
-    const normalizedTemplate = typeof templateRaw === 'string' ? templateRaw.toLowerCase() : '';
-    const templateMatches =
-      normalizedTemplate.includes('dom') || normalizedTemplate.includes('candle');
-    const normalizedFilePath = normalizedStrategyFilePath;
-    const issues: string[] = [];
-    if (!templateMatches) {
-      issues.push('优化器生成的策略未继承最新 DOM 模板（DomStrategy），请重新生成。');
-    }
-    if (!normalizedFilePath) {
-      issues.push(`未检测到策略文件路径，建议确认文件已保存到 ${STRATEGY_FILE_BASE}。`);
-    } else if (!normalizedFilePath.startsWith(`${STRATEGY_FILE_BASE}/`)) {
-      issues.push(`策略文件不在 ${STRATEGY_FILE_BASE} 目录：${normalizedFilePath}`);
-    }
-    return {
-      filePath: normalizedFilePath,
-      issues
-    };
-  }, [detail?.strategyOrigin, detail?.strategyType, strategy?.strategyOrigin, strategy?.templateId, normalizedStrategyFilePath]);
 
   const resolvedPrimarySymbol =
     summarySymbol || detail?.primarySymbol || strategy?.symbol || '';
@@ -3781,9 +3757,9 @@ function StrategyDetailPanel({
     []
   );
 
-  const parameterValuesAreEquivalent = (a: unknown, b: unknown): boolean => {
+  const parameterValuesAreEquivalent = useCallback((a: unknown, b: unknown): boolean => {
     return toOptionValueString(a) === toOptionValueString(b);
-  };
+  }, []);
 
   const klineIntervalInfo = useMemo(
     () => findKlineParameterInfo(KLINE_INTERVAL_PARAMETER_NAMES),
@@ -3804,12 +3780,15 @@ function StrategyDetailPanel({
     value: string;
     rawValue: unknown;
   }
-  const DEFAULT_EXIT_OPTIONS: KlineOptionSource[] = [
-    { label: '无', value: 'none' },
-    { label: '固定RR', value: 'fixed_rr' },
-    { label: 'ATR', value: 'atr' },
-    { label: 'Trail ATR', value: 'trailing_atr' }
-  ];
+  const defaultExitOptions = useMemo<KlineOptionSource[]>(
+    () => [
+      { label: '无', value: 'none' },
+      { label: '固定RR', value: 'fixed_rr' },
+      { label: 'ATR', value: 'atr' },
+      { label: 'Trail ATR', value: 'trailing_atr' }
+    ],
+    []
+  );
   const findExitModeInfo = useCallback(
     (): KlineParameterInfo => {
       const NAMES_ALL = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'];
@@ -3919,8 +3898,8 @@ function StrategyDetailPanel({
   );
   const exitModeInfo = useMemo(() => findExitModeInfo(), [findExitModeInfo]);
   const exitModeOptions = useMemo(
-    () => buildExitOptions({ definition: exitModeInfo.definition, currentValue: exitModeInfo.currentValue }, DEFAULT_EXIT_OPTIONS),
-    [buildExitOptions, exitModeInfo.definition, exitModeInfo.currentValue, DEFAULT_EXIT_OPTIONS]
+    () => buildExitOptions({ definition: exitModeInfo.definition, currentValue: exitModeInfo.currentValue }, defaultExitOptions),
+    [buildExitOptions, exitModeInfo.definition, exitModeInfo.currentValue, defaultExitOptions]
   );
   const exitModeOptionMap = useMemo(() => new Map(exitModeOptions.map((o) => [o.value, o.rawValue])), [exitModeOptions]);
   const exitModeValueString = useMemo(() => toOptionValueString(exitModeInfo.currentValue), [exitModeInfo.currentValue]);
@@ -4005,7 +3984,16 @@ function StrategyDetailPanel({
     } finally {
       setExitModePending(false);
     }
-  }, [dispatch, exitModeInfo.name, exitModeInfo.currentValue, exitModeOptionMap, exitModeDraft, strategy?.id, isDomStrategy]);
+  }, [
+    dispatch,
+    exitModeInfo.name,
+    exitModeInfo.currentValue,
+    exitModeOptionMap,
+    exitModeDraft,
+    strategy?.id,
+    isDomStrategy,
+    parameterValuesAreEquivalent
+  ]);
 
   const exitModeString = exitModeValueString?.toLowerCase() ?? '';
   const exitRiskAmountDef = exitParameterDefinitions.find((d) => d.name === 'risk_amount');
@@ -4486,7 +4474,7 @@ function StrategyDetailPanel({
         setKlinePendingField(null);
       }
     },
-    [dispatch, getKlineInfo, klineEditingState, strategy?.id]
+    [dispatch, getKlineInfo, klineEditingState, strategy?.id, parameterValuesAreEquivalent]
   );
 
   const resolveParameterValue = (names: string[]): string | null => {
@@ -4656,7 +4644,7 @@ function StrategyDetailPanel({
       })();
       const parsed = (() => {
         if (isExitModeParam) {
-          const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, DEFAULT_EXIT_OPTIONS);
+          const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, defaultExitOptions);
           const draft = editingDraftValue.trim().toLowerCase();
           if (isDomStrategy && draft !== 'fixed_rr') {
             throw new Error('DOM 策略仅支持固定RR退出方式');
@@ -4868,7 +4856,7 @@ function StrategyDetailPanel({
     })();
 
     if (isExitModeParam) {
-      const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, DEFAULT_EXIT_OPTIONS);
+      const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, defaultExitOptions);
       const value = editingDraftValue || '';
       return (
         <select
@@ -5227,7 +5215,6 @@ function StrategyDetailPanel({
                   canEditInterval={canEditKlineInterval}
                   canEditLookback={canEditKlineLookback}
                   canEditAggregation={canEditKlineAggregation}
-                  optimizerAssessment={optimizerAssessment}
                   placeholder="例如：MNQ"
                   exitModeLabel={exitModeLabel}
                   exitModeOptions={exitModeOptions.map((o) => ({ label: o.label, value: o.value }))}
@@ -5396,20 +5383,6 @@ function StrategyDetailPanel({
                       {summaryMessage}
                     </div>
                   ) : null}
-                  {optimizerAssessment ? (
-                    <div
-                      className={clsx(
-                        styles.statusMessage,
-                        optimizerAssessment.issues.length
-                          ? styles.statusError
-                          : styles.statusSuccess
-                      )}
-                    >
-                      {optimizerAssessment.issues.length
-                        ? optimizerAssessment.issues.join('；')
-                        : `优化器输出已保存：${optimizerAssessment.filePath}`}
-                    </div>
-                  ) : null}
                 </div>
               )}
 
@@ -5510,7 +5483,7 @@ function StrategyDetailPanel({
                                                   const nameLower = (definition.name ?? '').toLowerCase();
                                                   const isExitModeParam = ['mode', 'exit_mode', 'exit_type', 'exit_strategy', 'strategy_exit', 'exit_method'].includes(nameLower);
                                                   if (isExitModeParam) {
-                                                    const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, DEFAULT_EXIT_OPTIONS);
+                                                    const options = buildExitOptions({ definition, currentValue: definition.value ?? null }, defaultExitOptions);
                                                     const valueStr = toOptionValueString(definition.value);
                                                     const match = options.find((opt) => opt.value === valueStr);
                                                     return match?.label ?? formatParameterValueDisplay(definition.value);

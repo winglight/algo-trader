@@ -25,7 +25,7 @@ export interface MouseEventParams {
   time?: UTCTimestamp | null;
 }
 
-export interface ISeriesApi<TSeriesType extends string = string> {
+export interface ISeriesApi<_TSeriesType extends string = string> {
   setData(data: unknown[]): void;
   setMarkers(markers: SeriesMarker[]): void;
 }

@@ -267,7 +267,7 @@ export default function useOrderPreviewMarketData(symbol: string, open: boolean)
     return () => {
       cancelled = true;
     };
-  }, [clearSubscription, open, resetState, symbol, token]);
+  }, [clearSubscription, open, resetState, symbol, token, clientId]);
 
   useEffect(() => {
     if (!open) {

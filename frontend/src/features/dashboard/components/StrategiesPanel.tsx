@@ -11,7 +11,6 @@ import type {
   StrategyPerformanceSnapshot,
   StrategyRuntimeDetail
 } from '../types';
-import { DOM_KEYWORDS, KLINE_KEYWORDS, SCREENER_KEYWORDS, includesKeyword } from '@features/strategies/components/strategyKeywords';
 import { resolveStrategyKind, isScreenerStrategy } from '../../strategies/utils/strategyKind';
 import { buildDomRuntimeMetrics, buildKlineRuntimeMetrics } from '@features/strategies/components/runtimeMetrics';
 import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';

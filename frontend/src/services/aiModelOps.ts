@@ -127,7 +127,7 @@ const requestJson = async <T>(
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
+    } catch (_error) {
       // ignore parse errors
     }
     throw new Error(detail);
@@ -335,8 +335,8 @@ export const listAvailableNewsModels = async (token: string): Promise<NewsModelS
       { errorMessage: '获取新闻子模型列表失败' }
     );
     return normalizeNewsModelList(response.models ?? []);
-  } catch (error) {
-    console.warn('[AIModelOps] 获取新闻子模型列表失败，将返回空列表', error);
+  } catch (_error) {
+    console.warn('[AIModelOps] 获取新闻子模型列表失败，将返回空列表', _error);
     return [];
   }
 };
@@ -441,8 +441,8 @@ const parseMessage = (raw: string): RawEventEnvelope | null => {
   try {
     const data = JSON.parse(raw) as RawEventEnvelope;
     return data;
-  } catch (error) {
-    console.warn('[AIModelOps] 无法解析事件消息', error);
+  } catch (_error) {
+    console.warn('[AIModelOps] 无法解析事件消息', _error);
     return null;
   }
 };
@@ -462,26 +462,7 @@ export const subscribeToModelOpsEvents = (
 ): WebSocketSubscription => {
   const path = options.path ?? '/ws/events';
   const topics = ['ai_model_ops.progress', 'ai_model_ops.result'];
-  let subscription: WebSocketSubscription;
   let disposed = false;
-
-  const sendSubscribe = () => {
-    if (disposed) {
-      return false;
-    }
-    if (!subscription?.isOpen()) {
-      return false;
-    }
-    return subscription.send({ action: 'subscribe', topics });
-  };
-
-  const sendUnsubscribe = () => {
-    if (!subscription?.isOpen()) {
-      return false;
-    }
-    return subscription.send({ action: 'unsubscribe', topics });
-  };
-
   const managedSubscription = subscribeWebSocket({
     name: 'ai-model-ops',
     path,
@@ -515,7 +496,23 @@ export const subscribeToModelOpsEvents = (
       }
     }
   });
-  subscription = managedSubscription;
+
+  function sendSubscribe() {
+    if (disposed) {
+      return false;
+    }
+    if (!managedSubscription.isOpen()) {
+      return false;
+    }
+    return managedSubscription.send({ action: 'subscribe', topics });
+  }
+
+  function sendUnsubscribe() {
+    if (!managedSubscription.isOpen()) {
+      return false;
+    }
+    return managedSubscription.send({ action: 'unsubscribe', topics });
+  }
 
   // Attempt to subscribe immediately if the connection is already open.
   sendSubscribe();
@@ -533,4 +530,3 @@ export const subscribeToModelOpsEvents = (
     }
   };
 };
-

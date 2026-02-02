@@ -22,15 +22,15 @@ const requestJson = async <T>(path: string): Promise<T> => {
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
-      // ignore
+    } catch (_error) {
+      void _error;
     }
     throw new LogsApiError(detail, response.status);
   }
 
   try {
     return (await response.json()) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new LogsApiError('解析系统日志响应失败', response.status);
   }
 };
