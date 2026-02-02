@@ -50,8 +50,6 @@ const DEFAULT_TICK_SIZES: Record<string, number> = {
   MET: 0.5
 };
 
-const FUTURES_MONTH_CODES = /[FGHJKMNQUVXZ]$/i;
-
 export function extractRootSymbol(symbol: string | null | undefined) {
   if (!symbol) {
     return '';

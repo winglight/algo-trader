@@ -51,7 +51,7 @@ const requestJson = async <T>(path: string, token: string, options: RequestJsonO
       },
       signal: controller?.signal
     });
-  } catch (error) {
+  } catch (_error) {
     if (timer) clearTimeout(timer);
     const message = timeoutMessage || failureMessage;
     throw new MarketDirectoryError(message, 408);
@@ -67,7 +67,7 @@ const requestJson = async <T>(path: string, token: string, options: RequestJsonO
 
   try {
     return (await response.json()) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new MarketDirectoryError('解析行情目录响应失败', response.status);
   }
 };
@@ -112,13 +112,6 @@ const timeframeLikePattern = /^(?:bar_)?\d+[smhdwMy]$/i;
 
 const hasAlphabeticCharacter = (value: string): boolean => /[A-Za-z]/.test(value);
 
-const toRecord = (value: unknown): Record<string, unknown> | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-};
-
 const normaliseSymbolValue = (value: string | null | undefined): string | null => {
   if (!value) {
     return null;
@@ -145,25 +138,6 @@ const splitPathSegments = (value: string): string[] =>
     .split('/')
     .map((segment) => segment.trim())
     .filter((segment) => Boolean(segment));
-
-const extractKeyFromPath = (path: string | null | undefined, key: string): string | null => {
-  if (!path) {
-    return null;
-  }
-  const normalizedKey = key.trim().toLowerCase();
-  const segments = splitPathSegments(path);
-  for (const segment of segments) {
-    const match = /^([A-Za-z0-9_-]+)[:=](.+)$/.exec(segment);
-    if (!match) {
-      continue;
-    }
-    const [, rawKey, rawValue] = match;
-    if (rawKey && rawKey.trim().toLowerCase() === normalizedKey) {
-      return rawValue ?? null;
-    }
-  }
-  return null;
-};
 
 const extractSymbolFromPath = (path: string | null | undefined): string | null => {
   if (!path) {

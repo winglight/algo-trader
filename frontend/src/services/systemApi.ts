@@ -22,7 +22,7 @@ const requestJson = async <T>(path: string, init: RequestInit = {}): Promise<T> 
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
+    } catch (_error) {
       // ignore parsing errors for non-JSON responses
     }
     throw new SystemApiError(detail, response.status);
@@ -30,39 +30,10 @@ const requestJson = async <T>(path: string, init: RequestInit = {}): Promise<T> 
 
   try {
     return (await response.json()) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new SystemApiError('解析系统接口响应失败', response.status);
   }
 };
-
-export interface RiskDefaultsResponse {
-  stop_loss_ratio?: number | string | null;
-  take_profit_ratio?: number | string | null;
-  price_threshold?: number | string | null;
-  enable_trailing_sl_tp?: boolean | string | null;
-  leverage_index_default?: number | string | null;
-  leverage_index_micro_default?: number | string | null;
-  leverage_es?: number | string | null;
-  leverage_mes?: number | string | null;
-  leverage_nq?: number | string | null;
-  leverage_mnq?: number | string | null;
-  leverage_ym?: number | string | null;
-  leverage_mym?: number | string | null;
-  leverage_rty?: number | string | null;
-  leverage_m2k?: number | string | null;
-  leverage_vx?: number | string | null;
-  cb_daily_r?: number | string | null;
-  cb_streak?: number | string | null;
-  risk_per_trade_r?: number | string | null;
-  rv_ref_value?: number | string | null;
-  rv_ref_method?: string | null;
-  vol_window?: number | string | null;
-  dd_step?: number | string | null;
-  dd_max_steps?: number | string | null;
-  dd_scale?: number | string | null;
-  contract_rounding?: string | null;
-  leverage_overrides?: Record<string, number | string> | null;
-}
 
 export interface SystemInfoResponse {
   name?: string | null;
@@ -73,27 +44,6 @@ export interface SystemInfoResponse {
   openapi_url?: string | null;
   request_id?: string | null;
   timestamp?: string | null;
-  risk_defaults?: RiskDefaultsResponse | null;
-}
-
-export interface RiskDefaults {
-  stopLossRatio: number;
-  takeProfitRatio: number;
-  priceThreshold: number;
-  enableTrailingSlTp: boolean;
-  leverageIndexDefault: number;
-  leverageIndexMicroDefault: number;
-  leverageOverrides: Record<string, number>;
-  cbDailyR: number;
-  cbStreak: number;
-  riskPerTradeR: number;
-  rvRefValue: number;
-  rvRefMethod: string;
-  volWindow: number;
-  ddStep: number;
-  ddMaxSteps: number;
-  ddScale: number;
-  contractRounding: string;
 }
 
 export interface SystemInfo {
@@ -105,25 +55,11 @@ export interface SystemInfo {
   openapiUrl: string | null;
   requestId: string | null;
   timestamp: string;
-  riskDefaults: RiskDefaults | null;
 }
 
 const normalizeString = (value: unknown, fallback: string | null = null): string | null => {
   if (typeof value === 'string' && value.trim()) {
     return value;
-  }
-  return fallback;
-};
-
-const parseNumber = (value: unknown, fallback: number): number => {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const parsed = Number(value.trim());
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
   }
   return fallback;
 };
@@ -157,72 +93,6 @@ const toNumberOrNull = (value: unknown): number | null => {
   return null;
 };
 
-const mapRiskDefaults = (payload: RiskDefaultsResponse | null | undefined): RiskDefaults | null => {
-  if (!payload || typeof payload !== 'object') {
-    return null;
-  }
-
-  const stopLossRatio = Math.abs(parseNumber(payload.stop_loss_ratio, 0.05));
-  const takeProfitRatio = Math.abs(parseNumber(payload.take_profit_ratio, 0.05));
-  const leverageIndexDefault = parseNumber(payload.leverage_index_default, 20);
-  const leverageIndexMicroDefault = parseNumber(payload.leverage_index_micro_default, leverageIndexDefault);
-
-  const leverageOverrides: Record<string, number> = {};
-  const rawOverrides =
-    payload.leverage_overrides && typeof payload.leverage_overrides === 'object'
-      ? payload.leverage_overrides
-      : {};
-
-  for (const [key, value] of Object.entries(rawOverrides)) {
-    const normalized = key.trim().toUpperCase();
-    if (!normalized) {
-      continue;
-    }
-    const numeric = parseNumber(value, Number.NaN);
-    if (Number.isFinite(numeric) && numeric > 0) {
-      leverageOverrides[normalized] = numeric;
-    }
-  }
-
-  const fallbackOverrides: Record<string, number> = {
-    ES: parseNumber(payload.leverage_es, leverageIndexDefault),
-    MES: parseNumber(payload.leverage_mes, leverageIndexMicroDefault),
-    NQ: parseNumber(payload.leverage_nq, leverageIndexDefault),
-    MNQ: parseNumber(payload.leverage_mnq, leverageIndexMicroDefault),
-    YM: parseNumber(payload.leverage_ym, leverageIndexDefault),
-    MYM: parseNumber(payload.leverage_mym, leverageIndexMicroDefault),
-    RTY: parseNumber(payload.leverage_rty, leverageIndexDefault),
-    M2K: parseNumber(payload.leverage_m2k, leverageIndexMicroDefault),
-    VX: parseNumber(payload.leverage_vx, 10)
-  };
-
-  for (const [symbol, value] of Object.entries(fallbackOverrides)) {
-    if (!leverageOverrides[symbol] && value > 0) {
-      leverageOverrides[symbol] = value;
-    }
-  }
-
-  return {
-    stopLossRatio,
-    takeProfitRatio,
-    priceThreshold: Math.abs(parseNumber(payload.price_threshold, 0.02)),
-    enableTrailingSlTp: parseBoolean(payload.enable_trailing_sl_tp, true),
-    leverageIndexDefault,
-    leverageIndexMicroDefault,
-    leverageOverrides,
-    cbDailyR: parseNumber(payload.cb_daily_r, 3),
-    cbStreak: parseNumber(payload.cb_streak, 3),
-    riskPerTradeR: parseNumber(payload.risk_per_trade_r, 0.005),
-    rvRefValue: parseNumber(payload.rv_ref_value, 1),
-    rvRefMethod: normalizeString(payload.rv_ref_method, 'static') ?? 'static',
-    volWindow: Math.max(1, Math.round(parseNumber(payload.vol_window, 20))),
-    ddStep: parseNumber(payload.dd_step, 0.05),
-    ddMaxSteps: Math.max(1, Math.round(parseNumber(payload.dd_max_steps, 4))),
-    ddScale: parseNumber(payload.dd_scale, 0.5),
-    contractRounding: normalizeString(payload.contract_rounding, 'floor') ?? 'floor'
-  };
-};
-
 const mapSystemInfo = (payload: SystemInfoResponse): SystemInfo => {
   const name = normalizeString(payload.name, 'Algo Trading Platform') ?? 'Algo Trading Platform';
   const version = normalizeString(payload.version, 'unknown') ?? 'unknown';
@@ -236,8 +106,7 @@ const mapSystemInfo = (payload: SystemInfoResponse): SystemInfo => {
     redocUrl: normalizeString(payload.redoc_url),
     openapiUrl: normalizeString(payload.openapi_url),
     requestId: normalizeString(payload.request_id),
-    timestamp,
-    riskDefaults: mapRiskDefaults(payload.risk_defaults)
+    timestamp
   };
 };
 

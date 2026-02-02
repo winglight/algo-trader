@@ -176,7 +176,10 @@
             </div>
             
             <div class="card">
-                <div class="card-header">Trade List</div>
+                <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
+                    <span>Trade List</span>
+                    <button onclick="exportTradesCsv()" style="padding: 4px 10px; border: 1px solid #1890ff; background: #e6f7ff; color:#1890ff; border-radius: 4px; cursor: pointer; font-size: 12px;">Export CSV</button>
+                </div>
                 <div style="overflow-x: auto;">
                     <table id="trade-table">
                         <thead>
@@ -218,6 +221,7 @@
         let equityChart = null;
         let equitySeries = null;
         let currentReportId = null;
+        let currentReportMeta = null;
         let currentTrades = [];
         let tradePage = 1;
         const TRADES_PER_PAGE = 10;
@@ -228,6 +232,7 @@
 
         // Batch Generator Data
         let batchSymbols = ["MNQ"];
+        let batchDailyMaxLosses = [];
         const AVAILABLE_STRATEGIES = [
             { id: "mean_reversion", name: "Mean Reversion", default_interval: "5m" },
             { id: "orb_fvg", name: "ORB FVG", default_interval: "1m" },
@@ -290,6 +295,7 @@
             
             // Render Symbols (Global variable might have been updated by loadBatchSettings)
             renderBatchSymbols();
+            renderBatchDailyMaxLosses();
             updateBatchCount();
         }
 
@@ -308,6 +314,7 @@
                 warmup: document.getElementById('batch-warmup').value,
                 url: document.getElementById('batch-url').value,
                 symbols: batchSymbols,
+                daily_max_losses: batchDailyMaxLosses,
                 strategies: [],
                 exit_scenarios: [],
                 forbid_pyramiding_options: getForbidPyramidingOptions()
@@ -348,12 +355,21 @@
                         warmup: config.warmup_days || '',
                         url: config.market_data_url || '',
                         symbols: Array.isArray(config.symbols) ? config.symbols : [],
+                        daily_max_losses: [],
                         strategies: [],
                         exit_scenarios: [],
                         forbid_pyramiding_options: Array.isArray(config.forbid_pyramiding_options)
                             ? config.forbid_pyramiding_options
                             : []
                     };
+                    const rawDailyMaxLosses = Array.isArray(config.daily_max_losses)
+                        ? config.daily_max_losses
+                        : Array.isArray(config.daily_max_loss)
+                        ? config.daily_max_loss
+                        : config.daily_max_loss !== undefined && config.daily_max_loss !== null
+                        ? [config.daily_max_loss]
+                        : [];
+                    settings.daily_max_losses = rawDailyMaxLosses;
 
                     if (Array.isArray(config.strategies)) {
                         config.strategies.forEach(item => {
@@ -396,6 +412,7 @@
                     localStorage.setItem('algo_trader_batch_config', JSON.stringify(settings));
                     loadBatchSettings();
                     renderBatchSymbols();
+                    renderBatchDailyMaxLosses();
                     updateBatchCount();
                 } catch (e) {
                     alert('Failed to import JSON config.');
@@ -445,6 +462,13 @@
                 // Symbols
                 if (Array.isArray(settings.symbols)) {
                     batchSymbols = settings.symbols;
+                }
+                if (Array.isArray(settings.daily_max_losses)) {
+                    batchDailyMaxLosses = settings.daily_max_losses
+                        .map(value => Number(value))
+                        .filter(value => !Number.isNaN(value));
+                } else {
+                    batchDailyMaxLosses = [];
                 }
                 
                 // Strategies
@@ -500,6 +524,17 @@
             });
         }
 
+        function renderBatchDailyMaxLosses() {
+            const container = document.getElementById('batch-daily-max-losses');
+            container.innerHTML = '';
+            batchDailyMaxLosses.forEach((value, idx) => {
+                const tag = document.createElement('div');
+                tag.className = 'symbol-tag';
+                tag.innerHTML = `${value} <span class="remove" onclick="removeBatchDailyMaxLoss(${idx})">&times;</span>`;
+                container.appendChild(tag);
+            });
+        }
+
         function addBatchSymbol() {
             const input = document.getElementById('new-symbol-input');
             const val = input.value.trim().toUpperCase();
@@ -511,9 +546,29 @@
             }
         }
 
+        function addBatchDailyMaxLoss() {
+            const input = document.getElementById('new-daily-max-loss-input');
+            const val = input.value.trim();
+            if (!val) return;
+            const parsed = Number(val);
+            if (Number.isNaN(parsed)) return;
+            if (!batchDailyMaxLosses.includes(parsed)) {
+                batchDailyMaxLosses.push(parsed);
+                renderBatchDailyMaxLosses();
+                updateBatchCount();
+                input.value = '';
+            }
+        }
+
         function removeBatchSymbol(idx) {
             batchSymbols.splice(idx, 1);
             renderBatchSymbols();
+            updateBatchCount();
+        }
+
+        function removeBatchDailyMaxLoss(idx) {
+            batchDailyMaxLosses.splice(idx, 1);
+            renderBatchDailyMaxLosses();
             updateBatchCount();
         }
         
@@ -601,7 +656,8 @@
             const scCount = document.querySelectorAll('.scenario-card').length;
             const forbidOptions = getForbidPyramidingOptions();
             const forbidCount = forbidOptions.length > 0 ? forbidOptions.length : 1;
-            const total = symCount * stratCount * scCount * forbidCount;
+            const dailyLossCount = batchDailyMaxLosses.length > 0 ? batchDailyMaxLosses.length : 1;
+            const total = symCount * stratCount * scCount * forbidCount * dailyLossCount;
             document.getElementById('batch-count').innerText = `Total Combinations: ${total}`;
         }
         
@@ -670,6 +726,9 @@
                 strategies: strategies,
                 exit_scenarios: exit_scenarios
             };
+            if (batchDailyMaxLosses.length > 0) {
+                config.daily_max_losses = batchDailyMaxLosses;
+            }
             if (forbidOptions.length > 0) {
                 config.forbid_pyramiding_options = forbidOptions;
             }
@@ -818,6 +877,7 @@
                 if (item.meta.strategy) tagsHtml += `<span class="tag-pill">${item.meta.strategy}</span>`;
                 if (item.meta.exit_type) tagsHtml += `<span class="tag-pill">${item.meta.exit_type}</span>`;
                 
+                const reportIdText = item.meta.report_id || item.id || '-';
                 li.innerHTML = `
                     <div style="display:flex; align-items:flex-start;">
                         <input type="checkbox" class="report-checkbox" data-id="${item.id}" onclick="event.stopPropagation(); updateSidebarActions();" style="margin-top: 5px;">
@@ -828,6 +888,7 @@
                             </div>
                             <div style="margin-bottom:4px;">${tagsHtml}</div>
                             <div class="report-meta">${startDate} to ${endDate}</div>
+                            <div class="report-meta">ID: ${reportIdText}</div>
                             <div class="report-summary">
                                 <span class="${pnlClass}">$${pnlText}</span>
                                 <span>WR: ${winRate}</span>
@@ -904,8 +965,10 @@
             if (data.meta.strategy) tagsHtml += `<span class="tag-pill">${data.meta.strategy}</span>`;
             if (data.meta.exit_type) tagsHtml += `<span class="tag-pill">${data.meta.exit_type}</span>`;
 
+            currentReportMeta = data.meta || null;
             document.getElementById('report-detail-title').innerHTML = `${data.meta.strategy} - ${data.meta.symbol} <span style="font-weight:normal; margin-left:10px;">${tagsHtml}</span>`;
-            document.getElementById('report-detail-date').innerText = `Generated: ${new Date(data.meta.timestamp).toLocaleString()}`;
+            const reportIdLabel = data.meta.report_id || currentReportId || '-';
+            document.getElementById('report-detail-date').innerText = `Generated: ${new Date(data.meta.timestamp).toLocaleString()} | ID: ${reportIdLabel}`;
             
             // Command Formatting: one parameter per line, ending with \
             let formattedCmd = data.meta.command.replace(/ --/g, ' \\<br> --');
@@ -978,6 +1041,14 @@
                     <div class="metric-value">${(data.summary.median_position_size || 0).toFixed(2)}</div>
                 </div>
                 <div class="metric-item">
+                    <div class="metric-label">Avg MAE</div>
+                    <div class="metric-value">${(data.summary.avg_mae || 0).toFixed(2)}</div>
+                </div>
+                <div class="metric-item">
+                    <div class="metric-label">Avg MFE</div>
+                    <div class="metric-value">${(data.summary.avg_mfe || 0).toFixed(2)}</div>
+                </div>
+                <div class="metric-item">
                     <div class="metric-label">Profit Factor</div>
                     <div class="metric-value">${(data.summary.profit_factor || 0).toFixed(2)}</div>
                 </div>
@@ -1008,6 +1079,105 @@
             const exitTime = new Date(trade.exit_time);
             const diffMs = exitTime - entryTime;
             return Math.floor(diffMs / 1000);
+        }
+
+        function formatHoldingTimeSeconds(seconds) {
+            if (!Number.isFinite(seconds)) return '-';
+            let remaining = Math.max(0, Math.floor(seconds));
+            const days = Math.floor(remaining / 86400);
+            remaining %= 86400;
+            const hours = Math.floor(remaining / 3600);
+            remaining %= 3600;
+            const minutes = Math.floor(remaining / 60);
+            const secs = remaining % 60;
+            let result = '';
+            if (days > 0) result += `${days}d `;
+            if (hours > 0) result += `${hours}h `;
+            if (minutes > 0) result += `${minutes}m `;
+            if (secs > 0 || result === '') result += `${secs}s`;
+            return result.trim();
+        }
+
+        function sanitizeFilePart(value) {
+            const raw = String(value || '').trim();
+            if (!raw) return 'na';
+            return raw.replace(/[^\w\-]+/g, '-').replace(/-+/g, '-').replace(/(^-|-$)/g, '') || 'na';
+        }
+
+        function formatFileTimestamp(value) {
+            const date = value ? new Date(value) : new Date();
+            const valid = !Number.isNaN(date.getTime());
+            const ts = valid ? date : new Date();
+            const year = ts.getFullYear();
+            const month = String(ts.getMonth() + 1).padStart(2, '0');
+            const day = String(ts.getDate()).padStart(2, '0');
+            const hours = String(ts.getHours()).padStart(2, '0');
+            const minutes = String(ts.getMinutes()).padStart(2, '0');
+            const seconds = String(ts.getSeconds()).padStart(2, '0');
+            return `${year}${month}${day}_${hours}${minutes}${seconds}`;
+        }
+
+        function escapeCsvValue(value) {
+            if (value === null || value === undefined) return '';
+            const str = String(value);
+            if (/[",\n]/.test(str)) {
+                return `"${str.replace(/"/g, '""')}"`;
+            }
+            return str;
+        }
+
+        function exportTradesCsv() {
+            if (!currentTrades || currentTrades.length === 0) {
+                alert('No trades to export.');
+                return;
+            }
+            const meta = currentReportMeta || {};
+            const reportName = sanitizeFilePart(`${meta.strategy || 'report'}-${meta.symbol || ''}`);
+            const tag = sanitizeFilePart(meta.exit_type || 'tag');
+            const timestamp = formatFileTimestamp(meta.timestamp);
+            const filename = `${reportName}_${tag}_${timestamp}.csv`;
+            const headers = [
+                'Index',
+                'Side',
+                'Position',
+                'Entry Time',
+                'Entry Price',
+                'Exit Time',
+                'Exit Price',
+                'Holding Time',
+                'PnL',
+                'MAE',
+                'MFE',
+                'Reason',
+            ];
+            const rows = [headers.join(',')];
+            const sorted = [...currentTrades].sort((a, b) => (a.__index ?? 0) - (b.__index ?? 0));
+            sorted.forEach((trade, idx) => {
+                const holdingSeconds = getHoldingTimeSeconds(trade);
+                const values = [
+                    idx + 1,
+                    trade.side || '',
+                    trade.quantity ?? '',
+                    trade.entry_time ? new Date(trade.entry_time).toLocaleString() : '',
+                    trade.entry_price ?? '',
+                    trade.exit_time ? new Date(trade.exit_time).toLocaleString() : '',
+                    trade.exit_price ?? '',
+                    formatHoldingTimeSeconds(holdingSeconds),
+                    trade.pnl ?? '',
+                    trade.mae ?? '',
+                    trade.mfe ?? '',
+                    trade.exit_reason || '',
+                ];
+                rows.push(values.map(escapeCsvValue).join(','));
+            });
+            const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(link.href);
         }
 
         function getSortedTrades() {
@@ -1088,23 +1258,9 @@
                 const pnlClass = trade.pnl >= 0 ? 'tag-win' : 'tag-loss';
                 const formattedReason = formatExitReason(trade.exit_reason);
                 
-                // Calculate Holding Time
                 const entryTime = new Date(trade.entry_time);
                 const exitTime = new Date(trade.exit_time);
-                const diffMs = exitTime - entryTime;
-                
-                // Format: HH:mm:ss or similar
-                let holdingTimeStr = '';
-                const diffSec = Math.floor(diffMs / 1000);
-                const days = Math.floor(diffSec / 86400);
-                const hours = Math.floor((diffSec % 86400) / 3600);
-                const minutes = Math.floor((diffSec % 3600) / 60);
-                const seconds = diffSec % 60;
-                
-                if (days > 0) holdingTimeStr += `${days}d `;
-                if (hours > 0) holdingTimeStr += `${hours}h `;
-                if (minutes > 0) holdingTimeStr += `${minutes}m `;
-                if (seconds > 0 || holdingTimeStr === '') holdingTimeStr += `${seconds}s`;
+                const holdingTimeStr = formatHoldingTimeSeconds(getHoldingTimeSeconds(trade));
                 
                 tr.style.cursor = 'pointer';
                 tr.onclick = () => {
@@ -1672,6 +1828,7 @@
 
         function getComparisonColumns() {
             return [
+                { id: 'report_id', label: 'ID', getValue: m => m.meta?.report_id || m.report_id || m.id || '-' },
                 { id: 'strategy', label: 'Strategy', getValue: m => m.meta?.strategy || '-' },
                 { id: 'symbol', label: 'Symbol', getValue: m => m.meta?.symbol || '-' },
                 { id: 'exit', label: 'Exit Params', getValue: m => formatExitParams(m.meta || {}) },
@@ -1683,6 +1840,8 @@
                 { id: 'avg_hold', label: 'Avg Hold', getValue: m => m.summary?.avg_holding_time },
                 { id: 'avg_position', label: 'Avg Pos', getValue: m => m.summary?.avg_position_size, fmt: v => (v||0).toFixed(2) },
                 { id: 'median_position', label: 'Median Pos', getValue: m => m.summary?.median_position_size, fmt: v => (v||0).toFixed(2) },
+                { id: 'avg_mae', label: 'Avg MAE', getValue: m => m.summary?.avg_mae, fmt: v => (v||0).toFixed(2) },
+                { id: 'avg_mfe', label: 'Avg MFE', getValue: m => m.summary?.avg_mfe, fmt: v => (v||0).toFixed(2) },
                 { id: 'profit_factor', label: 'PF', getValue: m => m.summary?.profit_factor, fmt: v => (v||0).toFixed(2) },
                 { id: 'max_drawdown', label: 'Max DD', getValue: m => m.summary?.max_drawdown, fmt: v => `$${(v||0).toFixed(2)}`, cls: () => 'pnl-negative' },
                 { id: 'sharpe_ratio', label: 'Sharpe', getValue: m => m.summary?.sharpe_ratio, fmt: v => (v||0).toFixed(2) },
@@ -1831,6 +1990,17 @@
                         <button onclick="addBatchSymbol()" style="padding:6px 12px; cursor:pointer;">Add</button>
                     </div>
                     <div class="symbol-tags-container" id="batch-symbols">
+                        <!-- Populated by JS -->
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <h4>Daily Max Loss</h4>
+                    <div class="symbol-input-container">
+                        <input type="number" id="new-daily-max-loss-input" placeholder="e.g. 5000" style="flex:1; padding:6px; border:1px solid #ddd; border-radius:4px;">
+                        <button onclick="addBatchDailyMaxLoss()" style="padding:6px 12px; cursor:pointer;">Add</button>
+                    </div>
+                    <div class="symbol-tags-container" id="batch-daily-max-losses">
                         <!-- Populated by JS -->
                     </div>
                 </div>

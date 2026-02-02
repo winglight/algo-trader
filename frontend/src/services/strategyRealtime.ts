@@ -882,7 +882,9 @@ export class StrategyRealtimeClient {
       result.enableTicker = enableTicker;
     }
     const enableBars = this.pickBoolean(record, 'enableBars', 'enable_bars');
-    result.enableBars = false;
+    if (enableBars !== undefined) {
+      result.enableBars = enableBars;
+    }
     const startedAt = this.pickText(record, 'startedAt', 'started_at');
     if (startedAt !== undefined) {
       result.startedAt = startedAt;
@@ -1153,7 +1155,8 @@ export class StrategyRealtimeClient {
       subscribedAt: subscribedAt ?? undefined,
       pushedAt: pushedAt ?? undefined,
       features: features ?? undefined,
-      source
+      source,
+      stream: normalizedStream ?? undefined
     };
   }
 

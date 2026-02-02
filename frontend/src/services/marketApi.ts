@@ -162,8 +162,8 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
         detail = payload.detail;
       }
-    } catch (error) {
-      // 忽略解析错误，沿用默认文案
+    } catch (_error) {
+      void _error;
     }
     throw new MarketApiError(detail, response.status);
   }
@@ -175,7 +175,7 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
 
   try {
     return JSON.parse(text) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new MarketApiError('解析行情服务响应失败', response.status);
   }
 };
@@ -1013,12 +1013,6 @@ export const listActiveSubscriptions = async (
         (entry): entry is MarketSubscriptionStreamSubscriberPayload => entry !== null
       );
   };
-
-  const filterSubscribersByStream = (
-    subscribers: MarketSubscriptionStreamSubscriberPayload[],
-    streamType: 'dom' | 'ticker' | 'bars'
-  ): MarketSubscriptionStreamSubscriberPayload[] =>
-    subscribers.filter((subscriber) => subscriber.stream === streamType);
 
   const resolveSubscribersKey = (
     streamType: 'dom' | 'ticker' | 'bars'

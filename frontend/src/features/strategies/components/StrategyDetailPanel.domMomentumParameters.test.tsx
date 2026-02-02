@@ -5,16 +5,16 @@ import { configureStore } from '@reduxjs/toolkit';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import StrategyDetailPanel from './StrategyDetailPanel';
-import strategiesReducer, { selectStrategy, setStrategies } from '@store/slices/strategiesSlice';
-import authReducer from '@store/slices/authSlice';
-import { loadStrategyDetail, updateStrategyParameters } from '@store/thunks/strategies';
+import strategiesReducer, { selectStrategy, setStrategies } from '../../../store/slices/strategiesSlice';
+import authReducer from '../../../store/slices/authSlice';
+import { loadStrategyDetail, updateStrategyParameters } from '../../../store/thunks/strategies';
 import type {
   StrategyDetailSummary,
   StrategyItem,
   StrategyParameterConfig,
   StrategyRiskSettings,
   StrategyRuntimeDetail
-} from '@features/dashboard/types';
+} from '../../dashboard/types';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -28,7 +28,7 @@ function assert(condition: unknown, message: string): asserts condition {
     if (typeof window !== 'undefined' && window?.history?.replaceState) {
       window.history.replaceState(null, '', 'http://localhost/strategies');
     }
-  } catch (error) {
+  } catch (_error) {
     // Ignore history errors in non-browser environments.
   }
 
@@ -49,7 +49,7 @@ function assert(condition: unknown, message: string): asserts condition {
         if (parsed && typeof parsed === 'object' && parsed.parameters && typeof parsed.parameters === 'object') {
           parameters = parsed.parameters;
         }
-      } catch (error) {
+      } catch (_error) {
         // ignore malformed JSON in tests
       }
     }
@@ -156,13 +156,20 @@ function assert(condition: unknown, message: string): asserts condition {
     return originalDispatch(action as never);
   }) as typeof store.dispatch;
 
+  const state = store.getState() as unknown as {
+    strategies: {
+      items: StrategyItem[];
+      fallbackMode: string | null;
+    };
+  };
+
   const { container } = render(
     <Provider store={store}>
       <StrategyDetailPanel
-        strategy={store.getState().strategies.items[0] ?? null}
+        strategy={state.strategies.items[0] ?? null}
         metrics={null}
         performance={null}
-        fallbackMode={store.getState().strategies.fallbackMode}
+        fallbackMode={state.strategies.fallbackMode}
       />
     </Provider>
   );

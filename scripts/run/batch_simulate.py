@@ -50,6 +50,18 @@ def main():
     symbols = config.get("symbols", [])
     strategies = config.get("strategies", [])
     exit_scenarios = config.get("exit_scenarios", [])
+    daily_max_losses = config.get("daily_max_losses")
+    if not isinstance(daily_max_losses, list):
+        daily_max_loss = config.get("daily_max_loss")
+        daily_max_losses = [daily_max_loss] if daily_max_loss is not None else []
+    daily_max_loss_values = []
+    for value in daily_max_losses:
+        try:
+            daily_max_loss_values.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    if not daily_max_loss_values:
+        daily_max_loss_values = [None]
     forbid_pyramiding_options = config.get("forbid_pyramiding_options")
     if not isinstance(forbid_pyramiding_options, list):
         forbid_pyramiding_options = []
@@ -73,11 +85,11 @@ def main():
         print("Error: 'exit_scenarios' list is required.")
         sys.exit(1)
 
-    combinations = list(product(symbols, strategies, exit_scenarios, forbid_pyramiding_values))
+    combinations = list(product(symbols, strategies, exit_scenarios, forbid_pyramiding_values, daily_max_loss_values))
     total = len(combinations)
     print(f"Found {total} simulation combinations.")
 
-    for i, (symbol, strategy_entry, exit_config, forbid_pyramiding) in enumerate(combinations, 1):
+    for i, (symbol, strategy_entry, exit_config, forbid_pyramiding, daily_max_loss) in enumerate(combinations, 1):
         symbol_value, max_position = _parse_symbol_entry(symbol)
         # Handle strategy entry which can be string or dict
         if isinstance(strategy_entry, dict):
@@ -90,7 +102,8 @@ def main():
         exit_type = exit_config.get("exit_type", "unknown")
         forbid_label = "default" if forbid_pyramiding is None else str(bool(forbid_pyramiding))
         max_label = "default" if max_position is None else str(max_position)
-        print(f"[{i}/{total}] Running: Symbol={symbol_value}, Strategy={strategy_name}, Exit={exit_type}, ForbidPyramiding={forbid_label}, MaxPosition={max_label}")
+        daily_label = "default" if daily_max_loss is None else str(daily_max_loss)
+        print(f"[{i}/{total}] Running: Symbol={symbol_value}, Strategy={strategy_name}, Exit={exit_type}, ForbidPyramiding={forbid_label}, MaxPosition={max_label}, DailyMaxLoss={daily_label}")
         
         # Construct the command
         # Note: We use sys.executable to ensure we use the same python interpreter
@@ -128,6 +141,8 @@ def main():
             cmd.append("--forbid-pyramiding")
         if max_position is not None:
             cmd.extend(["--max-position", str(max_position)])
+        if daily_max_loss is not None:
+            cmd.extend(["--daily-max-loss", str(daily_max_loss)])
 
         try:
             # We assume the script is run from project root, so scripts/run/... is valid relative path

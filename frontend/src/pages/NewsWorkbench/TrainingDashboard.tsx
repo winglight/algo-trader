@@ -30,7 +30,7 @@ const formatTimestamp = (value: string): string => {
       return value;
     }
     return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
-  } catch (error) {
+  } catch (_error) {
     return value;
   }
 };
@@ -38,7 +38,7 @@ const formatTimestamp = (value: string): string => {
 const toDisplayPayload = (payload: Record<string, unknown>): string => {
   try {
     return JSON.stringify(payload, null, 2);
-  } catch (error) {
+  } catch (_error) {
     return String(payload);
   }
 };
@@ -170,4 +170,3 @@ function TrainingDashboard({
 }
 
 export default TrainingDashboard;
-

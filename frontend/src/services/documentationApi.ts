@@ -24,7 +24,7 @@ const requestJson = async <T>(path: string, token?: string): Promise<T> => {
 
   try {
     return JSON.parse(text) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new Error('解析接口文档聚合响应失败');
   }
 };

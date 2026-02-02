@@ -40,7 +40,7 @@ const formatCurrency = (value: number, currency: string): string => {
       currency,
       maximumFractionDigits: value >= 100_000 ? 0 : 2
     }).format(value);
-  } catch (error) {
+  } catch (_error) {
     return value.toLocaleString('en-US', { maximumFractionDigits: 0 });
   }
 };
@@ -53,7 +53,7 @@ const formatCompact = (value: number, currency: string): string => {
       notation: 'compact',
       maximumFractionDigits: 1
     }).format(value);
-  } catch (error) {
+  } catch (_error) {
     return value.toLocaleString('en-US', { maximumFractionDigits: 1 });
   }
 };
@@ -107,7 +107,7 @@ const toDisplayDate = (value: string): string => {
       month: 'short',
       day: 'numeric'
     });
-  } catch (error) {
+  } catch (_error) {
     return value;
   }
 };

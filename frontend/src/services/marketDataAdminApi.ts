@@ -360,20 +360,6 @@ export const mapHistoricalBackfillJob = (
   };
 };
 
-const mapHistoricalBackfillResponse = (payload: unknown): HistoricalBackfillJobResponse => {
-  const record = toRecord(payload);
-  if (!record) {
-    throw new MarketDataAdminError('历史补录响应格式无效');
-  }
-  const jobRecord = toRecord(record.job) ?? null;
-  const job = mapHistoricalBackfillJob(jobRecord, record);
-  const metadata = toRecord(record.metadata) ?? null;
-  return {
-    job,
-    metadata
-  };
-};
-
 const mapHistoricalBackfillScriptResponse = (
   payload: unknown
 ): HistoricalBackfillScriptResponse => {
@@ -924,8 +910,8 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
           detail = message;
         }
       }
-    } catch (error) {
-      // ignore parsing error and use default detail
+    } catch (_error) {
+      void _error;
     }
     throw new MarketDataAdminError(detail, response.status);
   }
@@ -941,7 +927,7 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
 
   try {
     return JSON.parse(text) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new MarketDataAdminError('解析行情数据管理响应失败', response.status);
   }
 };

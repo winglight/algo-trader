@@ -187,7 +187,6 @@ function DashboardPage() {
   const monitorActive = useAppSelector((state) => state.monitor.active);
   const monitorDuration = useAppSelector((state) => state.monitor.duration);
   const token = useAppSelector((state) => state.auth.token);
-  const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
   const fallbackTimeframe = useMemo(
     () => selectedTimeframe ?? timeframes[0]?.value ?? '5m',
@@ -260,7 +259,6 @@ function DashboardPage() {
   const riskRealtimeRef = useRef<RiskRealtimeClient | null>(null);
   const notificationsRealtimeRef = useRef<NotificationsRealtimeClient | null>(null);
   const strategyRealtimeRef = useRef<StrategyRealtimeClient | null>(null);
-  const initialRuntimeLoadRef = useRef<Set<string>>(new Set());
 
   const [selectedOrder, setSelectedOrder] = useState<typeof orders[number] | null>(null);
   const [selectedRiskRule, setSelectedRiskRule] = useState<typeof riskRules[number] | null>(null);
@@ -737,14 +735,11 @@ function DashboardPage() {
       if (!position) {
         return null;
       }
-      const computed = computeRiskTargets(
-        {
-          symbol: position.symbol,
-          avgPrice: position.avgPrice,
-          direction: position.direction
-        },
-        riskDefaults
-      );
+      const computed = computeRiskTargets({
+        symbol: position.symbol,
+        avgPrice: position.avgPrice,
+        direction: position.direction
+      });
       return {
         symbol: position.symbol,
         basePrice: position.avgPrice,
@@ -764,7 +759,7 @@ function DashboardPage() {
           : null
       };
     },
-    [positions, riskDefaults]
+    [positions]
   );
 
   const handleConfigureRiskRule = useCallback(
@@ -772,14 +767,11 @@ function DashboardPage() {
       const latestPosition = positions.find((item) => item.symbol === position.symbol) ?? position;
       dispatch(resetRiskRuleSave());
       const existingRule = riskRules.find((rule) => rule.symbol === latestPosition.symbol) ?? null;
-      const computed = computeRiskTargets(
-        {
-          symbol: latestPosition.symbol,
-          avgPrice: latestPosition.avgPrice,
-          direction: latestPosition.direction
-        },
-        riskDefaults
-      );
+      const computed = computeRiskTargets({
+        symbol: latestPosition.symbol,
+        avgPrice: latestPosition.avgPrice,
+        direction: latestPosition.direction
+      });
 
       setRiskRuleContext({
         symbol: latestPosition.symbol,
@@ -819,7 +811,7 @@ function DashboardPage() {
       }
       setRiskRuleEditorOpen(true);
     },
-    [dispatch, positions, riskDefaults, riskRules]
+    [dispatch, positions, riskRules]
   );
 
   const handleEditRiskRule = useCallback(
@@ -938,7 +930,7 @@ function DashboardPage() {
 
   const handleRefreshStrategies = useCallback(() => {
     void dispatch(loadStrategies({ refresh: true }));
-  }, [dispatch, strategies]);
+  }, [dispatch]);
 
   const handleDeleteStrategy = useCallback(
     (strategyId: string) => {

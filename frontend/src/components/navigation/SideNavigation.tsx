@@ -22,7 +22,6 @@ const LEFT_NAV: NavGroup[] = [
       { label: '仪表盘', to: '/' },
       { label: '订单管理', to: '/orders' },
       { label: '策略中心', to: '/strategies' },
-      { label: '优化计划', to: '/optimizer/plans' },
       { label: '预测模型工作台', to: '/model-ops' },
       { label: '新闻情绪工作台', to: '/news-workbench' }
     ]

@@ -194,7 +194,7 @@ const fetchJson = async <T>(
 
   try {
     return JSON.parse(text) as T;
-  } catch (error) {
+  } catch (_error) {
     throw new RiskApiError('解析风控接口响应失败');
   }
 };
@@ -607,6 +607,9 @@ export interface GlobalRiskSettingsPayload {
   max_loss_streak_trades: number;
   consecutive_loss_days_threshold: number;
   halt_duration_days: number;
+  single_trade_max_loss?: number | null;
+  daily_max_loss?: number | null;
+  weekend_force_close?: boolean;
 }
 
 export interface GlobalRiskSettingsResponse {

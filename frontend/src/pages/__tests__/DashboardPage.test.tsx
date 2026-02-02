@@ -309,7 +309,7 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
   const initialMessages = socket.sentMessages.map((raw) => {
     try {
       return JSON.parse(raw) as Record<string, unknown>;
-    } catch (error) {
+    } catch (_error) {
       return null;
     }
   });
