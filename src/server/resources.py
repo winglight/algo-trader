@@ -50,6 +50,8 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .ai_model_ops import ModelOpsServiceClient
     from .ai_model_ops_store import JobEventStore
     from .news import NewsServiceClient
+    from .predictive_inference import PredictiveInferenceEngine
+    from src.strategies.predictive_strategy import PredictiveModelRepository
 
 try:  # pragma: no cover - optional dependency
     if find_spec("database") is not None:
@@ -98,3 +100,5 @@ class AppResources:
     ai_model_ops_client: "ModelOpsServiceClient | None" = None
     news_service_client: "NewsServiceClient | None" = None
     ai_model_ops_event_store: "JobEventStore | None" = None
+    predictive_model_repository: "PredictiveModelRepository | None" = None
+    predictive_inference_engine: "PredictiveInferenceEngine | None" = None

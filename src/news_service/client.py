@@ -6,9 +6,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Iterable, Mapping, Protocol, Sequence
 
+import httpx
+
 from .schemas import NewsItem
 
-__all__ = ["NewsImpactFlag", "NewsImpactClient", "NewsRepositoryProtocol"]
+__all__ = [
+    "NewsImpactFlag",
+    "NewsImpactClient",
+    "NewsRepositoryProtocol",
+    "NewsSignalExportClient",
+]
 
 
 class NewsRepositoryProtocol(Protocol):
@@ -140,3 +147,72 @@ class NewsImpactClient:
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
+
+
+class NewsSignalExportClient:
+    """HTTP client for exporting cached sentiment signals from the news service."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.Client | None = None
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def export_signals(
+        self,
+        *,
+        start_at: datetime,
+        end_at: datetime,
+        model_version: str | None = None,
+    ) -> Sequence[Mapping[str, object]]:
+        query = {
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+        }
+        if model_version:
+            query["model_version"] = model_version
+
+        response = self._request("GET", "/news-service/news/signals/export", params=query)
+        payload = response.get("signals", [])
+        if not isinstance(payload, Sequence):
+            return tuple()
+        return tuple(entry for entry in payload if isinstance(entry, Mapping))
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+    ) -> Mapping[str, object]:
+        client = self._ensure_client()
+        response = client.request(method, path, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, Mapping):
+            return payload
+        return {}
+
+    def _ensure_client(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client

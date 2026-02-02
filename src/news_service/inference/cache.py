@@ -69,10 +69,32 @@ class PredictionCache:
 
         self._store.clear()
 
+    def windowed(self, start: datetime, end: datetime) -> List[SentimentSignal]:
+        """Return cached signals that fall within the specified time window."""
+
+        self._purge_expired()
+        start_ts = _normalize_datetime(start)
+        end_ts = _normalize_datetime(end)
+        if end_ts < start_ts:
+            return []
+
+        collected: List[SentimentSignal] = []
+        for signal in self._store:
+            signal_time = _normalize_datetime(signal.published_at or signal.created_at)
+            if start_ts <= signal_time <= end_ts:
+                collected.append(signal)
+        return collected
+
     def _purge_expired(self) -> None:
         cutoff = datetime.now(UTC) - timedelta(seconds=self.ttl_seconds)
         while self._store and self._store[-1].created_at < cutoff:
             self._store.pop()
+
+
+def _normalize_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 __all__ = ["PredictionCache", "SentimentSignal"]

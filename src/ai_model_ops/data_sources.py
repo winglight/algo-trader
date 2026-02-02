@@ -63,6 +63,20 @@ def _ensure_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def _extract_news_signal_window(
+    request: schemas.TrainingJobRequest,
+) -> Optional[Mapping[str, object]]:
+    window = request.news_signal_window
+    if window is None:
+        return None
+    if isinstance(window, Mapping):
+        return dict(window)
+    model_dump = getattr(window, "model_dump", None)
+    if callable(model_dump):
+        return model_dump()
+    return None
+
+
 @dataclass(frozen=True)
 class MarketDataSourceSettings:
     """Configuration controlling remote market data fetching."""
@@ -282,11 +296,18 @@ class HistoricalDataResolver:
             return None
 
         fusion = request.fusion
+        news_window = _extract_news_signal_window(request)
         self._dataset_manager.prepare_split(
-            train_records, DatasetSplit.TRAIN, fusion=fusion
+            train_records,
+            DatasetSplit.TRAIN,
+            fusion=fusion,
+            news_signal_window=news_window,
         )
         self._dataset_manager.prepare_split(
-            validation_records, DatasetSplit.VALIDATION, fusion=fusion
+            validation_records,
+            DatasetSplit.VALIDATION,
+            fusion=fusion,
+            news_signal_window=news_window,
         )
 
         train_path = self._dataset_manager.cache_split(DatasetSplit.TRAIN)
