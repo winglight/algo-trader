@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import random
+import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping, MutableMapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Mapping, MutableMapping, Optional, Sequence
 
 from src.ai_model_ops import schemas
 from src.ai_model_ops.dependencies import AiModelOpsSettings
@@ -28,6 +30,7 @@ class TrainerArtifacts:
 
     prepared_splits: MutableMapping[DatasetSplit, Sequence[Mapping[str, object]]]
     probabilities: Sequence[float]
+    artifact_manifest_path: str | None = None
 
 
 class Trainer:
@@ -119,12 +122,19 @@ class Trainer:
 
         fusion_config = self._extract_fusion_config(request)
         self._fusion_config = fusion_config
+        news_window = self._extract_news_signal_window(request)
 
         prepared_train = self._dataset_manager.prepare_split(
-            train_records, DatasetSplit.TRAIN, fusion=fusion_config
+            train_records,
+            DatasetSplit.TRAIN,
+            fusion=fusion_config,
+            news_signal_window=news_window,
         )
         prepared_val = self._dataset_manager.prepare_split(
-            validation_records, DatasetSplit.VALIDATION, fusion=fusion_config
+            validation_records,
+            DatasetSplit.VALIDATION,
+            fusion=fusion_config,
+            news_signal_window=news_window,
         )
         self._artifacts.prepared_splits = {
             DatasetSplit.TRAIN: prepared_train,
@@ -153,6 +163,7 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
+        self._apply_hyperparameters(request)
         train_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
         val_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
         metrics = self._bnn_model.train(train_split, val_split)
@@ -179,6 +190,7 @@ class Trainer:
         rewards = [float(row.get("return_rate", 0.0)) for row in train_split]
         metrics = self._rl_agent.improve_policy(self._artifacts.probabilities, rewards)
         metrics["fusion_strategy"] = self._fusion_config.strategy.value
+        self._artifacts.artifact_manifest_path = self._persist_artifacts(job_id)
         self._event_publisher.publish_progress(
             job_id,
             stage="rl",
@@ -199,16 +211,21 @@ class Trainer:
 
         probabilities = self._bnn_model.predict(validation_split)
         report = self._evaluator.evaluate(probabilities, validation_split)
+        metadata = {"policy_score": self._rl_agent.state.value}
+        if self._artifacts.artifact_manifest_path:
+            metadata["artifact_path"] = self._artifacts.artifact_manifest_path
         version = self._evaluator.persist_report(
             job_id,
             report,
-            metadata={"policy_score": self._rl_agent.state.value},
+            metadata=metadata,
         )
 
         metrics = dict(report.to_mapping())
         metrics["model_version"] = version
         metrics["policy_score"] = self._rl_agent.state.value
         metrics["fusion_strategy"] = self._fusion_config.strategy.value
+        if self._artifacts.artifact_manifest_path:
+            metrics["artifact_path"] = self._artifacts.artifact_manifest_path
         self._event_publisher.publish_progress(
             job_id,
             stage="evaluation",
@@ -216,6 +233,94 @@ class Trainer:
             extra=metrics,
         )
         return metrics
+
+    def _persist_artifacts(self, job_id: str) -> str:
+        artifact_root = Path(self._dataset_manager.artifact_base_path) / job_id / self._loop_config.artifact_subdir
+        artifact_root.mkdir(parents=True, exist_ok=True)
+
+        bnn_weights_path = artifact_root / "bnn_weights.pt"
+        rl_weights_path = artifact_root / "rl_weights.pt"
+        preprocessor_path = artifact_root / "preprocessor.json"
+        feature_config_path = artifact_root / "feature_config.json"
+        manifest_path = artifact_root / "artifact_manifest.json"
+
+        self._bnn_model.save(str(bnn_weights_path))
+        self._rl_agent.save(str(rl_weights_path))
+
+        preprocessor_payload = self._bnn_model.preprocessor_state()
+        preprocessor_path.write_text(json.dumps(preprocessor_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        feature_payload = {
+            "feature_fields": list(self._bnn_model.feature_fields),
+            "input_size": self._bnn_model.input_size,
+            "fusion_strategy": self._fusion_config.strategy.value,
+            "news_features_enabled": self._fusion_config.enable_news_features,
+        }
+        feature_config_path.write_text(json.dumps(feature_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        manifest_payload = {
+            "bnn_weights": str(bnn_weights_path),
+            "rl_weights": str(rl_weights_path),
+            "preprocessor": str(preprocessor_path),
+            "feature_config": str(feature_config_path),
+        }
+        manifest_path.write_text(json.dumps(manifest_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        return str(manifest_path)
+
+    def _apply_hyperparameters(self, request: Mapping[str, object]) -> None:
+        raw_params = request.get("hyperparameters") or request.get("model_parameters") or {}
+        if not isinstance(raw_params, Mapping):
+            return
+
+        bnn_overrides: dict[str, object] = {}
+        rl_overrides: dict[str, object] = {}
+
+        for key, value in raw_params.items():
+            if key.startswith("bnn."):
+                field = key.split(".", 1)[1]
+                bnn_overrides[field] = value
+            elif key.startswith("rl."):
+                field = key.split(".", 1)[1]
+                rl_overrides[field] = value
+            elif hasattr(self._bnn_model.config, key):
+                bnn_overrides[key] = value
+            elif hasattr(self._rl_agent.config, key):
+                rl_overrides[key] = value
+
+        if bnn_overrides:
+            base = self._bnn_model.config
+            coerced = {
+                field: self._coerce_type(getattr(base, field), value)
+                for field, value in bnn_overrides.items()
+            }
+            self._bnn_model = BNNModel(BNNConfig(**{**base.__dict__, **coerced}))
+
+        if rl_overrides:
+            base = self._rl_agent.config
+            coerced = {
+                field: self._coerce_type(getattr(base, field), value)
+                for field, value in rl_overrides.items()
+            }
+            self._rl_agent = RLAgent(RLConfig(**{**base.__dict__, **coerced}))
+
+    @staticmethod
+    def _coerce_type(reference: object, value: object) -> object:
+        if isinstance(reference, bool):
+            return bool(value)
+        if isinstance(reference, int):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return reference
+        if isinstance(reference, float):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return reference
+        if isinstance(reference, tuple):
+            if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                return tuple(value)
+        return value
 
     # Helpers ---------------------------------------------------------------
     def _resolve_records(
@@ -236,6 +341,16 @@ class Trainer:
         if isinstance(fusion_payload, Mapping):
             return schemas.FusionConfig.model_validate(dict(fusion_payload))
         return schemas.FusionConfig()
+
+    def _extract_news_signal_window(
+        self, request: Mapping[str, object]
+    ) -> Optional[Mapping[str, object]]:
+        payload = request.get("news_signal_window") or request.get("newsSignalWindow")
+        if isinstance(payload, schemas.NewsSignalWindow):
+            return payload.model_dump()
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return None
 
     def _generate_synthetic_records(self, count: int) -> Sequence[Mapping[str, object]]:
         price = 100.0

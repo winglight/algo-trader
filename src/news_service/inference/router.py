@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from datetime import UTC, datetime
+from typing import Iterable, Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
 
@@ -19,6 +20,8 @@ from src.news_service.schemas import (
     PredictionRequest,
     PredictionResponse,
     RecentSignalsResponse,
+    SignalExportItem,
+    SignalExportResponse,
     SentimentSignalPayload,
 )
 from .cache import PredictionCache
@@ -91,6 +94,55 @@ def list_recent_signals(
     return RecentSignalsResponse(signals=signals)
 
 
+@router.get("/news/signals/export", response_model=SignalExportResponse)
+def export_signals(
+    start_at: datetime = Query(..., description="Start timestamp for the export window."),
+    end_at: datetime = Query(..., description="End timestamp for the export window."),
+    model_version: Optional[str] = Query(
+        None, description="Optional model version filter for exported signals."
+    ),
+    cache: PredictionCache = PredictionCacheDependency,
+) -> SignalExportResponse:
+    """Export cached signals within the specified time window."""
+
+    window_start = _normalize_datetime(start_at)
+    window_end = _normalize_datetime(end_at)
+    if window_end <= window_start:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_at must be after start_at")
+
+    signals = cache.windowed(window_start, window_end)
+    exported: list[SignalExportItem] = []
+    for signal in signals:
+        if model_version and signal.model_version != model_version:
+            continue
+        signal_time = signal.published_at or signal.created_at
+        timestamp = int(_normalize_datetime(signal_time).timestamp())
+        sentiment = (float(signal.probability) - 0.5) * 2.0
+        confidence = abs(sentiment)
+        exported.append(
+            SignalExportItem(
+                timestamp=timestamp,
+                sentiment=sentiment,
+                confidence=confidence,
+                tag=f"rating:{signal.rating}",
+                model_version=signal.model_version,
+                probability=signal.probability,
+                rating=signal.rating,
+                symbols=list(signal.symbols),
+                created_at=signal.created_at,
+                published_at=signal.published_at,
+            )
+        )
+    exported.sort(key=lambda item: item.timestamp)
+
+    return SignalExportResponse(
+        start_at=window_start,
+        end_at=window_end,
+        model_version=model_version,
+        signals=exported,
+    )
+
+
 @router.post("/news/models/{version}/activate", response_model=ModelMetadata)
 def activate_model_version(
     version: str,
@@ -108,6 +160,12 @@ def activate_model_version(
     cache.clear()
     publisher.publish_activation(version)
     return ModelMetadata.model_validate(model.model_dump())
+
+
+def _normalize_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 __all__ = ["router"]

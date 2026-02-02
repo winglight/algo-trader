@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+import inspect
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Callable, Mapping, MutableSequence, Optional, Sequence
+from typing import Awaitable, Callable, Mapping, MutableSequence, Optional, Sequence
 from src.strategy.base import StrategyError
 
 from .templates import StrategySignal, StrategyTemplate
@@ -135,6 +136,9 @@ class PredictiveModelRepository:
             raise LookupError("no predictive model version has been activated")
         return self._states[self._active_version]
 
+    def get(self, version: str) -> PredictiveModelState | None:
+        return self._states.get(version)
+
     def subscribe(self, listener: Callable[[PredictiveModelState], None]) -> None:
         if listener not in self._listeners:
             self._listeners.append(listener)
@@ -201,6 +205,7 @@ class PredictiveStrategy(StrategyTemplate):
         self._repository: PredictiveModelRepository | None = None
         self._fusion_defaults = FusionConfig()
         self._news_provider: NewsSignalProvider = lambda *args, **kwargs: ()
+        self._inference_client: Callable[..., Awaitable[Mapping[str, object]] | Mapping[str, object]] | None = None
         self._last_price: Optional[float] = None
         self._pending_orders: list[Mapping[str, object]] = []
         self._last_news_payload: Mapping[str, object] | None = None
@@ -236,6 +241,12 @@ class PredictiveStrategy(StrategyTemplate):
         provider = dependencies.get("news_signal_provider")
         if callable(provider):
             self._news_provider = provider  # type: ignore[assignment]
+        inference_client = (
+            dependencies.get("predictive_inference_client")
+            or dependencies.get("predictive_model_inference")
+        )
+        if callable(inference_client):
+            self._inference_client = inference_client  # type: ignore[assignment]
 
     # ------------------------------------------------------------------
     async def on_start(self) -> None:
@@ -273,7 +284,12 @@ class PredictiveStrategy(StrategyTemplate):
         return_rate = (price - self._last_price) / max(self._last_price, 1e-6)
         self._last_price = price
 
-        base_probability = self._model_state.project_probability(return_rate)
+        inference_probability = await self._infer_probability(event, return_rate)
+        base_probability = (
+            inference_probability
+            if inference_probability is not None
+            else self._model_state.project_probability(return_rate)
+        )
         news_probability, news_confidence = self._resolve_news_probability(
             timestamp, base_probability
         )
@@ -298,6 +314,128 @@ class PredictiveStrategy(StrategyTemplate):
     # Internal helpers -------------------------------------------------
     def _on_model_update(self, state: PredictiveModelState) -> None:
         self._model_state = state
+
+    async def _infer_probability(
+        self, event: Mapping[str, object], return_rate: float
+    ) -> Optional[float]:
+        client = self._inference_client
+        if client is None:
+            return None
+
+        record = self._build_inference_record(event, return_rate)
+        request_payload = {
+            "records": [record],
+            "model_version": self._model_state.version,
+            "symbol": self.symbol,
+            "timeframe": self.timeframe,
+        }
+
+        response: Mapping[str, object] | None = None
+        try:
+            response = await self._invoke_inference_client(client, request_payload)
+        except Exception:  # pragma: no cover - inference is optional
+            return None
+        if not isinstance(response, Mapping):
+            return None
+
+        probability = self._extract_inference_probability(response)
+        if probability is None:
+            return None
+        self._apply_inference_update(response)
+        return probability
+
+    async def _invoke_inference_client(
+        self,
+        client: Callable[..., Awaitable[Mapping[str, object]] | Mapping[str, object]],
+        payload: Mapping[str, object],
+    ) -> Mapping[str, object] | None:
+        infer_method = getattr(client, "infer", None)
+        if callable(infer_method):
+            result = infer_method(
+                model_version=payload.get("model_version"),
+                records=payload.get("records"),
+                symbol=payload.get("symbol"),
+                timeframe=payload.get("timeframe"),
+            )
+            if inspect.isawaitable(result):
+                awaited = await result
+                return awaited if isinstance(awaited, Mapping) else None
+            return result if isinstance(result, Mapping) else None
+        try:
+            result = client(**payload)  # type: ignore[arg-type]
+        except TypeError:
+            result = client(payload)
+        if isinstance(result, Mapping):
+            return result
+        if inspect.isawaitable(result):
+            awaited = await result
+            return awaited if isinstance(awaited, Mapping) else None
+        return None
+
+    def _build_inference_record(
+        self, event: Mapping[str, object], return_rate: float
+    ) -> Mapping[str, float]:
+        record: dict[str, float] = {"return_rate": return_rate}
+        for key in ("open", "high", "low", "close", "volume"):
+            value = event.get(key)
+            if isinstance(value, (int, float)):
+                record[key] = float(value)
+        if "close" not in record and self._last_price is not None:
+            record["close"] = float(self._last_price)
+        return record
+
+    def _extract_inference_probability(
+        self, payload: Mapping[str, object]
+    ) -> Optional[float]:
+        direct = payload.get("probability")
+        if isinstance(direct, (int, float)):
+            return float(direct)
+        probabilities = payload.get("probabilities")
+        if isinstance(probabilities, Sequence) and probabilities:
+            first = probabilities[0]
+            if isinstance(first, (int, float)):
+                return float(first)
+        return None
+
+    def _apply_inference_update(self, payload: Mapping[str, object]) -> None:
+        version = payload.get("model_version")
+        if isinstance(version, str) and version:
+            current_version = version
+        else:
+            current_version = self._model_state.version
+
+        posterior_mean = self._coerce_float(payload.get("posterior_mean"))
+        posterior_std = self._coerce_float(payload.get("posterior_std"))
+        if posterior_mean is None and isinstance(payload.get("summary"), Mapping):
+            posterior_mean = self._coerce_float(payload["summary"].get("mean"))
+        if posterior_std is None and isinstance(payload.get("summary"), Mapping):
+            variance = self._coerce_float(payload["summary"].get("variance"))
+            if variance is not None:
+                posterior_std = math.sqrt(max(variance, 0.0))
+        policy_score = self._coerce_float(payload.get("policy_score"))
+        metrics = payload.get("metrics")
+        if not isinstance(metrics, Mapping):
+            metrics = payload.get("summary")
+        if not isinstance(metrics, Mapping):
+            metrics = self._model_state.metrics
+
+        state = self._model_state
+        state = replace(
+            state,
+            version=current_version,
+            posterior_mean=posterior_mean if posterior_mean is not None else state.posterior_mean,
+            posterior_std=posterior_std if posterior_std is not None else state.posterior_std,
+            policy_score=policy_score if policy_score is not None else state.policy_score,
+            metrics=metrics if isinstance(metrics, Mapping) else state.metrics,
+        )
+        self._model_state = state
+
+    @staticmethod
+    def _coerce_float(value: object) -> Optional[float]:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
     def _extract_price(self, event: Mapping[str, object]) -> Optional[float]:
         for key in ("close", "price", "last_price"):
