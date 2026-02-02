@@ -451,7 +451,7 @@ class StrategyOrderExecutor:
             strategy_identifier: StrategyIdentifier | None = None
             if telemetry is not None:
                 strategy_identifier = _strategy_identifier(strategy)
-            submission = self._build_submission(strategy, order)
+            submission, submission_reason = self._build_submission(strategy, order)
             if submission is None:
                 self.logger.debug(
                     "Skipping order %d/%d for %s after submission build returned None",
@@ -459,11 +459,26 @@ class StrategyOrderExecutor:
                     order_count,
                     strategy.name,
                 )
+                await self._record_execution_result(
+                    strategy,
+                    order=order,
+                    submission=None,
+                    status="rejected",
+                    reason=submission_reason or "invalid_submission",
+                )
                 continue
 
-            if not await self._passes_risk(strategy, submission, order):
+            permitted, risk_reason = await self._passes_risk(strategy, submission, order)
+            if not permitted:
                 self.logger.info(
                     "Order %d/%d for %s blocked by risk checks", index, order_count, strategy.name
+                )
+                await self._record_execution_result(
+                    strategy,
+                    order=order,
+                    submission=submission,
+                    status="rejected",
+                    reason=risk_reason or "risk_blocked",
                 )
                 continue
 
@@ -572,6 +587,13 @@ class StrategyOrderExecutor:
                             strategy.name,
                             exc_info=True,
                         )
+                await self._record_execution_result(
+                    strategy,
+                    order=order,
+                    submission=submission,
+                    status="failed",
+                    reason=str(exc),
+                )
             else:
                 response_extra = {
                     "event": "strategy.order.submitted",
@@ -621,6 +643,7 @@ class StrategyOrderExecutor:
         if repository is None:
             return
         metadata = _ensure_mapping(order.get("metadata")) or {}
+        metadata.setdefault("execution_status", "submitted")
         prediction_probability = _coerce_float(metadata.get("probability"))
         policy_score = _coerce_float(metadata.get("policy_score"))
         news_confidence = _coerce_float(metadata.get("news_confidence"))
@@ -649,6 +672,57 @@ class StrategyOrderExecutor:
         except Exception:  # pragma: no cover - feedback is best-effort
             self._logger.debug(
                 "Failed to persist strategy feedback for %s", strategy.name, exc_info=True
+            )
+
+    async def _record_execution_result(
+        self,
+        strategy: BaseStrategy,
+        *,
+        order: Mapping[str, Any],
+        submission: OrderSubmissionRequest | None,
+        status: str,
+        reason: str | None,
+    ) -> None:
+        repository = self._feedback_repository
+        if repository is None:
+            return
+        metadata = _ensure_mapping(order.get("metadata")) or {}
+        metadata["execution_status"] = status
+        if reason:
+            metadata["execution_reason"] = reason
+        side_value: str | None = None
+        symbol_value: str | None = None
+        if submission is not None:
+            side_value = submission.side.value if submission.side is not None else None
+            symbol_value = submission.symbol
+        else:
+            side_raw = order.get("side")
+            if isinstance(side_raw, str) and side_raw.strip():
+                side_value = side_raw.strip().upper()
+            symbol_raw = order.get("symbol")
+            if isinstance(symbol_raw, str) and symbol_raw.strip():
+                symbol_value = symbol_raw.strip().upper()
+        strategy_identifier = _strategy_identifier(strategy)
+        resolved_strategy_id = (
+            strategy_identifier if isinstance(strategy_identifier, int) else None
+        )
+        strategy_name = getattr(strategy, "name", None)
+        try:
+            await repository.record_signal(
+                strategy_id=resolved_strategy_id,
+                strategy_name=str(strategy_name) if strategy_name else None,
+                order_id=None,
+                symbol=symbol_value,
+                side=side_value,
+                model_version=None,
+                prediction_probability=None,
+                policy_score=None,
+                news_confidence=None,
+                signal_payload=metadata or None,
+            )
+        except Exception:  # pragma: no cover - feedback is best-effort
+            self._logger.debug(
+                "Failed to persist execution result for %s", strategy.name, exc_info=True
             )
 
     def _is_exit_intent(
@@ -719,7 +793,7 @@ class StrategyOrderExecutor:
         strategy: BaseStrategy,
         submission: OrderSubmissionRequest,
         order: Mapping[str, Any],
-    ) -> bool:
+    ) -> tuple[bool, str | None]:
         self.logger.info(
             "Evaluating risk for strategy %s order: %s",
             strategy.name,
@@ -1070,8 +1144,8 @@ class StrategyOrderExecutor:
             LOGGER.exception("Failed to emit structured risk evaluation event for %s", strategy.name)
         if not permitted:
             self._log_violation(strategy, reason, order, current_position)
-            return False
-        return True
+            return False, reason
+        return True, reason
 
     def _log_violation(
         self,
@@ -1378,7 +1452,7 @@ class StrategyOrderExecutor:
 
     def _build_submission(
         self, strategy: BaseStrategy, order: Mapping[str, Any]
-    ) -> OrderSubmissionRequest | None:
+    ) -> tuple[OrderSubmissionRequest | None, str | None]:
         side_raw = order.get("side")
         quantity_raw = order.get("quantity")
         symbol = self._resolve_symbol(strategy, order)
@@ -1398,7 +1472,7 @@ class StrategyOrderExecutor:
                 tone="warning",
                 details=details,
             )
-            return None
+            return None, "invalid_side"
 
         quantity = _coerce_float(quantity_raw)
         if quantity is None or quantity <= 0:
@@ -1414,7 +1488,7 @@ class StrategyOrderExecutor:
                 tone="warning",
                 details=details,
             )
-            return None
+            return None, "invalid_quantity"
 
         if not symbol:
             strategy.logger.warning("Skipping order without symbol for strategy %s", strategy.name)
@@ -1429,7 +1503,7 @@ class StrategyOrderExecutor:
                 tone="warning",
                 details=details,
             )
-            return None
+            return None, "missing_symbol"
 
         order_type = _resolve_order_type(order.get("order_type"))
         limit_price = _coerce_float(
@@ -1516,7 +1590,7 @@ class StrategyOrderExecutor:
         if order_sec_type:
             submission.sec_type = str(order_sec_type)
 
-        return submission
+        return submission, None
 
     def _annotate_submission_notes(
         self,
