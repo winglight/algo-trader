@@ -135,8 +135,6 @@ def main():
                 cmd.extend(["--atr-period", str(exit_config["atr_period"])])
             if "atr_mult" in exit_config:
                 cmd.extend(["--atr-mult", str(exit_config["atr_mult"])])
-            if "atr_timeframe" in exit_config:
-                cmd.extend(["--atr-timeframe", str(exit_config["atr_timeframe"])])
         if forbid_pyramiding is True:
             cmd.append("--forbid-pyramiding")
         if max_position is not None:

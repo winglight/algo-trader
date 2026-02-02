@@ -549,7 +549,6 @@ class CandleReplayEngine:
         exit_type: str = "fixed",
         atr_period: int = 14,
         atr_mult: float = 2.0,
-        atr_timeframe: str = "5m",
         forbid_pyramiding: bool = False,
         max_position: float | None = None,
         single_trade_max_loss: float | None = None,
@@ -565,7 +564,6 @@ class CandleReplayEngine:
         self.exit_type = exit_type
         self.atr_period = atr_period
         self.atr_mult = atr_mult
-        self.atr_timeframe = atr_timeframe
         self.forbid_pyramiding = bool(forbid_pyramiding)
         self.max_position = float(max_position) if max_position is not None else None
         self.single_trade_max_loss = float(single_trade_max_loss) if single_trade_max_loss is not None else None
@@ -581,12 +579,12 @@ class CandleReplayEngine:
         self.sorted_atr_keys: List[datetime] = []
         
         if self.exit_type in ("atr", "trail_atr"):
-            atr_candles = self.candles_by_interval.get(self.atr_timeframe)
+            atr_candles = self.candles_by_interval.get(self.exit_check_interval)
             if atr_candles:
                 self.atrs = _calculate_atr(atr_candles, period=self.atr_period)
                 self.sorted_atr_keys = sorted(self.atrs.keys())
             else:
-                logging.warning(f"ATR timeframe {self.atr_timeframe} not found in candles. ATR exits will fail.")
+                logging.warning(f"ATR interval {self.exit_check_interval} not found in candles. ATR exits will fail.")
 
         self.position_state = ReplayPositionState()
         
@@ -1708,11 +1706,6 @@ def main() -> None:
         help="ATR multiplier for SL distance. Default: 2.0.",
     )
     parser.add_argument(
-        "--atr-timeframe",
-        default="5m",
-        help="Timeframe to use for ATR calculation (e.g. 5m, 1h). Default: 5m.",
-    )
-    parser.add_argument(
         "--warmup-days",
         type=int,
         default=30,
@@ -1762,8 +1755,6 @@ def main() -> None:
 
     try:
         intervals = _parse_intervals(args.intervals)
-        if args.exit_type in ("atr", "trail_atr") and args.atr_timeframe not in intervals:
-            intervals.append(args.atr_timeframe)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -1796,11 +1787,6 @@ def main() -> None:
                             normalized_interval,
                             *[item for item in local_intervals if item != normalized_interval],
                         ]
-                if args.exit_type in ("atr", "trail_atr"):
-                    normalized_atr = normalize_interval_token(str(args.atr_timeframe)) or str(args.atr_timeframe)
-                    if normalized_atr not in local_intervals:
-                        local_intervals.append(normalized_atr)
-
                 await _ensure_market_data(args, local_intervals, warmup_start, end)
                 
                 if args.strategy == "orb_fvg":
@@ -1927,7 +1913,6 @@ def main() -> None:
                         exit_type=args.exit_type,
                         atr_period=args.atr_period,
                         atr_mult=args.atr_mult,
-                        atr_timeframe=args.atr_timeframe,
                         forbid_pyramiding=args.forbid_pyramiding,
                         max_position=args.max_position,
                         single_trade_max_loss=args.single_trade_max_loss,
@@ -1992,7 +1977,6 @@ def main() -> None:
                             "risk_amount": args.risk_amount,
                             "atr_period": args.atr_period,
                             "atr_mult": args.atr_mult,
-                            "atr_timeframe": args.atr_timeframe,
                             "report_id": report_id,
                         },
                         "summary": {k: v for k, v in summary.items() if k != "equity_curve"},
