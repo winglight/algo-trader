@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterable, List, Mapping, MutableMapping, Optional, Sequence
@@ -14,6 +16,7 @@ import pyarrow.parquet as pq
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.schemas import FusionConfig
+from src.news_service.client import NewsSignalExportClient
 
 from .feature_extractor import (
     FeatureExtractor,
@@ -48,6 +51,16 @@ class DatasetArtifact:
     path: Path
 
 
+@dataclass
+class NewsSignalCacheState:
+    """Tracks the latest news signal export cached within the dataset manager."""
+
+    start_at: datetime
+    end_at: datetime
+    model_version: Optional[str]
+    updated_at: datetime
+
+
 def _load_news_cache(path: Path) -> Mapping[int, Sequence[Mapping[str, object]]]:
     """Load pre-generated news signals used to enrich the feature pipeline."""
 
@@ -77,6 +90,34 @@ def _load_news_cache(path: Path) -> Mapping[int, Sequence[Mapping[str, object]]]
     return cache
 
 
+def _resolve_news_service_url() -> Optional[str]:
+    candidates = (
+        os.getenv("AI_MODEL_OPS_NEWS_SERVICE_URL"),
+        os.getenv("NEWS_SERVICE_URL"),
+    )
+    for candidate in candidates:
+        if candidate:
+            return candidate.strip()
+    return "http://127.0.0.1:8107"
+
+
+def _parse_datetime(value: object) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _normalize_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 class DatasetManager:
     """Coordinates dataset preparation, caching, and artifact materialization."""
 
@@ -94,16 +135,23 @@ class DatasetManager:
         news_signal_provider: Optional[
             Callable[[str, str, Optional[int]], Sequence[Mapping[str, object]]]
         ] = None,
+        news_signal_client: Optional[NewsSignalExportClient] = None,
+        news_signal_cache_ttl_seconds: int = 300,
     ) -> None:
         self._cache_path = cache_path
         self._artifact_base_path = artifact_base_path
         self._default_symbol = default_symbol
         self._default_interval = default_interval
         self._sequence_length = sequence_length
+        self._fusion_defaults = fusion_defaults.model_copy() if fusion_defaults else FusionConfig()
+        self._news_signal_client = news_signal_client
+        self._news_signal_cache_state: Optional[NewsSignalCacheState] = None
+        self._news_signal_cache_ttl_seconds = max(int(news_signal_cache_ttl_seconds), 60)
+        provider = news_signal_provider or self._provide_news_signals
         self._feature_extractor = feature_extractor or FeatureExtractor(
             sequence_length=sequence_length,
-            fusion_defaults=fusion_defaults,
-            news_signal_provider=news_signal_provider,
+            fusion_defaults=self._fusion_defaults,
+            news_signal_provider=provider,
         )
         self._datasets: MutableMapping[str, Any] = {}
         self._news_signal_cache = dict(news_signal_cache or {})
@@ -130,6 +178,15 @@ class DatasetManager:
         resolved_artifact_path = Path(artifact_base_path or settings.artifact_base_path)
         fusion_defaults = settings.integration.fusion
         news_cache = _load_news_cache(Path(fusion_defaults.signal_cache_path))
+        news_service_url = _resolve_news_service_url()
+        news_signal_client = (
+            NewsSignalExportClient(news_service_url) if news_service_url else None
+        )
+        cache_ttl_env = os.getenv("AI_MODEL_OPS_NEWS_SIGNAL_CACHE_TTL_SECONDS")
+        if cache_ttl_env and cache_ttl_env.isdigit():
+            cache_ttl_seconds = int(cache_ttl_env)
+        else:
+            cache_ttl_seconds = 300
 
         return cls(
             cache_path=resolved_cache_path,
@@ -147,6 +204,8 @@ class DatasetManager:
             ),
             news_signal_cache=news_cache,
             news_signal_provider=news_signal_loader,
+            news_signal_client=news_signal_client,
+            news_signal_cache_ttl_seconds=cache_ttl_seconds,
         )
 
     @property
@@ -183,18 +242,26 @@ class DatasetManager:
         lob_depth: int = 10,
         lob_time_steps: Optional[int] = None,
         calendar_tz: str = "UTC",
+        news_signal_window: Optional[Mapping[str, object]] = None,
     ) -> Any:
         """Extract features for a dataset split and cache the result in memory."""
 
         target_symbol = symbol or self._default_symbol
         target_interval = interval or self._default_interval
         mode_value = output_mode.value if isinstance(output_mode, DatasetOutputMode) else str(output_mode)
+        fusion_config = self._coerce_fusion_config(fusion)
+        if fusion_config.enable_news_features:
+            self._refresh_news_signal_cache(
+                raw_records=raw_records,
+                window_payload=news_signal_window,
+                model_version=fusion_config.news_model_version,
+            )
 
         features = self._feature_extractor.transform(
             raw_records,
             symbol=target_symbol,
             interval=target_interval,
-            fusion=fusion,
+            fusion=fusion_config,
             news_signals=self._news_signal_cache,
             output_mode=mode_value,
             patch_params=patch_params,
@@ -395,3 +462,105 @@ class DatasetManager:
                 continue
             seen.add(split.value)
             yield split
+
+    def _coerce_fusion_config(
+        self, fusion: Optional[FusionConfig | Mapping[str, object]]
+    ) -> FusionConfig:
+        if isinstance(fusion, FusionConfig):
+            return fusion
+        if isinstance(fusion, Mapping):
+            return FusionConfig.model_validate(dict(fusion))
+        return self._fusion_defaults.model_copy()
+
+    def _refresh_news_signal_cache(
+        self,
+        *,
+        raw_records: Sequence[Mapping[str, object]],
+        window_payload: Optional[Mapping[str, object]],
+        model_version: Optional[str],
+    ) -> None:
+        if self._news_signal_client is None:
+            return
+        window = self._resolve_signal_window(raw_records, window_payload)
+        if window is None:
+            return
+        start_at, end_at = window
+        if self._is_cache_valid(start_at, end_at, model_version):
+            return
+
+        try:
+            exported = self._news_signal_client.export_signals(
+                start_at=start_at,
+                end_at=end_at,
+                model_version=model_version,
+            )
+        except Exception:  # pragma: no cover - defensive fallback on remote errors.
+            return
+        self._news_signal_cache = self._index_exported_signals(exported)
+        self._news_signal_cache_state = NewsSignalCacheState(
+            start_at=_normalize_datetime(start_at),
+            end_at=_normalize_datetime(end_at),
+            model_version=model_version,
+            updated_at=datetime.now(UTC),
+        )
+
+    def _resolve_signal_window(
+        self,
+        raw_records: Sequence[Mapping[str, object]],
+        window_payload: Optional[Mapping[str, object]],
+    ) -> Optional[tuple[datetime, datetime]]:
+        start_at = _parse_datetime(window_payload.get("start_at")) if window_payload else None
+        end_at = _parse_datetime(window_payload.get("end_at")) if window_payload else None
+
+        if start_at and end_at:
+            return (_normalize_datetime(start_at), _normalize_datetime(end_at))
+
+        if not raw_records:
+            return None
+
+        timestamps: list[int] = []
+        for record in raw_records:
+            timestamp = record.get("timestamp")
+            if isinstance(timestamp, (int, float)):
+                timestamps.append(int(timestamp))
+
+        if not timestamps:
+            return None
+
+        min_ts = min(timestamps)
+        max_ts = max(timestamps)
+        start = datetime.fromtimestamp(min_ts, tz=UTC)
+        end = datetime.fromtimestamp(max_ts, tz=UTC)
+        return (start, end)
+
+    def _is_cache_valid(
+        self, start_at: datetime, end_at: datetime, model_version: Optional[str]
+    ) -> bool:
+        state = self._news_signal_cache_state
+        if state is None:
+            return False
+        if state.model_version != model_version:
+            return False
+        if datetime.now(UTC) - state.updated_at > timedelta(seconds=self._news_signal_cache_ttl_seconds):
+            return False
+        start_at = _normalize_datetime(start_at)
+        end_at = _normalize_datetime(end_at)
+        return state.start_at <= start_at and state.end_at >= end_at
+
+    def _index_exported_signals(
+        self, signals: Sequence[Mapping[str, object]]
+    ) -> Mapping[int, Sequence[Mapping[str, object]]]:
+        cache: dict[int, list[Mapping[str, object]]] = {}
+        for entry in signals:
+            timestamp = entry.get("timestamp")
+            if not isinstance(timestamp, int):
+                continue
+            cache.setdefault(timestamp, []).append(dict(entry))
+        return cache
+
+    def _provide_news_signals(
+        self, symbol: str, interval: str, timestamp: Optional[int]
+    ) -> Sequence[Mapping[str, object]]:
+        if timestamp is None:
+            return tuple()
+        return tuple(self._news_signal_cache.get(timestamp, ()))

@@ -91,6 +91,19 @@ class FusionConfig(BaseModel):
         return not self.model_dump(exclude_defaults=True, exclude_none=True)
 
 
+class NewsSignalWindow(BaseModel):
+    """Time window describing which news signals to export for training."""
+
+    start_at: datetime = Field(..., description="Start timestamp for the signal export window.")
+    end_at: datetime = Field(..., description="End timestamp for the signal export window.")
+
+    @model_validator(mode="after")
+    def _validate_end_after_start(self) -> "NewsSignalWindow":
+        if self.end_at <= self.start_at:
+            raise ValueError("end_at must be after start_at")
+        return self
+
+
 class HyperParamSpace(BaseModel):
     """Definition of the hyper-parameter search space."""
 
@@ -115,6 +128,18 @@ class TrainingJobRequest(BaseModel):
     fusion: FusionConfig = Field(
         default_factory=FusionConfig,
         description="Fusion configuration specifying optional inputs like news features.",
+    )
+    news_model_version: Optional[str] = Field(
+        default=None,
+        serialization_alias="news_model_version",
+        validation_alias=AliasChoices("news_model_version", "newsModelVersion"),
+        description="Explicit news model version override for fusion reproducibility.",
+    )
+    news_signal_window: Optional[NewsSignalWindow] = Field(
+        default=None,
+        serialization_alias="news_signal_window",
+        validation_alias=AliasChoices("news_signal_window", "newsSignalWindow"),
+        description="Optional time window for exporting news signals during training.",
     )
     synthetic_rows: Optional[int] = Field(
         default=None,
