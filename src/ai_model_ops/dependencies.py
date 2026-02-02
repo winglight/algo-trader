@@ -1456,7 +1456,7 @@ def _build_settings() -> AiModelOpsSettings:
         artifact_base_path_config = None
     env_artifact_base_path = _env("AI_MODEL_OPS_ARTIFACT_BASE_PATH")
     artifact_base_path = (
-        env_artifact_base_path or artifact_base_path_config or "artifacts"
+        env_artifact_base_path or artifact_base_path_config or "data/artifacts"
     )
 
     data_settings = DataSettings(

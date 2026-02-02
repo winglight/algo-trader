@@ -109,42 +109,88 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
-        synthetic_rows = max(
-            int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
-            self._loop_config.minimum_rows,
-        )
-        train_records = self._resolve_records(request, "train_records", synthetic_rows)
-        validation_records = self._resolve_records(
-            request,
-            "validation_records",
-            max(int(synthetic_rows * self._loop_config.validation_split), self._loop_config.minimum_rows // 2),
-        )
-
         fusion_config = self._extract_fusion_config(request)
         self._fusion_config = fusion_config
         news_window = self._extract_news_signal_window(request)
 
-        prepared_train = self._dataset_manager.prepare_split(
-            train_records,
-            DatasetSplit.TRAIN,
-            fusion=fusion_config,
-            news_signal_window=news_window,
-        )
-        prepared_val = self._dataset_manager.prepare_split(
-            validation_records,
-            DatasetSplit.VALIDATION,
-            fusion=fusion_config,
-            news_signal_window=news_window,
-        )
-        self._artifacts.prepared_splits = {
-            DatasetSplit.TRAIN: prepared_train,
-            DatasetSplit.VALIDATION: prepared_val,
-        }
+        # Resolve Train Split
+        explicit_train = request.get("train_records")
+        if explicit_train and isinstance(explicit_train, Sequence):
+            train_records = list(explicit_train)
+            prepared_train = self._dataset_manager.prepare_split(
+                train_records,
+                DatasetSplit.TRAIN,
+                fusion=fusion_config,
+                news_signal_window=news_window,
+            )
+        else:
+            try:
+                prepared_train = self._dataset_manager.load_cached_split(DatasetSplit.TRAIN)
+                # Note: When loading from cache, the fusion configuration applied during
+                # generation is preserved in the cached data. The request's fusion config
+                # is effectively ignored for this split.
+            except FileNotFoundError:
+                synthetic_rows = max(
+                    int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
+                    self._loop_config.minimum_rows,
+                )
+                train_records = self._generate_synthetic_records(synthetic_rows)
+                prepared_train = self._dataset_manager.prepare_split(
+                    train_records,
+                    DatasetSplit.TRAIN,
+                    fusion=fusion_config,
+                    news_signal_window=news_window,
+                )
 
-        metrics = {
-            "train_rows": len(prepared_train),
-            "validation_rows": len(prepared_val),
-            "fusion_strategy": fusion_config.strategy.value,
+        # Resolve Validation Split
+        explicit_val = request.get("validation_records")
+        if explicit_val and isinstance(explicit_val, Sequence):
+            validation_records = list(explicit_val)
+            prepared_val = self._dataset_manager.prepare_split(
+                validation_records,
+                DatasetSplit.VALIDATION,
+                fusion=fusion_config,
+                news_signal_window=news_window,
+            )
+        else:
+            try:
+                prepared_val = self._dataset_manager.load_cached_split(DatasetSplit.VALIDATION)
+            except FileNotFoundError:
+                # Fallback to synthetic validation derived from synthetic logic or config
+                synthetic_rows = max(
+                    int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
+                    self._loop_config.minimum_rows,
+                )
+                validation_rows = max(
+                    int(synthetic_rows * self._loop_config.validation_split),
+                    self._loop_config.minimum_rows // 2
+                )
+                validation_records = self._generate_synthetic_records(validation_rows)
+                prepared_val = self._dataset_manager.prepare_split(
+                        validation_records,
+                        DatasetSplit.VALIDATION,
+                        fusion=fusion_config,
+                        news_signal_window=news_window,
+                    )
+
+            # Resolve Test Split (Optional)
+            prepared_test = []
+            try:
+                prepared_test = self._dataset_manager.load_cached_split(DatasetSplit.TEST)
+            except FileNotFoundError:
+                pass  # Test split is optional
+
+            self._artifacts.prepared_splits = {
+                DatasetSplit.TRAIN: prepared_train,
+                DatasetSplit.VALIDATION: prepared_val,
+                DatasetSplit.TEST: prepared_test,
+            }
+
+            metrics = {
+                "train_rows": len(prepared_train),
+                "validation_rows": len(prepared_val),
+                "test_rows": len(prepared_test),
+                "fusion_strategy": fusion_config.strategy.value,
             "news_features_enabled": fusion_config.enable_news_features,
             "news_weight": fusion_config.resolved_news_weight(),
             "news_confidence_threshold": fusion_config.confidence_threshold,
@@ -205,15 +251,29 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
-        validation_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
-        if not validation_split:
-            validation_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
+        # Prefer Test split for final evaluation, fallback to Validation
+        eval_split = self._artifacts.prepared_splits.get(DatasetSplit.TEST, tuple())
+        split_name = "test"
+        if not eval_split:
+            eval_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
+            split_name = "validation"
+        
+        if not eval_split:
+            eval_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
+            split_name = "train"
 
-        probabilities = self._bnn_model.predict(validation_split)
-        report = self._evaluator.evaluate(probabilities, validation_split)
-        metadata = {"policy_score": self._rl_agent.state.value}
+        probabilities = self._bnn_model.predict(eval_split)
+        report = self._evaluator.evaluate(probabilities, eval_split)
+        
+        # Add split info to metadata
+        metadata = {
+            "policy_score": self._rl_agent.state.value,
+            "evaluation_split": split_name,
+            "evaluation_rows": len(eval_split)
+        }
         if self._artifacts.artifact_manifest_path:
             metadata["artifact_path"] = self._artifacts.artifact_manifest_path
+            
         version = self._evaluator.persist_report(
             job_id,
             report,
@@ -223,6 +283,7 @@ class Trainer:
         metrics = dict(report.to_mapping())
         metrics["model_version"] = version
         metrics["policy_score"] = self._rl_agent.state.value
+        metrics["evaluation_split"] = split_name
         metrics["fusion_strategy"] = self._fusion_config.strategy.value
         if self._artifacts.artifact_manifest_path:
             metrics["artifact_path"] = self._artifacts.artifact_manifest_path

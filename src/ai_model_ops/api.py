@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from collections import OrderedDict, defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
@@ -43,6 +43,7 @@ from .dataset_cache import (
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 from .dependencies import AiModelOpsSettings
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
+from src.common.market_data import aggregate_records
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
@@ -75,12 +76,11 @@ def _get_local_data_provider(settings: AiModelOpsSettings) -> HistoricalDataProv
     global _LOCAL_DATA_PROVIDER
     if isinstance(_LOCAL_DATA_PROVIDER, HistoricalDataProvider):
         return _LOCAL_DATA_PROVIDER
-    cache_base = Path(settings.data.cache_path)
-    parent = cache_base.parent
-    if parent != cache_base and parent != Path("."):
-        base_path = parent / "market-data"
-    else:
-        base_path = Path("data/market-data")
+    
+    # Always use the standard market data path relative to the project root.
+    # Do not derive it from settings.data.cache_path as they are independent.
+    base_path = Path("data/market-data")
+    
     indexer = LocalDataIndexer(base_path)
     _LOCAL_DATA_PROVIDER = HistoricalDataProvider(base_path, indexer=indexer)
     return _LOCAL_DATA_PROVIDER
@@ -918,12 +918,28 @@ def toggle_synthetic(payload: schemas.SyntheticToggleRequest) -> Mapping[str, bo
     return {"syntheticEnabled": _SYNTHETIC_DATASET_ENABLED}
 
 
+def _parse_interval(interval: str) -> timedelta:
+    match = re.match(r"^(\d+)([smhd])$", interval.lower())
+    if not match:
+        return timedelta(minutes=1)
+    value, unit = int(match.group(1)), match.group(2)
+    if unit == "s":
+        return timedelta(seconds=value)
+    elif unit == "m":
+        return timedelta(minutes=value)
+    elif unit == "h":
+        return timedelta(hours=value)
+    elif unit == "d":
+        return timedelta(days=value)
+    return timedelta(minutes=1)
+
+
 @router.post(
     "/datasets/splits",
     response_model=schemas.CachedDatasetSplit,
     status_code=status.HTTP_201_CREATED,
 )
-def create_dataset_split(
+async def create_dataset_split(
     payload: schemas.DatasetSplitCreateRequest,
     settings=SettingsDependency,
 ) -> schemas.CachedDatasetSplit:
@@ -931,10 +947,32 @@ def create_dataset_split(
 
     manager = _get_dataset_manager(settings)
     provider = _get_local_data_provider(settings)
+
+    start_utc = payload.start_at
+    end_utc = payload.end_at
+    if start_utc and start_utc.tzinfo is None:
+        start_utc = start_utc.replace(tzinfo=UTC)
+    if end_utc and end_utc.tzinfo is None:
+        end_utc = end_utc.replace(tzinfo=UTC)
+
     try:
-        records = asyncio.run(
-            provider.fetch_bars(payload.symbol, payload.interval)
-        )
+        target_td = _parse_interval(payload.interval)
+        is_1m = target_td == timedelta(minutes=1)
+
+        if is_1m:
+            records = await provider.fetch_bars(payload.symbol, payload.interval, start=start_utc, end=end_utc)
+        else:
+            # Aggregate from 1m data as requested by user
+            source_records = await provider.fetch_bars(payload.symbol, "1m", start=start_utc, end=end_utc)
+            if not source_records:
+                records = []
+            else:
+                records = aggregate_records(
+                    source_records,
+                    symbol=payload.symbol,
+                    interval=target_td,
+                    timestamp_getter=lambda r: normalise_timestamp(r.get("timestamp")),
+                )
     except (RuntimeError, DataUnavailableError) as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 
@@ -944,11 +982,16 @@ def create_dataset_split(
             "No cached candles were found for the requested symbol and interval",
         )
 
-    limited = list(records)[-payload.lookback :]
+    # Only apply lookback limit if explicit date range was NOT provided
+    if not (start_utc and end_utc):
+        limited = list(records)[-payload.lookback :]
+    else:
+        limited = list(records)
+
     if not limited:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "Requested lookback exceeds the available candle history",
+            "Requested lookback or time range yields no data",
         )
 
     normalized_records: list[Mapping[str, Any]] = []
@@ -992,7 +1035,7 @@ def create_dataset_split(
         symbol=payload.symbol,
         interval=payload.interval,
         split=payload.split,
-        lookback=payload.lookback,
+        lookback=payload.lookback if not (payload.start_at and payload.end_at) else rows,
         rows=rows,
         feature_count=feature_count,
         created_at=created_at,
@@ -1000,18 +1043,19 @@ def create_dataset_split(
         end_at=end_at,
         features=feature_names,
         synthetic=payload.synthetic,
+        id=payload.split,
     )
 
     manager.to_artifact("cache", dataset_split)
 
     return schemas.CachedDatasetSplit(
-        id=f"{payload.symbol.lower()}-{payload.interval}",
+        id=payload.split,
         symbol=payload.symbol,
         interval=payload.interval,
         split=payload.split,
-        lookback=payload.lookback,
+        lookback=payload.lookback if not (payload.start_at and payload.end_at) else rows,
         synthetic=payload.synthetic,
-        lookback_window=f"{payload.lookback} bars",
+        lookback_window=f"{payload.lookback} bars" if not (payload.start_at and payload.end_at) else "custom range",
         created_at=created_at,
         rows=rows,
         feature_count=feature_count,
