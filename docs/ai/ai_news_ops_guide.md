@@ -30,6 +30,7 @@
 *   训练程序会自动检测并加载这些缓存的切片。
 *   **关键点**：你必须分别生成 `train`, `validation`, `test` 三种类型的切片，且保证它们的 Symbol 和 Interval 一致。训练脚本会自动扫描这些文件。
 *   这就意味着你不需要在训练命令中再次指定时间范围，只需确保 Symbol 和 Interval 一致即可。
+*   `lookback` 仅影响分片生成时的窗口长度，用于缓存元数据展示；它与训练命令中的 `--rows` 无关。
 
 ---
 
@@ -43,17 +44,19 @@
 ```bash
 python scripts/ai/train_trend_model.py train \
   --model tft \
-  --symbol BTC-USDT \
+  --symbol MNQ \
   --timeframe 1h \
-  --rows 1000  # 此参数在使用缓存切片时会被忽略，但需提供以通过参数校验
+  --rows 1000
 ```
+
+`--rows` 仅用于无缓存分片时生成合成数据，与 Dataset Workbench 的 `lookback` 不是同一个字段；当使用缓存分片训练时，`--rows` 会被忽略且可使用默认值。
 
 **可用参数列表（CLI）**
 - `--model`：模型标识（见下方“支持的模型标识”）
 - `--config`：显式指定配置文件路径（YAML）
 - `--symbol`：训练交易对（默认 `BTC-USDT`）
 - `--timeframe`：时间粒度（默认 `1h`）
-- `--rows`：合成数据行数（仅当无缓存分片时生效）
+- `--rows`：合成数据行数（仅当无缓存分片时生效，默认 256）
 - `--job-id`：可选复用的任务 ID
 - `--output-dir`：训练摘要输出目录（默认 `training_summaries`）
 - `--use-ai-model-ops`：提交到运行中的 AI Model Ops 服务
@@ -88,7 +91,7 @@ python scripts/ai/train_trend_model.py train \
 | informer | 1h, 30m | `ohlcv_enriched`：OHLCV + 技术指标 | 回归预测 `predictions[]` + 指标 `metrics` | 概率预测、长序列 | 建议 warmup |
 | autoformer | 1h, 30m | `ohlcv_enriched` / `ohlcv_standard` | 回归预测 `predictions[]` + 指标 `metrics` | 时序分解 | 对数据质量敏感 |
 | deeplob | 1m, 30s, 10s | `lob_depth_snapshot`：N 层盘口深度快照 | 分类 `probabilities[]` + 指标 `metrics` | 高频、微观价格 | 需去噪对齐撮合时间 |
-| lightgbm | 1h, 30m | `feature_window_aggregator`：窗口化特征表 | 回归/分类 `predictions[]` + 重要性 | 可解释、特征重要性 | 建议做特征筛选 |
+| lightgbm | 1h, 30m | `feature_window_aggregator` / `ohlcv_enriched`：窗口化特征表或扩展 OHLCV | 回归/分类 `predictions[]` + 重要性 | 可解释、特征重要性 | 建议做特征筛选 |
 | finrl | 1h, 4h, 1d | `rl_market_environment`：单资产交易环境 | 策略输出（policy）+ 评估指标 | 风险约束、组合优化 | 需配置成本/奖励 |
 | apex_dqn | 5m, 15m | `rl_multi_asset_environment`：多资产环境 | 策略输出（policy）+ 评估指标 | 分布式、离策略 | 需要回放缓冲区 |
 | elegantrl | 15m, 1h | `rl_market_environment` / `rl_multi_asset_environment` | 策略输出（policy）+ 评估指标 | Actor-Critic | 建议 reward shaping |

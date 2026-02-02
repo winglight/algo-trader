@@ -1008,7 +1008,13 @@ async def create_dataset_split(
     normalized_records: list[Mapping[str, Any]] = []
     for entry in limited:
         candidate = dict(entry)
-        ts = normalise_timestamp(candidate.get("timestamp"))
+        ts = normalise_timestamp(
+            candidate.get("timestamp")
+            or candidate.get("start")
+            or candidate.get("open_time")
+            or candidate.get("end")
+            or candidate.get("close_time")
+        )
         if ts is not None:
             candidate["timestamp"] = int(ts.timestamp())
         normalized_records.append(candidate)
@@ -1020,6 +1026,11 @@ async def create_dataset_split(
             status.HTTP_400_BAD_REQUEST,
             "Invalid dataset split value",
         ) from exc
+
+    if start_utc and end_utc:
+        start_at, end_at = start_utc, end_utc
+    else:
+        start_at, end_at = infer_time_bounds(normalized_records)
 
     try:
         manager.prepare_split(
@@ -1040,7 +1051,6 @@ async def create_dataset_split(
     rows = len(dataset)
     feature_names = extract_feature_names(dataset)
     feature_count = len(feature_names)
-    start_at, end_at = infer_time_bounds(dataset)
     write_split_metadata(
         cache_path,
         symbol=payload.symbol,
