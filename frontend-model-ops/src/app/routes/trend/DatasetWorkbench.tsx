@@ -863,14 +863,20 @@ function DatasetWorkbench() {
   }
 
   function handleEditSplit(dataset: DatasetRow) {
+    // Convert UTC to local YYYY-MM-DD for date input
+    const toLocalDate = (isoStr: string) => {
+      const d = new Date(isoStr);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
     setCreateForm({
       symbol: dataset.symbol,
       interval: dataset.timeframe,
       lookback: dataset.lookback ?? dataset.sequenceLength,
       synthetic: dataset.synthetic ?? false,
       split: dataset.split ?? 'train',
-      startAt: dataset.startAt ? new Date(dataset.startAt).toISOString().slice(0, 16) : '',
-      endAt: dataset.endAt ? new Date(dataset.endAt).toISOString().slice(0, 16) : ''
+      startAt: dataset.startAt ? toLocalDate(dataset.startAt) : '',
+      endAt: dataset.endAt ? toLocalDate(dataset.endAt) : ''
     });
     setCreateError(null);
     setCreateDrawerOpen(true);
@@ -900,6 +906,10 @@ function DatasetWorkbench() {
       setCreateError('Lookback 需为正整数。');
       return;
     }
+    if (!createForm.startAt || !createForm.endAt) {
+      setCreateError('请填写开始时间和结束时间。');
+      return;
+    }
     const lookbackValue = Math.max(1, Math.trunc(createForm.lookback));
     setCreateForm((prev) => ({
       ...prev,
@@ -921,10 +931,12 @@ function DatasetWorkbench() {
       };
       
       if (createForm.startAt) {
-        payload.start_at = new Date(createForm.startAt).toISOString();
+        // Send naive string; backend interprets as NY time and converts to UTC
+        payload.start_at = `${createForm.startAt}T00:00:00`;
       }
       if (createForm.endAt) {
-        payload.end_at = new Date(createForm.endAt).toISOString();
+        // Send naive string; backend interprets as NY time and converts to UTC
+        payload.end_at = `${createForm.endAt}T23:59:59`;
       }
 
       const created = await modelOpsClient.post<CachedDatasetSplit>('datasets/splits', payload);
@@ -1220,13 +1232,14 @@ function DatasetWorkbench() {
             </div>
             <div className={styles.createField}>
               <label htmlFor="split-start" className={styles.createLabel}>
-                开始时间 (可选)
+                开始时间
               </label>
               <input
                 id="split-start"
                 name="startAt"
                 className={styles.createInput}
-                type="datetime-local"
+                type="date"
+                required
                 value={createForm.startAt}
                 onChange={(event) =>
                   setCreateForm((prev) => ({ ...prev, startAt: event.target.value }))
@@ -1235,13 +1248,14 @@ function DatasetWorkbench() {
             </div>
             <div className={styles.createField}>
               <label htmlFor="split-end" className={styles.createLabel}>
-                结束时间 (可选)
+                结束时间
               </label>
               <input
                 id="split-end"
                 name="endAt"
                 className={styles.createInput}
-                type="datetime-local"
+                type="date"
+                required
                 value={createForm.endAt}
                 onChange={(event) =>
                   setCreateForm((prev) => ({ ...prev, endAt: event.target.value }))
@@ -1443,4 +1457,3 @@ function DatasetWorkbench() {
 }
 
 export default DatasetWorkbench;
-
