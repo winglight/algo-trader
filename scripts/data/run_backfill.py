@@ -47,7 +47,6 @@ from src.market_data.storage import HistoricalDataProvider
 from src.market_data.service import (
     _contract_debug_snapshot,
     _duration_from_bounds,
-    _format_ib_timestamp,
     _build_contract_qualification_candidates,
     _timeframe_to_ib_bar_size,
 )

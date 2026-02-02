@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
@@ -546,7 +545,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             c2_close = self._safe_float(c2.get("close"))
             c2_open = self._safe_float(c2.get("open"))
             c1_high = self._safe_float(c1.get("high"))
-            c2_low = self._safe_float(c2.get("low"))
+            # c2_low is unused in evaluation; omit to satisfy lint
             c3_low = self._safe_float(c3.get("low"))
             tolerance = float(self.fvg_tolerance_points)
             evaluations = [
@@ -648,7 +647,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             c2_close = self._safe_float(c2.get("close"))
             c2_open = self._safe_float(c2.get("open"))
             c1_low = self._safe_float(c1.get("low"))
-            c2_high = self._safe_float(c2.get("high"))
+            # c2_high is unused in evaluation; omit to satisfy lint
             c3_high = self._safe_float(c3.get("high"))
             tolerance = float(self.fvg_tolerance_points)
             evaluations = [
@@ -961,10 +960,10 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             return False
         c1, c2, c3 = candles
         c1_high = self._safe_float(c1.get("high"))
-        c2_low = self._safe_float(c2.get("low"))
         c3_low = self._safe_float(c3.get("low"))
         c2_close = self._safe_float(c2.get("close"))
         c2_open = self._safe_float(c2.get("open"))
+        c2_low = self._safe_float(c2.get("low"))
         if None in {c1_high, c2_low, c3_low, c2_close, c2_open}:
             return False
         # if c2_close <= c2_open:
@@ -985,10 +984,10 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             return False
         c1, c2, c3 = candles
         c1_low = self._safe_float(c1.get("low"))
-        c2_high = self._safe_float(c2.get("high"))
         c3_high = self._safe_float(c3.get("high"))
         c2_close = self._safe_float(c2.get("close"))
         c2_open = self._safe_float(c2.get("open"))
+        c2_high = self._safe_float(c2.get("high"))
         if None in {c1_low, c2_high, c3_high, c2_close, c2_open}:
             return False
         # if c2_close >= c2_open:

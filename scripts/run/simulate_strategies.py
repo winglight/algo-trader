@@ -413,8 +413,10 @@ async def _ensure_market_data(
                 # Check coverage again
                 first_bar_time = bars[0]['timestamp']
                 last_bar_time = bars[-1]['timestamp']
-                if first_bar_time.tzinfo is None: first_bar_time = first_bar_time.replace(tzinfo=timezone.utc)
-                if last_bar_time.tzinfo is None: last_bar_time = last_bar_time.replace(tzinfo=timezone.utc)
+                if first_bar_time.tzinfo is None:
+                    first_bar_time = first_bar_time.replace(tzinfo=timezone.utc)
+                if last_bar_time.tzinfo is None:
+                    last_bar_time = last_bar_time.replace(tzinfo=timezone.utc)
                 
                 # Allow some buffer for start time (e.g. holidays)
                 buffer = timedelta(hours=48)

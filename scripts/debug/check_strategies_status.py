@@ -6,7 +6,6 @@ import os
 from typing import Optional
 
 from dotenv import load_dotenv
-from sqlalchemy import text
 
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings

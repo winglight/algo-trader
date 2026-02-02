@@ -3,7 +3,6 @@ import sys
 import os
 sys.path.insert(0, os.getcwd())
 
-import asyncio
 
 from datetime import date
 from src.ib.contract_builder import IBContractFactory, ContractParams
