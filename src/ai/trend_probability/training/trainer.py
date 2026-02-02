@@ -6,7 +6,7 @@ import random
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping, MutableMapping, Sequence
+from typing import TYPE_CHECKING, Mapping, MutableMapping, Optional, Sequence
 
 from src.ai_model_ops import schemas
 from src.ai_model_ops.dependencies import AiModelOpsSettings
@@ -122,12 +122,19 @@ class Trainer:
 
         fusion_config = self._extract_fusion_config(request)
         self._fusion_config = fusion_config
+        news_window = self._extract_news_signal_window(request)
 
         prepared_train = self._dataset_manager.prepare_split(
-            train_records, DatasetSplit.TRAIN, fusion=fusion_config
+            train_records,
+            DatasetSplit.TRAIN,
+            fusion=fusion_config,
+            news_signal_window=news_window,
         )
         prepared_val = self._dataset_manager.prepare_split(
-            validation_records, DatasetSplit.VALIDATION, fusion=fusion_config
+            validation_records,
+            DatasetSplit.VALIDATION,
+            fusion=fusion_config,
+            news_signal_window=news_window,
         )
         self._artifacts.prepared_splits = {
             DatasetSplit.TRAIN: prepared_train,
@@ -334,6 +341,16 @@ class Trainer:
         if isinstance(fusion_payload, Mapping):
             return schemas.FusionConfig.model_validate(dict(fusion_payload))
         return schemas.FusionConfig()
+
+    def _extract_news_signal_window(
+        self, request: Mapping[str, object]
+    ) -> Optional[Mapping[str, object]]:
+        payload = request.get("news_signal_window") or request.get("newsSignalWindow")
+        if isinstance(payload, schemas.NewsSignalWindow):
+            return payload.model_dump()
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return None
 
     def _generate_synthetic_records(self, count: int) -> Sequence[Mapping[str, object]]:
         price = 100.0
