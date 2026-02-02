@@ -5,9 +5,7 @@
   "warmup_days": 5,
   "symbols": [
     "MNQ-4",
-    "MES-8",
-    "MNQ-2",
-    "MES-4"
+    "MES-8"
   ],
   "strategies": [
     {
@@ -37,11 +35,6 @@
     },
     {
       "exit_type": "atr",
-      "atr_period": 14,
-      "atr_mult": 2
-    },
-    {
-      "exit_type": "atr",
       "atr_period": 10,
       "atr_mult": 1.5
     },
@@ -54,12 +47,11 @@
       "exit_type": "atr",
       "atr_period": 14,
       "atr_mult": 3
-    },
-    {
-      "exit_type": "atr",
-      "atr_period": 14,
-      "atr_mult": 2.5
     }
+  ],
+  "daily_max_losses": [
+    1000,
+    500
   ],
   "forbid_pyramiding_options": [
     true,
