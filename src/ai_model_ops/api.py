@@ -8,7 +8,7 @@ import re
 from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse, FileResponse

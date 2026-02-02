@@ -8,7 +8,7 @@ from typing import Any, List, Mapping
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from src.orders.models import TradeLogRecord, TradeLogType
+from src.orders.models import TradeLogType
 from src.orders.repository import OrderRepository, TradeLogRepository
 from src.orders.services.trade_logs import compute_weekly_trade_log_metrics
 

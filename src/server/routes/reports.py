@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
-from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response, status
 
@@ -80,8 +78,6 @@ async def delete_report(report_id: str) -> Response:
     # The report_id might be the filename (e.g. "strategy_... .json") or just the stem.
     # We need to handle both cases to find the associated files.
     
-    deleted_any = False
-    
     # Determine file paths
     if report_id.endswith(".json"):
         json_path = reports_dir / report_id
@@ -100,14 +96,12 @@ async def delete_report(report_id: str) -> Response:
     if js_path.exists():
         try:
             js_path.unlink()
-            deleted_any = True
         except OSError as exc:
             LOGGER.error(f"Failed to delete {js_path}: {exc}")
             
     if json_path.exists():
         try:
             json_path.unlink()
-            deleted_any = True
         except OSError as exc:
             LOGGER.error(f"Failed to delete {json_path}: {exc}")
             

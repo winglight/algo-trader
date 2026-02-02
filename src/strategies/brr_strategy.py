@@ -823,7 +823,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         is_dom: bool = False,
     ) -> Any:
         """Evaluate exit signals based on BRR pattern invalidation."""
-        from src.strategy.base import ExitTarget  # Avoid circular import
 
         if abs(position) < 1e-9:
             return None
@@ -1462,11 +1461,16 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if result:
             self._stats["retest_passed"] += 1
         else:
-            if not cond_range: self._stats["reject_retest_range"] += 1
-            if not cond_body_ratio: self._stats["reject_retest_body"] += 1
-            if not cond_touch: self._stats["reject_retest_touch"] += 1
-            if state.direction == "long" and not cond_close_above: self._stats["reject_retest_close"] += 1
-            if state.direction == "short" and not cond_close_below: self._stats["reject_retest_close"] += 1
+            if not cond_range:
+                self._stats["reject_retest_range"] += 1
+            if not cond_body_ratio:
+                self._stats["reject_retest_body"] += 1
+            if not cond_touch:
+                self._stats["reject_retest_touch"] += 1
+            if state.direction == "long" and not cond_close_above:
+                self._stats["reject_retest_close"] += 1
+            if state.direction == "short" and not cond_close_below:
+                self._stats["reject_retest_close"] += 1
 
         if not result:
             evaluations = [

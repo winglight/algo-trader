@@ -5748,11 +5748,6 @@ class StrategyServiceResources:
             if not symbol:
                 overall_success = False
                 continue
-            pos_snapshot = self.snapshot_position(strategy.name, symbol)
-            try:
-                pos_value = float(pos_snapshot) if pos_snapshot is not None else 0.0
-            except Exception:
-                pos_value = 0.0
 
             if coordinator is None:
                 LOGGER.warning(

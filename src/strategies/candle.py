@@ -16,6 +16,7 @@ from typing import (
     Callable,
     ClassVar,
     Deque,
+    Dict,
     Mapping,
     MutableMapping,
     Sequence,

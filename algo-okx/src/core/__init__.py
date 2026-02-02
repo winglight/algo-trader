@@ -10,6 +10,13 @@ from typing import Iterable, Sequence
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .api.errors import register_exception_handlers
+from .api.responses import configure_response_envelope
+from .dependencies import AppDependencies
+from .dependencies.auth import AuthenticationMiddleware, build_anonymous_identity
+from .events import register_event_handlers
+from .routes import router as core_router
+
 
 def _ensure_local_package_paths() -> None:
     """Ensure local shared packages are importable when running from source."""
@@ -24,26 +31,6 @@ def _ensure_local_package_paths() -> None:
 
     return None
 
-
-_ensure_local_package_paths()
-
-from packages.auth import JWTAuthenticator
-from packages.security import RoleAuthorizer
-
-# ``algo-okx`` is stored with a hyphenated directory name to align with the
-# project specification.  The import below gracefully falls back to the local
-# source layout so the package works without installation.
-try:  # pragma: no cover - optional package path when installed
-    from algo_okx.config.settings import Settings  # type: ignore
-except ModuleNotFoundError:  # pragma: no cover - fallback for source tree
-    from config.settings import Settings  # type: ignore
-
-from .api.errors import register_exception_handlers
-from .api.responses import configure_response_envelope
-from .dependencies import AppDependencies
-from .dependencies.auth import AuthenticationMiddleware, build_anonymous_identity
-from .events import register_event_handlers
-from .routes import router as core_router
 
 __all__ = ["create_app", "AppDependencies"]
 
@@ -64,7 +51,7 @@ def _default_cors_allow_headers() -> Sequence[str]:
 
 
 def _configure_middleware(
-    app: FastAPI, settings: Settings, dependencies: AppDependencies
+    app: FastAPI, settings, dependencies: AppDependencies
 ) -> None:
     app.add_middleware(
         CORSMiddleware,
@@ -75,18 +62,27 @@ def _configure_middleware(
     )
 
     anonymous_identity = None
-    if settings.auth.allow_anonymous:
-        anonymous_identity = build_anonymous_identity(
-            settings.auth.anonymous_username,
-            settings.auth.anonymous_roles,
-        )
+    allow_anonymous = False
+    try:
+        allow_anonymous = bool(settings.auth.allow_anonymous)
+    except Exception:
+        allow_anonymous = False
+    if allow_anonymous:
+        try:
+            anonymous_identity = build_anonymous_identity(
+                settings.auth.anonymous_username,
+                settings.auth.anonymous_roles,
+            )
+        except Exception:
+            anonymous_identity = None
 
     app.add_middleware(
         AuthenticationMiddleware,
         authenticator=dependencies.authenticator,
-        allow_anonymous=settings.auth.allow_anonymous,
+        allow_anonymous=allow_anonymous,
         anonymous_identity=anonymous_identity,
     )
+
 
 
 def _include_routes(app: FastAPI) -> None:
@@ -95,11 +91,19 @@ def _include_routes(app: FastAPI) -> None:
 
 def create_app(
     *,
-    settings: Settings | None = None,
+    settings: object | None = None,
     dependencies: AppDependencies | None = None,
     middlewares: Iterable[type[object]] | None = None,
 ) -> FastAPI:
     """Application factory used by tests and ASGI servers."""
+
+    _ensure_local_package_paths()
+    try:  # pragma: no cover - optional package path when installed
+        from algo_okx.config.settings import Settings  # type: ignore
+    except ModuleNotFoundError:  # pragma: no cover - fallback for source tree
+        from config.settings import Settings  # type: ignore
+    from packages.auth import JWTAuthenticator
+    from packages.security import RoleAuthorizer
 
     settings = settings or Settings()
     dependencies = dependencies or AppDependencies()

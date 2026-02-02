@@ -298,7 +298,6 @@ async def quick_scan_catalog_entries(
         )
 
     if payload.refresh:
-        is_dom = data_type.casefold() in {"dom", "dom_metrics"} or "dom" in data_type.casefold()
         await catalog.refresh_catalog_for(
             symbol,
             data_type,

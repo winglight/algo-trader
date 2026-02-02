@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import asyncio
-from datetime import datetime, time, timezone
-from typing import Any, Literal, Mapping
+from datetime import datetime, time
+from typing import Any, Mapping
 from contextlib import suppress
 
 from urllib.parse import quote
@@ -1336,6 +1336,28 @@ class StrategyServiceClient:
         if not text:
             raise ValueError("strategy identifier cannot be empty")
         return quote(text, safe="")
+
+
+def _coerce_float(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+    return None
+
 
 def extract_stop_levels_from_runtime(
     runtime_payload: Mapping[str, Any] | None
