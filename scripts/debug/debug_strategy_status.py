@@ -5,11 +5,9 @@ Checks logs for common issues (Breaker Tripped, Cooldowns) and verifies Redis da
 """
 
 import os
-import sys
 import re
 import glob
-from datetime import datetime, timedelta
-import json
+from datetime import datetime
 import asyncio
 
 # Try to import optional dependencies
@@ -92,17 +90,12 @@ def analyze_logs():
                     # Check for errors
                     for pattern, description in ERROR_PATTERNS:
                         if re.search(pattern, line):
-                            timestamp = line.split(" ")[0] if len(line) > 20 else "Unknown Time"
                             # Try to extract ISO timestamp
                             iso_match = re.search(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}', line)
                             if iso_match:
                                 ts_str = iso_match.group(0)
                                 try:
-                                    ts_dt = datetime.fromisoformat(ts_str)
-                                    # Assuming UTC in logs, but naive comparison if no tz
-                                    # If log is UTC+0 and now is local... it's tricky.
-                                    # Let's just print it for now, user can judge.
-                                    pass
+                                    datetime.fromisoformat(ts_str)
                                 except ValueError:
                                     pass
                             

@@ -1,7 +1,6 @@
 
 import sys
 import os
-from pathlib import Path
 
 print("CWD:", os.getcwd())
 print("sys.path:", sys.path)
@@ -20,6 +19,6 @@ except ImportError as e:
 
 try:
     from src.market_data import history_chunks
-    print("history_chunks imported")
+    print("history_chunks imported from:", history_chunks.__file__)
 except ImportError as e:
     print("Failed to import history_chunks:", e)

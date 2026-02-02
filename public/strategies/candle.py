@@ -19,6 +19,7 @@ from typing import (
     Mapping,
     MutableMapping,
     Sequence,
+    Dict,
 )
 
 from src.common.market_data.aggregation import (

@@ -1,7 +1,5 @@
 import asyncio
 import httpx
-import json
-import sys
 
 async def check_strategies():
     async with httpx.AsyncClient(timeout=30.0) as client:
@@ -59,11 +57,11 @@ async def check_strategies():
                 if not is_candle:
                     continue
                 
-                print(f"\n--------------------------------------------------")
+                print("\n--------------------------------------------------")
                 print(f"Checking Strategy {sid}: {name} (Type: {stype}, Status: {status})")
                 
                 if status != "active":
-                    print(f"  Skipping (not active)")
+                    print("  Skipping (not active)")
                     continue
 
                 # 2. Get runtime state
@@ -88,19 +86,14 @@ async def check_strategies():
                             continue
 
                         # Check subscription status specifically
-                        print(f"  Phases Status:")
-                        all_good = True
+                        print("  Phases Status:")
                         for phase_name, details in iterator:
                             p_status = details.get('status', 'unknown')
                             p_code = details.get('status_code', 'unknown')
                             print(f"    - {phase_name}: {p_status} ({p_code})")
                             
                             if p_code == 'awaiting_data':
-                                all_good = False
-                            
-                        # Also check if there are any recent metrics/signals
-                        metrics = snapshot.get('metrics', {})
-                        # print(f"  Metrics: {json.dumps(metrics, indent=2)}")
+                                continue
                         
                     else:
                         print(f"  Failed to get runtime: {runtime_resp.status_code} - {runtime_resp.text}")

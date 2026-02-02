@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator, normalize_interval_token
-from src.common.pricing_defaults import resolve_index_future_point_value, extract_index_future_root
+from src.common.pricing_defaults import resolve_index_future_point_value
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from src.strategy.exit import ExitConfig, ExitEvaluationResult, ExitMode
@@ -814,11 +814,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         
         for period, tracker in self._ema_1h.items():
             self._hourly_ema_values[period] = tracker.update(close_price)
-        ts = None
-        try:
-            ts = candle.get("end")
-        except Exception:
-            ts = None
         required_hourly = self._required_hourly_bars()
         if len(self._history.get("1h", [])) < required_hourly:
             if self._history_replay_in_progress:

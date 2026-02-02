@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, MutableMapping, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
 
 try:
