@@ -53,7 +53,7 @@ from .orders import OrderServiceClient
 from .orders_stream import OrdersSnapshotBroadcaster
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient, extract_stop_levels_from_runtime, merge_stop_levels_into_metrics
-from .predictive_inference import PredictiveInferenceClient, PredictiveInferenceEngine
+from .predictive_inference import PredictiveInferenceClient
 from .ai_model_ops import ModelOpsServiceClient
 from .ai_model_ops_store import JobEventStore
 from .news import NewsServiceClient
@@ -583,7 +583,10 @@ def create_app(
     if resources.predictive_model_repository is None:
         resources.predictive_model_repository = PredictiveModelRepository()
     if resources.predictive_inference_engine is None:
-        resources.predictive_inference_engine = PredictiveInferenceEngine()
+        if os.environ.get("ENABLE_LOCAL_INFERENCE") == "true":
+            from .predictive_inference_engine import LocalPredictiveInferenceEngine
+
+            resources.predictive_inference_engine = LocalPredictiveInferenceEngine()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
     metrics: ObservabilityMetrics = resources.metrics or get_metrics()
     resources.metrics = metrics
@@ -2243,12 +2246,15 @@ def create_app(
 
         inference_engine = resources.predictive_inference_engine
         if inference_engine is None:
-            inference_engine = PredictiveInferenceEngine()
-            resources.predictive_inference_engine = inference_engine
+            if os.environ.get("ENABLE_LOCAL_INFERENCE") == "true":
+                from .predictive_inference_engine import LocalPredictiveInferenceEngine
+
+                inference_engine = LocalPredictiveInferenceEngine()
+                resources.predictive_inference_engine = inference_engine
         app.state.predictive_inference_engine = inference_engine
 
         predictive_inference_client = None
-        if ai_model_ops_client is not None:
+        if ai_model_ops_client is not None and inference_engine is not None:
             predictive_inference_client = PredictiveInferenceClient(
                 ai_model_ops_client,
                 inference_engine,
