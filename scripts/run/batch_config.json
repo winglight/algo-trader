@@ -23,50 +23,42 @@
     {
       "exit_type": "atr",
       "atr_period": 14,
-      "atr_mult": 1.5,
-      "atr_timeframe": "5m"
+      "atr_mult": 1.5
     },
     {
       "exit_type": "atr",
       "atr_period": 14,
-      "atr_mult": 2,
-      "atr_timeframe": "5m"
+      "atr_mult": 2
     },
     {
       "exit_type": "atr",
       "atr_period": 14,
-      "atr_mult": 2.5,
-      "atr_timeframe": "5m"
+      "atr_mult": 2.5
     },
     {
       "exit_type": "atr",
       "atr_period": 14,
-      "atr_mult": 2,
-      "atr_timeframe": "15m"
+      "atr_mult": 2
     },
     {
       "exit_type": "atr",
       "atr_period": 10,
-      "atr_mult": 1.5,
-      "atr_timeframe": "5m"
+      "atr_mult": 1.5
     },
     {
       "exit_type": "atr",
       "atr_period": 21,
-      "atr_mult": 2,
-      "atr_timeframe": "5m"
+      "atr_mult": 2
     },
     {
       "exit_type": "atr",
       "atr_period": 14,
-      "atr_mult": 3,
-      "atr_timeframe": "5m"
+      "atr_mult": 3
     },
     {
       "exit_type": "atr",
       "atr_period": 14,
-      "atr_mult": 2.5,
-      "atr_timeframe": "15m"
+      "atr_mult": 2.5
     }
   ],
   "forbid_pyramiding_options": [
