@@ -77,18 +77,13 @@ function OrderSummaryCard({
   const statusLabel = t(`dashboard.orders.card.status.${order.status}`);
   const cancellable = onCancel ? isCancellable(order) : false;
 
-  const cardClass = clsx(
-    styles.card,
-    order.side === 'buy' ? styles.cardBuy : styles.cardSell,
-    {
-      [styles.cardFilled]: order.status === 'filled',
-      [styles.cardCancelled]: order.status === 'cancelled',
-      [styles.cardInactive]: order.status === 'rejected',
-      [styles.cardPending]: order.status === 'pending',
-      [styles.cardWorking]: order.status === 'working',
-      [styles.cardInactive]: order.status === 'inactive'
-    }
-  );
+  const cardClass = clsx(styles.card, {
+    [styles.cardFilledBuy]: order.status === 'filled' && order.side === 'buy',
+    [styles.cardFilledSell]: order.status === 'filled' && order.side === 'sell',
+    [styles.cardPending]: order.status === 'pending' || order.status === 'working',
+    [styles.cardInactive]:
+      order.status === 'cancelled' || order.status === 'rejected' || order.status === 'inactive'
+  });
 
   const quantityValue = Math.abs(order.quantity ?? 0);
   const remainingValue = order.remaining !== undefined && order.remaining !== null

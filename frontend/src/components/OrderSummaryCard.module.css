@@ -24,40 +24,25 @@
   box-shadow: 0 18px 36px rgba(15, 23, 42, 0.16);
 }
 
-.cardBuy {
-  border-color: rgba(96, 165, 250, 0.35);
-  background: linear-gradient(160deg, rgba(226, 241, 255, 0.8), #ffffff);
+.cardFilledBuy {
+  border-color: rgba(74, 222, 128, 0.4);
+  background: linear-gradient(160deg, rgba(220, 252, 231, 0.92), #ffffff);
 }
 
-.cardSell {
-  border-color: rgba(244, 114, 182, 0.35);
-  background: linear-gradient(160deg, rgba(255, 237, 237, 0.85), #ffffff);
-}
-
-.cardFilled {
-  border-color: rgba(74, 222, 128, 0.35);
-}
-
-.cardWorking {
-  border-color: rgba(96, 165, 250, 0.35);
-  background: linear-gradient(160deg, rgba(254, 249, 195, 0.8), #ffffff);
-}
-
-.cardCancelled,
-.cardRejected {
-  border-color: rgba(148, 163, 184, 0.35);
-  opacity: 0.95;
-}
-
-.cardInactive {
-  border-color: rgba(148, 163, 184, 0.3);
-  background: linear-gradient(160deg, rgba(226, 232, 240, 0.65), #ffffff);
-  opacity: 0.92;
+.cardFilledSell {
+  border-color: rgba(248, 113, 113, 0.4);
+  background: linear-gradient(160deg, rgba(254, 226, 226, 0.92), #ffffff);
 }
 
 .cardPending {
-  border-color: rgba(250, 204, 21, 0.35);
-  background: linear-gradient(160deg, rgba(254, 249, 195, 0.8), #ffffff);
+  border-color: rgba(96, 165, 250, 0.4);
+  background: linear-gradient(160deg, rgba(219, 234, 254, 0.9), #ffffff);
+}
+
+.cardInactive {
+  border-color: rgba(250, 204, 21, 0.4);
+  background: linear-gradient(160deg, rgba(254, 249, 195, 0.9), #ffffff);
+  opacity: 0.95;
 }
 
 .topRow {

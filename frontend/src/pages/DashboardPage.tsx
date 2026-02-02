@@ -34,7 +34,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
-import { setSelectedSymbol, updateDepthSnapshot } from '@store/slices/marketSlice';
+import { setSelectedSymbol, setSelectedTimeframe, updateDepthSnapshot } from '@store/slices/marketSlice';
 import { fetchNotifications, acknowledgeNotificationById } from '@store/thunks/notifications';
 import { refreshAccountSummary, refreshAccountPositions } from '@store/thunks/account';
 import {
@@ -621,6 +621,7 @@ function DashboardPage() {
     (timeframe: string) => {
       dispatch(setMonitorActiveAction(true));
       setChartTimeframe(timeframe);
+      dispatch(setSelectedTimeframe(timeframe));
 
       if (marketSubscription.status !== 'ready') {
         setSubscriptionNotice(

@@ -50,8 +50,7 @@
     }
   ],
   "daily_max_losses": [
-    1000,
-    500
+    2000
   ],
   "forbid_pyramiding_options": [
     true,
