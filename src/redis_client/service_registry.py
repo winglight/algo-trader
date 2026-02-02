@@ -49,6 +49,9 @@ class ServiceRegistrationConfig:
     host: str = "127.0.0.1"
     """Hostname or IP address advertised for the service."""
 
+    remote_ip: str | None = None
+    """Optional external IP address advertised for cross-host communication."""
+
     port: int | None = None
     """Port exposed by the service; optional when an explicit ``url`` is provided."""
 
@@ -64,6 +67,9 @@ class ServiceRegistrationConfig:
     def resolved_url(self) -> str:
         """Return the URL advertised for the service."""
 
+        remote_url = _build_remote_url(self.remote_ip, scheme=self.scheme, port=self.port)
+        if remote_url:
+            return remote_url
         if self.url:
             return self.url.rstrip("/")
 
@@ -97,12 +103,41 @@ class ServiceRegistrationConfig:
                     text = base_url.strip().rstrip("/")
                     if text:
                         url_value = text
-        return {
+        payload = {
             "url": url_value or self.resolved_url(),
             "status": self.status,
             "updated_at": now,
             "metadata": metadata,
         }
+        if self.remote_ip:
+            payload["remote_ip"] = self.remote_ip
+        return payload
+
+
+def _build_remote_url(
+    remote_ip: str | None,
+    *,
+    scheme: str | None,
+    port: int | None,
+) -> str | None:
+    if not remote_ip:
+        return None
+    text = remote_ip.strip()
+    if not text:
+        return None
+    if "://" in text:
+        return text.rstrip("/")
+    scheme_value = (scheme or "http").strip() or "http"
+    host = text
+    port_value: int | None = port
+    if ":" in text:
+        host_part, port_part = text.rsplit(":", 1)
+        if host_part.strip() and port_part.strip().isdigit():
+            host = host_part.strip()
+            port_value = int(port_part.strip())
+    if port_value is None:
+        return f"{scheme_value}://{host}"
+    return f"{scheme_value}://{host}:{int(port_value)}"
 
 
 class ServiceRegistrar:

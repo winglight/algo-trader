@@ -85,6 +85,7 @@ def build_env_config() -> tuple[dict[str, str], Mapping[str, str]]:
         "AI_MODEL_OPS_SERVICE_REGISTRY_NAME": settings.service_registry.name,
         "AI_MODEL_OPS_SERVICE_REGISTRY_SCHEME": settings.service_registry.scheme,
         "AI_MODEL_OPS_SERVICE_REGISTRY_HOST": settings.service_registry.host,
+        "AI_MODEL_OPS_SERVICE_REGISTRY_REMOTE_IP": settings.service_registry.remote_ip or "",
         "AI_MODEL_OPS_SERVICE_REGISTRY_PORT": settings.service_registry.port,
         "AI_MODEL_OPS_SERVICE_REGISTRY_URL": settings.service_registry.url or "",
         "AI_MODEL_OPS_SERVICE_REGISTRY_KEY": settings.service_registry.key,
