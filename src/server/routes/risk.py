@@ -5,6 +5,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from src.server.risk import (
+    GlobalRiskHaltClearResponse,
+    GlobalRiskSettingsPayload,
+    GlobalRiskSettingsResponse,
+    GlobalRiskStatusResponse,
     OrderEvaluationRequest,
     OrderEvaluationResponse,
     PositionEvaluationRequest,
@@ -251,6 +255,91 @@ async def list_risk_events(
     client = _get_risk_client(request)
     try:
         return await client.list_events(limit=limit)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/global-settings",
+    response_model=GlobalRiskSettingsResponse,
+    summary="Fetch global risk settings",
+)
+async def get_global_settings(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> GlobalRiskSettingsResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.get_global_settings()
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/global-settings",
+    response_model=GlobalRiskSettingsResponse,
+    summary="Update global risk settings",
+)
+async def update_global_settings(
+    payload: GlobalRiskSettingsPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> GlobalRiskSettingsResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.update_global_settings(payload)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/global-status",
+    response_model=GlobalRiskStatusResponse,
+    summary="Fetch global risk status",
+)
+async def get_global_status(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> GlobalRiskStatusResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.get_global_status()
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/global-halt/clear",
+    response_model=GlobalRiskHaltClearResponse,
+    summary="Clear global halt state",
+)
+async def clear_global_halt(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> GlobalRiskHaltClearResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.clear_global_halt()
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
