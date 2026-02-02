@@ -17,6 +17,8 @@ from .background.publisher import InMemorySignalBackend, SignalPublisher
 from .config import NewsServiceSettings, load_settings
 from .inference.cache import PredictionCache
 from .inference.predictor import SentimentPredictor
+from .market_data import MarketDataClient
+from .news_llm import NewsLlmConfigStore, NewsLlmPayloadBuilder
 from .schemas import ModelMetadata, NewsItem
 
 
@@ -124,6 +126,9 @@ class _Container:
     backend: InMemorySignalBackend
     predictor: SentimentPredictor
     cache: PredictionCache
+    llm_config_store: NewsLlmConfigStore
+    market_data_client: MarketDataClient | None
+    llm_payload_builder: NewsLlmPayloadBuilder
 
 
 @lru_cache()
@@ -145,6 +150,15 @@ def _create_container() -> _Container:
         ttl_seconds=settings.inference.cache.ttl_seconds,
         max_items=settings.inference.cache.max_items,
     )
+    config_path = Path(__file__).resolve().parents[2] / "data" / "news_llm_config.json"
+    llm_config_store = NewsLlmConfigStore(config_path)
+    market_data_client = None
+    if settings.market_data.url:
+        market_data_client = MarketDataClient(
+            settings.market_data.url,
+            timeout_seconds=settings.market_data.timeout_seconds,
+        )
+    llm_payload_builder = NewsLlmPayloadBuilder(market_data_client)
     return _Container(
         settings=settings,
         repository=repository,
@@ -153,6 +167,9 @@ def _create_container() -> _Container:
         backend=backend,
         predictor=predictor,
         cache=cache,
+        llm_config_store=llm_config_store,
+        market_data_client=market_data_client,
+        llm_payload_builder=llm_payload_builder,
     )
 
 
@@ -190,12 +207,27 @@ def get_prediction_cache() -> PredictionCache:
     return _create_container().cache
 
 
+def get_news_llm_config_store() -> NewsLlmConfigStore:
+    return _create_container().llm_config_store
+
+
+def get_market_data_client() -> MarketDataClient | None:
+    return _create_container().market_data_client
+
+
+def get_news_llm_payload_builder() -> NewsLlmPayloadBuilder:
+    return _create_container().llm_payload_builder
+
+
 SettingsDependency = Depends(get_settings)
 RepositoryDependency = Depends(get_repository)
 IngestorDependency = Depends(get_ingestor)
 SignalPublisherDependency = Depends(get_signal_publisher)
 PredictorDependency = Depends(get_predictor)
 PredictionCacheDependency = Depends(get_prediction_cache)
+NewsLlmConfigStoreDependency = Depends(get_news_llm_config_store)
+MarketDataClientDependency = Depends(get_market_data_client)
+NewsLlmPayloadBuilderDependency = Depends(get_news_llm_payload_builder)
 
 
 __all__ = [
@@ -206,6 +238,9 @@ __all__ = [
     "get_signal_backend",
     "get_predictor",
     "get_prediction_cache",
+    "get_news_llm_config_store",
+    "get_market_data_client",
+    "get_news_llm_payload_builder",
     "reset_container_for_tests",
     "SettingsDependency",
     "RepositoryDependency",
@@ -213,5 +248,8 @@ __all__ = [
     "SignalPublisherDependency",
     "PredictorDependency",
     "PredictionCacheDependency",
+    "NewsLlmConfigStoreDependency",
+    "MarketDataClientDependency",
+    "NewsLlmPayloadBuilderDependency",
     "InMemoryNewsRepository",
 ]
