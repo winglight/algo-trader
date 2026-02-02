@@ -18,13 +18,17 @@
     *   **Train**: 用于模型参数学习。
     *   **Validation**: 用于训练过程中的超参调整和早停（Early Stopping）。
     *   **Test**: 用于训练结束后评估模型的最终性能（未参与训练的数据）。
-4.  **Date Range (Start/End)**: **强烈建议**指定明确的起止时间。
-    *   例如：Train (2023-01-01 ~ 2023-10-31), Validation (2023-11-01 ~ 2023-11-30), Test (2023-12-01 ~ 2023-12-31).
-    *   如果不指定时间，系统将使用 Lookback 窗口内的最新数据，这可能导致数据泄露（Data Leakage）。
+4.  **Date Range (Start/End)**: 必须指定明确的起止时间。
+    *   **时间处理逻辑**：系统会自动将输入的日期（YYYY-MM-DD）视为 **美股纽约时间 (Eastern Time)** 的全天范围。
+        *   Start Date 自动设为当天的 `00:00:00` (New York Time)。
+        *   End Date 自动设为当天的 `23:59:59` (New York Time)。
+        *   后端会将这些时间统一转换为 **UTC** 格式进行存储和数据查询。
+    *   **示例**：若输入 `2024-01-01` 至 `2024-12-31`，则实际涵盖的是纽约时间 2024年全年完整的交易数据。
 
 ### 1.2 缓存机制
 生成的切片会被缓存到本地（`data/cache/trend/...`）。
 *   训练程序会自动检测并加载这些缓存的切片。
+*   **关键点**：你必须分别生成 `train`, `validation`, `test` 三种类型的切片，且保证它们的 Symbol 和 Interval 一致。训练脚本会自动扫描这些文件。
 *   这就意味着你不需要在训练命令中再次指定时间范围，只需确保 Symbol 和 Interval 一致即可。
 
 ---
@@ -61,7 +65,7 @@ python scripts/ai/train_trend_model.py train \
 
 ### 3.1 评估逻辑
 *   如果有 **Test Split**：优先使用测试集进行评估，生成的指标最能代表模型的真实泛化能力。
-*   如果无 Test Split：回退使用 **Validation Split** 进行评估。
+*   如果无 Test Split：回退使用 **Validation Split** 进行评估（但强烈建议使用 Test Split 以获得客观的性能指标）。
 *   评估结果（Accuracy, Loss, Return Rate 等）会被记录到 MLflow 和模型注册表中。
 
 ### 3.2 验证模型效果

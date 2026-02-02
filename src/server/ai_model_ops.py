@@ -640,6 +640,8 @@ class DatasetSplitCreateRequest(BaseModel):
     symbol: str
     interval: str
     lookback: int
+    start_at: datetime = Field(alias="start_at")
+    end_at: datetime = Field(alias="end_at")
     split: str
     synthetic: bool = False
 

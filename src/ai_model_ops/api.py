@@ -9,6 +9,7 @@ from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse, FileResponse
@@ -950,10 +951,20 @@ async def create_dataset_split(
 
     start_utc = payload.start_at
     end_utc = payload.end_at
-    if start_utc and start_utc.tzinfo is None:
-        start_utc = start_utc.replace(tzinfo=UTC)
-    if end_utc and end_utc.tzinfo is None:
-        end_utc = end_utc.replace(tzinfo=UTC)
+    
+    # User requirement: Input is NY time, storage is UTC.
+    # If naive, assume NY time and convert to UTC.
+    ny_tz = ZoneInfo("America/New_York")
+
+    if start_utc:
+        if start_utc.tzinfo is None:
+            start_utc = start_utc.replace(tzinfo=ny_tz)
+        start_utc = start_utc.astimezone(UTC)
+
+    if end_utc:
+        if end_utc.tzinfo is None:
+            end_utc = end_utc.replace(tzinfo=ny_tz)
+        end_utc = end_utc.astimezone(UTC)
 
     try:
         target_td = _parse_interval(payload.interval)
