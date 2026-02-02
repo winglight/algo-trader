@@ -1,0 +1,11 @@
+fastapi>=0.100.0
+uvicorn[standard]>=0.20.0
+pydantic>=2.0.0
+numpy
+redis>=4.6.0
+pyyaml
+httpx>=0.24.0
+torch
+celery>=5.0.0
+pyarrow
+mlflow>=2.0.0

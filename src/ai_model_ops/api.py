@@ -553,6 +553,37 @@ def list_models(registry=ModelRegistryDependency) -> schemas.ModelRegistryRespon
 
 
 @router.get(
+    "/models/current",
+    response_model=list[schemas.ActivationOverview],
+    summary="Fetch current active model",
+)
+def get_current_model(
+    settings=SettingsDependency,
+    registry=ModelRegistryDependency,
+    catalog=NewsCatalogDependency,
+) -> list[schemas.ActivationOverview]:
+    """Return the currently active trend probability model."""
+
+    activation_record = registry.latest_activation(settings.registry.model_name)
+    if activation_record is None:
+        return []
+
+    news_version = catalog.active_version
+    metrics: dict[str, float] = {}
+
+    return [
+        schemas.ActivationOverview(
+            model_name=activation_record.model_name,
+            version=activation_record.version,
+            activated_at=activation_record.activated_at,
+            reason=activation_record.reason,
+            metrics=metrics,
+            news_model_version=news_version,
+        )
+    ]
+
+
+@router.get(
     "/experiments/progress",
     response_model=schemas.ExperimentProgressResponse,
 )
