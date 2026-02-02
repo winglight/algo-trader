@@ -156,7 +156,7 @@ interface DatasetSplitFeatureResponse {
 
 interface DatasetSplitFormState {
   symbol: string;
-  interval: string;
+  intervals: string[];
   lookback: number;
   synthetic: boolean;
   split: string;
@@ -533,7 +533,7 @@ function DatasetWorkbench() {
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
   const [createForm, setCreateForm] = useState<DatasetSplitFormState>({
     symbol: '',
-    interval: '1m',
+    intervals: ['1m'],
     lookback: 256,
     synthetic: false,
     split: 'train',
@@ -851,7 +851,7 @@ function DatasetWorkbench() {
   function handleOpenCreateSplit() {
     setCreateForm((prev) => ({
       symbol: defaults?.defaultSymbol ?? prev.symbol ?? '',
-      interval: defaults?.defaultInterval ?? prev.interval ?? '1m',
+      intervals: [defaults?.defaultInterval ?? prev.intervals[0] ?? '1m'],
       lookback: defaults?.sequenceLength ?? prev.lookback ?? 256,
       synthetic: syntheticEnabled,
       split: 'train',
@@ -871,7 +871,7 @@ function DatasetWorkbench() {
 
     setCreateForm({
       symbol: dataset.symbol,
-      interval: dataset.timeframe,
+      intervals: [dataset.timeframe],
       lookback: dataset.lookback ?? dataset.sequenceLength,
       synthetic: dataset.synthetic ?? false,
       split: dataset.split ?? 'train',
@@ -893,12 +893,18 @@ function DatasetWorkbench() {
   async function handleSubmitCreateSplit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedSymbol = createForm.symbol.trim();
-    const trimmedInterval = createForm.interval.trim();
+    const selectedIntervals = Array.from(
+      new Set(
+        createForm.intervals
+          .map((interval) => interval.trim())
+          .filter(Boolean)
+      )
+    );
     if (!trimmedSymbol) {
       setCreateError('请填写交易对符号。');
       return;
     }
-    if (!trimmedInterval) {
+    if (selectedIntervals.length === 0) {
       setCreateError('请选择时间粒度。');
       return;
     }
@@ -914,7 +920,7 @@ function DatasetWorkbench() {
     setCreateForm((prev) => ({
       ...prev,
       symbol: trimmedSymbol,
-      interval: trimmedInterval,
+      intervals: selectedIntervals,
       lookback: lookbackValue
     }));
     setCreateSubmitting(true);
@@ -922,9 +928,8 @@ function DatasetWorkbench() {
     setError(null);
     setLoading(true);
     try {
-      const payload: Record<string, any> = {
+      const payloadBase: Record<string, any> = {
         symbol: trimmedSymbol,
-        interval: trimmedInterval,
         lookback: lookbackValue,
         split: createForm.split,
         synthetic: createForm.synthetic
@@ -932,24 +937,48 @@ function DatasetWorkbench() {
       
       if (createForm.startAt) {
         // Send naive string; backend interprets as NY time and converts to UTC
-        payload.start_at = `${createForm.startAt}T00:00:00`;
+        payloadBase.start_at = `${createForm.startAt}T00:00:00`;
       }
       if (createForm.endAt) {
         // Send naive string; backend interprets as NY time and converts to UTC
-        payload.end_at = `${createForm.endAt}T23:59:59`;
+        payloadBase.end_at = `${createForm.endAt}T23:59:59`;
       }
 
-      const created = await modelOpsClient.post<CachedDatasetSplit>('datasets/splits', payload);
-      const record = datasetFromSplit(created);
-      setDatasets((prev) => {
-        const others = prev.filter((d) => d.id !== record.id);
-        return [record, ...others];
-      });
-      setSelectedDatasetId(record.id);
-      setBannerMessage(
-        `已生成${createForm.synthetic ? '（含合成数据）' : ''}训练分片：${record.name}`
+      const results = await Promise.allSettled(
+        selectedIntervals.map((interval) =>
+          modelOpsClient.post<CachedDatasetSplit>('datasets/splits', {
+            ...payloadBase,
+            interval
+          })
+        )
       );
-      setCreateDrawerOpen(false);
+      const created = results
+        .filter((result): result is PromiseFulfilledResult<CachedDatasetSplit> => result.status === 'fulfilled')
+        .map((result) => result.value);
+      const failures = results.filter((result) => result.status === 'rejected');
+      if (created.length === 0) {
+        throw new Error('no split created');
+      }
+      const records = created.map(datasetFromSplit);
+      setDatasets((prev) => {
+        const existing = prev.filter((d) => !records.some((record) => record.id === d.id));
+        return [...records, ...existing];
+      });
+      setSelectedDatasetId(records[0]?.id ?? null);
+      if (records.length === 1) {
+        setBannerMessage(
+          `已生成${createForm.synthetic ? '（含合成数据）' : ''}训练分片：${records[0].name}`
+        );
+      } else {
+        setBannerMessage(
+          `已生成${createForm.synthetic ? '（含合成数据）' : ''}${records.length} 个时间粒度分片。`
+        );
+      }
+      if (failures.length) {
+        setCreateError(`部分时间粒度生成失败（成功 ${created.length}/${selectedIntervals.length}）。`);
+      } else {
+        setCreateDrawerOpen(false);
+      }
     } catch (err) {
       console.error('Failed to generate split', err);
       setCreateError('生成训练分片失败，请确认本地蜡烛缓存可用。');
@@ -1195,12 +1224,14 @@ function DatasetWorkbench() {
               </label>
               <select
                 id="split-interval"
-                name="interval"
+                name="intervals"
                 className={styles.createInput}
-                value={createForm.interval}
-                onChange={(event) =>
-                  setCreateForm((prev) => ({ ...prev, interval: event.target.value }))
-                }
+                multiple
+                value={createForm.intervals}
+                onChange={(event) => {
+                  const options = Array.from(event.target.selectedOptions).map((option) => option.value);
+                  setCreateForm((prev) => ({ ...prev, intervals: options }));
+                }}
               >
                 {TIMEFRAME_ORDER.map((interval) => (
                   <option key={interval} value={interval}>
