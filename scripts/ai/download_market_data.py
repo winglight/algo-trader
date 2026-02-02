@@ -205,7 +205,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> DownloadConfig:
     )
     parser.add_argument(
         "--artifact-path",
-        default="artifacts",
+        default="data/artifacts",
         help="Dataset artifact base directory.",
     )
     parser.add_argument(

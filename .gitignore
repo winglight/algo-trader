@@ -239,6 +239,7 @@ data/optimizer/
 data/market-data/
 data/cache/
 data/analytics_id
+data/artifacts/
 docker/tmp/
 *.tmp
 .trae

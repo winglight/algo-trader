@@ -159,6 +159,9 @@ interface DatasetSplitFormState {
   interval: string;
   lookback: number;
   synthetic: boolean;
+  split: string;
+  startAt: string;
+  endAt: string;
 }
 
 interface DatasetRow extends DatasetRecord {
@@ -286,48 +289,6 @@ function timeframeToMinutes(interval: string) {
           ? 60
           : 60 * 24;
   return value * multiplier;
-}
-
-function formatDataWindow(sequenceLength: number, timeframe: string) {
-  const minutes = timeframeToMinutes(timeframe);
-  if (!minutes) {
-    return `${sequenceLength.toLocaleString()} rows`;
-  }
-  const totalMinutes = sequenceLength * minutes;
-  if (totalMinutes < 60) {
-    return `${sequenceLength.toLocaleString()} 行（${totalMinutes.toFixed(0)} 分钟）`;
-  }
-  if (totalMinutes < 1440) {
-    const hours = totalMinutes / 60;
-    return `${sequenceLength.toLocaleString()} 行（${hours.toFixed(1)} 小时）`;
-  }
-  const days = totalMinutes / 1440;
-  return `${sequenceLength.toLocaleString()} 行（${days.toFixed(1)} 天）`;
-}
-
-function formatCoverageByBounds(startAt?: string, endAt?: string, fallback?: string) {
-  if (!startAt || !endAt) {
-    return fallback ?? '—';
-  }
-  const start = new Date(startAt);
-  const end = new Date(endAt);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-    return fallback ?? '—';
-  }
-  const ms = end.getTime() - start.getTime();
-  if (ms <= 0) {
-    return fallback ?? '—';
-  }
-  const minutes = Math.floor(ms / 60000);
-  if (minutes < 60) {
-    return `${minutes} 分钟`;
-  }
-  if (minutes < 1440) {
-    const hours = minutes / 60;
-    return `${hours.toFixed(1)} 小时`;
-  }
-  const days = minutes / 1440;
-  return `${days.toFixed(1)} 天`;
 }
 
 function compareTimeframe(datasetTimeframe: string, required: string) {
@@ -574,7 +535,10 @@ function DatasetWorkbench() {
     symbol: '',
     interval: '1m',
     lookback: 256,
-    synthetic: false
+    synthetic: false,
+    split: 'train',
+    startAt: '',
+    endAt: ''
   });
   const [createError, setCreateError] = useState<string | null>(null);
   const [createSubmitting, setCreateSubmitting] = useState(false);
@@ -889,8 +853,25 @@ function DatasetWorkbench() {
       symbol: defaults?.defaultSymbol ?? prev.symbol ?? '',
       interval: defaults?.defaultInterval ?? prev.interval ?? '1m',
       lookback: defaults?.sequenceLength ?? prev.lookback ?? 256,
-      synthetic: syntheticEnabled
+      synthetic: syntheticEnabled,
+      split: 'train',
+      startAt: '',
+      endAt: ''
     }));
+    setCreateError(null);
+    setCreateDrawerOpen(true);
+  }
+
+  function handleEditSplit(dataset: DatasetRow) {
+    setCreateForm({
+      symbol: dataset.symbol,
+      interval: dataset.timeframe,
+      lookback: dataset.lookback ?? dataset.sequenceLength,
+      synthetic: dataset.synthetic ?? false,
+      split: dataset.split ?? 'train',
+      startAt: dataset.startAt ? new Date(dataset.startAt).toISOString().slice(0, 16) : '',
+      endAt: dataset.endAt ? new Date(dataset.endAt).toISOString().slice(0, 16) : ''
+    });
     setCreateError(null);
     setCreateDrawerOpen(true);
   }
@@ -931,13 +912,21 @@ function DatasetWorkbench() {
     setError(null);
     setLoading(true);
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         symbol: trimmedSymbol,
         interval: trimmedInterval,
         lookback: lookbackValue,
-        split: TARGET_DATASET_SPLIT,
+        split: createForm.split,
         synthetic: createForm.synthetic
       };
+      
+      if (createForm.startAt) {
+        payload.start_at = new Date(createForm.startAt).toISOString();
+      }
+      if (createForm.endAt) {
+        payload.end_at = new Date(createForm.endAt).toISOString();
+      }
+
       const created = await modelOpsClient.post<CachedDatasetSplit>('datasets/splits', payload);
       const record = datasetFromSplit(created);
       setDatasets((prev) => {
@@ -1053,7 +1042,8 @@ function DatasetWorkbench() {
               <thead>
                 <tr>
                   <th>数据集</th>
-                  <th>数据窗口</th>
+                  <th>开始时间</th>
+                  <th>结束时间</th>
                   <th>时间粒度</th>
                   <th>特征模式</th>
                   <th>校验状态</th>
@@ -1076,7 +1066,8 @@ function DatasetWorkbench() {
                       </Text>
                       <Text className={styles.summaryText}>{dataset.compatibility.summary}</Text>
                     </td>
-                    <td>{formatCoverageByBounds(dataset.startAt, dataset.endAt, formatDataWindow(dataset.sequenceLength, dataset.timeframe))}</td>
+                    <td>{formatTimestamp(dataset.startAt)}</td>
+                    <td>{formatTimestamp(dataset.endAt)}</td>
                     <td>{dataset.timeframe}</td>
                     <td>{formatFeatureMode(dataset.featureMode)}</td>
                     <td>
@@ -1169,6 +1160,24 @@ function DatasetWorkbench() {
               />
             </div>
             <div className={styles.createField}>
+              <label htmlFor="split-type" className={styles.createLabel}>
+                数据集用途
+              </label>
+              <select
+                id="split-type"
+                name="split"
+                className={styles.createInput}
+                value={createForm.split}
+                onChange={(event) =>
+                  setCreateForm((prev) => ({ ...prev, split: event.target.value }))
+                }
+              >
+                <option value="train">训练集 (Train)</option>
+                <option value="validation">验证集 (Validation)</option>
+                <option value="test">测试集 (Test)</option>
+              </select>
+            </div>
+            <div className={styles.createField}>
               <label htmlFor="split-interval" className={styles.createLabel}>
                 时间粒度
               </label>
@@ -1207,6 +1216,36 @@ function DatasetWorkbench() {
                     lookback: Number.isNaN(value) ? prev.lookback : value
                   }));
                 }}
+              />
+            </div>
+            <div className={styles.createField}>
+              <label htmlFor="split-start" className={styles.createLabel}>
+                开始时间 (可选)
+              </label>
+              <input
+                id="split-start"
+                name="startAt"
+                className={styles.createInput}
+                type="datetime-local"
+                value={createForm.startAt}
+                onChange={(event) =>
+                  setCreateForm((prev) => ({ ...prev, startAt: event.target.value }))
+                }
+              />
+            </div>
+            <div className={styles.createField}>
+              <label htmlFor="split-end" className={styles.createLabel}>
+                结束时间 (可选)
+              </label>
+              <input
+                id="split-end"
+                name="endAt"
+                className={styles.createInput}
+                type="datetime-local"
+                value={createForm.endAt}
+                onChange={(event) =>
+                  setCreateForm((prev) => ({ ...prev, endAt: event.target.value }))
+                }
               />
             </div>
             <label className={styles.createCheckbox} htmlFor="split-synthetic">

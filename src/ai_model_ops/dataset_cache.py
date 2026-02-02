@@ -37,9 +37,10 @@ def write_split_metadata(
     end_at: datetime | None = None,
     features: Sequence[str] | None = None,
     synthetic: bool = False,
+    id: str | None = None,
 ) -> None:
     payload = {
-        "id": f"{symbol.lower()}-{interval}",
+        "id": id or f"{symbol.lower()}-{interval}",
         "symbol": symbol,
         "interval": interval,
         "split": split,
