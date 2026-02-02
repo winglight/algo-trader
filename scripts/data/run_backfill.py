@@ -997,13 +997,38 @@ async def run_backfill(
 
 
 def main() -> None:
+    # Load environment variables for defaults
+    env_map: dict[str, str] = {}
+    env_path = ROOT_DIR / ".env"
+    if env_path.exists():
+        env_map.update(load_env_file(env_path))
+    else:
+        fallback_path = ROOT_DIR / "config" / "market_data_service.env"
+        if fallback_path.exists():
+            env_map.update(load_env_file(fallback_path))
+
+    # Resolve defaults
+    def_ib_host = env_map.get("IB_GATEWAY_HOST")
+    def_ib_port = int(env_map.get("IB_GATEWAY_PORT", "4004"))
+    def_service_url = env_map.get("MARKET_DATA_SERVICE_URL")
+    if not def_service_url:
+        reg_host = env_map.get("MARKET_DATA_SERVICE_REGISTRY_HOST", "127.0.0.1")
+        reg_port = env_map.get("MARKET_DATA_SERVICE_REGISTRY_PORT", "8102")
+        def_service_url = f"http://{reg_host}:{reg_port}"
+
     parser = argparse.ArgumentParser(description="Run a market-data backfill locally.")
-    mode_group = parser.add_mutually_exclusive_group(required=True)
-    mode_group.add_argument("--service-url", help="Market data service base URL.")
+    mode_group = parser.add_mutually_exclusive_group(required=False)
+    mode_group.add_argument(
+        "--service-url",
+        nargs="?",
+        const=def_service_url,
+        default=None,
+        help="Market data service base URL (default: from .env).",
+    )
     mode_group.add_argument(
         "--direct-ib",
         action="store_true",
-        help="Fetch historical bars directly from IB using a dedicated client id.",
+        help="Fetch historical bars directly from IB using a dedicated client id (default mode).",
     )
     parser.add_argument("--symbol", required=True, help="Instrument symbol (e.g. ES).")
     parser.add_argument("--timeframe", default="bar_1m", help="Data type / timeframe.")
@@ -1017,7 +1042,7 @@ def main() -> None:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=20.0,
+        default=180.0,
         help="Base HTTP timeout in seconds (applies to all phases unless overridden).",
     )
     parser.add_argument(
@@ -1059,7 +1084,7 @@ def main() -> None:
     parser.add_argument(
         "--max-span-days",
         type=int,
-        default=ONE_MONTH.days,
+        default=5,
         help="Maximum calendar span per request (in days).",
     )
     parser.add_argument(
@@ -1076,7 +1101,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--skip-if-cached",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="Skip a chunk when cached bars already cover the target range.",
     )
     parser.add_argument(
@@ -1090,9 +1116,22 @@ def main() -> None:
         action="store_true",
         help="Skip catalog refresh after each chunk (avoids long filesystem scans).",
     )
-    parser.add_argument("--ib-host", help="IB gateway host for direct IB backfill.")
-    parser.add_argument("--ib-port", type=int, help="IB gateway port for direct IB backfill.")
-    parser.add_argument("--ib-client-id", type=int, help="IB client id for direct IB backfill.")
+    parser.add_argument(
+        "--ib-host",
+        default=def_ib_host,
+        help="IB gateway host for direct IB backfill.",
+    )
+    parser.add_argument(
+        "--ib-port",
+        type=int,
+        default=def_ib_port,
+        help="IB gateway port for direct IB backfill.",
+    )
+    parser.add_argument(
+        "--ib-client-id",
+        type=int,
+        help="IB client id for direct IB backfill.",
+    )
     parser.add_argument(
         "--ib-client-id-fallbacks",
         help="Comma-separated IB client id fallbacks for direct IB backfill.",
@@ -1183,6 +1222,10 @@ def main() -> None:
         help="Override IB whatToShow (e.g. MIDPOINT, TRADES).",
     )
     args = parser.parse_args()
+
+    if not args.service_url and not args.direct_ib:
+        print("No mode specified, defaulting to direct IB backfill.")
+        args.direct_ib = True
 
     start = parse_timestamp(args.start)
     end = parse_timestamp(args.end)
