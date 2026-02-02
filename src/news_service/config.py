@@ -70,6 +70,7 @@ class ServiceRegistrySettings:
     name: str = "news-service"
     scheme: str = "http"
     host: str = "127.0.0.1"
+    remote_ip: Optional[str] = None
     port: int = 8107
     url: Optional[str] = None
     key: str = "services:registry"
@@ -78,6 +79,14 @@ class ServiceRegistrySettings:
     restart_mode: Optional[str] = None
     docker_container: Optional[str] = None
     docker_host: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class MarketDataClientSettings:
+    """Settings for the market data service HTTP client."""
+
+    url: Optional[str] = None
+    timeout_seconds: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,7 @@ class NewsServiceSettings:
     inference: InferenceSettings = InferenceSettings()
     model_registry_path: str = "data/models/news"
     service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
+    market_data: MarketDataClientSettings = MarketDataClientSettings()
 
 
 def _load_yaml(path: Path) -> Mapping[str, object]:
@@ -209,6 +219,19 @@ def _build_settings_from_mapping(
     registry_host = env_map.get("NEWS_SERVICE_REGISTRY_HOST") or service_registry_section.get(
         "host", defaults.host
     )
+    registry_remote_ip = (
+        env_map.get("NEWS_SERVICE_SERVICE_REGISTRY_REMOTE_IP")
+        or env_map.get("NEWS_SERVICE_REGISTRY_REMOTE_IP")
+    )
+    if registry_remote_ip is None:
+        registry_remote_ip = (
+            env_map.get("SERVICE_REMOTE_IP")
+            or env_map.get("REMOTE_IP")
+            or service_registry_section.get("remote_ip")
+            or defaults.remote_ip
+        )
+    if registry_remote_ip is not None:
+        registry_remote_ip = str(registry_remote_ip).strip()
     registry_port = _coerce_int(
         env_map.get("NEWS_SERVICE_REGISTRY_PORT"),
         _coerce_int(service_registry_section.get("port"), defaults.port),
@@ -255,6 +278,7 @@ def _build_settings_from_mapping(
         name=str(registry_name or defaults.name),
         scheme=str(registry_scheme or defaults.scheme),
         host=str(registry_host or defaults.host),
+        remote_ip=(registry_remote_ip or None) or None,
         port=registry_port,
         url=(registry_url or None) or None,
         key=str(registry_key or defaults.key),
@@ -263,6 +287,25 @@ def _build_settings_from_mapping(
         restart_mode=(registry_restart_mode or None) or None,
         docker_container=(registry_container or None) or None,
         docker_host=(registry_docker_host or None) or None,
+    )
+
+    market_section = (
+        data.get("market_data", {}) if isinstance(data.get("market_data"), Mapping) else {}
+    )
+    market_url = env_map.get("NEWS_SERVICE_MARKET_DATA_URL")
+    if market_url is None:
+        market_url = env_map.get("MARKET_DATA_SERVICE_URL")
+    if market_url is None:
+        market_url = market_section.get("url")
+    if market_url is not None:
+        market_url = str(market_url).strip() or None
+    timeout_seconds = _coerce_float(
+        env_map.get("NEWS_SERVICE_MARKET_DATA_TIMEOUT_SECONDS"),
+        _coerce_float(market_section.get("timeout_seconds"), 5.0),
+    )
+    market_data = MarketDataClientSettings(
+        url=market_url or None,
+        timeout_seconds=timeout_seconds,
     )
 
     return NewsServiceSettings(
@@ -274,6 +317,7 @@ def _build_settings_from_mapping(
         inference=inference_settings,
         model_registry_path=str(data.get("model_registry_path", "data/models/news")),
         service_registry=service_registry,
+        market_data=market_data,
     )
 
 
@@ -307,5 +351,6 @@ __all__ = [
     "CacheSettings",
     "InferenceSettings",
     "ServiceRegistrySettings",
+    "MarketDataClientSettings",
     "load_settings",
 ]

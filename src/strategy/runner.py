@@ -334,7 +334,7 @@ class StrategyRunner:
             candidates.append("bar")
         for candidate in candidates:
             normalised = StrategyRunner._normalise_stream(candidate)
-            if normalised in {"bar", "dom", "ticker"}:
+            if normalised in {"bar", "dom", "ticker", "news_signal"}:
                 return normalised
         return None
 
@@ -353,6 +353,8 @@ class StrategyRunner:
             return "dom"
         if text in {"ticker", "tick", "ticks"}:
             return "ticker"
+        if text in {"news", "news_signal", "news_trade_signal", "trade_signal"}:
+            return "news_signal"
         return text
 
     @staticmethod

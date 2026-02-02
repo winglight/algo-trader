@@ -120,6 +120,20 @@ class RedisServiceDiscovery(ServiceDiscovery):
 
     @staticmethod
     def _extract_url(payload: Mapping[str, Any]) -> str | None:
+        remote_ip = _extract_remote_ip(payload)
+        if remote_ip:
+            fallback_url = None
+            raw_url = payload.get("url")
+            if isinstance(raw_url, str) and raw_url.strip():
+                fallback_url = raw_url.strip()
+            url_from_remote = _build_remote_url(
+                remote_ip,
+                fallback_url=fallback_url,
+                scheme=RedisServiceDiscovery._coerce_str(payload.get("scheme")),
+                port=payload.get("port"),
+            )
+            if url_from_remote:
+                return url_from_remote
         meta = payload.get("metadata")
         if isinstance(meta, Mapping):
             cfg = meta.get("config")
@@ -197,6 +211,7 @@ class RedisServiceDiscovery(ServiceDiscovery):
                 "scheme",
                 "status",
                 "updated_at",
+                "remote_ip",
                 "metadata",
             }
         }
@@ -237,6 +252,17 @@ def build_service_url(
 ) -> str | None:
     """Derive a usable URL from discovery metadata with fallbacks."""
 
+    if instance is not None:
+        remote_ip = _extract_remote_ip(instance.metadata or {})
+        if remote_ip:
+            remote_url = _build_remote_url(
+                remote_ip,
+                fallback_url=instance.url,
+            )
+            if remote_url:
+                normalized = normalize_service_url(remote_url)
+                if normalized:
+                    return normalized
     keys = metadata_keys or (
         "rest_base_url",
         "api_base_url",
@@ -300,6 +326,83 @@ def build_service_url(
             if normalized:
                 return normalized
     return None
+
+
+def _extract_remote_ip(payload: Mapping[str, Any]) -> str | None:
+    candidates = ("remote_ip", "remote-ip")
+    for key in candidates:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    config = payload.get("config")
+    if isinstance(config, Mapping):
+        rest = config.get("rest")
+        if isinstance(rest, Mapping):
+            for key in candidates:
+                value = rest.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    metadata = payload.get("metadata")
+    if isinstance(metadata, Mapping):
+        for key in candidates:
+            value = metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        config = metadata.get("config")
+        if isinstance(config, Mapping):
+            rest = config.get("rest")
+            if isinstance(rest, Mapping):
+                for key in candidates:
+                    value = rest.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+    return None
+
+
+def _build_remote_url(
+    remote_ip: str | None,
+    *,
+    fallback_url: str | None = None,
+    scheme: str | None = None,
+    port: Any | None = None,
+) -> str | None:
+    if not remote_ip:
+        return None
+    text = remote_ip.strip()
+    if not text:
+        return None
+    if "://" in text:
+        return text.rstrip("/")
+    host = text
+    remote_port: int | None = None
+    if ":" in text:
+        host_part, port_part = text.rsplit(":", 1)
+        if host_part.strip() and port_part.strip().isdigit():
+            host = host_part.strip()
+            remote_port = int(port_part.strip())
+    fallback_scheme: str | None = None
+    fallback_port: int | None = None
+    if fallback_url:
+        try:
+            parts = urlsplit(fallback_url)
+        except Exception:
+            parts = None
+        if parts is not None:
+            if parts.scheme:
+                fallback_scheme = parts.scheme
+            if parts.port:
+                fallback_port = parts.port
+    scheme_value = (fallback_scheme or scheme or "http").strip() or "http"
+    if remote_port is None:
+        if isinstance(port, (int, float)):
+            remote_port = int(port)
+        elif isinstance(port, str) and port.strip().isdigit():
+            remote_port = int(port.strip())
+    if remote_port is None:
+        remote_port = fallback_port
+    if remote_port is None:
+        return f"{scheme_value}://{host}"
+    return f"{scheme_value}://{host}:{int(remote_port)}"
 
 
 class ServiceEndpointResolver:

@@ -28,7 +28,7 @@ class ModelStageBase(PredictiveModelStage):
         self,
         *,
         config_dir: Path | str = Path("config/models"),
-        artifacts_dir: Path | str = Path("artifacts"),
+        artifacts_dir: Path | str = Path("data/artifacts"),
     ) -> None:
         self._config_dir = Path(config_dir)
         self._artifacts_dir = Path(artifacts_dir)

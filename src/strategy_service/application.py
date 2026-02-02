@@ -36,6 +36,7 @@ from src.strategy.repository import (
 )
 from src.strategy.screener_repository import ScreenerResultRepository
 from src.strategy.screener_service import ScreenerService
+from src.strategy.types import normalize_strategy_identifier
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.settings import RedisSettings
@@ -1179,7 +1180,7 @@ def create_app(
         predictive_settings = getattr(settings, "predictive", None)
         pubsub_channel = resources.pubsub_channel
 
-        def _resolve_predictive_channel(channel: str | None) -> str | None:
+        def _resolve_redis_channel(channel: str | None) -> str | None:
             if not channel:
                 return None
             base = str(channel).strip()
@@ -1243,10 +1244,10 @@ def create_app(
             and predictive_settings is not None
             and pubsub_channel is not None
         ):
-            result_channel = _resolve_predictive_channel(
+            result_channel = _resolve_redis_channel(
                 getattr(predictive_settings, "result_channel", None)
             )
-            activation_channel = _resolve_predictive_channel(
+            activation_channel = _resolve_redis_channel(
                 getattr(predictive_settings, "activation_channel", None)
             )
             if result_channel:
@@ -1261,6 +1262,94 @@ def create_app(
                     "activation",
                     predictive_runner.handle_activation_event,
                 )
+
+        async def _dispatch_trade_signal(message: Mapping[str, object]) -> None:
+            payload = dict(message)
+            payload.setdefault("type", "news_signal")
+            payload.setdefault("stream", "news_signal")
+
+            targets: list[str] = []
+            explicit_names = [
+                payload.get("strategy"),
+                payload.get("strategy_name"),
+                payload.get("runtime_name"),
+            ]
+            for candidate in explicit_names:
+                if isinstance(candidate, str) and candidate.strip():
+                    targets.append(candidate.strip())
+
+            strategy_id = payload.get("strategy_id") or payload.get("strategyId")
+            normalized_identifier = normalize_strategy_identifier(strategy_id)
+            if normalized_identifier is not None:
+                for strategy in resources.manager.iter_strategies():
+                    if normalize_strategy_identifier(strategy.identifier) == normalized_identifier:
+                        targets.append(strategy.name)
+
+            if not targets:
+                for strategy in resources.manager.iter_strategies():
+                    if getattr(strategy, "strategy_type", None) == "news_llm_trade":
+                        targets.append(strategy.name)
+
+            if not targets:
+                LOGGER.warning(
+                    "Received news trade signal without target strategy: %s",
+                    payload,
+                )
+                return
+
+            await asyncio.gather(
+                *(
+                    runner.dispatch_market_event(target, payload)
+                    for target in dict.fromkeys(targets)
+                ),
+                return_exceptions=True,
+            )
+
+        async def _start_trade_signal_listener(channel: str) -> None:
+            try:
+                listener = await pubsub_channel.listen(channel)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.exception(
+                    "Failed to subscribe to news trade signal channel %s", channel
+                )
+                return
+            predictive_listeners.append(listener)
+
+            async def _consume() -> None:
+                try:
+                    async for message in listener:
+                        if not isinstance(message, Mapping):
+                            continue
+                        await _dispatch_trade_signal(message)
+                except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                    raise
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.exception(
+                        "News trade signal listener for channel %s failed", channel
+                    )
+                finally:
+                    close = getattr(listener, "aclose", None)
+                    if callable(close):
+                        try:
+                            await close()
+                        except Exception:  # pragma: no cover - defensive cleanup
+                            LOGGER.exception(
+                                "Failed to close news trade signal listener for %s",
+                                channel,
+                            )
+
+            task = asyncio.create_task(
+                _consume(),
+                name="news-trade-signal-listener",
+            )
+            background_tasks.append(task)
+
+        if pubsub_channel is not None:
+            trade_signal_channel = _resolve_redis_channel(
+                getattr(settings, "news_trade_signal_channel", None)
+            )
+            if trade_signal_channel:
+                await _start_trade_signal_listener(trade_signal_channel)
 
         async def _retry_strategy_subscriptions() -> None:
             retry_interval = (
