@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass, field
-from datetime import date, datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timezone
 from statistics import mean
-from typing import Any, Dict, Iterable, Mapping
+from typing import Any, Dict, Iterable, Mapping, Sequence
 
 try:  # pragma: no cover - Python 3.8 fallback
     from zoneinfo import ZoneInfo
@@ -17,7 +17,6 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from .candle import CandleSubscriptionStrategy
-from src.common.market_data.aggregation import normalize_interval_token as _normalize_interval_token
 from .templates import StrategyTemplate
 from src.strategy.exit import ExitMode
 

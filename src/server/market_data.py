@@ -1798,7 +1798,7 @@ class MarketDataSubscriptionResponse(BaseModel):
                 data["metadata"] = {}
 
             def _normalize_subscriber_collection(value: Any) -> list[Any]:
-                if isinstance(value, MarketDataSubscriptionSubscriber):
+                if isinstance(value, (MarketDataSubscriptionSubscriber, MarketDataSubscriptionSubscriberView)):
                     return [value.model_dump()]
                 if isinstance(value, Mapping):
                     flattened: list[Any] = []
@@ -1824,7 +1824,7 @@ class MarketDataSubscriptionResponse(BaseModel):
                 ):
                     normalized: list[Any] = []
                     for item in value:
-                        if isinstance(item, MarketDataSubscriptionSubscriber):
+                        if isinstance(item, (MarketDataSubscriptionSubscriber, MarketDataSubscriptionSubscriberView)):
                             normalized.append(item.model_dump())
                         elif isinstance(item, Mapping):
                             normalized.append(dict(item))
@@ -1871,7 +1871,7 @@ class MarketDataSubscriptionResponse(BaseModel):
             ) -> list[dict[str, Any]]:
                 finalized: list[dict[str, Any]] = []
                 for entry in items:
-                    if isinstance(entry, MarketDataSubscriptionSubscriber):
+                    if isinstance(entry, (MarketDataSubscriptionSubscriber, MarketDataSubscriptionSubscriberView)):
                         payload = entry.model_dump(mode="python", exclude_unset=True)
                     elif isinstance(entry, Mapping):
                         payload = dict(entry)
@@ -2163,7 +2163,7 @@ class MarketDataSubscriptionStopResponse(BaseModel):
         return self.subscription.model_dump_json(*args, **kwargs)
 
 
-class MarketDataSubscriptionSubscriber(BaseModel):
+class MarketDataSubscriptionSubscriberView(BaseModel):
     """Simplified subscriber representation returned by the service."""
 
     model_config = ConfigDict(extra="allow")
@@ -2494,7 +2494,7 @@ class MarketDataSubscriptionConfig(BaseModel):
             def _filter_by_stream(items: Sequence[Any], stream: str) -> list[dict[str, Any]]:
                 filtered: list[dict[str, Any]] = []
                 for entry in items:
-                    if isinstance(entry, MarketDataSubscriptionSubscriber):
+                    if isinstance(entry, (MarketDataSubscriptionSubscriber, MarketDataSubscriptionSubscriberView)):
                         source = entry.model_dump(mode="python", exclude_none=True)
                     elif isinstance(entry, Mapping):
                         source = entry
@@ -3309,7 +3309,7 @@ class MarketDataServiceClient:
         for item in collection:
             if isinstance(
                 item,
-                (MarketDataSubscriptionSubscriber, MarketDataSubscriptionStatusSubscriber),
+                (MarketDataSubscriptionSubscriber, MarketDataSubscriptionStatusSubscriber, MarketDataSubscriptionSubscriberView),
             ):
                 payload = item.model_dump(
                     mode="python",

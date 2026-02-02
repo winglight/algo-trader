@@ -2,7 +2,6 @@ import argparse
 import json
 import subprocess
 import sys
-import os
 from itertools import product
 
 STRATEGY_INTERVALS = {

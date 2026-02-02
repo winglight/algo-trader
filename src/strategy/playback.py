@@ -63,7 +63,7 @@ class StrategyPlaybackEngine:
     ) -> StrategyPlaybackReport:
         """Execute a playback session for *strategy_id* using *events*."""
 
-        self._manager.get(strategy_id)
+        strategy = self._manager.get(strategy_id)
 
         orders_collected: list[Mapping[str, Any]] = []
 
@@ -112,4 +112,3 @@ class StrategyPlaybackEngine:
             )
         finally:
             self._runner.remove_order_handler(recorder)
-

@@ -44,7 +44,6 @@ from .history_chunks import (
     is_index_future_symbol,
     iter_future_chunk_ranges,
     iter_chunk_ranges,
-    DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
     DEFAULT_HISTORY_MAX_SPAN,
 )
 
