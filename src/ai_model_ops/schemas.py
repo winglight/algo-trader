@@ -1077,3 +1077,41 @@ class ModelCatalogResponse(BaseModel):
         if self.total != len(self.models):
             self.total = len(self.models)
         return self
+
+
+class DatasetCacheEntry(BaseModel):
+    """Entry describing a cached dataset file."""
+
+    split: str = Field(..., description="Dataset split identifier.")
+    file_name: str = Field(..., description="Filename of the cached split.")
+    size_bytes: int = Field(..., description="Size of the file in bytes.")
+    modified_at: datetime = Field(..., description="Last modification timestamp.")
+
+
+class DatasetCacheListResponse(BaseModel):
+    """Response wrapper for listing cached dataset files."""
+
+    splits: List[DatasetCacheEntry] = Field(..., description="List of cached dataset files.")
+
+
+class DatasetArtifactSummary(BaseModel):
+    """Summary of a materialised dataset artifact."""
+
+    name: str = Field(..., description="Filename of the artifact.")
+    path: str = Field(..., description="Absolute path to the artifact.")
+    size: int = Field(..., description="Size of the file in bytes.")
+    modified: datetime = Field(..., description="Last modification timestamp.")
+    split: str = Field(..., description="Dataset split identifier.")
+
+
+class DatasetArtifactListResponse(BaseModel):
+    """Response wrapper for listing materialised dataset artifacts."""
+
+    job_id: str = Field(..., description="Identifier of the job owning the artifacts.")
+    artifacts: List[DatasetArtifactSummary] = Field(..., description="List of artifacts.")
+
+
+class DatasetMaterializeRequest(BaseModel):
+    """Request payload for materialising a cached dataset split."""
+
+    split: str = Field(..., description="Dataset split to materialize (e.g. train).")
