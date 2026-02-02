@@ -240,6 +240,7 @@ data/market-data/
 data/cache/
 data/analytics_id
 data/artifacts/
+data/training_summaries/
 docker/tmp/
 *.tmp
 .trae
