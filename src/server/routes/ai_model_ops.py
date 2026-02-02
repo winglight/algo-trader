@@ -45,6 +45,8 @@ from src.server.ai_model_ops import (
 )
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.ai_model_ops_store import JobEventStore, JobEvent
+from src.server.predictive_inference import PredictiveInferenceEngine
+from src.strategies.predictive_strategy import FusionConfig, PredictiveModelState
 
 __all__ = ["router", "compat_router"]
 
@@ -82,6 +84,29 @@ class SyntheticDatasetToggleRequest(BaseModel):
     enabled: bool
 
 
+class PredictiveInferenceRequest(BaseModel):
+    """Request payload for local predictive model inference."""
+
+    records: Sequence[Mapping[str, Any]] | None = None
+    record: Mapping[str, Any] | None = None
+    return_rate: float | None = None
+    model_version: str | None = None
+    symbol: str | None = None
+    timeframe: str | None = None
+
+
+class PredictiveInferenceResponse(BaseModel):
+    """Response payload returned after running predictive inference."""
+
+    model_version: str
+    probabilities: Sequence[float] = Field(default_factory=tuple)
+    posterior_mean: float = 0.0
+    posterior_std: float = 1.0
+    policy_score: float = 0.0
+    summary: Mapping[str, float] = Field(default_factory=dict)
+    metadata: Mapping[str, Any] | None = None
+
+
 def _get_client(request: Request) -> ModelOpsServiceClient:
     client = getattr(request.app.state, "ai_model_ops_client", None)
     if client is None:
@@ -107,6 +132,14 @@ def _get_event_store(request: Request) -> JobEventStore:
             detail="AI Model Ops event history is not configured",
         )
     return store
+
+
+def _get_inference_engine(request: Request) -> PredictiveInferenceEngine:
+    engine = getattr(request.app.state, "predictive_inference_engine", None)
+    if engine is None:
+        engine = PredictiveInferenceEngine()
+        request.app.state.predictive_inference_engine = engine
+    return engine
 
 
 def _normalize_job_event(event: JobEvent) -> JobEventEntry:
@@ -184,6 +217,139 @@ async def capture_telemetry_event(request: Request) -> Response:
 @compat_router.post("/telemetry/events", status_code=status.HTTP_202_ACCEPTED)
 async def compat_capture_telemetry_event(request: Request) -> Response:
     return await capture_telemetry_event(request)
+
+
+@router.post(
+    "/infer",
+    response_model=PredictiveInferenceResponse,
+    summary="Run predictive model inference",
+)
+async def infer_predictive_model(
+    payload: PredictiveInferenceRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> PredictiveInferenceResponse:
+    client = _get_client(request)
+    engine = _get_inference_engine(request)
+
+    model_version = payload.model_version
+    try:
+        overview = await client.get_overview()
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+    if model_version is None and overview.active_model is not None:
+        model_version = overview.active_model.version
+    model_name = overview.model_name or "trend_probability"
+
+    if not model_version:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No active predictive model is configured",
+        )
+
+    try:
+        versions = await client.list_model_versions(model_name)
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+    artifact_path: str | None = None
+    metadata: Mapping[str, Any] | None = None
+    for entry in versions.versions:
+        if entry.version != model_version:
+            continue
+        metadata = entry.metadata or {}
+        for key in ("artifact_path", "artifact_uri", "artifact", "source"):
+            candidate = metadata.get(key) if isinstance(metadata, Mapping) else None
+            if isinstance(candidate, str) and candidate.strip():
+                artifact_path = candidate.strip()
+                break
+        break
+
+    if not artifact_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Predictive model artifact path is missing",
+        )
+
+    records: list[Mapping[str, Any]] = []
+    if payload.records:
+        records = [dict(entry) for entry in payload.records]
+    elif payload.record:
+        records = [dict(payload.record)]
+    elif payload.return_rate is not None:
+        records = [{"return_rate": payload.return_rate}]
+
+    if not records:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Inference request must include records or return_rate",
+        )
+
+    try:
+        result = await engine.infer(
+            model_version=str(model_version),
+            artifact_path=artifact_path,
+            records=records,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Predictive inference failed",
+        ) from exc
+
+    repository = getattr(request.app.state, "predictive_model_repository", None)
+    if repository is not None:
+        existing = repository.get(str(model_version))
+        fusion_config = existing.fusion_config if existing is not None else FusionConfig()
+        state = PredictiveModelState(
+            version=str(model_version),
+            posterior_mean=result.posterior_mean,
+            posterior_std=result.posterior_std,
+            policy_score=result.policy_score,
+            fusion_config=fusion_config,
+            metrics={
+                **(existing.metrics if existing is not None else {}),
+                **dict(result.summary),
+            },
+        )
+        repository.upsert(state)
+
+    return PredictiveInferenceResponse(
+        model_version=str(model_version),
+        probabilities=tuple(result.probabilities),
+        posterior_mean=result.posterior_mean,
+        posterior_std=result.posterior_std,
+        policy_score=result.policy_score,
+        summary=dict(result.summary),
+        metadata=metadata or result.metadata,
+    )
+
+
+@compat_router.post(
+    "/infer",
+    response_model=PredictiveInferenceResponse,
+    include_in_schema=False,
+)
+async def infer_predictive_model_compat(
+    payload: PredictiveInferenceRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> PredictiveInferenceResponse:
+    return await infer_predictive_model(payload, request, user)
 
 
 @router.post(
