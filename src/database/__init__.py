@@ -13,6 +13,11 @@ from .initialization import (
 from .migrations import DEFAULT_MIGRATION_TEMPLATE, MigrationConfig, MigrationManager, generate_migration
 from .repository import BaseRepository
 from .settings import DatabaseSettings, RetryPolicy
+from .strategy_feedback import (
+    STRATEGY_FEEDBACK_SCHEMA,
+    StrategyFeedbackRecord,
+    StrategyFeedbackRepository,
+)
 
 __all__ = [
     "BaseModel",
@@ -32,4 +37,7 @@ __all__ = [
     "MigrationManager",
     "generate_migration",
     "DEFAULT_MIGRATION_TEMPLATE",
+    "STRATEGY_FEEDBACK_SCHEMA",
+    "StrategyFeedbackRecord",
+    "StrategyFeedbackRepository",
 ]
