@@ -53,16 +53,97 @@ AI Model Ops 服务入口为 `src/ai_model_ops/api.py`，包含训练/优化、�
 
 ---
 
-### 2.3 训练任务（趋势预测模型）
+### 2.3 推荐模型安装与配置
 
-#### 2.3.1 训练请求结构
+#### 2.3.1 依赖安装
+在使用推荐模型前，请确保已安装 `ai/news` 服务模块的所有依赖。推荐通过 `requirements/ai_news_requirements.txt` 进行安装：
+
+```bash
+pip install -r requirements/ai_news_requirements.txt
+```
+
+核心依赖包括：
+- `torch`: 用于 BNN 和 RL 模型训练与推理
+- `mlflow`: 用于模型注册与版本管理 (TrendModelRegistry)
+- `celery`: 用于异步任务调度
+- `pyarrow`: 用于数据集管理与缓存
+
+#### 2.3.2 模型初始化与激活
+首次使用时，建议先通过 CLI 脚本训练并注册一个初始模型版本，然后通过 API 激活该版本。
+
+1. **训练初始模型**：
+   使用 `scripts/ai/train_trend_model.py` 训练一个基础模型：
+   ```bash
+   python scripts/ai/train_trend_model.py train --model bnn --symbol MNQ --timeframe 1h --rows 1000
+   ```
+   训练完成后，脚本会输出生成的模型版本号（例如 `v1`）。
+
+2. **启动 AI Model Ops 服务**：
+   确保服务已启动（默认端口 8106）：
+   ```bash
+   uvicorn src.ai_model_ops.main:app --host 0.0.0.0 --port 8106
+   ```
+
+3. **激活模型版本**：
+   通过 API 激活刚训练的模型版本，使其成为当前服务的主模型：
+   ```bash
+   curl -X POST http://localhost:8106/ai-model-ops/models/trend_probability/v1/activate \
+     -H 'Content-Type: application/json' \
+     -d '{"reason": "Initial deployment"}'
+   ```
+
+4. **验证当前模型**：
+   访问 `/ai-model-ops/models/current` 接口确认模型已激活：
+   ```bash
+   curl http://localhost:8106/ai-model-ops/models/current
+   ```
+   预期输出应包含 `active_model` 信息。
+
+---
+
+### 2.4 训练方案对比与推荐
+
+针对金融时间序列预测（如趋势概率模型），主要有两种训练路径：**从头训练（Training from Scratch）** 与 **预训练微调（Pre-training & Fine-tuning）**。
+
+#### 2.4.1 方案对比
+
+| 特性 | 从头训练 (Scratch) | 预训练微调 (Pre-trained) |
+| :--- | :--- | :--- |
+| **适用场景** | 拥有海量高质量历史数据，且计算资源充足 | 数据量有限，或希望利用通用市场规律加速收敛 |
+| **优势** | - 完全适配当前数据分布<br>- 无需担心预训练数据的偏差<br>- 模型结构可完全自定义 | - 收敛速度快<br>- 泛化能力通常更强<br>- 对小样本数据更友好 |
+| **劣势** | - 需要大量数据防止过拟合<br>- 训练时间长，收敛慢<br>- 冷启动困难（随机初始化） | - 可能引入预训练数据的领域偏差<br>- 模型结构受限于预训练模型 |
+| **典型应用** | 针对特定小众资产或极高频数据的专用模型 | 通用大盘指数模型微调至个股，或历史数据预训练+近期数据微调 |
+
+#### 2.4.2 推荐方案：Warm Start（预训练 + 微调）
+
+**推荐策略**：优先采用 **Pre-trained (Warm Start)** 模式。
+
+1.  **Phase 1: 基础模型预训练 (Pre-training)**
+    *   使用主要指数（如 BTC、ETH 或纳指期货）的**长周期历史数据**（如过去 3-5 年）训练一个通用基础模型。
+    *   目标：让模型学习市场的基础波动规律、技术形态和宏观趋势特征。
+    *   产出：一个具备基础预测能力的 Base Model checkpoint。
+
+2.  **Phase 2: 目标资产微调 (Fine-tuning)**
+    *   加载 Base Model 的权重。
+    *   使用目标资产（如特定小币种或当前主力合约）的**近期数据**进行微调。
+    *   目标：适配特定资产的波动率和近期市场风格。
+
+**操作建议**：
+*   初期可直接使用 CLI 脚本进行全量历史数据训练（近似于 Pre-training）。
+*   上线后，定期（如每周/每月）基于最新数据进行增量训练（Fine-tuning），保持对市场变化的敏感度。
+
+---
+
+### 2.5 训练任务（趋势预测模型）
+
+#### 2.5.1 训练请求结构
 训练请求由 `TrainingJobRequest` 定义，支持：
 - `symbol`、`timeframe`、`start_at`、`end_at`
 - `features`（启用特征列表）
 - `fusion`、`news_model_version` 与 `news_signal_window`（新闻融合训练）
 - `synthetic_rows`、`train_records`、`validation_records`（数据来源）
 
-#### 2.3.2 训练流程阶段
+#### 2.5.2 训练流程阶段
 训练流程由 `Trainer` 与 `TrainingRunner` 组织，默认包含：
 1. `data`（数据准备）
 2. `bnn`（BNN 模型训练）
@@ -71,7 +152,7 @@ AI Model Ops 服务入口为 `src/ai_model_ops/api.py`，包含训练/优化、�
 
 训练阶段会生成模型 artifact（权重、预处理器、特征配置、manifest），并在评估阶段注册版本。
 
-#### 2.3.3 推荐执行方式（CLI）
+#### 2.5.3 推荐执行方式（CLI）
 `AI Model Ops` 默认调度器不会真正执行训练，因此推荐使用脚本完成训练并生成 artifact 与训练摘要：
 ```bash
 python scripts/ai/train_trend_model.py train 
@@ -84,7 +165,7 @@ python scripts/ai/train_trend_model.py train
 
 ---
 
-### 2.4 优化任务（超参搜索）
+### 2.6 优化任务（超参搜索）
 优化任务由 `HyperparameterPipeline` 定义，支持搜索空间配置与结果输出：
 - `algorithm` + `parameters` 用于定义搜索空间
 - 输出 `best_parameters` 与 `best_score`
@@ -102,7 +183,7 @@ curl -X POST http://localhost:8106/ai-model-ops/optimize_jobs
 
 ---
 
-### 2.5 模型注册与激活
+### 2.7 模型注册与激活
 评估阶段会注册模型版本，注册逻辑位于 `TrendModelRegistry` 与 `Evaluator`：
 - 评估指标与元数据会被写入 registry。
 - registry 当前默认使用文件系统 JSON 作为后端。
@@ -117,7 +198,7 @@ curl -X POST http://localhost:8106/ai-model-ops/models/trend_probability/<versio
 
 ---
 
-### 2.6 推理（预测）
+### 2.8 推理（预测）
 API Gateway 提供推理入口 `/ai-model-ops/infer`，用于加载 artifact 并生成趋势概率预测：
 ```bash
 curl -X POST http://localhost:8000/ai-model-ops/infer 
@@ -130,14 +211,14 @@ curl -X POST http://localhost:8000/ai-model-ops/infer
 
 ---
 
-### 2.7 数据准备与新闻信号融合
+### 2.9 数据准备与新闻信号融合
 训练阶段的数据准备由 `DatasetManager` 完成，支持融合新闻信号并缓存结果：
 - `fusion.enable_news_features` 为 `True` 时会刷新新闻信号缓存并传入特征提取器。
 - `news_signal_window` 可用于导出指定时间窗口的新闻信号。
 
 ---
 
-### 2.8 反馈数据与持续优化
+### 2.10 反馈数据与持续优化
 系统支持从策略反馈构建增量数据集：
 - `FeedbackDatasetBuilder` 会从数据库中拉取策略反馈并写入 `feedback.jsonl`。
 - 用于持续训练时，可读取缓存并拆分训练/验证集。
