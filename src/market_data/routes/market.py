@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from src.common.market_data import aggregate_records, ensure_utc_datetime
+from src.ib.exceptions import IBError
 from src.market_data.config import _coerce_supported_bar_timeframe
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
 from src.market_data.service import (
@@ -223,6 +224,42 @@ async def _fetch_ib_bars(
         # client because the cached data pipeline can still return an empty
         # result set. Returning an empty list keeps the response successful and
         # allows the UI to render without blocking on IB availability.
+        return []
+    except IBError as exc:
+        _IB_BACKOFF_DELAY_SECONDS = min(
+            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+        )
+        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        LOGGER.warning(
+            "IB historical request failed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "error": str(exc),
+                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+            },
+        )
+        return []
+    except Exception as exc:
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        _IB_BACKOFF_DELAY_SECONDS = min(
+            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
+        )
+        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        LOGGER.warning(
+            "IB historical request failed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+                "error": str(exc),
+                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+            },
+        )
         return []
 
 
