@@ -9,7 +9,7 @@ import sys
 import inspect
 from uuid import uuid4
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone, date, time
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 from pathlib import Path
@@ -95,6 +95,149 @@ _DEFAULT_RETRY_ATTEMPTS = 3
 _DEFAULT_RETRY_DELAY = 2.0
 _BASE_INTERVALS = {"1m", "1h", "1d", "1w", "1mo", "1y"}
 SIMULATION_TIMEZONE = ZoneInfo("America/New_York")
+CME_SESSION_CLOSE_TIME = time(17, 0)
+CME_SESSION_OPEN_TIME = time(18, 0)
+PRECLOSE_WINDOW = timedelta(minutes=30)
+_HOLIDAY_CACHE: dict[int, set[date]] = {}
+
+
+def _to_market_time(moment: datetime) -> datetime:
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(SIMULATION_TIMEZONE)
+
+
+def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + 7 * (n - 1))
+
+
+def _last_weekday_of_month(year: int, month: int, weekday: int) -> date:
+    if month == 12:
+        next_month = date(year + 1, 1, 1)
+    else:
+        next_month = date(year, month + 1, 1)
+    last_day = next_month - timedelta(days=1)
+    offset = (last_day.weekday() - weekday) % 7
+    return last_day - timedelta(days=offset)
+
+
+def _easter_date(year: int) -> date:
+    a = year % 19
+    b = year // 100
+    c = year % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l_var = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l_var) // 451
+    month = (h + l_var - 7 * m + 114) // 31
+    day = ((h + l_var - 7 * m + 114) % 31) + 1
+    return date(year, month, day)
+
+
+def _observed_date(day: date) -> date:
+    if day.weekday() == 5:
+        return day - timedelta(days=1)
+    if day.weekday() == 6:
+        return day + timedelta(days=1)
+    return day
+
+
+def _us_market_holidays(year: int) -> set[date]:
+    cached = _HOLIDAY_CACHE.get(year)
+    if cached is not None:
+        return cached
+    holidays = {
+        _observed_date(date(year, 1, 1)),
+        _nth_weekday_of_month(year, 1, 0, 3),
+        _nth_weekday_of_month(year, 2, 0, 3),
+        _last_weekday_of_month(year, 5, 0),
+        _observed_date(date(year, 6, 19)),
+        _observed_date(date(year, 7, 4)),
+        _nth_weekday_of_month(year, 9, 0, 1),
+        _nth_weekday_of_month(year, 11, 3, 4),
+        _observed_date(date(year, 12, 25)),
+        _easter_date(year) - timedelta(days=2),
+    }
+    _HOLIDAY_CACHE[year] = holidays
+    return holidays
+
+
+def _is_holiday(day: date) -> bool:
+    return day in _us_market_holidays(day.year) or day in _us_market_holidays(day.year + 1)
+
+
+def _is_trading_day(day: date) -> bool:
+    return day.weekday() < 5 and not _is_holiday(day)
+
+
+def _is_exchange_session_open(moment: datetime) -> bool:
+    local = _to_market_time(moment)
+    local_day = local.date()
+    if _is_holiday(local_day):
+        return False
+    weekday = local.weekday()
+    current_time = local.time()
+    if weekday == 5:
+        return False
+    if weekday == 6:
+        return current_time >= CME_SESSION_OPEN_TIME
+    if weekday == 4:
+        return current_time < CME_SESSION_CLOSE_TIME
+    return current_time < CME_SESSION_CLOSE_TIME or current_time >= CME_SESSION_OPEN_TIME
+
+
+def _is_trading_blocked_at(moment: datetime) -> bool:
+    if not _is_exchange_session_open(moment):
+        return True
+    local = _to_market_time(moment)
+    local_date = local.date()
+    next_day = local_date + timedelta(days=1)
+    if _is_trading_day(next_day):
+        return False
+    close_dt = datetime.combine(local_date, CME_SESSION_CLOSE_TIME, tzinfo=SIMULATION_TIMEZONE)
+    preclose_dt = close_dt - PRECLOSE_WINDOW
+    return local >= preclose_dt
+
+
+def _should_force_close_at(moment: datetime) -> bool:
+    local = _to_market_time(moment)
+    local_date = local.date()
+    if not _is_trading_day(local_date):
+        return True
+    next_day = local_date + timedelta(days=1)
+    if _is_trading_day(next_day):
+        return False
+    close_dt = datetime.combine(local_date, CME_SESSION_CLOSE_TIME, tzinfo=SIMULATION_TIMEZONE)
+    preclose_dt = close_dt - PRECLOSE_WINDOW
+    return local >= preclose_dt
+
+
+def _has_non_trading_gap(start_day: date, next_day: date) -> bool:
+    if next_day <= start_day:
+        return False
+    cursor = start_day + timedelta(days=1)
+    while cursor <= next_day:
+        if not _is_trading_day(cursor):
+            return True
+        cursor += timedelta(days=1)
+    return False
+
+
+def _should_force_close_with_next(moment: datetime, next_moment: datetime | None) -> bool:
+    if _should_force_close_at(moment):
+        return True
+    if next_moment is None:
+        return False
+    local_day = _to_market_time(moment).date()
+    next_day = _to_market_time(next_moment).date()
+    return _has_non_trading_gap(local_day, next_day)
 
 
 def _calculate_atr(candles: Sequence[Mapping[str, Any]], period: int = 14) -> Mapping[datetime, float]:
@@ -555,7 +698,7 @@ class CandleReplayEngine:
         max_position: float | None = None,
         single_trade_max_loss: float | None = None,
         daily_max_loss: float | None = None,
-        weekend_force_close: bool = False,
+        weekend_force_close: bool = True,
     ) -> None:
         self.strategy = strategy
         self.candles_by_interval = {
@@ -605,6 +748,20 @@ class CandleReplayEngine:
 
     def _current_position(self, _: str) -> float:
         return float(self.position_state.size)
+
+    def _is_trading_blocked(self, moment: datetime | None) -> bool:
+        if not self.weekend_force_close or moment is None:
+            return False
+        return _is_trading_blocked_at(moment)
+
+    def _should_force_close(
+        self,
+        moment: datetime | None,
+        next_moment: datetime | None = None,
+    ) -> bool:
+        if not self.weekend_force_close or moment is None:
+            return False
+        return _should_force_close_with_next(moment, next_moment)
 
     def _resolve_exit_interval(self) -> str:
         candidates: list[tuple[int, str]] = []
@@ -765,6 +922,10 @@ class CandleReplayEngine:
         # Check Daily Loss Limit before opening/increasing
         # We allow closing orders (reducing risk), but deny opening new risk
         is_increasing = (current_size >= 0 and order_signed_qty > 0) or (current_size <= 0 and order_signed_qty < 0)
+        if is_increasing and self._is_trading_blocked(
+            ensure_utc_datetime(candle.get("start") or candle.get("end"))
+        ):
+            return
         if is_increasing and self.daily_max_loss is not None and self.daily_pnl < -abs(self.daily_max_loss):
              return
 
@@ -951,7 +1112,30 @@ class CandleReplayEngine:
             )
         )
 
-    def _check_exit(self, candle: Mapping[str, Any]) -> None:
+    def _check_offday_exit(
+        self,
+        candle: Mapping[str, Any],
+        next_candle: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if abs(self.position_state.size) <= 1e-9:
+            return False
+
+        candle_end = ensure_utc_datetime(candle.get("end"))
+        next_end = ensure_utc_datetime(
+            (next_candle or {}).get("end") if next_candle is not None else None
+        )
+        if self._should_force_close(candle_end, next_end):
+            current_price = float(candle.get("close") or 0.0)
+            self._record_exit(candle=candle, exit_price=current_price, reason="offday_force_close")
+            self._reset_position()
+            return True
+        return False
+
+    def _check_exit(
+        self,
+        candle: Mapping[str, Any],
+        next_exit_candle: Mapping[str, Any] | None = None,
+    ) -> None:
         if abs(self.position_state.size) <= 1e-9:
             return
         
@@ -964,16 +1148,7 @@ class CandleReplayEngine:
         # --- Risk Checks ---
         current_price = float(candle.get("close") or 0.0)
         
-        # 1. Weekend Force Close
-        if self.weekend_force_close and candle_end:
-            # Friday = 4. Close after 20:30 UTC (approx 16:30 ET)
-            if candle_end.weekday() == 4:
-                if candle_end.hour > 20 or (candle_end.hour == 20 and candle_end.minute >= 30):
-                    self._record_exit(candle=candle, exit_price=current_price, reason="weekend_force_close")
-                    self._reset_position()
-                    return
-
-        # 2. Single Trade Max Loss (Hard Cap)
+        # 1. Single Trade Max Loss (Hard Cap)
         if self.single_trade_max_loss is not None and self.position_state.entry_price:
             qty = self.position_state.size
             pnl = (
@@ -1064,6 +1239,10 @@ class CandleReplayEngine:
 
     async def replay(self, simulation_start: datetime | None = None) -> Dict[str, Any]:
         timeline = self._build_timeline()
+        exit_candles = [
+            candle for candle in timeline if candle.get("interval") == self.exit_check_interval
+        ]
+        exit_candle_index = {id(candle): index for index, candle in enumerate(exit_candles)}
 
         # Patch strategy time providers to use simulation time
         current_sim_timestamp: float = 0.0
@@ -1090,7 +1269,7 @@ class CandleReplayEngine:
 
         warmup_logged = False
 
-        for candle in timeline:
+        for index, candle in enumerate(timeline):
             # Update simulation time based on candle start
             start_dt = candle.get("start")
             if start_dt:
@@ -1138,8 +1317,17 @@ class CandleReplayEngine:
                 logging.debug(f"Generated {len(orders)} orders at {candle.get('start')}")
             for order in orders:
                 self._apply_order(order, candle)
+            next_timeline_candle = timeline[index + 1] if index + 1 < len(timeline) else None
+            if self._check_offday_exit(candle, next_timeline_candle):
+                continue
             if candle.get("interval") == self.exit_check_interval:
-                self._check_exit(candle)
+                exit_index = exit_candle_index.get(id(candle), -1)
+                next_exit_candle = (
+                    exit_candles[exit_index + 1]
+                    if exit_index >= 0 and exit_index + 1 < len(exit_candles)
+                    else None
+                )
+                self._check_exit(candle, next_exit_candle)
         
         # Force close any open position at the end of simulation
         if abs(self.position_state.size) > 1e-9 and timeline:
@@ -1739,9 +1927,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--weekend-force-close",
-        action="store_true",
-        default=False,
-        help="Force close positions before weekend (Friday close).",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Force close positions before weekends/holidays and stop trading.",
     )
     parser.add_argument(
         "--param",
