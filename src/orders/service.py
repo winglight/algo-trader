@@ -256,6 +256,8 @@ class OrderExecutionService:
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
         self._zombie_monitor_task: asyncio.Task[None] | None = None
+        self._ib_warmup_task: asyncio.Task[None] | None = None
+        self._startup_reconcile_task: asyncio.Task[None] | None = None
         self._zombie_check_interval = 30.0
         self._zombie_age_threshold = 120.0
         max_age_seconds = max(
@@ -563,22 +565,42 @@ class OrderExecutionService:
         """Prepare the service for handling requests."""
 
         supervisor = self._ib_supervisor
-        if supervisor is not None:
-            if not self._resubscription_registered:
-                supervisor.add_resub_task(self._resubscribe_after_reconnect)
-                self._resubscription_registered = True
-            await supervisor.start()
-        await self._ensure_ib_client()
+        if supervisor is not None and not self._resubscription_registered:
+            supervisor.add_resub_task(self._resubscribe_after_reconnect)
+            self._resubscription_registered = True
+        if self._ib_warmup_task is None:
+            self._ib_warmup_task = asyncio.create_task(
+                self._warmup_ib_client(), name="orders_ib_warmup"
+            )
         self._ensure_flush_task()
         if self._zombie_monitor_task is None:
             self._zombie_monitor_task = asyncio.create_task(
                 self._monitor_zombie_orders(), name="zombie_order_monitor"
             )
-        await self._reconcile_market_timeouts_on_startup()
+        if self._startup_reconcile_task is None or self._startup_reconcile_task.done():
+            self._startup_reconcile_task = asyncio.create_task(
+                self._reconcile_market_timeouts_on_startup(), name="orders_startup_reconcile"
+            )
 
     async def shutdown(self) -> None:
         """Release resources held by the service."""
 
+        warmup_task = self._ib_warmup_task
+        self._ib_warmup_task = None
+        if warmup_task is not None:
+            warmup_task.cancel()
+            try:
+                await warmup_task
+            except asyncio.CancelledError:
+                pass
+        reconcile_task = self._startup_reconcile_task
+        self._startup_reconcile_task = None
+        if reconcile_task is not None:
+            reconcile_task.cancel()
+            try:
+                await reconcile_task
+            except asyncio.CancelledError:
+                pass
         task = self._flush_task
         self._flush_task = None
         if task is not None:
@@ -4662,6 +4684,13 @@ class OrderExecutionService:
                 setter(self.handle_trade_update)
             self._ib_client = client
         return self._ib_client
+
+    async def _warmup_ib_client(self) -> None:
+        try:
+            await self._ensure_ib_client()
+        except Exception as exc:
+            LOGGER.warning("IB warmup failed: %s", exc)
+        return None
 
     async def _resubscribe_after_reconnect(self) -> None:
         """Re-issue status requests after an IB reconnect event."""
