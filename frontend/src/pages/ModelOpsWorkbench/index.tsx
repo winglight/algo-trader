@@ -10,6 +10,7 @@ import {
   fetchJobStatus,
   listAvailableNewsModels,
   listModelVersions,
+  rollbackModelVersion,
   subscribeToModelOpsEvents,
   type CreateTrainingJobPayload,
   type JobStatusPayload,
@@ -18,6 +19,7 @@ import {
   type ModelVersion,
   type NewsModelSummary
 } from '@services/aiModelOps';
+import { fetchModelOpsOverview, type ModelOpsActiveModel } from '@services/integration';
 import { useAppSelector } from '@store/hooks';
 
 const MODEL_NAME = 'trend-probability';
@@ -83,6 +85,10 @@ function ModelOpsWorkbenchPage() {
   const [newsModels, setNewsModels] = useState<NewsModelSummary[]>([]);
   const [modelVersions, setModelVersions] = useState<ModelVersion[]>([]);
   const [activatingVersion, setActivatingVersion] = useState<string | null>(null);
+  const [rollingBackVersion, setRollingBackVersion] = useState<string | null>(null);
+  const [activeModel, setActiveModel] = useState<ModelOpsActiveModel | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
 
   const selectedResultEvent = useMemo(
     () => (selectedJobId ? resultEvents[selectedJobId] ?? null : null),
@@ -111,15 +117,35 @@ function ModelOpsWorkbenchPage() {
     };
   }, [token]);
 
+  const resolvedModelName = activeModel?.modelName ?? MODEL_NAME;
+
   const refreshModelVersions = useCallback(async () => {
     if (!token) {
       return;
     }
     try {
-      const versions = await listModelVersions(MODEL_NAME, token);
+      const versions = await listModelVersions(resolvedModelName, token);
       setModelVersions(versions);
     } catch (error) {
       console.warn('[ModelOpsWorkbench] 获取模型版本失败', error);
+    }
+  }, [resolvedModelName, token]);
+
+  const refreshOverview = useCallback(async () => {
+    if (!token) {
+      setActiveModel(null);
+      return;
+    }
+    setOverviewLoading(true);
+    try {
+      const overview = await fetchModelOpsOverview(token);
+      setActiveModel(overview.activeModel ?? null);
+      setOverviewError(null);
+    } catch (error) {
+      console.warn('[ModelOpsWorkbench] 获取模型概要失败', error);
+      setOverviewError('无法加载当前激活模型信息');
+    } finally {
+      setOverviewLoading(false);
     }
   }, [token]);
 
@@ -130,6 +156,15 @@ function ModelOpsWorkbenchPage() {
     }
     void refreshModelVersions();
   }, [token, refreshModelVersions]);
+
+  useEffect(() => {
+    if (!token) {
+      setActiveModel(null);
+      setOverviewError(null);
+      return;
+    }
+    void refreshOverview();
+  }, [token, refreshOverview]);
 
   useEffect(() => {
     if (!token) {
@@ -155,12 +190,13 @@ function ModelOpsWorkbenchPage() {
           upsertJob(prev, { jobId: event.jobId, status: event.status, jobType: event.jobType, detail: null })
         );
         void refreshModelVersions();
+        void refreshOverview();
       }
     });
     return () => {
       subscription.dispose();
     };
-  }, [token, refreshModelVersions]);
+  }, [token, refreshModelVersions, refreshOverview]);
 
   useEffect(() => {
     if (!selectedJobId && jobs.length > 0) {
@@ -226,15 +262,35 @@ function ModelOpsWorkbenchPage() {
       }
       setActivatingVersion(version);
       try {
-        await activateModelVersion(MODEL_NAME, version, token);
+        await activateModelVersion(version, token, {}, resolvedModelName);
         await refreshModelVersions();
+        await refreshOverview();
       } catch (error) {
         console.error('[ModelOpsWorkbench] 激活模型失败', error);
       } finally {
         setActivatingVersion(null);
       }
     },
-    [token, refreshModelVersions]
+    [resolvedModelName, token, refreshModelVersions, refreshOverview]
+  );
+
+  const handleRollbackModel = useCallback(
+    async (version: string) => {
+      if (!token) {
+        return;
+      }
+      setRollingBackVersion(version);
+      try {
+        await rollbackModelVersion(version, token, {}, resolvedModelName);
+        await refreshModelVersions();
+        await refreshOverview();
+      } catch (error) {
+        console.error('[ModelOpsWorkbench] 模型回滚失败', error);
+      } finally {
+        setRollingBackVersion(null);
+      }
+    },
+    [resolvedModelName, token, refreshModelVersions, refreshOverview]
   );
 
   const selectedProgressEvents = useMemo(
@@ -263,8 +319,13 @@ function ModelOpsWorkbenchPage() {
           progressEvents={selectedProgressEvents}
           resultEvent={selectedResultEvent}
           modelVersions={modelVersions}
+          activeModel={activeModel}
+          overviewLoading={overviewLoading}
+          overviewError={overviewError}
           onActivateModel={handleActivateModel}
+          onRollbackModel={handleRollbackModel}
           activatingVersion={activatingVersion}
+          rollingBackVersion={rollingBackVersion}
         />
       </div>
     </div>

@@ -5,6 +5,7 @@ import type {
   ModelOpsResultEvent,
   ModelVersion
 } from '@services/aiModelOps';
+import type { ModelOpsActiveModel } from '@services/integration';
 import styles from './ModelOpsWorkbench.module.css';
 
 const formatTimestamp = (value: string | undefined | null): string => {
@@ -25,8 +26,13 @@ interface JobMonitorProps {
   progressEvents: ModelOpsProgressEvent[];
   resultEvent?: ModelOpsResultEvent | null;
   modelVersions: ModelVersion[];
+  activeModel?: ModelOpsActiveModel | null;
+  overviewLoading?: boolean;
+  overviewError?: string | null;
   onActivateModel: (version: string) => Promise<void> | void;
+  onRollbackModel: (version: string) => Promise<void> | void;
   activatingVersion?: string | null;
+  rollingBackVersion?: string | null;
 }
 
 function JobMonitor({
@@ -36,8 +42,13 @@ function JobMonitor({
   progressEvents,
   resultEvent,
   modelVersions,
+  activeModel = null,
+  overviewLoading = false,
+  overviewError = null,
   onActivateModel,
-  activatingVersion = null
+  onRollbackModel,
+  activatingVersion = null,
+  rollingBackVersion = null
 }: JobMonitorProps) {
   const selectedJob = useMemo(
     () => jobs.find((job) => job.jobId === selectedJobId) ?? null,
@@ -84,6 +95,44 @@ function JobMonitor({
     if (outcome && typeof (outcome as Promise<void>).then === 'function') {
       void (outcome as Promise<void>);
     }
+  };
+
+  const rollbackHandler = (version: string) => {
+    const outcome = onRollbackModel(version);
+    if (outcome && typeof (outcome as Promise<void>).then === 'function') {
+      void (outcome as Promise<void>);
+    }
+  };
+
+  const activeVersion = activeModel?.version ?? null;
+
+  const eventMetrics = (event: ModelOpsProgressEvent) => {
+    const metrics: Array<{ key: string; value: number | string }> = [];
+    const metricsPayload = event.metrics;
+    if (metricsPayload && typeof metricsPayload === 'object') {
+      for (const [key, raw] of Object.entries(metricsPayload as Record<string, unknown>)) {
+        if (typeof raw === 'number' && Number.isFinite(raw)) {
+          metrics.push({ key, value: raw });
+        } else if (typeof raw === 'string' && raw) {
+          metrics.push({ key, value: raw });
+        }
+      }
+    }
+    if (metrics.length > 0) {
+      return metrics;
+    }
+    const ignored = new Set(['channel', 'jobId', 'stage', 'status', 'jobType', 'receivedAt', 'message', 'metrics']);
+    for (const [key, value] of Object.entries(event)) {
+      if (ignored.has(key)) {
+        continue;
+      }
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        metrics.push({ key, value });
+      } else if (typeof value === 'string' && value.length > 0 && value.length < 40) {
+        metrics.push({ key, value });
+      }
+    }
+    return metrics;
   };
 
   return (
@@ -141,18 +190,30 @@ function JobMonitor({
             <div className={styles.emptyState}>正在等待调度器上报阶段事件...</div>
           ) : (
             <div className={styles.timeline}>
-              {jobTimeline.map((event) => (
-                <div key={`${event.jobId}-${event.receivedAt}-${event.stage}`} className={styles.timelineItem}>
-                  <div className={styles.timelineHeader}>
-                    <span className={styles.timelineStage}>{event.stage}</span>
-                    <span>{formatTimestamp(event.receivedAt)}</span>
+              {jobTimeline.map((event) => {
+                const metricsList = eventMetrics(event);
+                return (
+                  <div key={`${event.jobId}-${event.receivedAt}-${event.stage}`} className={styles.timelineItem}>
+                    <div className={styles.timelineHeader}>
+                      <span className={styles.timelineStage}>{event.stage}</span>
+                      <span>{formatTimestamp(event.receivedAt)}</span>
+                    </div>
+                    <div className={styles.jobMeta}>状态：{event.status}</div>
+                    {'message' in event && typeof event.message === 'string' ? (
+                      <div className={styles.jobMeta}>说明：{event.message}</div>
+                    ) : null}
+                    {metricsList.length > 0 ? (
+                      <div className={styles.eventMetrics}>
+                        {metricsList.slice(0, 6).map((metric) => (
+                          <span key={metric.key} className={styles.eventMetric}>
+                            {metric.key}: {typeof metric.value === 'number' ? metric.value.toFixed(4) : metric.value}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className={styles.jobMeta}>状态：{event.status}</div>
-                  {'message' in event && typeof event.message === 'string' ? (
-                    <div className={styles.jobMeta}>说明：{event.message}</div>
-                  ) : null}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -171,6 +232,45 @@ function JobMonitor({
           </div>
         </div>
       ) : null}
+
+      <div>
+        <h3 className={styles.sectionTitle}>当前激活模型</h3>
+        {overviewLoading ? (
+          <div className={styles.emptyState}>正在加载激活信息...</div>
+        ) : overviewError ? (
+          <div className={styles.error}>{overviewError}</div>
+        ) : activeModel ? (
+          <div className={styles.activeModelCard}>
+            <div>
+              <div className={styles.activeModelTitle}>
+                <strong>{activeModel.modelName}</strong>
+                <span className={styles.activeBadge}>Active</span>
+              </div>
+              <div className={styles.jobMeta}>版本：{activeModel.version}</div>
+              <div className={styles.jobMeta}>
+                激活时间：{activeModel.activatedAt ? formatTimestamp(activeModel.activatedAt) : '—'}
+              </div>
+              {activeModel.reason ? <div className={styles.jobMeta}>原因：{activeModel.reason}</div> : null}
+            </div>
+            {activeModel.metrics && Object.keys(activeModel.metrics).length > 0 ? (
+              <div className={styles.activeMetrics}>
+                {Object.entries(activeModel.metrics)
+                  .slice(0, 4)
+                  .map(([key, value]) => (
+                    <div key={key} className={styles.metricChip}>
+                      <span>{key}</span>
+                      <strong>{value.toFixed(4)}</strong>
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <div className={styles.jobMeta}>暂无激活模型指标摘要。</div>
+            )}
+          </div>
+        ) : (
+          <div className={styles.emptyState}>尚未检测到激活模型。</div>
+        )}
+      </div>
 
       <div>
         <h3 className={styles.sectionTitle}>模型版本</h3>
@@ -199,14 +299,28 @@ function JobMonitor({
                           .join(' / ')}
                   </td>
                   <td>
-                    <button
-                      type="button"
-                      className={styles.activateButton}
-                      onClick={() => activationHandler(version.version)}
-                      disabled={activatingVersion === version.version}
-                    >
-                      {activatingVersion === version.version ? '激活中...' : '激活'}
-                    </button>
+                    <div className={styles.modelActions}>
+                      {activeVersion === version.version ? (
+                        <span className={styles.activeBadge}>当前</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.activateButton}
+                          onClick={() => activationHandler(version.version)}
+                          disabled={activatingVersion === version.version}
+                        >
+                          {activatingVersion === version.version ? '上线中...' : '上线'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={styles.rollbackButton}
+                        onClick={() => rollbackHandler(version.version)}
+                        disabled={rollingBackVersion === version.version}
+                      >
+                        {rollingBackVersion === version.version ? '回滚中...' : '回滚'}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
