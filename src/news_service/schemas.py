@@ -203,6 +203,32 @@ class NewsOverviewResponse(BaseModel):
     )
 
 
+class NewsLlmLogEntryResponse(BaseModel):
+    """News LLM request/response log entry payload."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    status: str
+    created_at: datetime = Field(alias="createdAt")
+    model: Optional[str] = None
+    duration_ms: Optional[float] = Field(default=None, alias="durationMs")
+    prompt_id: Optional[str] = Field(default=None, alias="promptId")
+    symbol: Optional[str] = None
+    symbols: List[str] = Field(default_factory=list)
+    request_id: Optional[str] = Field(default=None, alias="requestId")
+    request: Optional[str] = None
+    response: Optional[str] = None
+    error: Optional[str] = None
+
+
+class NewsLlmLogsResponse(BaseModel):
+    """Response returned when listing News LLM logs."""
+
+    items: List[NewsLlmLogEntryResponse]
+    total: int
+
+
 class NewsSeedItem(BaseModel):
     """Single news article used when seeding demo content."""
 
@@ -246,6 +272,8 @@ __all__ = [
     "SignalExportItem",
     "SignalExportResponse",
     "NewsOverviewResponse",
+    "NewsLlmLogEntryResponse",
+    "NewsLlmLogsResponse",
     "LabelDistributionEntry",
     "NewsSeedItem",
     "NewsSeedRequest",

@@ -104,6 +104,7 @@ const requestJson = async <T>(path: string, token: string, init: RequestInitOver
 };
 
 const NEWS_LLM_BASE = '/news-service/news-llm';
+const NEWS_LLM_LOGS_BASE = '/news-service/llm';
 
 export const fetchNewsLlmConfig = async (token: string): Promise<NewsLlmConfigResponse> => {
   return requestJson<NewsLlmConfigResponse>(`${NEWS_LLM_BASE}/config`, token);
@@ -156,7 +157,7 @@ export const fetchNewsLlmLogs = async (
     page: params.page ?? undefined,
     page_size: params.pageSize ?? undefined
   });
-  return requestJson<NewsLlmLogsResponse>(`${NEWS_LLM_BASE}/logs${query}`, token);
+  return requestJson<NewsLlmLogsResponse>(`${NEWS_LLM_LOGS_BASE}/logs${query}`, token);
 };
 
 export const fetchNewsLlmSignals = async (

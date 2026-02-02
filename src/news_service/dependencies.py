@@ -18,6 +18,7 @@ from .config import NewsServiceSettings, load_settings
 from .inference.cache import PredictionCache
 from .inference.predictor import SentimentPredictor
 from .market_data import MarketDataClient
+from .llm_logs import NewsLlmLogStore, resolve_news_llm_log_path
 from .news_llm import NewsLlmConfigStore, NewsLlmPayloadBuilder
 from .schemas import ModelMetadata, NewsItem
 
@@ -129,6 +130,7 @@ class _Container:
     llm_config_store: NewsLlmConfigStore
     market_data_client: MarketDataClient | None
     llm_payload_builder: NewsLlmPayloadBuilder
+    llm_log_store: NewsLlmLogStore
 
 
 @lru_cache()
@@ -159,6 +161,7 @@ def _create_container() -> _Container:
             timeout_seconds=settings.market_data.timeout_seconds,
         )
     llm_payload_builder = NewsLlmPayloadBuilder(market_data_client)
+    llm_log_store = NewsLlmLogStore(resolve_news_llm_log_path())
     return _Container(
         settings=settings,
         repository=repository,
@@ -170,6 +173,7 @@ def _create_container() -> _Container:
         llm_config_store=llm_config_store,
         market_data_client=market_data_client,
         llm_payload_builder=llm_payload_builder,
+        llm_log_store=llm_log_store,
     )
 
 
@@ -219,6 +223,10 @@ def get_news_llm_payload_builder() -> NewsLlmPayloadBuilder:
     return _create_container().llm_payload_builder
 
 
+def get_news_llm_log_store() -> NewsLlmLogStore:
+    return _create_container().llm_log_store
+
+
 SettingsDependency = Depends(get_settings)
 RepositoryDependency = Depends(get_repository)
 IngestorDependency = Depends(get_ingestor)
@@ -228,6 +236,7 @@ PredictionCacheDependency = Depends(get_prediction_cache)
 NewsLlmConfigStoreDependency = Depends(get_news_llm_config_store)
 MarketDataClientDependency = Depends(get_market_data_client)
 NewsLlmPayloadBuilderDependency = Depends(get_news_llm_payload_builder)
+NewsLlmLogStoreDependency = Depends(get_news_llm_log_store)
 
 
 __all__ = [
@@ -241,6 +250,7 @@ __all__ = [
     "get_news_llm_config_store",
     "get_market_data_client",
     "get_news_llm_payload_builder",
+    "get_news_llm_log_store",
     "reset_container_for_tests",
     "SettingsDependency",
     "RepositoryDependency",
@@ -251,5 +261,6 @@ __all__ = [
     "NewsLlmConfigStoreDependency",
     "MarketDataClientDependency",
     "NewsLlmPayloadBuilderDependency",
+    "NewsLlmLogStoreDependency",
     "InMemoryNewsRepository",
 ]
