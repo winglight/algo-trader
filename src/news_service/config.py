@@ -81,6 +81,14 @@ class ServiceRegistrySettings:
 
 
 @dataclass(frozen=True)
+class MarketDataClientSettings:
+    """Settings for the market data service HTTP client."""
+
+    url: Optional[str] = None
+    timeout_seconds: float = 5.0
+
+
+@dataclass(frozen=True)
 class NewsServiceSettings:
     """Aggregated settings used throughout the news service."""
 
@@ -92,6 +100,7 @@ class NewsServiceSettings:
     inference: InferenceSettings = InferenceSettings()
     model_registry_path: str = "data/models/news"
     service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
+    market_data: MarketDataClientSettings = MarketDataClientSettings()
 
 
 def _load_yaml(path: Path) -> Mapping[str, object]:
@@ -265,6 +274,25 @@ def _build_settings_from_mapping(
         docker_host=(registry_docker_host or None) or None,
     )
 
+    market_section = (
+        data.get("market_data", {}) if isinstance(data.get("market_data"), Mapping) else {}
+    )
+    market_url = env_map.get("NEWS_SERVICE_MARKET_DATA_URL")
+    if market_url is None:
+        market_url = env_map.get("MARKET_DATA_SERVICE_URL")
+    if market_url is None:
+        market_url = market_section.get("url")
+    if market_url is not None:
+        market_url = str(market_url).strip() or None
+    timeout_seconds = _coerce_float(
+        env_map.get("NEWS_SERVICE_MARKET_DATA_TIMEOUT_SECONDS"),
+        _coerce_float(market_section.get("timeout_seconds"), 5.0),
+    )
+    market_data = MarketDataClientSettings(
+        url=market_url or None,
+        timeout_seconds=timeout_seconds,
+    )
+
     return NewsServiceSettings(
         namespace=str(data.get("namespace", "news_service")),
         api_prefix=str(data.get("api_prefix", "/news-service")),
@@ -274,6 +302,7 @@ def _build_settings_from_mapping(
         inference=inference_settings,
         model_registry_path=str(data.get("model_registry_path", "data/models/news")),
         service_registry=service_registry,
+        market_data=market_data,
     )
 
 
@@ -307,5 +336,6 @@ __all__ = [
     "CacheSettings",
     "InferenceSettings",
     "ServiceRegistrySettings",
+    "MarketDataClientSettings",
     "load_settings",
 ]
