@@ -14,6 +14,7 @@ from .dependencies import (
 )
 from .inference.router import router as inference_router
 from .news_llm_router import router as news_llm_router
+from .llm_logs_router import router as llm_logs_router
 from .schemas import (
     ModelMetadata,
     ModelRegistrationRequest,
@@ -35,6 +36,7 @@ _SETTINGS = load_settings()
 router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
 router.include_router(inference_router)
 router.include_router(news_llm_router)
+router.include_router(llm_logs_router)
 
 
 @router.post("/news/demo/seed", status_code=status.HTTP_202_ACCEPTED)
