@@ -9,6 +9,7 @@ import logging
 from typing import Any, Mapping, Protocol, Sequence
 
 from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
+from src.strategy.schedule import StrategySchedule
 
 from src.orders.models import OrderSide
 
@@ -92,6 +93,7 @@ class StrategyRiskConfig:
     allow_add_ons: bool = True
     stop_timeout: float | None = None  # maximum loss duration in seconds before forcing a stop
     stop_reason: str = "scheduled_stop_timeout"
+    schedule: StrategySchedule | None = None
     tiers: tuple[StrategyRiskTierConfig, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
@@ -233,6 +235,7 @@ class _StrategyState:
     loss_stop_requested: bool = False
     duration_stop_requested: bool = False
     position_stop_requested: bool = False
+    schedule_stop_requested: bool = False
     loss_breach_started_at: datetime | None = None
     last_unrealized_pnl: float = 0.0
     suspended: bool = False
@@ -871,8 +874,26 @@ class StrategyRiskManager:
             state.loss_duration = max(float(loss_duration or 0.0), 0.0)
 
             handler = self._stop_handler
+            schedule = config.schedule
+            schedule_active = True
+            if schedule is not None:
+                try:
+                    schedule_active = schedule.is_active_at(datetime.now(timezone.utc))
+                except Exception:
+                    schedule_active = True
 
             if state.suspended:
+                if (
+                    not schedule_active
+                    and handler is not None
+                    and symbol
+                    and abs(state.net_position) >= 1e-9
+                    and not state.schedule_stop_requested
+                ):
+                    state.schedule_stop_requested = True
+                    triggers.append((handler, key, symbol, "schedule_inactive"))
+                elif schedule_active or abs(state.net_position) < 1e-9:
+                    state.schedule_stop_requested = False
                 self._reset_loss_state(state)
                 self._reset_tier_state(state)
                 return None
@@ -892,12 +913,25 @@ class StrategyRiskManager:
 
             if abs(state.net_position) < 1e-9:
                 state.position_stop_requested = False
+                state.schedule_stop_requested = False
                 state.loss_duration = 0.0
                 state.entry_price = None
                 state.avg_entry_price = None
                 self._reset_loss_state(state)
                 self._reset_tier_state(state)
                 return None
+            if not schedule_active:
+                if (
+                    handler is not None
+                    and symbol
+                    and not state.schedule_stop_requested
+                    and not state.loss_stop_requested
+                    and not state.duration_stop_requested
+                ):
+                    state.schedule_stop_requested = True
+                    triggers.append((handler, key, symbol, "schedule_inactive"))
+            else:
+                state.schedule_stop_requested = False
 
             max_loss = config.max_unrealized_loss
             if max_loss is not None:
@@ -1311,6 +1345,7 @@ class StrategyRiskManager:
             "stop_pending": state.stop_task is not None and not state.stop_task.done(),
             "loss_stop_requested": state.loss_stop_requested,
             "duration_stop_requested": state.duration_stop_requested,
+            "schedule_stop_requested": state.schedule_stop_requested,
             "loss_breach_started_at": state.loss_breach_started_at.isoformat()
             if state.loss_breach_started_at
             else None,

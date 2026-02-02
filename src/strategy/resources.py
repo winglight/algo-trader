@@ -92,6 +92,7 @@ from src.risk.strategy_manager import (
     StrategyRiskConfig,
     StrategyRiskManager,
 )
+from src.strategy.schedule import StrategySchedule
 
 from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
 from src.strategy_service.monitoring import StrategyServiceMonitor
@@ -5292,6 +5293,7 @@ class StrategyServiceResources:
             return
         active_identifiers: set[StrategyIdentifier] = set()
         all_identifiers: set[StrategyIdentifier] = set()
+        schedule_by_id: dict[StrategyIdentifier, StrategySchedule] = {}
         try:
             strategies: Iterable[BaseStrategy] = self.manager.iter_strategies()
         except Exception:  # pragma: no cover - defensive attribute access
@@ -5314,6 +5316,10 @@ class StrategyServiceResources:
             all_identifiers.add(normalised)
             if getattr(strategy, "active", False):
                 active_identifiers.add(normalised)
+            runtime_config = getattr(strategy, "runtime_config", None)
+            schedule = getattr(runtime_config, "schedule", None) if runtime_config else None
+            if isinstance(schedule, StrategySchedule):
+                schedule_by_id[normalised] = schedule
         try:
             records = await self.risk_repository.list()
         except Exception:
@@ -5325,11 +5331,16 @@ class StrategyServiceResources:
             if record is None:
                 continue
             cfg = _record_to_risk_config(record)
+            cfg_identifier = normalize_strategy_identifier(cfg.strategy_id) or cfg.strategy_id
+            schedule = schedule_by_id.get(cfg_identifier)
+            if schedule is not None:
+                cfg.schedule = schedule
             configs.append(cfg)
             configured_ids.add(normalize_strategy_identifier(cfg.strategy_id) or cfg.strategy_id)
         default_configs: list[StrategyRiskConfig] = []
         # 为所有已注册策略生成默认配置（避免初始化窗口期遗漏）
         for identifier in all_identifiers:
+            schedule = schedule_by_id.get(identifier)
             if identifier not in configured_ids:
                 default_configs.append(
                     StrategyRiskConfig(
@@ -5340,6 +5351,7 @@ class StrategyServiceResources:
                         allow_add_ons=True,
                         stop_timeout=None,
                         stop_reason="strategy_risk_timeout",
+                        schedule=schedule,
                     )
                 )
         risk_manager = self.risk_manager
