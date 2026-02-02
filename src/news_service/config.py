@@ -70,6 +70,7 @@ class ServiceRegistrySettings:
     name: str = "news-service"
     scheme: str = "http"
     host: str = "127.0.0.1"
+    remote_ip: Optional[str] = None
     port: int = 8107
     url: Optional[str] = None
     key: str = "services:registry"
@@ -218,6 +219,19 @@ def _build_settings_from_mapping(
     registry_host = env_map.get("NEWS_SERVICE_REGISTRY_HOST") or service_registry_section.get(
         "host", defaults.host
     )
+    registry_remote_ip = (
+        env_map.get("NEWS_SERVICE_SERVICE_REGISTRY_REMOTE_IP")
+        or env_map.get("NEWS_SERVICE_REGISTRY_REMOTE_IP")
+    )
+    if registry_remote_ip is None:
+        registry_remote_ip = (
+            env_map.get("SERVICE_REMOTE_IP")
+            or env_map.get("REMOTE_IP")
+            or service_registry_section.get("remote_ip")
+            or defaults.remote_ip
+        )
+    if registry_remote_ip is not None:
+        registry_remote_ip = str(registry_remote_ip).strip()
     registry_port = _coerce_int(
         env_map.get("NEWS_SERVICE_REGISTRY_PORT"),
         _coerce_int(service_registry_section.get("port"), defaults.port),
@@ -264,6 +278,7 @@ def _build_settings_from_mapping(
         name=str(registry_name or defaults.name),
         scheme=str(registry_scheme or defaults.scheme),
         host=str(registry_host or defaults.host),
+        remote_ip=(registry_remote_ip or None) or None,
         port=registry_port,
         url=(registry_url or None) or None,
         key=str(registry_key or defaults.key),

@@ -29,6 +29,25 @@ segments safely.
 }
 ```
 
+### `config.rest.remote_ip`
+
+`remote_ip` is an optional external address advertised for cross-host deployments. When
+set, discovery clients prefer the `remote_ip`-derived address before falling back to
+`config.rest.base_url` and the registered `url`/`host` fields. This is useful when a
+service runs inside Docker or on a private subnet but must be reached from another
+machine.
+
+```json
+{
+  "config": {
+    "rest": {
+      "base_url": "http://127.0.0.1:8106",
+      "remote_ip": "203.0.113.10"
+    }
+  }
+}
+```
+
 ### `config.redis`
 
 Redis metadata exposes the channel prefix used by the service and a dictionary of
@@ -66,6 +85,14 @@ well-known channels. The prefix may be an empty string when the service does not
 
 Consumers can use the Redis channel map to subscribe to the correct streams and the REST
 base URL to construct HTTP clients without hard-coding service addresses.
+
+## Remote-IP Usage Guide
+
+- **Single-machine / local development**: leave `remote_ip` empty so discovery falls back
+  to the service `url` or `host`/`port` values (typically `localhost` or container DNS).
+- **Dual-machine / cross-host setups**: set `remote_ip` to the reachable external IP or
+  DNS name of the service host. Clients will resolve addresses in this order:
+  `remote_ip` → `config.rest.base_url` → `url`/`host`/`port`.
 
 ### `orders.snapshot` payload
 
