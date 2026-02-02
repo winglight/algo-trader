@@ -56,6 +56,7 @@ class ServiceRegistrySettings:
     name: str = "ai-model-ops"
     scheme: str = "http"
     host: str = "127.0.0.1"
+    remote_ip: Optional[str] = None
     port: int = 8106
     url: Optional[str] = None
     key: str = "services:registry"
@@ -1383,6 +1384,9 @@ def _build_settings() -> AiModelOpsSettings:
     )
     file_registry_host = service_registry_config.get("host", service_registry_defaults.host)
     file_registry_port = service_registry_config.get("port", service_registry_defaults.port)
+    file_registry_remote_ip = service_registry_config.get(
+        "remote_ip", service_registry_defaults.remote_ip
+    )
     file_registry_url = service_registry_config.get("url", service_registry_defaults.url)
     file_registry_key = service_registry_config.get("key", service_registry_defaults.key)
     file_registry_heartbeat = service_registry_config.get(
@@ -1405,6 +1409,7 @@ def _build_settings() -> AiModelOpsSettings:
     env_registry_name = _env("AI_MODEL_OPS_SERVICE_REGISTRY_NAME")
     env_registry_scheme = _env("AI_MODEL_OPS_SERVICE_REGISTRY_SCHEME")
     env_registry_host = _env("AI_MODEL_OPS_SERVICE_REGISTRY_HOST")
+    env_registry_remote_ip = _env("AI_MODEL_OPS_SERVICE_REGISTRY_REMOTE_IP")
     env_registry_port = _env("AI_MODEL_OPS_SERVICE_REGISTRY_PORT")
     env_registry_url = _env("AI_MODEL_OPS_SERVICE_REGISTRY_URL")
     env_registry_key = _env("AI_MODEL_OPS_SERVICE_REGISTRY_KEY")
@@ -1413,6 +1418,8 @@ def _build_settings() -> AiModelOpsSettings:
     env_registry_restart_mode = _env("AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE")
     env_registry_container = _env("AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER")
     env_registry_host_container = _env("AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST")
+
+    env_shared_remote_ip = _env("SERVICE_REMOTE_IP") or _env("REMOTE_IP")
 
     env_templates_path = _env("AI_MODEL_OPS_RESOURCE_TEMPLATES_PATH")
     file_templates_path = file_data.get("resource_templates_path")
@@ -1424,6 +1431,12 @@ def _build_settings() -> AiModelOpsSettings:
         name=(env_registry_name or file_registry_name or service_registry_defaults.name),
         scheme=(env_registry_scheme or file_registry_scheme or service_registry_defaults.scheme),
         host=(env_registry_host or file_registry_host or service_registry_defaults.host),
+        remote_ip=(
+            env_registry_remote_ip
+            or env_shared_remote_ip
+            or file_registry_remote_ip
+            or service_registry_defaults.remote_ip
+        ),
         port=_coerce_int(
             env_registry_port,
             _coerce_int(file_registry_port, service_registry_defaults.port),
@@ -1456,7 +1469,7 @@ def _build_settings() -> AiModelOpsSettings:
         artifact_base_path_config = None
     env_artifact_base_path = _env("AI_MODEL_OPS_ARTIFACT_BASE_PATH")
     artifact_base_path = (
-        env_artifact_base_path or artifact_base_path_config or "artifacts"
+        env_artifact_base_path or artifact_base_path_config or "data/artifacts"
     )
 
     data_settings = DataSettings(

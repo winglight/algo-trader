@@ -1,5 +1,5 @@
 import { lazy } from 'react';
-import { useRoutes, RouteObject } from 'react-router-dom';
+import { useRoutes, RouteObject, Navigate } from 'react-router-dom';
 import RouteError from '@components/layout/RouteError';
 import DashboardPage from '@pages/DashboardPage';
 
@@ -12,6 +12,10 @@ const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
 const PnLCalendarPage = lazy(() => import('@pages/pnl-calendar'));
 const ModelOpsWorkbenchPage = lazy(() => import('@pages/ModelOpsWorkbench'));
 const NewsWorkbenchPage = lazy(() => import('@pages/NewsWorkbench'));
+const NewsLlmTradeConfigPage = lazy(() => import('@pages/NewsLlmTrade/ConfigPage'));
+const NewsLlmTradeNewsPage = lazy(() => import('@pages/NewsLlmTrade/NewsListPage'));
+const NewsLlmTradeLogsPage = lazy(() => import('@pages/NewsLlmTrade/LlmLogsPage'));
+const NewsLlmTradeSignalsPage = lazy(() => import('@pages/NewsLlmTrade/TradeSignalsPage'));
 
 const enableTestRoutes = import.meta.env.DEV || import.meta.env.VITE_ENABLE_TEST_ROUTES === 'true';
 
@@ -55,6 +59,31 @@ const baseRoutes: RouteObject[] = [
   {
     path: '/news-workbench',
     element: <NewsWorkbenchPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/news-llm-trade',
+    element: <Navigate to="/news-llm-trade/config" replace />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/news-llm-trade/config',
+    element: <NewsLlmTradeConfigPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/news-llm-trade/news',
+    element: <NewsLlmTradeNewsPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/news-llm-trade/logs',
+    element: <NewsLlmTradeLogsPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/news-llm-trade/signals',
+    element: <NewsLlmTradeSignalsPage />,
     errorElement: <RouteError />
   },
   {

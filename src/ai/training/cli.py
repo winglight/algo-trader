@@ -51,7 +51,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--artifacts-dir",
         type=Path,
-        default=Path("artifacts"),
+        default=Path("data/artifacts"),
         help="Directory where stage artifacts should be persisted",
     )
     parser.add_argument(

@@ -19,6 +19,7 @@ class ServiceRestConfig:
     """REST configuration advertised through service metadata."""
 
     base_url: str | None = None
+    remote_ip: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the REST configuration to a metadata payload."""
@@ -26,6 +27,8 @@ class ServiceRestConfig:
         data: dict[str, Any] = {}
         if self.base_url:
             data["base_url"] = self.base_url
+        if self.remote_ip:
+            data["remote_ip"] = self.remote_ip
         return data
 
 
@@ -77,9 +80,14 @@ def resolve_service_base_url(
     scheme: str | None,
     host: str | None,
     port: int | None,
+    remote_ip: str | None = None,
 ) -> str | None:
     """Derive the advertised base URL for a service."""
 
+    if remote_ip:
+        remote_url = _build_remote_url(remote_ip, scheme=scheme, port=port)
+        if remote_url:
+            return remote_url
     if explicit_url:
         url = explicit_url.strip()
         if url:
@@ -91,6 +99,30 @@ def resolve_service_base_url(
     if port is None:
         return f"{scheme_value}://{host_value}"
     return f"{scheme_value}://{host_value}:{int(port)}"
+
+
+def _build_remote_url(
+    remote_ip: str,
+    *,
+    scheme: str | None = None,
+    port: int | None = None,
+) -> str | None:
+    text = remote_ip.strip()
+    if not text:
+        return None
+    if "://" in text:
+        return text.rstrip("/")
+    scheme_value = (scheme or "http").strip() or "http"
+    host = text
+    port_value: int | None = port
+    if ":" in text:
+        host_part, port_part = text.rsplit(":", 1)
+        if host_part.strip() and port_part.strip().isdigit():
+            host = host_part.strip()
+            port_value = int(port_part.strip())
+    if port_value is None:
+        return f"{scheme_value}://{host}"
+    return f"{scheme_value}://{host}:{int(port_value)}"
 
 
 def build_service_metadata(

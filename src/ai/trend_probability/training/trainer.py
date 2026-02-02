@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import random
 import json
+import os
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping, MutableMapping, Optional, Sequence
@@ -14,14 +15,14 @@ from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from src.ai.trend_probability.models.bnn import BNNModel, summarise_predictions
 from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
-from src.ai.trend_probability.models.rl import RLAgent
 from src.ai.trend_probability.registry import TrendModelRegistry
 from .evaluator import Evaluator
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle safe typing
     from src.ai_model_ops.runtime.training_runner import StageDefinition
+    from src.ai.trend_probability.models.bnn import BNNModel
+    from src.ai.trend_probability.models.rl import RLAgent
 
 
 @dataclass
@@ -41,8 +42,8 @@ class Trainer:
         *,
         dataset_manager: DatasetManager,
         event_publisher: StructuredEventPublisher,
-        bnn_model: BNNModel,
-        rl_agent: RLAgent,
+        bnn_model: "BNNModel | None",
+        rl_agent: "RLAgent | None",
         evaluator: Evaluator,
         loop_config: TrainingLoopConfig,
     ) -> None:
@@ -69,8 +70,22 @@ class Trainer:
         bnn_config = BNNConfig(input_size=6)
         rl_config = RLConfig(state_size=6)
         loop_config = TrainingLoopConfig()
-        bnn_model = BNNModel(bnn_config)
-        rl_agent = RLAgent(rl_config)
+        bnn_model = None
+        rl_agent = None
+        try:
+            from src.ai.trend_probability.models.bnn import BNNModel
+            from src.ai.trend_probability.models.rl import RLAgent
+            device_override = os.environ.get("TORCH_DEVICE")
+            if device_override:
+                resolved_device = device_override
+            else:
+                import torch
+                resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
+            bnn_model = BNNModel(BNNConfig(**{**bnn_config.__dict__, "device": resolved_device}))
+            rl_agent = RLAgent(RLConfig(**{**rl_config.__dict__, "device": resolved_device}))
+        except Exception:
+            bnn_model = None
+            rl_agent = None
         evaluator = Evaluator(registry, registry_settings=settings.registry)
         return cls(
             dataset_manager=dataset_manager,
@@ -84,12 +99,13 @@ class Trainer:
     def build_stage_definitions(self) -> Sequence[StageDefinition]:
         from src.ai_model_ops.runtime.training_runner import StageDefinition
 
-        return (
-            StageDefinition(name="data", handler=self._data_stage),
-            StageDefinition(name="bnn", handler=self._bnn_stage),
-            StageDefinition(name="rl", handler=self._rl_stage),
-            StageDefinition(name="evaluation", handler=self._evaluation_stage),
-        )
+        stages = [StageDefinition(name="data", handler=self._data_stage)]
+        if self._bnn_model is not None:
+            stages.append(StageDefinition(name="bnn", handler=self._bnn_stage))
+        if self._rl_agent is not None:
+            stages.append(StageDefinition(name="rl", handler=self._rl_stage))
+        stages.append(StageDefinition(name="evaluation", handler=self._evaluation_stage))
+        return tuple(stages)
 
     def start_training(
         self,
@@ -109,42 +125,88 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
-        synthetic_rows = max(
-            int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
-            self._loop_config.minimum_rows,
-        )
-        train_records = self._resolve_records(request, "train_records", synthetic_rows)
-        validation_records = self._resolve_records(
-            request,
-            "validation_records",
-            max(int(synthetic_rows * self._loop_config.validation_split), self._loop_config.minimum_rows // 2),
-        )
-
         fusion_config = self._extract_fusion_config(request)
         self._fusion_config = fusion_config
         news_window = self._extract_news_signal_window(request)
 
-        prepared_train = self._dataset_manager.prepare_split(
-            train_records,
-            DatasetSplit.TRAIN,
-            fusion=fusion_config,
-            news_signal_window=news_window,
-        )
-        prepared_val = self._dataset_manager.prepare_split(
-            validation_records,
-            DatasetSplit.VALIDATION,
-            fusion=fusion_config,
-            news_signal_window=news_window,
-        )
-        self._artifacts.prepared_splits = {
-            DatasetSplit.TRAIN: prepared_train,
-            DatasetSplit.VALIDATION: prepared_val,
-        }
+        # Resolve Train Split
+        explicit_train = request.get("train_records")
+        if explicit_train and isinstance(explicit_train, Sequence):
+            train_records = list(explicit_train)
+            prepared_train = self._dataset_manager.prepare_split(
+                train_records,
+                DatasetSplit.TRAIN,
+                fusion=fusion_config,
+                news_signal_window=news_window,
+            )
+        else:
+            try:
+                prepared_train = self._dataset_manager.load_cached_split(DatasetSplit.TRAIN)
+                # Note: When loading from cache, the fusion configuration applied during
+                # generation is preserved in the cached data. The request's fusion config
+                # is effectively ignored for this split.
+            except FileNotFoundError:
+                synthetic_rows = max(
+                    int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
+                    self._loop_config.minimum_rows,
+                )
+                train_records = self._generate_synthetic_records(synthetic_rows)
+                prepared_train = self._dataset_manager.prepare_split(
+                    train_records,
+                    DatasetSplit.TRAIN,
+                    fusion=fusion_config,
+                    news_signal_window=news_window,
+                )
 
-        metrics = {
-            "train_rows": len(prepared_train),
-            "validation_rows": len(prepared_val),
-            "fusion_strategy": fusion_config.strategy.value,
+        # Resolve Validation Split
+        explicit_val = request.get("validation_records")
+        if explicit_val and isinstance(explicit_val, Sequence):
+            validation_records = list(explicit_val)
+            prepared_val = self._dataset_manager.prepare_split(
+                validation_records,
+                DatasetSplit.VALIDATION,
+                fusion=fusion_config,
+                news_signal_window=news_window,
+            )
+        else:
+            try:
+                prepared_val = self._dataset_manager.load_cached_split(DatasetSplit.VALIDATION)
+            except FileNotFoundError:
+                # Fallback to synthetic validation derived from synthetic logic or config
+                synthetic_rows = max(
+                    int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
+                    self._loop_config.minimum_rows,
+                )
+                validation_rows = max(
+                    int(synthetic_rows * self._loop_config.validation_split),
+                    self._loop_config.minimum_rows // 2
+                )
+                validation_records = self._generate_synthetic_records(validation_rows)
+                prepared_val = self._dataset_manager.prepare_split(
+                        validation_records,
+                        DatasetSplit.VALIDATION,
+                        fusion=fusion_config,
+                        news_signal_window=news_window,
+                    )
+
+            # Resolve Test Split (Optional)
+            prepared_test = []
+            try:
+                prepared_test = self._dataset_manager.load_cached_split(DatasetSplit.TEST)
+            except FileNotFoundError:
+                pass  # Test split is optional
+
+            self._artifacts.prepared_splits = {
+                DatasetSplit.TRAIN: prepared_train,
+                DatasetSplit.VALIDATION: prepared_val,
+                DatasetSplit.TEST: prepared_test,
+            }
+
+            metrics = {
+                "train_rows": len(prepared_train),
+                "validation_rows": len(prepared_val),
+                "test_rows": len(prepared_test),
+                "fusion_strategy": fusion_config.strategy.value,
             "news_features_enabled": fusion_config.enable_news_features,
             "news_weight": fusion_config.resolved_news_weight(),
             "news_confidence_threshold": fusion_config.confidence_threshold,
@@ -163,6 +225,10 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
+        if self._bnn_model is None:
+            self._artifacts.probabilities = tuple()
+            return {"status": "skipped", "reason": "torch_unavailable"}
+        from src.ai.trend_probability.models.bnn import summarise_predictions
         self._apply_hyperparameters(request)
         train_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
         val_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
@@ -186,6 +252,8 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
+        if self._rl_agent is None:
+            return {"status": "skipped", "reason": "torch_unavailable"}
         train_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
         rewards = [float(row.get("return_rate", 0.0)) for row in train_split]
         metrics = self._rl_agent.improve_policy(self._artifacts.probabilities, rewards)
@@ -205,15 +273,34 @@ class Trainer:
         request: Mapping[str, object],
         checkpoint_manager: CheckpointManager,
     ) -> Mapping[str, object]:
-        validation_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
-        if not validation_split:
-            validation_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
+        # Prefer Test split for final evaluation, fallback to Validation
+        eval_split = self._artifacts.prepared_splits.get(DatasetSplit.TEST, tuple())
+        split_name = "test"
+        if not eval_split:
+            eval_split = self._artifacts.prepared_splits.get(DatasetSplit.VALIDATION, tuple())
+            split_name = "validation"
+        
+        if not eval_split:
+            eval_split = self._artifacts.prepared_splits.get(DatasetSplit.TRAIN, tuple())
+            split_name = "train"
 
-        probabilities = self._bnn_model.predict(validation_split)
-        report = self._evaluator.evaluate(probabilities, validation_split)
-        metadata = {"policy_score": self._rl_agent.state.value}
+        probabilities = tuple()
+        if self._bnn_model is not None:
+            probabilities = self._bnn_model.predict(eval_split)
+        report = self._evaluator.evaluate(probabilities, eval_split)
+        
+        # Add split info to metadata
+        policy_score = 0.0
+        if self._rl_agent is not None:
+            policy_score = self._rl_agent.state.value
+        metadata = {
+            "policy_score": policy_score,
+            "evaluation_split": split_name,
+            "evaluation_rows": len(eval_split),
+        }
         if self._artifacts.artifact_manifest_path:
             metadata["artifact_path"] = self._artifacts.artifact_manifest_path
+            
         version = self._evaluator.persist_report(
             job_id,
             report,
@@ -222,7 +309,8 @@ class Trainer:
 
         metrics = dict(report.to_mapping())
         metrics["model_version"] = version
-        metrics["policy_score"] = self._rl_agent.state.value
+        metrics["policy_score"] = policy_score
+        metrics["evaluation_split"] = split_name
         metrics["fusion_strategy"] = self._fusion_config.strategy.value
         if self._artifacts.artifact_manifest_path:
             metrics["artifact_path"] = self._artifacts.artifact_manifest_path
@@ -272,6 +360,11 @@ class Trainer:
         if not isinstance(raw_params, Mapping):
             return
 
+        bnn_available = self._bnn_model is not None
+        rl_available = self._rl_agent is not None
+        if not bnn_available and not rl_available:
+            return
+
         bnn_overrides: dict[str, object] = {}
         rl_overrides: dict[str, object] = {}
 
@@ -282,25 +375,27 @@ class Trainer:
             elif key.startswith("rl."):
                 field = key.split(".", 1)[1]
                 rl_overrides[field] = value
-            elif hasattr(self._bnn_model.config, key):
+            elif bnn_available and hasattr(self._bnn_model.config, key):
                 bnn_overrides[key] = value
-            elif hasattr(self._rl_agent.config, key):
+            elif rl_available and hasattr(self._rl_agent.config, key):
                 rl_overrides[key] = value
 
-        if bnn_overrides:
+        if bnn_overrides and bnn_available:
             base = self._bnn_model.config
             coerced = {
                 field: self._coerce_type(getattr(base, field), value)
                 for field, value in bnn_overrides.items()
             }
+            from src.ai.trend_probability.models.bnn import BNNModel
             self._bnn_model = BNNModel(BNNConfig(**{**base.__dict__, **coerced}))
 
-        if rl_overrides:
+        if rl_overrides and rl_available:
             base = self._rl_agent.config
             coerced = {
                 field: self._coerce_type(getattr(base, field), value)
                 for field, value in rl_overrides.items()
             }
+            from src.ai.trend_probability.models.rl import RLAgent
             self._rl_agent = RLAgent(RLConfig(**{**base.__dict__, **coerced}))
 
     @staticmethod

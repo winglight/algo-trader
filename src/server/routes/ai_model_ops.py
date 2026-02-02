@@ -1016,26 +1016,7 @@ async def materialize_dataset(
         raise _handle_error(exc) from exc
 
 
-@router.post(
-    "/datasets/splits",
-    response_model=CachedDatasetSplit,
-    status_code=status.HTTP_201_CREATED,
-    summary="Generate a cached dataset split from local parquet data",
-)
-async def generate_dataset_split(
-    payload: DatasetSplitCreateRequest,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> CachedDatasetSplit:
-    client = _get_client(request)
-    try:
-        return await client.create_dataset_split(payload)
-    except ModelOpsServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-        ) from exc
-    except ModelOpsServiceResponseError as exc:
-        raise _handle_error(exc) from exc
+
 
 
 @router.post(

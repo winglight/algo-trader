@@ -799,6 +799,12 @@ class DatasetSplitCreateRequest(BaseModel):
     symbol: str = Field(..., description="Symbol to source historical data from.")
     interval: str = Field(..., description="Interval associated with the cached dataset.")
     lookback: int = Field(..., ge=1, description="Lookback window requested for the dataset.")
+    start_at: datetime = Field(
+        ..., description="Start timestamp for the dataset split."
+    )
+    end_at: datetime = Field(
+        ..., description="End timestamp for the dataset split."
+    )
     split: str = Field(..., description="Target dataset split identifier (e.g. train).")
     synthetic: bool = Field(
         False,
