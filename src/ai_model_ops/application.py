@@ -167,7 +167,9 @@ def _build_registration_metadata(settings: AiModelOpsSettings) -> dict[str, str]
             settings.service_registry.scheme,
             settings.service_registry.host,
             settings.service_registry.port,
-        )
+            settings.service_registry.remote_ip,
+        ),
+        remote_ip=settings.service_registry.remote_ip,
     )
 
     redis_channels = {
@@ -334,6 +336,7 @@ def create_app(
                         url=settings.service_registry.url,
                         scheme=settings.service_registry.scheme,
                         host=settings.service_registry.host,
+                        remote_ip=settings.service_registry.remote_ip,
                         port=settings.service_registry.port,
                         metadata=_build_registration_metadata(settings),
                         heartbeat_interval=settings.service_registry.heartbeat,

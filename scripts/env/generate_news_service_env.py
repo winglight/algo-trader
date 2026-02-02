@@ -48,6 +48,7 @@ def _default_content() -> str:
         "NEWS_SERVICE_SERVICE_REGISTRY_NAME": settings.service_registry.name,
         "NEWS_SERVICE_SERVICE_REGISTRY_SCHEME": settings.service_registry.scheme,
         "NEWS_SERVICE_SERVICE_REGISTRY_HOST": settings.service_registry.host,
+        "NEWS_SERVICE_SERVICE_REGISTRY_REMOTE_IP": settings.service_registry.remote_ip or "",
         "NEWS_SERVICE_SERVICE_REGISTRY_PORT": settings.service_registry.port,
         "NEWS_SERVICE_SERVICE_REGISTRY_URL": settings.service_registry.url or "",
         "NEWS_SERVICE_SERVICE_REGISTRY_KEY": settings.service_registry.key,
