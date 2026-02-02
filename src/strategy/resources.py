@@ -4908,6 +4908,10 @@ class StrategyServiceResources:
                     session_factory,
                     ensure_schema=True,
                 )
+            if self.feedback_repository is not None:
+                self.shared_dependencies.setdefault(
+                    "feedback_repository", self.feedback_repository
+                )
             if self.redis_manager is not None:
                 store = RedisMetricsStore(self.redis_manager)
             else:

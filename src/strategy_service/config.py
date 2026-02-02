@@ -103,6 +103,7 @@ class StrategyServiceSettings:
     orders_channel_prefix: str | None = None
     orders_status_channel: str | None = "orders.status"
     orders_fill_channel: str | None = "orders.fill"
+    news_trade_signal_channel: str | None = "news_service.trade_signals"
     account_service_base_url: str | None = None
     account_service_timeout: float = 30.0
     account_channel_prefix: str | None = None
@@ -295,6 +296,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_REQUEST_ID_HEADER": defaults.request_id_header,
         "STRATEGY_STATUS_CHANNEL": defaults.status_channel,
         "STRATEGY_METRICS_CHANNEL": defaults.metrics_channel,
+        "STRATEGY_NEWS_TRADE_SIGNAL_CHANNEL": defaults.news_trade_signal_channel or "",
         "STRATEGY_PUBLISH_STATUS_EVENTS": defaults.publish_status_events,
         "STRATEGY_PUBLISH_METRIC_EVENTS": defaults.publish_metric_events,
         "STRATEGY_METRICS_REFRESH_INTERVAL": defaults.metrics_refresh_interval,
@@ -458,6 +460,15 @@ def load_strategy_service_settings(
 
     status_channel = env_map.get("STRATEGY_STATUS_CHANNEL", defaults.status_channel)
     metrics_channel = env_map.get("STRATEGY_METRICS_CHANNEL", defaults.metrics_channel)
+    news_trade_signal_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_NEWS_TRADE_SIGNAL_CHANNEL",
+            "NEWS_TRADE_SIGNAL_CHANNEL",
+        )
+    )
+    if news_trade_signal_channel is None:
+        news_trade_signal_channel = defaults.news_trade_signal_channel
     publish_status_events = _coerce_bool(
         env_map.get("STRATEGY_PUBLISH_STATUS_EVENTS"),
         default=defaults.publish_status_events,
@@ -801,6 +812,7 @@ def load_strategy_service_settings(
         ),
         status_channel=status_channel,
         metrics_channel=metrics_channel,
+        news_trade_signal_channel=news_trade_signal_channel,
         publish_status_events=publish_status_events,
         publish_metric_events=publish_metric_events,
         metrics_refresh_interval=metrics_refresh_interval,
