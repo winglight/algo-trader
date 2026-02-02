@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, MutableMapp
 import httpx
 
 from src.orders.models import OrderSide, OrderSource, OrderType
+from src.database import StrategyFeedbackRepository
 from src.risk.engine import RiskDecision
 from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
@@ -398,6 +399,7 @@ class StrategyOrderExecutor:
         position_snapshot_lookup: SnapshotPositionLookup | None = None,
         event_publisher: PubSubChannel | None = None,
         redis_manager: RedisClientManager | None = None,
+        feedback_repository: StrategyFeedbackRepository | None = None,
         exit_cooldown_seconds: float = 60.0,
         exit_position_epsilon: float = 1e-4,
     ) -> None:
@@ -410,6 +412,7 @@ class StrategyOrderExecutor:
         self._logger = LOGGER.getChild("StrategyOrderExecutor")
         self._event_publisher = event_publisher
         self._redis_manager = redis_manager
+        self._feedback_repository = feedback_repository
         self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
@@ -487,6 +490,7 @@ class StrategyOrderExecutor:
                     extra={key: value for key, value in order_extra.items() if value is not None},
                 )
                 response = await self._client.submit_order(submission)
+                await self._record_feedback_signal(strategy, submission, order, response)
             except OrdersClientError as exc:
                 strategy.logger.exception(
                     "Failed to submit order for strategy %s",
@@ -605,6 +609,47 @@ class StrategyOrderExecutor:
                         telemetry=telemetry,
                         strategy_id=strategy_identifier,
                     )
+
+    async def _record_feedback_signal(
+        self,
+        strategy: BaseStrategy,
+        submission: OrderSubmissionRequest,
+        order: Mapping[str, Any],
+        response: Mapping[str, Any],
+    ) -> None:
+        repository = self._feedback_repository
+        if repository is None:
+            return
+        metadata = _ensure_mapping(order.get("metadata")) or {}
+        prediction_probability = _coerce_float(metadata.get("probability"))
+        policy_score = _coerce_float(metadata.get("policy_score"))
+        news_confidence = _coerce_float(metadata.get("news_confidence"))
+        model_version = metadata.get("model_version")
+        if not isinstance(model_version, str):
+            model_version = None
+        order_id = _coerce_optional_int(response.get("id"))
+        strategy_identifier = _strategy_identifier(strategy)
+        resolved_strategy_id = (
+            strategy_identifier if isinstance(strategy_identifier, int) else None
+        )
+        strategy_name = submission.strategy_name or strategy.name
+        try:
+            await repository.record_signal(
+                strategy_id=resolved_strategy_id,
+                strategy_name=str(strategy_name) if strategy_name else None,
+                order_id=order_id,
+                symbol=submission.symbol,
+                side=submission.side.value,
+                model_version=model_version,
+                prediction_probability=prediction_probability,
+                policy_score=policy_score,
+                news_confidence=news_confidence,
+                signal_payload=metadata or None,
+            )
+        except Exception:  # pragma: no cover - feedback is best-effort
+            self._logger.debug(
+                "Failed to persist strategy feedback for %s", strategy.name, exc_info=True
+            )
 
     def _is_exit_intent(
         self,
@@ -1627,6 +1672,7 @@ class OrdersEventBridge:
         channel_prefix: str = "",
         risk_manager: StrategyRiskManager | None = None,
         strategy_repository: "StrategyRepository" | None = None,
+        feedback_repository: StrategyFeedbackRepository | None = None,
     ) -> None:
         self._pubsub = pubsub
         self._performance = performance_service
@@ -1635,6 +1681,7 @@ class OrdersEventBridge:
         self._channel_prefix = channel_prefix or ""
         self._risk_manager = risk_manager
         self._strategy_repository = strategy_repository
+        self._feedback_repository = feedback_repository
         self._tasks: list[asyncio.Task[None]] = []
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
@@ -1821,19 +1868,17 @@ class OrdersEventBridge:
             metadata["avg_fill_price"] = float(price)
         if isinstance(timestamp, datetime):
             metadata["filled_at"] = timestamp.astimezone(timezone.utc).isoformat()
+        realized_pnl = _extract_pnl_metric(
+            payload,
+            ("realized_pnl", "realizedPnl", "realizedPNL", "pnl"),
+        )
         fill_event = FillEvent(
             strategy_id=str(owner_identifier),
             timestamp=timestamp or datetime.now(timezone.utc),
             quantity=abs(float(quantity)),
             price=float(price or 0.0),
             side=str(side or "").upper() or ("SELL" if quantity < 0 else "BUY"),
-            pnl=float(
-                _extract_pnl_metric(
-                    payload,
-                    ("realized_pnl", "realizedPnl", "realizedPNL", "pnl"),
-                )
-                or 0.0
-            ),
+            pnl=float(realized_pnl or 0.0),
             order_id=str(payload.get("id")) if payload.get("id") is not None else None,
             metadata=metadata or None,
             strategy_name=strategy_name,
@@ -1856,6 +1901,18 @@ class OrdersEventBridge:
                 pass
 
         await self._performance.update_on_fill(owner_identifier, fill_event)
+        feedback_repository = self._feedback_repository
+        if feedback_repository is not None:
+            try:
+                await feedback_repository.record_fill(
+                    order_id=payload.get("id"),
+                    fill_price=float(price) if price is not None else None,
+                    fill_quantity=abs(float(quantity)),
+                    realized_pnl=float(realized_pnl) if realized_pnl is not None else None,
+                    filled_at=timestamp,
+                )
+            except Exception:  # pragma: no cover - feedback persistence is best-effort
+                LOGGER.debug("Failed to update strategy feedback for fill event", exc_info=True)
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
