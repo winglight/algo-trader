@@ -1248,9 +1248,6 @@ class OrderExecutionService:
         remaining = result.remaining if result.remaining is not None else None
         avg_fill_price = result.avg_fill_price
 
-        if result_status is OrderStatus.FILLED and (filled is None or filled <= 0.0):
-            status = OrderStatus.INACTIVE
-
         expected_quantity = submission.quantity or 0.0
         if (
             submission.order_type is OrderType.MARKET
@@ -3749,8 +3746,6 @@ class OrderExecutionService:
             if new_status is not None:
                 if new_status is OrderStatus.PENDING_SUBMIT:
                     new_status = OrderStatus.SUBMITTED
-                if new_status is OrderStatus.FILLED and update.filled is not None and update.filled <= 0.0:
-                    new_status = OrderStatus.INACTIVE
                 if order.status is OrderStatus.FILLED and new_status is OrderStatus.INACTIVE:
                     new_status = None
                 terminal_statuses = {
@@ -4340,7 +4335,18 @@ class OrderExecutionService:
             OrderStatus.REJECTED,
             OrderStatus.INACTIVE,
         }:
-            allowed_for_inference = False
+            allow_inactive_recovery = False
+            if order.status is OrderStatus.INACTIVE:
+                filled_candidate = updates.get("filled_quantity", order.filled_quantity)
+                filled_positive = self._safe_float(filled_candidate)
+                last_fill_positive = self._safe_float(getattr(update, "last_fill_quantity", None))
+                update_filled_positive = self._safe_float(getattr(update, "filled", None))
+                allow_inactive_recovery = any(
+                    value is not None and value > 0.0
+                    for value in (filled_positive, last_fill_positive, update_filled_positive)
+                )
+            if not allow_inactive_recovery:
+                allowed_for_inference = False
 
         if allowed_for_inference:
             if "filled_quantity" in updates:
@@ -4391,17 +4397,12 @@ class OrderExecutionService:
                 updates["status"] = OrderStatus.FILLED
                 if order.executed_at is None:
                     updates.setdefault("executed_at", event_time)
-            elif remaining_exhausted:
-                # 当剩余数量耗尽且成交数量仍为0时，标记为 Inactive 而非 Filled
+            elif remaining_exhausted and filled_total is not None and filled_total <= tolerance:
                 updates["status"] = OrderStatus.INACTIVE
                 updates["remaining_quantity"] = 0.0
-                if (
-                    "filled_quantity" not in updates
-                    and quantity_total is not None
-                    and filled_total is not None
-                ):
+                if "filled_quantity" not in updates and quantity_total is not None:
                     updates["filled_quantity"] = filled_total
-                if order.executed_at is None and filled_total is not None and filled_total > 0.0:
+                if order.executed_at is None and filled_total > 0.0:
                     updates.setdefault("executed_at", event_time)
 
         final_status = updates.get("status") or order.status
