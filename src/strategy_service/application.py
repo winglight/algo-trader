@@ -1390,6 +1390,7 @@ def create_app(
                 channel_prefix=settings.orders_channel_prefix or "",
                 risk_manager=resources.risk_manager,
                 strategy_repository=repository,
+                feedback_repository=resources.feedback_repository,
             )
             await orders_event_bridge.start()
             app.state.orders_event_bridge = orders_event_bridge

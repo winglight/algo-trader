@@ -67,6 +67,7 @@ from src.data_layer import (
 )
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
+from src.database import StrategyFeedbackRepository
 
 from src.strategies.predictive_strategy import FusionConfig
 from src.common.market_data.bootstrap import (
@@ -3064,6 +3065,7 @@ class StrategyServiceResources:
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
     repository: StrategyRepository | None = None
     risk_repository: StrategyRiskSettingsRepository | None = None
+    feedback_repository: StrategyFeedbackRepository | None = None
     redis_manager: RedisClientManager | None = None
     pubsub_channel: PubSubChannel | None = None
     data_layer_manager: DataSourceManagerProtocol | None = None
@@ -4900,6 +4902,11 @@ class StrategyServiceResources:
 
         if session_factory is not None:
             self.performance_repository = StrategyPerformanceRepository(session_factory)
+            if self.feedback_repository is None:
+                self.feedback_repository = StrategyFeedbackRepository(
+                    session_factory,
+                    ensure_schema=True,
+                )
             if self.redis_manager is not None:
                 store = RedisMetricsStore(self.redis_manager)
             else:
@@ -4995,6 +5002,7 @@ class StrategyServiceResources:
                 position_snapshot_lookup=self.snapshot_position,
                 event_publisher=self.pubsub_channel,
                 redis_manager=self.redis_manager,
+                feedback_repository=self.feedback_repository,
                 exit_cooldown_seconds=getattr(settings, "exit_cooldown_seconds", 60.0),
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
             )
