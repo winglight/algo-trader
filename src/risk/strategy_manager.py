@@ -532,11 +532,18 @@ class StrategyRiskManager:
             if not tier_passed:
                 violations.append(StrategyViolation(code=tier_code, message=tier_message))
 
+        reduce_exposure = False
+        try:
+            current_abs = abs(float(request.current_position))
+            reduce_exposure = projected_abs < current_abs - tolerance
+        except (TypeError, ValueError):
+            reduce_exposure = False
+
         limit_value = config.max_trade_quantity
         if active_tier is not None and active_tier.lot_size is not None:
             limit_value = active_tier.lot_size
 
-        if limit_value is not None:
+        if limit_value is not None and not reduce_exposure:
             limit = float(limit_value)
             passed = quantity <= limit + tolerance
             message = (
