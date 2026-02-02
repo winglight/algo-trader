@@ -56,10 +56,10 @@ AI Model Ops 服务入口为 `src/ai_model_ops/api.py`，包含训练/优化、�
 ### 2.3 推荐模型安装与配置
 
 #### 2.3.1 依赖安装
-在使用推荐模型前，请确保已安装 `ai/news` 服务模块的所有依赖。推荐通过 `requirements/news_service.txt` 进行安装：
+在使用推荐模型前，请确保已安装 `ai/news` 服务模块的所有依赖。推荐通过 `requirements/ai_news_requirements.txt` 进行安装：
 
 ```bash
-pip install -r requirements/news_service.txt
+pip install -r requirements/ai_news_requirements.txt
 ```
 
 核心依赖包括：
