@@ -12,6 +12,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from .pricing import PriceNormalizer
 
 __all__ = [
+    "GlobalRiskSettingsPayload",
+    "GlobalRiskSettingsResponse",
+    "GlobalRiskStatusResponse",
+    "GlobalRiskHaltClearResponse",
     "PositionLimitPayload",
     "LossLimitPayload",
     "TrailingStopPayload",
@@ -258,6 +262,50 @@ class RiskPerformanceSummary(BaseModel):
     )
 
 
+class GlobalRiskSettingsPayload(BaseModel):
+    """Global risk guardrails configuration shared across strategies."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    max_drawdown_ratio: float
+    max_loss_streak_trades: int
+    consecutive_loss_days_threshold: int
+    halt_duration_days: int
+    single_trade_max_loss: float | None = None
+    daily_max_loss: float | None = None
+    weekend_force_close: bool | None = None
+
+
+class GlobalRiskSettingsResponse(BaseModel):
+    """Envelope for global settings responses."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    settings: GlobalRiskSettingsPayload
+
+
+class GlobalRiskStatusResponse(BaseModel):
+    """Runtime status payload for global risk controls."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    daily_halt: bool
+    halt_until: str | None = None
+    loss_streak_trades: int
+    loss_streak_days: int
+    today_drawdown_ratio: float
+    day_date: str | None = None
+    timestamp: str
+
+
+class GlobalRiskHaltClearResponse(BaseModel):
+    """Response payload for clearing the global halt flag."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    cleared: bool
+
+
 class RiskServiceError(RuntimeError):
     """Base exception for risk service proxy failures."""
 
@@ -387,6 +435,28 @@ class RiskServiceClient:
         payload = await self._request("GET", "/risk/metrics")
         normalised = self._normalise_metrics_payload(payload)
         return RiskPerformanceSummary.model_validate(normalised)
+
+    async def get_global_settings(self) -> GlobalRiskSettingsResponse:
+        payload = await self._request("GET", "/risk/global-settings")
+        return GlobalRiskSettingsResponse.model_validate(payload or {"settings": {}})
+
+    async def update_global_settings(
+        self, payload: GlobalRiskSettingsPayload
+    ) -> GlobalRiskSettingsResponse:
+        response = await self._request(
+            "POST",
+            "/risk/global-settings",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return GlobalRiskSettingsResponse.model_validate(response or {"settings": {}})
+
+    async def get_global_status(self) -> GlobalRiskStatusResponse:
+        payload = await self._request("GET", "/risk/global-status")
+        return GlobalRiskStatusResponse.model_validate(payload or {})
+
+    async def clear_global_halt(self) -> GlobalRiskHaltClearResponse:
+        payload = await self._request("POST", "/risk/global-halt/clear")
+        return GlobalRiskHaltClearResponse.model_validate(payload or {"cleared": False})
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
