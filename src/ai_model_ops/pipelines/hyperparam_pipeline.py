@@ -287,8 +287,19 @@ class HyperparameterPipeline:
         )
 
         dataset_manager = DatasetManager.from_settings(self._settings)
-        prepared_train = dataset_manager.prepare_split(train_records, DatasetSplit.TRAIN, fusion=fusion_config)
-        prepared_val = dataset_manager.prepare_split(validation_records, DatasetSplit.VALIDATION, fusion=fusion_config)
+        news_window = self._extract_news_signal_window(request)
+        prepared_train = dataset_manager.prepare_split(
+            train_records,
+            DatasetSplit.TRAIN,
+            fusion=fusion_config,
+            news_signal_window=news_window,
+        )
+        prepared_val = dataset_manager.prepare_split(
+            validation_records,
+            DatasetSplit.VALIDATION,
+            fusion=fusion_config,
+            news_signal_window=news_window,
+        )
 
         bnn_config = self._build_bnn_config(candidate, request)
         bnn_model = BNNModel(bnn_config)
@@ -454,6 +465,16 @@ class HyperparameterPipeline:
         if isinstance(fusion_payload, Mapping):
             return schemas.FusionConfig.model_validate(dict(fusion_payload))
         return schemas.FusionConfig()
+
+    def _extract_news_signal_window(
+        self, request: Mapping[str, object]
+    ) -> Optional[Mapping[str, object]]:
+        payload = request.get("news_signal_window") or request.get("newsSignalWindow")
+        if isinstance(payload, schemas.NewsSignalWindow):
+            return payload.model_dump()
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return None
 
     def _restore_state(
         self,
