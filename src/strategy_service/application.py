@@ -61,6 +61,7 @@ from src.shared.service_config import ResolvedServiceConfig, ServiceConfigResolv
 from .config import StrategyServiceSettings, load_strategy_service_settings
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
+from .news_trade_execution_repository import NewsTradeExecutionRepository
 
 __all__ = ["create_app"]
 
@@ -479,6 +480,9 @@ def create_app(
         screener_repository: ScreenerResultRepository | None = getattr(
             resources, "screener_repository", None
         )
+        news_trade_execution_repository: NewsTradeExecutionRepository | None = getattr(
+            resources, "news_trade_execution_repository", None
+        )
         screener_service: ScreenerService | None = None
         redis_client = None
         logger_handle = None
@@ -516,6 +520,13 @@ def create_app(
                 if risk_repository is None:
                     risk_repository = StrategyRiskSettingsRepository(session_factory)
                     resources.risk_repository = risk_repository
+                if news_trade_execution_repository is None:
+                    news_trade_execution_repository = NewsTradeExecutionRepository(
+                        session_factory
+                    )
+                    resources.news_trade_execution_repository = (
+                        news_trade_execution_repository
+                    )
                 resources.initialise(settings)
             else:
                 LOGGER.warning(
@@ -527,6 +538,15 @@ def create_app(
             resources.risk_repository = risk_repository
         if repository is not None and screener_repository is None:
             screener_repository = ScreenerResultRepository(repository.session_factory)
+        if repository is not None and news_trade_execution_repository is None:
+            news_trade_execution_repository = NewsTradeExecutionRepository(
+                repository.session_factory
+            )
+            resources.news_trade_execution_repository = news_trade_execution_repository
+            resources.shared_dependencies.setdefault(
+                "news_trade_execution_repository",
+                news_trade_execution_repository,
+            )
 
         if resources.redis_manager is not None:
             try:
