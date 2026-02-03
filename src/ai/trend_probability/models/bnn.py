@@ -106,7 +106,7 @@ class BNNModel:
         val_target_tensor = torch.tensor(val_targets, dtype=torch.float32, device=self._device)
 
         dataset = TensorDataset(train_tensor, train_target_tensor)
-        generator = torch.Generator(device=self._device).manual_seed(self._config.seed)
+        generator = torch.Generator().manual_seed(self._config.seed)
         loader = DataLoader(
             dataset,
             batch_size=self._config.batch_size,
