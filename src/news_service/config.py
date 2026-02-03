@@ -42,6 +42,7 @@ class PublisherSettings:
     """Settings related to publishing real-time sentiment signals."""
 
     signal_channel: str = "news_service.signals"
+    trade_signal_channel: str = "news_service.trade_signals"
     event_ttl_seconds: int = 3600
 
 
@@ -144,6 +145,9 @@ def _build_settings_from_mapping(
     publisher_section = data.get("publisher", {}) if isinstance(data.get("publisher"), Mapping) else {}
     publisher_settings = PublisherSettings(
         signal_channel=str(publisher_section.get("signal_channel", "news_service.signals")),
+        trade_signal_channel=str(
+            publisher_section.get("trade_signal_channel", "news_service.trade_signals")
+        ),
         event_ttl_seconds=int(publisher_section.get("event_ttl_seconds", 3600)),
     )
 
