@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 import httpx
+from urllib.parse import urlencode
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
@@ -558,6 +559,19 @@ class ModelLatestTraining(BaseModel):
     artifact_path: str | None = None
 
 
+class DatasetConverter(BaseModel):
+    """Metadata describing a dataset converter."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    label: str
+    description: str | None = None
+    output_granularity: str | None = None
+    supported_granularities: Sequence[str] = Field(default_factory=tuple)
+    allowed_families: Sequence[str] = Field(default_factory=tuple)
+
+
 class CatalogModel(BaseModel):
     """Aggregated catalog entry describing a model available to operators."""
 
@@ -574,6 +588,7 @@ class CatalogModel(BaseModel):
     capabilities: Sequence[ModelCapabilityTag] = Field(default_factory=tuple)
     compatibility: ModelCompatibility
     latest_training: ModelLatestTraining | None = None
+    registry_model_name: str | None = None
 
 
 class ModelCatalogResponse(BaseModel):
@@ -583,6 +598,7 @@ class ModelCatalogResponse(BaseModel):
 
     models: Sequence[CatalogModel] = Field(default_factory=tuple)
     total: int = 0
+    converters: Sequence[DatasetConverter] = Field(default_factory=tuple)
 
 
 class DatasetArtifactSummary(BaseModel):
@@ -938,6 +954,21 @@ class ModelOpsServiceClient:
                 await stream_ctx.__aexit__(None, None, None)
 
         return iterator()
+
+    async def stream_training_events(self, model_key: str | None = None) -> AsyncIterator[bytes]:
+        path = "/ai-model-ops/training/events"
+        if model_key:
+            path = f"{path}?{urlencode({'model_key': model_key})}"
+        return await self._stream_request("GET", path)
+
+    async def get_training_monitor(self, model_key: str | None = None) -> Mapping[str, Any]:
+        path = "/ai-model-ops/training/monitor"
+        if model_key:
+            path = f"{path}?{urlencode({'model_key': model_key})}"
+        response = await self._request("GET", path)
+        if isinstance(response, Mapping):
+            return response
+        return {}
 
     async def list_cached_datasets(self) -> DatasetCacheListResponse:
         response = await self._request("GET", "/ai-model-ops/datasets/cache")
