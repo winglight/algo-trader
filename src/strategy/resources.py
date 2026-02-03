@@ -96,13 +96,13 @@ from src.strategy.schedule import StrategySchedule
 
 from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
 from src.strategy_service.monitoring import StrategyServiceMonitor
-from src.strategy_service.news_trade_execution_repository import (
-    NewsTradeExecutionRepository,
-)
 from src.shared.service_config import ServiceConfigResolver
 
 if TYPE_CHECKING:
     from src.strategy_service.config import StrategyServiceSettings
+    from src.strategy_service.news_trade_execution_repository import (
+        NewsTradeExecutionRepository,
+    )
 
 
 __all__ = [

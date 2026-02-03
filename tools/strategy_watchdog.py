@@ -40,6 +40,7 @@ def _utc_now() -> datetime:
 
 @dataclass
 class StrategyStreamState:
+    identifier: str
     name: str
     last_dom_at: datetime | None = None
     last_bar_at: datetime | None = None
@@ -95,25 +96,100 @@ def _strategy_api_base() -> str:
     return api_url.rstrip("/")
 
 
+def _extract_telemetry(payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    runtime = payload.get("runtime")
+    if isinstance(runtime, Mapping):
+        telemetry = runtime.get("telemetry")
+        if isinstance(telemetry, Mapping):
+            return telemetry
+    snapshot = payload.get("snapshot")
+    if isinstance(snapshot, Mapping):
+        return snapshot
+    runtime_snapshot = payload.get("runtime_snapshot")
+    if isinstance(runtime_snapshot, Mapping):
+        snapshot_candidate = runtime_snapshot.get("snapshot")
+        if isinstance(snapshot_candidate, Mapping):
+            return snapshot_candidate
+    return None
+
+
+def _extract_stream_timestamps(telemetry: Mapping[str, Any] | None) -> tuple[datetime | None, datetime | None]:
+    if not isinstance(telemetry, Mapping):
+        return None, None
+    summary = telemetry.get("summary")
+    data_label = None
+    if isinstance(summary, Mapping):
+        data_label = summary.get("data_label") or summary.get("data_label_display")
+    data_push = telemetry.get("data_push")
+    last_data_ts = None
+    if isinstance(data_push, Mapping):
+        last_data_ts = _parse_timestamp(data_push.get("last_data_timestamp"))
+    last_bar_at = None
+    phases = telemetry.get("phases") or telemetry.get("phase_states")
+    if isinstance(phases, Sequence):
+        for phase in phases:
+            if not isinstance(phase, Mapping):
+                continue
+            if phase.get("name") != "subscription":
+                continue
+            metrics = phase.get("metrics")
+            if not isinstance(metrics, Mapping):
+                continue
+            candidate = metrics.get("last_bar_at") or metrics.get("last_bar_timestamp")
+            last_bar_at = _parse_timestamp(candidate) or last_bar_at
+    last_dom_at = None
+    label_text = str(data_label or "").lower()
+    if "candle" in label_text or "bar" in label_text or "kline" in label_text:
+        last_bar_at = last_bar_at or last_data_ts
+    elif "dom" in label_text or "depth" in label_text:
+        last_dom_at = last_data_ts
+    if last_dom_at is None and last_bar_at is None:
+        last_bar_at = last_data_ts
+    return last_dom_at, last_bar_at
+
+
+async def _fetch_runtime_state(
+    strategy_id: str, name: str, base: str
+) -> StrategyStreamState | None:
+    url = f"{base}/strategies/{strategy_id}/runtime"
+    payload = await _fetch_json(url)
+    if not isinstance(payload, Mapping):
+        return None
+    telemetry = _extract_telemetry(payload)
+    last_dom_at, last_bar_at = _extract_stream_timestamps(telemetry)
+    return StrategyStreamState(
+        identifier=str(strategy_id),
+        name=name,
+        last_dom_at=last_dom_at,
+        last_bar_at=last_bar_at,
+    )
+
+
 async def _collect_strategy_states() -> list[StrategyStreamState]:
     base = _strategy_api_base()
-    url = f"{base}/strategy/runtime"
+    url = f"{base}/strategies"
     payload = await _fetch_json(url)
-    states: list[StrategyStreamState] = []
     if not isinstance(payload, Mapping):
-        return states
-    items = payload.get("items")
+        return []
+    items = payload.get("strategies")
     if not isinstance(items, Sequence):
-        return states
+        return []
+    tasks: list[asyncio.Future[StrategyStreamState | None]] = []
     for entry in items:
         if not isinstance(entry, Mapping):
             continue
-        name = str(entry.get("name") or entry.get("strategy") or "").strip()
-        if not name:
+        strategy_id = entry.get("id") or entry.get("strategy_id")
+        name = str(entry.get("name") or entry.get("title") or "").strip()
+        if strategy_id is None or not name:
             continue
-        last_dom_at = _parse_timestamp(entry.get("last_dom_at"))
-        last_bar_at = _parse_timestamp(entry.get("last_bar_at"))
-        states.append(StrategyStreamState(name=name, last_dom_at=last_dom_at, last_bar_at=last_bar_at))
+        tasks.append(asyncio.ensure_future(_fetch_runtime_state(str(strategy_id), name, base)))
+    if not tasks:
+        return []
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    states: list[StrategyStreamState] = []
+    for result in results:
+        if isinstance(result, StrategyStreamState):
+            states.append(result)
     return states
 
 
@@ -124,16 +200,16 @@ async def _refresh_strategy_streams(
 ) -> None:
     base = _strategy_api_base()
     for state in strategies:
-        for kind in kinds:
-            url = f"{base}/strategy/{state.name}/refresh/{kind}"
-            ok = await _post_json(url, payload={})
-            status = "ok" if ok else "failed"
-            print(f"[watchdog] refresh {kind} for strategy={state.name}: {status}")
+        url = f"{base}/strategies/{state.identifier}/subscription/resync"
+        ok = await _post_json(url, payload={})
+        status = "ok" if ok else "failed"
+        suffix = ",".join(kinds) if kinds else "all"
+        print(f"[watchdog] resync subscription ({suffix}) for strategy={state.name}: {status}")
 
 
 async def _restart_strategy_service() -> None:
     base = _strategy_api_base()
-    url = f"{base}/admin/strategy/restart"
+    url = f"{base}/services/strategy/restart"
     ok = await _post_json(url, payload={})
     status = "ok" if ok else "failed"
     print(f"[watchdog] restart strategy service via API: {status}")

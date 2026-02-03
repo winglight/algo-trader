@@ -1342,11 +1342,6 @@ class CandleReplayEngine:
             if is_warmup:
                 continue
 
-            orders = await self.strategy.generate_orders()
-            if orders:
-                logging.debug(f"Generated {len(orders)} orders at {candle.get('start')}")
-            for order in orders:
-                self._apply_order(order, candle)
             if candle.get("interval") == self.exit_check_interval:
                 exit_index = exit_candle_index.get(id(candle), -1)
                 next_exit_candle = (
@@ -1354,6 +1349,20 @@ class CandleReplayEngine:
                     if exit_index >= 0 and exit_index + 1 < len(exit_candles)
                     else None
                 )
+                if self._should_force_close(
+                    ensure_utc_datetime(candle.get("end")),
+                    ensure_utc_datetime(
+                        (next_exit_candle or {}).get("end") if next_exit_candle is not None else None
+                    ),
+                ):
+                    self._check_offday_exit(candle, next_exit_candle)
+                    continue
+            orders = await self.strategy.generate_orders()
+            if orders:
+                logging.debug(f"Generated {len(orders)} orders at {candle.get('start')}")
+            for order in orders:
+                self._apply_order(order, candle)
+            if candle.get("interval") == self.exit_check_interval:
                 if self._check_offday_exit(candle, next_exit_candle):
                     continue
                 self._check_exit(candle, next_exit_candle)

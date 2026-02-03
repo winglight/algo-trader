@@ -15,9 +15,6 @@ import httpx
 
 from src.orders.models import OrderSide, OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
-from src.strategy_service.news_trade_execution_repository import (
-    NewsTradeExecutionRepository,
-)
 from src.risk.engine import RiskDecision
 from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
@@ -34,6 +31,9 @@ from .metrics import FillEvent, StrategyPerformanceService
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 if TYPE_CHECKING:
+    from src.strategy_service.news_trade_execution_repository import (
+        NewsTradeExecutionRepository,
+    )
     from .repository import StrategyRepository
 
 __all__ = [
