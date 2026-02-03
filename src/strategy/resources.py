@@ -4082,6 +4082,7 @@ class StrategyServiceResources:
                                 "payload": {"count": count},
                             },
                         )
+                        batch_entries: dict[str, _CachedPositionEntry] = {}
                         for position in positions:
                             if not isinstance(position, Mapping):
                                 LOGGER.debug(
@@ -4113,10 +4114,19 @@ class StrategyServiceResources:
                                     },
                                 )
                                 continue
-                            entry = self.position_cache.get(root_key)
-                            if entry is None or not isinstance(entry, _CachedPositionEntry):
-                                entry = _CachedPositionEntry()
-                            entry.position = pos_value
+                            entry = batch_entries.get(root_key)
+                            if entry is None:
+                                entry = self.position_cache.get(root_key)
+                                if entry is None or not isinstance(entry, _CachedPositionEntry):
+                                    entry = _CachedPositionEntry()
+                                else:
+                                    entry.position = 0.0
+                                    entry.unrealized_pnl = None
+                                    entry.loss_duration = 0.0
+                                    entry.loss_started_at = None
+                                    entry.avg_entry_price = None
+                                batch_entries[root_key] = entry
+                            entry.position += pos_value
                             LOGGER.debug(
                                 "Position update received",
                                 extra={
@@ -4166,7 +4176,7 @@ class StrategyServiceResources:
                             value = float(unrealized) if unrealized is not None else None
                             if value is not None and not math.isfinite(value):
                                 value = None
-                            entry.unrealized_pnl = value
+                            entry_unrealized = value
                             price = (
                                 _coerce_float(position.get("mark_price"))
                                 or _coerce_float(position.get("market_price"))
@@ -4212,8 +4222,8 @@ class StrategyServiceResources:
                                     computed_pnl = (float(price) - float(avg_cost)) * float(pos_value) * float(multiplier)
                                 except Exception:
                                     computed_pnl = None
-                                if entry.unrealized_pnl is None and computed_pnl is not None:
-                                    entry.unrealized_pnl = computed_pnl
+                                if entry_unrealized is None and computed_pnl is not None:
+                                    entry_unrealized = computed_pnl
                                     LOGGER.debug(
                                         "Computed fallback unrealized PnL",
                                         extra={
@@ -4229,13 +4239,13 @@ class StrategyServiceResources:
                                             },
                                         },
                                     )
-                                elif computed_pnl is not None and entry.unrealized_pnl is not None:
+                                elif computed_pnl is not None and entry_unrealized is not None:
                                     try:
-                                        current = float(entry.unrealized_pnl)
+                                        current = float(entry_unrealized)
                                     except Exception:
                                         current = None
                                     if current is not None and (current > 0 > computed_pnl or current < 0 < computed_pnl):
-                                        entry.unrealized_pnl = computed_pnl
+                                        entry_unrealized = computed_pnl
                                         LOGGER.warning(
                                             "Corrected unrealized PnL sign from payload",
                                             extra={
@@ -4252,6 +4262,11 @@ class StrategyServiceResources:
                                                 },
                                             },
                                         )
+                            if entry_unrealized is not None:
+                                if entry.unrealized_pnl is None:
+                                    entry.unrealized_pnl = float(entry_unrealized)
+                                else:
+                                    entry.unrealized_pnl = float(entry.unrealized_pnl) + float(entry_unrealized)
                             if avg_cost is not None:
                                 try:
                                     entry.avg_entry_price = float(avg_cost)
