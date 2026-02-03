@@ -53,7 +53,7 @@ const parseJsonInput = (value: string, label: string): Record<string, unknown> |
   }
   try {
     return JSON.parse(value) as Record<string, unknown>;
-  } catch (error) {
+  } catch {
     throw new Error(`${label} JSON 格式错误，请检查后再保存。`);
   }
 };

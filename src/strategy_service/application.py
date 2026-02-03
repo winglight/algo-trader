@@ -50,13 +50,18 @@ from src.server.market_data import MarketDataServiceClient, MarketDataServiceUna
 from src.data_layer import reset_data_source_manager
 from src.strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from src.strategy.runner import StrategyRunner
-from src.strategy.orders_client import AsyncOrdersClient, OrdersEventBridge
+from src.strategy.orders_client import (
+    AsyncOrdersClient,
+    OrderSubmissionRequest,
+    OrdersEventBridge,
+)
 from src.server.account import AccountServiceClient
 from src.strategy.routes import include_routes
 from src.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
-from src.server.risk import RiskServiceClient
+from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
+from .news_trade_execution_repository import NewsTradeExecutionRepository
 
 __all__ = ["create_app"]
 
@@ -475,6 +480,9 @@ def create_app(
         screener_repository: ScreenerResultRepository | None = getattr(
             resources, "screener_repository", None
         )
+        news_trade_execution_repository: NewsTradeExecutionRepository | None = getattr(
+            resources, "news_trade_execution_repository", None
+        )
         screener_service: ScreenerService | None = None
         redis_client = None
         logger_handle = None
@@ -512,6 +520,13 @@ def create_app(
                 if risk_repository is None:
                     risk_repository = StrategyRiskSettingsRepository(session_factory)
                     resources.risk_repository = risk_repository
+                if news_trade_execution_repository is None:
+                    news_trade_execution_repository = NewsTradeExecutionRepository(
+                        session_factory
+                    )
+                    resources.news_trade_execution_repository = (
+                        news_trade_execution_repository
+                    )
                 resources.initialise(settings)
             else:
                 LOGGER.warning(
@@ -523,6 +538,15 @@ def create_app(
             resources.risk_repository = risk_repository
         if repository is not None and screener_repository is None:
             screener_repository = ScreenerResultRepository(repository.session_factory)
+        if repository is not None and news_trade_execution_repository is None:
+            news_trade_execution_repository = NewsTradeExecutionRepository(
+                repository.session_factory
+            )
+            resources.news_trade_execution_repository = news_trade_execution_repository
+            resources.shared_dependencies.setdefault(
+                "news_trade_execution_repository",
+                news_trade_execution_repository,
+            )
 
         if resources.redis_manager is not None:
             try:
@@ -914,6 +938,38 @@ def create_app(
                 LOGGER.debug("Failed to initialise risk service client", exc_info=True)
         if risk_client is not None:
             app.state.risk_client = risk_client
+
+            async def _risk_evaluator(
+                strategy_id: str, submission: OrderSubmissionRequest
+            ) -> Any:
+                raw_payload = submission.raw_payload or {}
+                try:
+                    current_position = float(raw_payload.get("current_position", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    current_position = 0.0
+                account_equity = raw_payload.get("account_equity")
+                if account_equity is not None:
+                    try:
+                        account_equity = float(account_equity)
+                    except (TypeError, ValueError):
+                        account_equity = None
+                payload = OrderEvaluationRequest(
+                    symbol=submission.symbol,
+                    side=submission.side.value,
+                    quantity=float(submission.quantity),
+                    current_position=current_position,
+                    account_equity=account_equity,
+                )
+                return await risk_client.evaluate_order(payload)
+
+            resources.shared_dependencies["risk_evaluator"] = _risk_evaluator
+            if resources.order_executor is not None:
+                resources.order_executor._risk_evaluator = _risk_evaluator
+            resources.manager.set_shared_dependencies(**resources.shared_dependencies)
+        else:
+            resources.shared_dependencies.pop("risk_evaluator", None)
+            if resources.order_executor is not None:
+                resources.order_executor._risk_evaluator = None
 
         async def _background_seed_retry(timeout_value: float) -> None:
             backoff = 5.0
