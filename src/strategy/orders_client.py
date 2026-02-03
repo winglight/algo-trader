@@ -1107,6 +1107,25 @@ class StrategyOrderExecutor:
                     ],
                 }
 
+        if evaluator is not None:
+            raw_payload = submission.raw_payload
+            if raw_payload is None:
+                raw_payload = {}
+            elif not isinstance(raw_payload, MutableMapping):
+                raw_payload = dict(raw_payload)
+            raw_payload.setdefault("current_position", current_position)
+            raw_payload.setdefault("position_source", position_source)
+            account_equity = order.get("account_equity") or _get_metadata_value(order, "account_equity")
+            if account_equity is None:
+                account_equity = getattr(strategy, "account_equity", None)
+            if account_equity is not None:
+                try:
+                    raw_payload.setdefault("account_equity", float(account_equity))
+                except (TypeError, ValueError):
+                    pass
+            if raw_payload is not submission.raw_payload:
+                submission.raw_payload = raw_payload
+
         if not exit_guard_blocked and permitted and evaluator is not None:
             try:
                 decision = await evaluator(str(strategy_key), submission)
