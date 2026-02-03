@@ -149,6 +149,16 @@ def _build_training_payload(
     timeframe = str(model_config.get("timeframe", args.timeframe))
     symbol = str(model_config.get("symbol", args.symbol))
 
+    raw_models = model_config.get("models", (args.model,))
+    if raw_models is None:
+        models = (args.model,)
+    elif isinstance(raw_models, str):
+        models = (raw_models,)
+    elif isinstance(raw_models, (list, tuple)):
+        models = tuple(str(item) for item in raw_models)
+    else:
+        models = (args.model,)
+
     request_payload: MutableMapping[str, Any] = {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -156,7 +166,7 @@ def _build_training_payload(
         "end_at": now.isoformat(),
         "features": ["price", "volume", "returns"],
         "synthetic_rows": synthetic_rows,
-        "models": tuple(model_config.get("models", (args.model,))),
+        "models": models,
         "metadata": {
             "initiator": "train_trend_model_cli",
             "job_id": job_id,

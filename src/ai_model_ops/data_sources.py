@@ -15,7 +15,7 @@ from urllib.parse import urljoin
 import httpx
 
 from src.ai_model_ops import schemas
-from src.ai_model_ops.dataset_cache import normalise_timestamp
+from src.ai_model_ops.dataset_cache import build_split_cache_id, normalise_timestamp
 from src.ai.trend_probability.data.dataset_manager import (
     DatasetManager,
     DatasetSplit,
@@ -310,8 +310,16 @@ class HistoricalDataResolver:
             news_signal_window=news_window,
         )
 
-        train_path = self._dataset_manager.cache_split(DatasetSplit.TRAIN)
-        validation_path = self._dataset_manager.cache_split(DatasetSplit.VALIDATION)
+        train_cache_id = build_split_cache_id(request.symbol, request.timeframe, DatasetSplit.TRAIN.value)
+        validation_cache_id = build_split_cache_id(request.symbol, request.timeframe, DatasetSplit.VALIDATION.value)
+        train_path = self._dataset_manager.cache_split(
+            DatasetSplit.TRAIN,
+            cache_id=train_cache_id,
+        )
+        validation_path = self._dataset_manager.cache_split(
+            DatasetSplit.VALIDATION,
+            cache_id=validation_cache_id,
+        )
 
         data_fetch = {
             "provider": "local_cache",

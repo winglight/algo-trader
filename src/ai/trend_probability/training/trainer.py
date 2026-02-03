@@ -13,6 +13,7 @@ from src.ai_model_ops import schemas
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
+from src.ai_model_ops.dataset_cache import build_split_cache_id
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
 from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
@@ -148,7 +149,19 @@ class Trainer:
             )
         else:
             try:
-                prepared_train = self._dataset_manager.load_cached_split(DatasetSplit.TRAIN)
+                symbol = request.get("symbol")
+                timeframe = request.get("timeframe")
+                train_cache_id = None
+                if isinstance(symbol, str) and isinstance(timeframe, str) and symbol and timeframe:
+                    train_cache_id = build_split_cache_id(
+                        symbol,
+                        timeframe,
+                        DatasetSplit.TRAIN.value,
+                    )
+                prepared_train = self._dataset_manager.load_cached_split(
+                    DatasetSplit.TRAIN,
+                    cache_id=train_cache_id,
+                )
                 # Note: When loading from cache, the fusion configuration applied during
                 # generation is preserved in the cached data. The request's fusion config
                 # is effectively ignored for this split.
@@ -177,7 +190,19 @@ class Trainer:
             )
         else:
             try:
-                prepared_val = self._dataset_manager.load_cached_split(DatasetSplit.VALIDATION)
+                symbol = request.get("symbol")
+                timeframe = request.get("timeframe")
+                validation_cache_id = None
+                if isinstance(symbol, str) and isinstance(timeframe, str) and symbol and timeframe:
+                    validation_cache_id = build_split_cache_id(
+                        symbol,
+                        timeframe,
+                        DatasetSplit.VALIDATION.value,
+                    )
+                prepared_val = self._dataset_manager.load_cached_split(
+                    DatasetSplit.VALIDATION,
+                    cache_id=validation_cache_id,
+                )
             except FileNotFoundError:
                 # Fallback to synthetic validation derived from synthetic logic or config
                 synthetic_rows = max(
@@ -199,7 +224,19 @@ class Trainer:
             # Resolve Test Split (Optional)
             prepared_test = []
             try:
-                prepared_test = self._dataset_manager.load_cached_split(DatasetSplit.TEST)
+                symbol = request.get("symbol")
+                timeframe = request.get("timeframe")
+                test_cache_id = None
+                if isinstance(symbol, str) and isinstance(timeframe, str) and symbol and timeframe:
+                    test_cache_id = build_split_cache_id(
+                        symbol,
+                        timeframe,
+                        DatasetSplit.TEST.value,
+                    )
+                prepared_test = self._dataset_manager.load_cached_split(
+                    DatasetSplit.TEST,
+                    cache_id=test_cache_id,
+                )
             except FileNotFoundError:
                 pass  # Test split is optional
 

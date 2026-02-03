@@ -17,6 +17,25 @@ except ImportError:  # pragma: no cover - optional dependency
     pq = None  # type: ignore[assignment]
 
 METADATA_SUFFIX = ".meta.json"
+ID_DELIMITER = "__"
+
+
+def build_split_cache_id(symbol: str, interval: str, split: str) -> str:
+    safe_symbol = str(symbol).strip().lower()
+    safe_interval = str(interval).strip().lower()
+    safe_split = str(split).strip().lower()
+    return f"{safe_symbol}{ID_DELIMITER}{safe_interval}{ID_DELIMITER}{safe_split}"
+
+
+def parse_split_cache_id(value: str) -> tuple[str, str, str] | None:
+    parts = value.split(ID_DELIMITER)
+    if len(parts) != 3:
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+def build_cache_filename(cache_id: str, fmt: str) -> str:
+    return f"{cache_id}.{fmt}"
 
 
 def metadata_path(cache_path: Path) -> Path:
