@@ -9,7 +9,8 @@ interface SidebarLink {
 
 const links: SidebarLink[] = [
   { to: '/trend', label: 'Trend Monitoring' },
-  { to: '/news', label: 'News Intelligence' }
+  { to: '/news', label: 'News Intelligence' },
+  { to: '/news-llm-trade', label: 'News LLM Trade' }
 ];
 
 function Sidebar() {

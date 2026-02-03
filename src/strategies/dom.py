@@ -287,7 +287,7 @@ class DomStreamHealthMixin:
             interval = 30.0
         interval = max(interval, 1.0)
         base_threshold = max(interval, 30.0)
-        stale_threshold = max(interval * 3.0, base_threshold * 2.0)
+        stale_threshold = max(120.0, interval * 3.0, base_threshold * 2.0)
         last_rejected_at = getattr(self, "_last_dom_rejected_at", None)
         last_dom_at: datetime | None = None
         inactive_seconds: float | None = None
@@ -1075,7 +1075,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         now = datetime.now(timezone.utc)
         last_at = getattr(session, "last_dom_at", None)
         start_time = getattr(session, "start_time", now)
-        threshold = max(float(getattr(self, "dom_stream_health_check_interval", 30.0)) * 2.0, 60.0)
+        threshold = max(float(getattr(self, "dom_stream_health_check_interval", 30.0)) * 2.0, 120.0)
         inactive_seconds = (now - (last_at or start_time)).total_seconds()
         if inactive_seconds < threshold:
             return
