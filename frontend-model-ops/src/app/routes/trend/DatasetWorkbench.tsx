@@ -371,23 +371,29 @@ function buildConverterOptions(
 ): ConverterOption[] {
   const fallbackModes = currentModel?.featureModes?.length ? currentModel.featureModes : DEFAULT_FEATURE_MODES;
   return converters
-    .map((converter) => {
+    .map<ConverterOption | null>((converter) => {
       const id = converter.id ?? '';
       if (!id) {
         return null;
       }
       const supportedGranularities = converter.supported_granularities ?? [];
       const supportsMinute = supportedGranularities.some((gran) => supportsMinuteGranularity(gran));
-      return {
+      const baseOption: ConverterOption = {
         id,
         label: converter.label ?? id,
-        description: converter.description ?? undefined,
         supportedModes: fallbackModes,
         supportsMinuteGranularity: supportsMinute,
         allowedFamilies: converter.allowed_families ?? undefined
       };
+      if (converter.description) {
+        return {
+          ...baseOption,
+          description: converter.description
+        };
+      }
+      return baseOption;
     })
-    .filter((entry): entry is ConverterOption => Boolean(entry));
+    .filter((entry): entry is ConverterOption => entry !== null);
 }
 
 function resolveActiveCatalogModel(
