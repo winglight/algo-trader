@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import TrendLayout from './layouts/TrendLayout';
 import NewsLayout from './layouts/NewsLayout';
+import NewsLlmTradeLayout from './layouts/NewsLlmTradeLayout';
 import TrendOverview from './routes/trend/TrendOverview';
 import DatasetWorkbench from './routes/trend/DatasetWorkbench';
 import JobCreationWizard from './routes/trend/JobCreationWizard';
@@ -9,6 +10,10 @@ import ExperimentDashboard from './routes/trend/ExperimentDashboard';
 import ModelComparison from './routes/trend/ModelComparison';
 import ObservabilityCenter from './routes/trend/ObservabilityCenter';
 import NewsDashboard from './routes/news/NewsDashboard';
+import NewsLlmTradeConfigPage from './routes/news-llm-trade/ConfigPage';
+import NewsLlmTradeNewsListPage from './routes/news-llm-trade/NewsListPage';
+import NewsLlmTradeLogsPage from './routes/news-llm-trade/LlmLogsPage';
+import NewsLlmTradeSignalsPage from './routes/news-llm-trade/TradeSignalsPage';
 
 function App() {
   return (
@@ -26,6 +31,13 @@ function App() {
         </Route>
         <Route path="/news" element={<NewsLayout />}>
           <Route index element={<NewsDashboard />} />
+        </Route>
+        <Route path="/news-llm-trade" element={<NewsLlmTradeLayout />}>
+          <Route index element={<Navigate to="config" replace />} />
+          <Route path="config" element={<NewsLlmTradeConfigPage />} />
+          <Route path="news" element={<NewsLlmTradeNewsListPage />} />
+          <Route path="logs" element={<NewsLlmTradeLogsPage />} />
+          <Route path="signals" element={<NewsLlmTradeSignalsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/trend" replace />} />
       </Routes>
