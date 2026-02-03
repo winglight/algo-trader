@@ -72,20 +72,27 @@ class Trainer:
         loop_config = TrainingLoopConfig()
         bnn_model = None
         rl_agent = None
-        try:
-            from src.ai.trend_probability.models.bnn import BNNModel
-            from src.ai.trend_probability.models.rl import RLAgent
-            device_override = os.environ.get("TORCH_DEVICE")
-            if device_override:
-                resolved_device = device_override
-            else:
-                import torch
-                resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
-            bnn_model = BNNModel(BNNConfig(**{**bnn_config.__dict__, "device": resolved_device}))
-            rl_agent = RLAgent(RLConfig(**{**rl_config.__dict__, "device": resolved_device}))
-        except Exception:
-            bnn_model = None
-            rl_agent = None
+        from src.ai.trend_probability.models.bnn import BNNModel
+        from src.ai.trend_probability.models.rl import RLAgent
+        device_override = os.environ.get("TORCH_DEVICE")
+        if device_override:
+            resolved_device = device_override
+        else:
+            resolved_device = "cuda"
+        import torch
+        if resolved_device.startswith("cuda"):
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA is required but not available. Install a CUDA-enabled PyTorch build.")
+            capability = torch.cuda.get_device_capability(0)
+            arch = f"sm_{capability[0]}{capability[1]}"
+            supported_arches = torch.cuda.get_arch_list()
+            if arch not in supported_arches:
+                raise RuntimeError(
+                    "CUDA device architecture is not supported by the current PyTorch build. "
+                    "Install a PyTorch build that includes support for this GPU."
+                )
+        bnn_model = BNNModel(BNNConfig(**{**bnn_config.__dict__, "device": resolved_device}))
+        rl_agent = RLAgent(RLConfig(**{**rl_config.__dict__, "device": resolved_device}))
         evaluator = Evaluator(registry, registry_settings=settings.registry)
         return cls(
             dataset_manager=dataset_manager,
