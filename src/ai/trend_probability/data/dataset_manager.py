@@ -308,7 +308,13 @@ class DatasetManager:
         path = self.export_split(job_id, split, export_format, target_dir)
         return DatasetArtifact(split=split, path=path)
 
-    def cache_split(self, split: DatasetSplit, *, format: str = "json") -> Path:
+    def cache_split(
+        self,
+        split: DatasetSplit,
+        *,
+        format: str = "json",
+        cache_id: str | None = None,
+    ) -> Path:
         """Persist a prepared split into the dataset cache."""
 
         dataset = self._datasets.get(split.value)
@@ -319,6 +325,9 @@ class DatasetManager:
         if fmt not in {"json", "parquet", "npz"}:
             raise ValueError(f"unsupported cache format: {format}")
 
+        if cache_id:
+            target_path = self._cache_path / f"{cache_id}.{fmt}"
+            return self.export_split("cache", split, fmt, target_path)
         return self.export_split("cache", split, fmt, self._cache_path)
 
     def cache_tensor_split(
@@ -432,10 +441,16 @@ class DatasetManager:
             "npz export requires a dataset with a tensor attribute or numpy.ndarray"
         )
 
-    def load_cached_split(self, split: DatasetSplit) -> Sequence[Mapping[str, object]]:
+    def load_cached_split(
+        self,
+        split: DatasetSplit,
+        *,
+        cache_id: str | None = None,
+    ) -> Sequence[Mapping[str, object]]:
         """Load a split from the on-disk cache into memory."""
 
-        target_path = self._cache_path / f"{split.value}.json"
+        target_name = cache_id or split.value
+        target_path = self._cache_path / f"{target_name}.json"
         if not target_path.exists():
             raise FileNotFoundError(f"cached split '{split.value}' not found at {target_path}")
 

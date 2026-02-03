@@ -31,6 +31,7 @@ from .dependencies import (
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .dataset_cache import (
+    build_split_cache_id,
     extract_feature_names,
     find_cached_split_path,
     infer_time_bounds,
@@ -129,7 +130,7 @@ def _build_artifact_summary(path: Path, split: DatasetSplit) -> schemas.DatasetA
     )
 
 
-def _build_cache_entry(path: Path, split: DatasetSplit) -> schemas.DatasetCacheEntry:
+def _build_cache_entry(path: Path, split: str) -> schemas.DatasetCacheEntry:
     stat_result = path.stat()
     modified_at = datetime.fromtimestamp(stat_result.st_mtime, tz=UTC)
     return schemas.DatasetCacheEntry(
@@ -1045,7 +1046,8 @@ async def create_dataset_split(
             "Failed to prepare dataset split",
         ) from exc
 
-    cache_path = manager.cache_split(dataset_split)
+    cache_id = build_split_cache_id(payload.symbol, payload.interval, payload.split)
+    cache_path = manager.cache_split(dataset_split, cache_id=cache_id)
     dataset = manager.get_split(dataset_split)
     created_at = datetime.now(UTC)
     rows = len(dataset)
@@ -1064,13 +1066,13 @@ async def create_dataset_split(
         end_at=end_at,
         features=feature_names,
         synthetic=payload.synthetic,
-        id=payload.split,
+        id=cache_id,
     )
 
     manager.to_artifact("cache", dataset_split)
 
     return schemas.CachedDatasetSplit(
-        id=payload.split,
+        id=cache_id,
         symbol=payload.symbol,
         interval=payload.interval,
         split=payload.split,
@@ -1097,11 +1099,15 @@ def list_cached_datasets(settings=SettingsDependency) -> schemas.DatasetCacheLis
     entries: list[schemas.DatasetCacheEntry] = []
     if cache_path.exists():
         for path in iter_cached_split_files(cache_path):
-            try:
-                split = DatasetSplit(path.stem.split("_")[0])
-            except ValueError:
-                continue
-            entries.append(_build_cache_entry(path, split))
+            metadata = load_split_metadata(path)
+            split_value = None
+            if isinstance(metadata, Mapping):
+                split_value = metadata.get("split")
+            if isinstance(split_value, str) and split_value:
+                split_name = split_value
+            else:
+                split_name = path.stem.split("_")[0]
+            entries.append(_build_cache_entry(path, split_name))
     return schemas.DatasetCacheListResponse(splits=tuple(entries))
 
 
@@ -1115,8 +1121,7 @@ def download_cached_dataset(
     settings=SettingsDependency,
 ) -> FileResponse:
     manager = _get_dataset_manager(settings)
-    dataset_split = _parse_split(split)
-    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    path = find_cached_split_path(Path(manager.cache_path), split)
     if path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
     return FileResponse(path)
@@ -1132,8 +1137,7 @@ def delete_cached_dataset(
     settings=SettingsDependency,
 ) -> Response:
     manager = _get_dataset_manager(settings)
-    dataset_split = _parse_split(split)
-    path = find_cached_split_path(Path(manager.cache_path), dataset_split.value)
+    path = find_cached_split_path(Path(manager.cache_path), split)
     if path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cached dataset split not found")
     path.unlink()

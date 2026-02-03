@@ -246,6 +246,7 @@ class PubSubChannel:
 
         cleanup_called = False
         cleanup_lock = asyncio.Lock()
+        last_message_monotonic: float | None = None
 
         async def _cleanup() -> None:
             nonlocal cleanup_called
@@ -327,8 +328,8 @@ class PubSubChannel:
             # creating a new local, preventing UnboundLocalError when we
             # re-create the pubsub on reconnect.
             nonlocal pubsub
+            nonlocal last_message_monotonic
             listener = pubsub.listen()
-            last_message_monotonic: float | None = None
             if redis_exceptions is not None:  # pragma: no branch - small tuple creation
                 timeout_errors = (
                     asyncio.TimeoutError,
