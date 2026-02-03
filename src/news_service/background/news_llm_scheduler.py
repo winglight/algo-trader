@@ -1,0 +1,171 @@
+"""Async scheduler for running the news LLM signal generation loop."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Iterable
+
+from src.redis_client.manager import RedisClientManager
+
+from ..dependencies import (
+    get_news_llm_config_store,
+    get_news_llm_log_store,
+    get_news_llm_payload_builder,
+    get_repository,
+)
+from ..news_llm_workflow import generate_news_llm_signals
+from ..trade_signal_repository import NewsTradeSignalRepository
+
+LOGGER = logging.getLogger(__name__)
+
+_REFRESH_INTERVAL_SECONDS = 15
+_DISABLED_POLL_INTERVAL_SECONDS = 30
+
+
+class NewsLlmScheduler:
+    """Schedules LLM signal generation runs for configured symbols."""
+
+    def __init__(
+        self,
+        *,
+        redis_manager: RedisClientManager | None,
+        trade_signal_repository: NewsTradeSignalRepository | None,
+        trade_signal_channel: str | None,
+    ) -> None:
+        self._redis_manager = redis_manager
+        self._trade_signal_repository = trade_signal_repository
+        self._trade_signal_channel = trade_signal_channel
+        self._stop_event = asyncio.Event()
+        self._manager_task: asyncio.Task[None] | None = None
+        self._symbol_tasks: dict[str, asyncio.Task[None]] = {}
+
+    async def start(self) -> None:
+        if self._manager_task is not None:
+            return
+        self._manager_task = asyncio.create_task(self._run_manager(), name="news-llm-scheduler")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        tasks = list(self._symbol_tasks.values())
+        for task in tasks:
+            task.cancel()
+        self._symbol_tasks.clear()
+        if self._manager_task is not None:
+            self._manager_task.cancel()
+        await _await_tasks([task for task in tasks if task.done() is False])
+        if self._manager_task is not None:
+            await _await_tasks([self._manager_task])
+        self._manager_task = None
+
+    async def _run_manager(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                enabled_symbols = _get_enabled_symbols()
+                self._refresh_symbol_tasks(enabled_symbols)
+            except Exception:
+                LOGGER.exception("Failed to refresh news LLM scheduler tasks")
+            await _sleep_with_stop(self._stop_event, _REFRESH_INTERVAL_SECONDS)
+
+    def _refresh_symbol_tasks(self, enabled_symbols: Iterable[str]) -> None:
+        enabled_set = {symbol.upper() for symbol in enabled_symbols if symbol}
+        for symbol in enabled_set:
+            if symbol in self._symbol_tasks and not self._symbol_tasks[symbol].done():
+                continue
+            self._symbol_tasks[symbol] = asyncio.create_task(
+                self._run_symbol(symbol),
+                name=f"news-llm:{symbol}",
+            )
+        for symbol, task in list(self._symbol_tasks.items()):
+            if symbol in enabled_set:
+                continue
+            task.cancel()
+            self._symbol_tasks.pop(symbol, None)
+
+    async def _run_symbol(self, symbol: str) -> None:
+        config_store = get_news_llm_config_store()
+        builder = get_news_llm_payload_builder()
+        repository = get_repository()
+        log_store = get_news_llm_log_store()
+
+        while not self._stop_event.is_set():
+            config = config_store.get_config()
+            symbol_config = _find_symbol_config(config, symbol)
+            if symbol_config is None or not symbol_config.enabled:
+                await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
+                continue
+
+            if not config.llm.url:
+                LOGGER.warning("LLM URL is not configured; skipping news LLM run for %s", symbol)
+                await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
+                continue
+
+            prompt_id = config.active_prompt_id
+            prompt = None
+            if prompt_id:
+                prompt = next((entry for entry in config.prompts if entry.id == prompt_id), None)
+            if prompt is None:
+                LOGGER.warning("Prompt template is not configured; skipping news LLM run for %s", symbol)
+                await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
+                continue
+
+            try:
+                signals, message = await generate_news_llm_signals(
+                    config=config,
+                    prompt=prompt,
+                    prompt_id=prompt_id,
+                    symbol=symbol,
+                    builder=builder,
+                    repository=repository,
+                    log_store=log_store,
+                    trade_signal_repository=self._trade_signal_repository,
+                    redis_manager=self._redis_manager,
+                    redis_channel=self._trade_signal_channel,
+                    max_news_items=10,
+                )
+                if signals:
+                    LOGGER.info(
+                        "Generated %s news LLM signals for %s: %s",
+                        len(signals),
+                        symbol,
+                        message,
+                    )
+                else:
+                    LOGGER.debug("No news LLM signals generated for %s: %s", symbol, message)
+            except Exception:
+                LOGGER.exception("Failed to run news LLM workflow for %s", symbol)
+
+            await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
+
+
+def _get_enabled_symbols() -> list[str]:
+    config_store = get_news_llm_config_store()
+    config = config_store.get_config()
+    return [entry.symbol.upper() for entry in config.symbols if entry.enabled and entry.symbol]
+
+
+def _find_symbol_config(config, symbol: str):
+    for entry in config.symbols:
+        if entry.symbol and entry.symbol.upper() == symbol:
+            return entry
+    return None
+
+
+async def _sleep_with_stop(stop_event: asyncio.Event, seconds: int) -> None:
+    delay = max(1, int(seconds))
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+    except asyncio.TimeoutError:
+        return
+
+
+async def _await_tasks(tasks: Iterable[asyncio.Task[None]]) -> None:
+    if not tasks:
+        return
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception) and not isinstance(result, asyncio.CancelledError):
+            LOGGER.debug("Scheduler task error: %s", result)
+
+
+__all__ = ["NewsLlmScheduler"]
