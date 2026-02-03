@@ -25,6 +25,19 @@ __all__ = [
     "NewsServiceError",
     "NewsServiceResponseError",
     "NewsServiceUnavailable",
+    "NewsLlmSymbolConfig",
+    "NewsLlmConnectionConfig",
+    "NewsLlmDataBlocks",
+    "NewsLlmPromptTemplate",
+    "NewsLlmConfig",
+    "NewsLlmConfigResponse",
+    "NewsLlmConfigUpdateRequest",
+    "NewsLlmPromptTestRequest",
+    "NewsLlmPromptTestResult",
+    "NewsLlmLogEntry",
+    "NewsLlmLogsResponse",
+    "NewsLlmSignalEntry",
+    "NewsLlmSignalsResponse",
 ]
 
 
@@ -231,6 +244,167 @@ class NewsOverviewResponse(BaseModel):
     )
 
 
+class NewsLlmSymbolConfig(BaseModel):
+    """Symbol subscription entry for the news LLM workflow."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    symbol: str
+    interval_seconds: int = Field(default=900, alias="intervalSeconds")
+    enabled: bool = True
+
+
+class NewsLlmConnectionConfig(BaseModel):
+    """Connection settings for the LLM provider."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    url: str = ""
+    token: str = ""
+    model: str = ""
+    timeout_seconds: int = Field(default=30, alias="timeoutSeconds")
+
+
+class NewsLlmDataBlocks(BaseModel):
+    """Optional data blocks to include in a prompt template."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    market_data: bool = Field(default=True, alias="marketData")
+    position_data: bool = Field(default=True, alias="positionData")
+    news: bool = Field(default=True, alias="news")
+
+
+class NewsLlmPromptTemplate(BaseModel):
+    """Prompt template definition used to build LLM requests."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    name: str
+    template: str
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+    data_blocks: NewsLlmDataBlocks = Field(
+        default_factory=NewsLlmDataBlocks, alias="dataBlocks"
+    )
+    market_data_mapping: dict[str, str] = Field(
+        default_factory=dict, alias="marketDataMapping"
+    )
+
+
+class NewsLlmConfig(BaseModel):
+    """Persisted news LLM configuration payload."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    symbols: Sequence[NewsLlmSymbolConfig] = Field(default_factory=list)
+    llm: NewsLlmConnectionConfig = Field(default_factory=NewsLlmConnectionConfig)
+    prompts: Sequence[NewsLlmPromptTemplate] = Field(default_factory=list)
+    active_prompt_id: str | None = Field(default=None, alias="activePromptId")
+    market_data: Mapping[str, Any] | None = Field(default=None, alias="marketData")
+    position_data: Mapping[str, Any] | None = Field(
+        default=None, alias="positionData"
+    )
+
+
+class NewsLlmConfigResponse(BaseModel):
+    """Response returned when reading or updating the news LLM config."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    config: NewsLlmConfig
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class NewsLlmConfigUpdateRequest(BaseModel):
+    """Request payload used when updating the news LLM config."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    config: NewsLlmConfig
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        payload["config"] = self.config.model_dump(by_alias=True, exclude_none=True)
+        return payload
+
+
+class NewsLlmPromptTestRequest(BaseModel):
+    """Request payload used to test a prompt template."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    prompt_id: str | None = Field(default=None, alias="promptId")
+    sample: str = ""
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+class NewsLlmPromptTestResult(BaseModel):
+    """Response returned when testing a prompt template."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    ok: bool
+    message: str
+    response_snippet: str | None = Field(default=None, alias="responseSnippet")
+
+
+class NewsLlmLogEntry(BaseModel):
+    """News LLM request/response log entry payload."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    status: str
+    created_at: str = Field(alias="createdAt")
+    model: str | None = None
+    duration_ms: float | None = Field(default=None, alias="durationMs")
+    prompt_id: str | None = Field(default=None, alias="promptId")
+    symbol: str | None = None
+    symbols: Sequence[str] = Field(default_factory=list)
+    request_id: str | None = Field(default=None, alias="requestId")
+    request: str | None = None
+    response: str | None = None
+    error: str | None = None
+
+
+class NewsLlmLogsResponse(BaseModel):
+    """Response returned when listing News LLM logs."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: Sequence[NewsLlmLogEntry] = Field(default_factory=list)
+    total: int = 0
+
+
+class NewsLlmSignalEntry(BaseModel):
+    """News LLM trading signal entry."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    symbol: str
+    rating: float
+    confidence: float
+    status: str
+    created_at: str = Field(alias="createdAt")
+    strategy: str | None = None
+    order_id: str | None = Field(default=None, alias="orderId")
+    execution_status: str | None = Field(default=None, alias="executionStatus")
+    execution_message: str | None = Field(default=None, alias="executionMessage")
+
+
+class NewsLlmSignalsResponse(BaseModel):
+    """Response returned when listing News LLM trading signals."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: Sequence[NewsLlmSignalEntry] = Field(default_factory=list)
+    total: int = 0
+
+
 class NewsServiceError(RuntimeError):
     """Base exception raised when the news service proxy fails."""
 
@@ -328,6 +502,76 @@ class NewsServiceClient:
     async def get_overview(self) -> NewsOverviewResponse:
         response = await self._request("GET", "/news-service/news/overview")
         return NewsOverviewResponse.model_validate(response)
+
+    async def get_news_llm_config(self) -> NewsLlmConfigResponse:
+        response = await self._request("GET", "/news-service/news-llm/config")
+        return NewsLlmConfigResponse.model_validate(response)
+
+    async def update_news_llm_config(
+        self, payload: NewsLlmConfigUpdateRequest
+    ) -> NewsLlmConfigResponse:
+        response = await self._request(
+            "PUT", "/news-service/news-llm/config", json=payload.to_payload()
+        )
+        return NewsLlmConfigResponse.model_validate(response)
+
+    async def test_news_llm_prompt(
+        self, payload: NewsLlmPromptTestRequest
+    ) -> NewsLlmPromptTestResult:
+        response = await self._request(
+            "POST", "/news-service/news-llm/prompts/test", json=payload.to_payload()
+        )
+        return NewsLlmPromptTestResult.model_validate(response)
+
+    async def list_news_llm_logs(
+        self,
+        *,
+        status: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> NewsLlmLogsResponse:
+        query: dict[str, Any] = {}
+        if status:
+            query["status"] = status
+        if start:
+            query["start"] = start
+        if end:
+            query["end"] = end
+        if page is not None:
+            query["page"] = str(page)
+        if page_size is not None:
+            query["page_size"] = str(page_size)
+        response = await self._request(
+            "GET", "/news-service/llm/logs", params=query or None
+        )
+        return NewsLlmLogsResponse.model_validate(response)
+
+    async def list_news_llm_signals(
+        self,
+        *,
+        status: str | None = None,
+        execution_status: str | None = None,
+        symbol: str | None = None,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> NewsLlmSignalsResponse:
+        query: dict[str, Any] = {}
+        if status:
+            query["status"] = status
+        if execution_status:
+            query["execution_status"] = execution_status
+        if symbol:
+            query["symbol"] = symbol
+        if page is not None:
+            query["page"] = str(page)
+        if page_size is not None:
+            query["page_size"] = str(page_size)
+        response = await self._request(
+            "GET", "/news-service/news-llm/signals", params=query or None
+        )
+        return NewsLlmSignalsResponse.model_validate(response)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
