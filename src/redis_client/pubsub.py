@@ -83,6 +83,7 @@ class PubSubChannel:
         reconnect_initial_delay: float = 0.5,
         reconnect_max_delay: float = 5.0,
         heartbeat_interval: float = 15.0,
+        idle_timeout: float = 120.0,
     ) -> None:
         self._manager = manager
         self._encoder = encoder
@@ -92,6 +93,7 @@ class PubSubChannel:
         self._reconnect_initial_delay = reconnect_initial_delay
         self._reconnect_max_delay = reconnect_max_delay
         self._heartbeat_interval = heartbeat_interval if heartbeat_interval > 0 else 0.0
+        self._idle_timeout = idle_timeout if idle_timeout and idle_timeout > 0 else 0.0
 
     async def publish(self, channel: str, message: Mapping[str, Any]) -> int:
         """Publish a message to the given channel."""
@@ -275,6 +277,7 @@ class PubSubChannel:
                 return None
 
             async def _heartbeat_loop() -> None:
+                nonlocal last_message_monotonic
                 try:
                     while True:
                         await asyncio.sleep(interval)
@@ -293,6 +296,20 @@ class PubSubChannel:
                             # or simply await it if possible. _safe_close_pubsub is robust.
                             await self._safe_close_pubsub(current_pubsub, loop)
                             return
+                        if self._idle_timeout > 0:
+                            try:
+                                now_mono = asyncio.get_running_loop().time()
+                            except RuntimeError:
+                                now_mono = None
+                            if now_mono is not None and last_message_monotonic is not None:
+                                if (now_mono - last_message_monotonic) >= self._idle_timeout:
+                                    LOGGER.warning(
+                                        "Redis pubsub idle timeout on %s (%.1fs) - closing connection to force resubscribe",
+                                        channels,
+                                        self._idle_timeout,
+                                    )
+                                    await self._safe_close_pubsub(current_pubsub, loop)
+                                    return
                 except asyncio.CancelledError:
                     raise
 
@@ -311,6 +328,7 @@ class PubSubChannel:
             # re-create the pubsub on reconnect.
             nonlocal pubsub
             listener = pubsub.listen()
+            last_message_monotonic: float | None = None
             if redis_exceptions is not None:  # pragma: no branch - small tuple creation
                 timeout_errors = (
                     asyncio.TimeoutError,
@@ -340,6 +358,10 @@ class PubSubChannel:
                             if raw_data is None:
                                 continue
                             data = self._decoder(raw_data)
+                            try:
+                                last_message_monotonic = asyncio.get_running_loop().time()
+                            except RuntimeError:
+                                last_message_monotonic = None
                             # if is_pattern and source_channel != channel:
                             #     LOGGER.debug(
                             #         "Received message on %s via pattern %s: %s",
@@ -433,6 +455,7 @@ class PubSubChannel:
                                     else:
                                         await pubsub.subscribe(entry)
                             listener = pubsub.listen()
+                            last_message_monotonic = None
                             heartbeat_task = await _start_heartbeat(pubsub)
                             await asyncio.sleep(retry_pause)
                             continue

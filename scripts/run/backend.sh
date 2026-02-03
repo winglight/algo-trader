@@ -819,6 +819,26 @@ start_main_services_in_background() {
   done
 }
 
+start_watchdog() {
+  local delay=15
+  local interval=60
+  local dom_threshold=120
+  local bar_threshold=120
+  
+  info "Starting strategy watchdog (delay=${delay}s, interval=${interval}s)..."
+  
+  "$PYTHON_BIN" tools/strategy_watchdog.py \
+    --dom-threshold "$dom_threshold" \
+    --bar-threshold "$bar_threshold" \
+    --restart-on-failure \
+    --interval "$interval" \
+    --startup-delay "$delay" >/dev/null 2>&1 &
+    
+  local pid=$!
+  add_pid "$pid"
+  pid_names+=("Strategy Watchdog")
+}
+
 monitor_services() {
   local status=0
   while true; do
@@ -1007,6 +1027,7 @@ case "$command" in
     if [ "${#pids[@]}" -gt 0 ]; then
       persist_pid_file
     fi
+    start_watchdog
     info "Selected backend services are running. Press Ctrl+C to stop."
     monitor_services
     exit $?
