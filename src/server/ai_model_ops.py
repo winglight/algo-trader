@@ -559,6 +559,19 @@ class ModelLatestTraining(BaseModel):
     artifact_path: str | None = None
 
 
+class DatasetConverter(BaseModel):
+    """Metadata describing a dataset converter."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str
+    label: str
+    description: str | None = None
+    output_granularity: str | None = None
+    supported_granularities: Sequence[str] = Field(default_factory=tuple)
+    allowed_families: Sequence[str] = Field(default_factory=tuple)
+
+
 class CatalogModel(BaseModel):
     """Aggregated catalog entry describing a model available to operators."""
 
@@ -575,6 +588,7 @@ class CatalogModel(BaseModel):
     capabilities: Sequence[ModelCapabilityTag] = Field(default_factory=tuple)
     compatibility: ModelCompatibility
     latest_training: ModelLatestTraining | None = None
+    registry_model_name: str | None = None
 
 
 class ModelCatalogResponse(BaseModel):
@@ -584,6 +598,7 @@ class ModelCatalogResponse(BaseModel):
 
     models: Sequence[CatalogModel] = Field(default_factory=tuple)
     total: int = 0
+    converters: Sequence[DatasetConverter] = Field(default_factory=tuple)
 
 
 class DatasetArtifactSummary(BaseModel):

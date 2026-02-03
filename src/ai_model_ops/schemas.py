@@ -1028,6 +1028,29 @@ class ModelLatestTraining(BaseModel):
     )
 
 
+class DatasetConverter(BaseModel):
+    """Metadata describing a dataset converter available to the catalog."""
+
+    id: str = Field(..., description="Stable identifier for the dataset converter.")
+    label: str = Field(..., description="Display label for the dataset converter.")
+    description: Optional[str] = Field(
+        default=None,
+        description="Optional description rendered alongside converter metadata.",
+    )
+    output_granularity: Optional[str] = Field(
+        default=None,
+        description="Optional output granularity produced by the converter.",
+    )
+    supported_granularities: List[str] = Field(
+        default_factory=list,
+        description="Granularities supported by this converter.",
+    )
+    allowed_families: List[str] = Field(
+        default_factory=list,
+        description="Model families that can use this converter.",
+    )
+
+
 class CatalogModel(BaseModel):
     """Aggregated catalog entry describing a model available to operators."""
 
@@ -1064,6 +1087,10 @@ class CatalogModel(BaseModel):
         default=None,
         description="Summary of the latest training job recorded in the registry.",
     )
+    registry_model_name: Optional[str] = Field(
+        default=None,
+        description="Registry model identifier used to resolve activation status.",
+    )
 
 
 class ModelCatalogResponse(BaseModel):
@@ -1076,6 +1103,10 @@ class ModelCatalogResponse(BaseModel):
         default=0,
         ge=0,
         description="Total number of catalog entries included in the response.",
+    )
+    converters: List[DatasetConverter] = Field(
+        default_factory=list,
+        description="Dataset converters that can be paired with catalogued models.",
     )
 
     @model_validator(mode="after")

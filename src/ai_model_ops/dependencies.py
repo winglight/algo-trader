@@ -1007,7 +1007,8 @@ class ModelCatalogService:
     def list_models(self) -> schemas.ModelCatalogResponse:
         models = [self._build_model(entry) for entry in self._settings.catalog_models]
         models.sort(key=lambda model: model.display_name.lower())
-        return schemas.ModelCatalogResponse(models=models, total=len(models))
+        converters = self._build_converters()
+        return schemas.ModelCatalogResponse(models=models, total=len(models), converters=converters)
 
     def list_supported_models(self) -> schemas.ModelCatalogResponse:
         models = [
@@ -1016,7 +1017,8 @@ class ModelCatalogService:
             if entry.supported
         ]
         models.sort(key=lambda model: model.display_name.lower())
-        return schemas.ModelCatalogResponse(models=models, total=len(models))
+        converters = self._build_converters()
+        return schemas.ModelCatalogResponse(models=models, total=len(models), converters=converters)
 
     def _build_model(self, entry: ModelCatalogEntrySettings) -> schemas.CatalogModel:
         capabilities = [
@@ -1051,7 +1053,32 @@ class ModelCatalogService:
             capabilities=capabilities,
             compatibility=compatibility,
             latest_training=latest_training,
+            registry_model_name=entry.registry_model_name,
         )
+
+    def _build_converters(self) -> list[schemas.DatasetConverter]:
+        converters = []
+        if not self._settings.dataset_converters:
+            return converters
+
+        allowed_by_converter: dict[str, set[str]] = {}
+        for family in self._settings.model_families:
+            for converter_key in family.converters:
+                allowed_by_converter.setdefault(converter_key, set()).add(family.key)
+
+        for converter in self._settings.dataset_converters:
+            allowed_families = sorted(allowed_by_converter.get(converter.key, set()))
+            converters.append(
+                schemas.DatasetConverter(
+                    id=converter.key,
+                    label=converter.label,
+                    description=converter.description,
+                    output_granularity=converter.output_granularity,
+                    supported_granularities=list(converter.supported_granularities),
+                    allowed_families=allowed_families,
+                )
+            )
+        return converters
 
     def _resolve_latest_training(
         self, entry: ModelCatalogEntrySettings

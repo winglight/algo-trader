@@ -107,6 +107,51 @@ interface CurrentModelResponse {
   currentModel: CurrentModelInfo;
 }
 
+interface ActivationOverview {
+  model_name?: string;
+  version?: string;
+  activated_at?: string | null;
+}
+
+interface ApiModelCompatibility {
+  timeframes?: string[];
+  min_sequence_length?: number;
+  feature_modes?: string[];
+  label_types?: string[];
+  supported_converters?: string[];
+  notes?: string | null;
+}
+
+interface ApiModelLatestTraining {
+  version?: string;
+}
+
+interface ApiCatalogModel {
+  key?: string;
+  display_name?: string;
+  family?: string;
+  granularity?: string;
+  default_converter?: string | null;
+  compatibility?: ApiModelCompatibility | null;
+  latest_training?: ApiModelLatestTraining | null;
+  registry_model_name?: string | null;
+}
+
+interface ApiDatasetConverter {
+  id?: string;
+  label?: string;
+  description?: string | null;
+  output_granularity?: string | null;
+  supported_granularities?: string[];
+  allowed_families?: string[];
+}
+
+interface ModelCatalogResponse {
+  models?: ApiCatalogModel[];
+  converters?: ApiDatasetConverter[];
+  total?: number;
+}
+
 // Cached dataset split response from backend
 interface CachedDatasetSplit {
   id: string;
@@ -178,6 +223,7 @@ interface CompatibilityEvaluation {
 
 const TIMEFRAME_ORDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const TARGET_DATASET_SPLIT = 'train';
+const DEFAULT_FEATURE_MODES: FeatureMode[] = ['tabular', 'patch', 'lob', 'multimodal'];
 
 function composeDatasetName({
   symbol,
@@ -245,6 +291,117 @@ function formatFeatureMode(mode: FeatureMode) {
     default:
       return '表格特征';
   }
+}
+
+function normaliseFeatureMode(value: string | undefined | null): FeatureMode {
+  const lower = value?.toLowerCase() ?? '';
+  if (lower.includes('patch')) {
+    return 'patch';
+  }
+  if (lower.includes('lob') || lower.includes('orderbook')) {
+    return 'lob';
+  }
+  if (lower.includes('multi')) {
+    return 'multimodal';
+  }
+  return 'tabular';
+}
+
+function supportsMinuteGranularity(granularity: string) {
+  const lower = granularity.toLowerCase().trim();
+  if (lower.endsWith('ms')) {
+    return false;
+  }
+  return lower.endsWith('m');
+}
+
+function buildCurrentModel(
+  activation: ActivationOverview | null,
+  catalogModel: ApiCatalogModel | null
+): CurrentModelInfo | null {
+  if (!catalogModel) {
+    return null;
+  }
+  const compatibility = catalogModel.compatibility ?? {};
+  const compatModes = Array.isArray(compatibility.feature_modes)
+    ? compatibility.feature_modes
+    : [];
+  const featureModes =
+    compatModes.length > 0
+      ? compatModes.map((mode) => normaliseFeatureMode(mode))
+      : DEFAULT_FEATURE_MODES;
+  const labelTypes = Array.isArray(compatibility.label_types)
+    ? compatibility.label_types
+    : [];
+  const labelType = (labelTypes[0] as LabelType | undefined) ?? 'regression';
+  const allowedConverters = Array.isArray(compatibility.supported_converters)
+    ? compatibility.supported_converters
+    : [];
+  const preferredConverter =
+    catalogModel.default_converter ??
+    allowedConverters[0] ??
+    '';
+  const requiredTimeframe =
+    catalogModel.granularity ??
+    compatibility.timeframes?.[0] ??
+    '1m';
+  return {
+    key: catalogModel.key ?? activation?.model_name ?? '',
+    displayName: catalogModel.display_name ?? catalogModel.key ?? activation?.model_name ?? '—',
+    version: activation?.version ?? catalogModel.latest_training?.version ?? '—',
+    family: catalogModel.family ?? '—',
+    requiredTimeframe,
+    minSequenceLength: compatibility.min_sequence_length ?? 0,
+    featureModes,
+    labelType,
+    preferredConverter,
+    allowedConverters,
+    requiredFeatures: [],
+    recommendedFeatures: [],
+    expectedFeatureTypes: undefined,
+    missingValueTolerance: undefined,
+    requiresMultiscaleBuckets: false,
+    notes: compatibility.notes ?? undefined
+  };
+}
+
+function buildConverterOptions(
+  converters: ApiDatasetConverter[],
+  currentModel: CurrentModelInfo | null
+): ConverterOption[] {
+  const fallbackModes = currentModel?.featureModes?.length ? currentModel.featureModes : DEFAULT_FEATURE_MODES;
+  return converters
+    .map((converter) => {
+      const id = converter.id ?? '';
+      if (!id) {
+        return null;
+      }
+      const supportedGranularities = converter.supported_granularities ?? [];
+      const supportsMinute = supportedGranularities.some((gran) => supportsMinuteGranularity(gran));
+      return {
+        id,
+        label: converter.label ?? id,
+        description: converter.description ?? undefined,
+        supportedModes: fallbackModes,
+        supportsMinuteGranularity: supportsMinute,
+        allowedFamilies: converter.allowed_families ?? undefined
+      };
+    })
+    .filter((entry): entry is ConverterOption => Boolean(entry));
+}
+
+function resolveActiveCatalogModel(
+  models: ApiCatalogModel[],
+  activation: ActivationOverview | null
+) {
+  if (!activation?.model_name) {
+    return null;
+  }
+  const direct = models.find((model) => model.key === activation.model_name);
+  if (direct) {
+    return direct;
+  }
+  return models.find((model) => model.registry_model_name === activation.model_name) ?? null;
 }
 
 function statusLabel(status: CompatibilityStatus) {
@@ -550,9 +707,12 @@ function DatasetWorkbench() {
     defaultInterval: string;
     sequenceLength: number;
   } | null>(null);
+  const [symbolFilter, setSymbolFilter] = useState('');
+  const [timeframeFilter, setTimeframeFilter] = useState('');
+  const [converterOptions, setConverterOptions] = useState<ConverterOption[]>([]);
 
   const datasetFromSplit = useCallback(
-    (split: CachedDatasetSplit): DatasetRow => {
+    (split: CachedDatasetSplit, converters: ConverterOption[]): DatasetRow => {
       const schema: FeatureField[] = (split.features ?? []).map((name) => ({
         name,
         type: 'number'
@@ -572,7 +732,7 @@ function DatasetWorkbench() {
         featureMode: 'tabular',
         labelType: 'regression',
         converterId: null,
-        converters: [],
+        converters,
         schema,
         multiscaleBuckets: [],
         startAt: split.startAt,
@@ -590,10 +750,13 @@ function DatasetWorkbench() {
     let cancelled = false;
     async function hydrate() {
       try {
-        const [modelResponse, splitsResponse] = await Promise.all([
+        const [modelResponse, catalogResponse, splitsResponse] = await Promise.all([
           // Backend returns a list for models/current; we only use it optionally
           // Keep type broad to avoid runtime issues when mapping fields.
           modelOpsClient.get<any>('models/current'),
+          modelOpsClient.get<ModelCatalogResponse>('model_catalog', {
+            query: { supported: 'true' }
+          }),
           modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits')
         ]);
 
@@ -601,11 +764,25 @@ function DatasetWorkbench() {
           return;
         }
 
-        // Current model mapping (optional): many fields used for compatibility are
-        // unavailable from the activation overview; leave as null until extended.
-        setCurrentModel((modelResponse as CurrentModelResponse)?.currentModel ?? null);
+        const directModel = (modelResponse as CurrentModelResponse)?.currentModel ?? null;
+        const activationList = Array.isArray(modelResponse)
+          ? (modelResponse as ActivationOverview[])
+          : [];
+        const activation = activationList[0] ?? null;
+        const catalogModels = (catalogResponse.models ?? []) as ApiCatalogModel[];
+        const activeCatalog = resolveActiveCatalogModel(catalogModels, activation);
+        const resolvedCurrentModel = directModel ?? buildCurrentModel(activation, activeCatalog);
+        const converters = buildConverterOptions(
+          (catalogResponse.converters ?? []) as ApiDatasetConverter[],
+          resolvedCurrentModel
+        );
 
-        const normalised = (splitsResponse.splits ?? []).map(datasetFromSplit);
+        setCurrentModel(resolvedCurrentModel);
+        setConverterOptions(converters);
+
+        const normalised = (splitsResponse.splits ?? []).map((split) =>
+          datasetFromSplit(split, converters)
+        );
         setDatasets(normalised);
         // 不再自动选中首条分片，保持用户选择自由
         setSyntheticEnabled(Boolean((splitsResponse as any).syntheticEnabled ?? (splitsResponse as any).synthetic_enabled));
@@ -634,6 +811,45 @@ function DatasetWorkbench() {
     () => datasets.find((dataset) => dataset.id === selectedDatasetId) ?? null,
     [datasets, selectedDatasetId]
   );
+  const availableSymbols = useMemo(() => {
+    const set = new Set<string>();
+    datasets.forEach((dataset) => {
+      if (dataset.symbol) {
+        set.add(dataset.symbol);
+      }
+    });
+    return Array.from(set).sort();
+  }, [datasets]);
+  const availableTimeframes = useMemo(() => {
+    const set = new Set<string>();
+    datasets.forEach((dataset) => {
+      if (dataset.timeframe) {
+        set.add(dataset.timeframe);
+      }
+    });
+    return Array.from(set).sort((a, b) => {
+      const aIndex = TIMEFRAME_ORDER.indexOf(a);
+      const bIndex = TIMEFRAME_ORDER.indexOf(b);
+      if (aIndex === -1 || bIndex === -1) {
+        return a.localeCompare(b);
+      }
+      return aIndex - bIndex;
+    });
+  }, [datasets]);
+  const filteredDatasets = useMemo(() => {
+    const symbolQuery = symbolFilter.trim().toLowerCase();
+    const timeframeQuery = timeframeFilter.trim().toLowerCase();
+    return datasets.filter((dataset) => {
+      const symbolMatch = symbolQuery
+        ? dataset.symbol.toLowerCase().includes(symbolQuery) ||
+          dataset.name.toLowerCase().includes(symbolQuery)
+        : true;
+      const timeframeMatch = timeframeQuery
+        ? dataset.timeframe.toLowerCase().includes(timeframeQuery)
+        : true;
+      return symbolMatch && timeframeMatch;
+    });
+  }, [datasets, symbolFilter, timeframeFilter]);
 
   const minuteModel = isMinuteLevelModel(currentModel);
 
@@ -839,7 +1055,9 @@ function DatasetWorkbench() {
       setSyntheticEnabled(next);
       setLoading(true);
       const splitsResponse = await modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits');
-      const normalised = (splitsResponse.splits ?? []).map(datasetFromSplit);
+      const normalised = (splitsResponse.splits ?? []).map((split) =>
+        datasetFromSplit(split, converterOptions)
+      );
       setDatasets(normalised);
     } catch (err) {
       console.error('Failed to toggle synthetic', err);
@@ -959,7 +1177,7 @@ function DatasetWorkbench() {
       if (created.length === 0) {
         throw new Error('no split created');
       }
-      const records = created.map(datasetFromSplit);
+      const records = created.map((split) => datasetFromSplit(split, converterOptions));
       setDatasets((prev) => {
         const existing = prev.filter((d) => !records.some((record) => record.id === d.id));
         return [...records, ...existing];
@@ -1065,6 +1283,53 @@ function DatasetWorkbench() {
               生成训练分片
             </button>
           </div>
+          <div className={styles.filterRow}>
+            <label className={styles.filterField}>
+              交易对
+              <input
+                value={symbolFilter}
+                onChange={(event) => setSymbolFilter(event.target.value)}
+                placeholder="输入交易对或关键字"
+                list="dataset-symbol-hints"
+                className={styles.filterInput}
+              />
+              {availableSymbols.length ? (
+                <datalist id="dataset-symbol-hints">
+                  {availableSymbols.map((symbol) => (
+                    <option key={symbol} value={symbol} />
+                  ))}
+                </datalist>
+              ) : null}
+            </label>
+            <label className={styles.filterField}>
+              时间粒度
+              <input
+                value={timeframeFilter}
+                onChange={(event) => setTimeframeFilter(event.target.value)}
+                placeholder="例如 1m"
+                list="dataset-timeframe-hints"
+                className={styles.filterInput}
+              />
+              {availableTimeframes.length ? (
+                <datalist id="dataset-timeframe-hints">
+                  {availableTimeframes.map((timeframe) => (
+                    <option key={timeframe} value={timeframe} />
+                  ))}
+                </datalist>
+              ) : null}
+            </label>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                setSymbolFilter('');
+                setTimeframeFilter('');
+              }}
+              disabled={!symbolFilter && !timeframeFilter}
+            >
+              清空筛选
+            </button>
+          </div>
           <div className={styles.toggleWrapper}>
             <label>
               <input type="checkbox" checked={syntheticEnabled} onChange={handleToggleSynthetic} /> 合成数据
@@ -1077,6 +1342,8 @@ function DatasetWorkbench() {
           <Text className={styles.error}>{error}</Text>
         ) : datasets.length === 0 ? (
           <Text tone="muted">尚未缓存任何数据集，请先生成缓存分片。</Text>
+        ) : filteredDatasets.length === 0 ? (
+          <Text tone="muted">没有匹配筛选条件的数据集。</Text>
         ) : (
           <div className={styles.tableWrapper}>
             <table className={styles.table}>
@@ -1093,7 +1360,7 @@ function DatasetWorkbench() {
                 </tr>
               </thead>
               <tbody>
-                {datasets.map((dataset) => (
+                {filteredDatasets.map((dataset) => (
                   <tr key={dataset.id} className={clsx(selectedDatasetId === dataset.id && styles.activeRow)}>
                     <td>
                       <div className={styles.datasetName}>{dataset.name}</div>
