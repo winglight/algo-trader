@@ -196,23 +196,34 @@ class Trainer:
                 cache_id=validation_cache_id,
             )
 
+        prepared_test: Sequence[Mapping[str, object]] = tuple()
+        if explicit_val and isinstance(explicit_val, Sequence):
+            try:
+                test_cache_id = _resolve_unique_cache_id(DatasetSplit.TEST)
+                prepared_test = self._dataset_manager.load_cached_split(
+                    DatasetSplit.TEST,
+                    cache_id=test_cache_id,
+                )
+            except FileNotFoundError:
+                prepared_test = tuple()
+        else:
             test_cache_id = _resolve_unique_cache_id(DatasetSplit.TEST)
             prepared_test = self._dataset_manager.load_cached_split(
                 DatasetSplit.TEST,
                 cache_id=test_cache_id,
             )
 
-            self._artifacts.prepared_splits = {
-                DatasetSplit.TRAIN: prepared_train,
-                DatasetSplit.VALIDATION: prepared_val,
-                DatasetSplit.TEST: prepared_test,
-            }
+        self._artifacts.prepared_splits = {
+            DatasetSplit.TRAIN: prepared_train,
+            DatasetSplit.VALIDATION: prepared_val,
+            DatasetSplit.TEST: prepared_test,
+        }
 
-            metrics = {
-                "train_rows": len(prepared_train),
-                "validation_rows": len(prepared_val),
-                "test_rows": len(prepared_test),
-                "fusion_strategy": fusion_config.strategy.value,
+        metrics = {
+            "train_rows": len(prepared_train),
+            "validation_rows": len(prepared_val),
+            "test_rows": len(prepared_test),
+            "fusion_strategy": fusion_config.strategy.value,
             "news_features_enabled": fusion_config.enable_news_features,
             "news_weight": fusion_config.resolved_news_weight(),
             "news_confidence_threshold": fusion_config.confidence_threshold,
