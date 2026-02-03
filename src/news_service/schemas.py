@@ -253,6 +253,50 @@ class NewsSeedRequest(BaseModel):
     )
 
 
+class NewsLlmSignalRequest(BaseModel):
+    """Request payload used to generate LLM-backed trading signals."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    prompt_id: Optional[str] = Field(default=None, alias="promptId")
+    symbol: Optional[str] = Field(default=None, description="Symbol to generate signals for")
+    sample: Optional[str] = Field(default=None, description="Optional manual sample to include in the prompt")
+    max_news_items: int = Field(
+        default=10,
+        ge=1,
+        le=50,
+        alias="maxNewsItems",
+        description="Maximum number of news items to include in the prompt",
+    )
+
+
+class NewsLlmSignalEntry(BaseModel):
+    """Structured trading signal derived from the LLM response."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    signal_id: str = Field(alias="signalId")
+    symbol: str
+    action: str
+    qty: Optional[float] = None
+    sl: Optional[float] = None
+    tp: Optional[float] = None
+    strategy: Optional[str] = None
+    confidence: Optional[float] = None
+
+
+class NewsLlmSignalResponse(BaseModel):
+    """Response payload returned after generating LLM signals."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool
+    message: str
+    prompt_id: Optional[str] = Field(default=None, alias="promptId")
+    symbol: Optional[str] = None
+    signals: list[NewsLlmSignalEntry] = Field(default_factory=list)
+
+
 __all__ = [
     "NewsQuery",
     "NewsItem",
@@ -277,4 +321,7 @@ __all__ = [
     "LabelDistributionEntry",
     "NewsSeedItem",
     "NewsSeedRequest",
+    "NewsLlmSignalEntry",
+    "NewsLlmSignalRequest",
+    "NewsLlmSignalResponse",
 ]
