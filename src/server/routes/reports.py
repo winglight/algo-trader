@@ -21,6 +21,38 @@ def _get_reports_dir() -> Path:
     return Path("reports").resolve()
 
 
+def _extract_manifest_items(content: str) -> list[dict[str, object]] | None:
+    prefix = "window.reportManifest"
+    if prefix not in content:
+        return None
+    array_start = content.find("[")
+    array_end = content.rfind("]")
+    if array_start == -1 or array_end == -1 or array_end <= array_start:
+        return None
+    json_part = content[array_start : array_end + 1]
+    try:
+        data = json.loads(json_part)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    return None
+
+
+def _serialize_manifest_items(items: list[dict[str, object]]) -> str:
+    return f"window.reportManifest = {json.dumps(items, ensure_ascii=False, indent=2)};"
+
+
+def _build_manifest_removal_ids(report_id: str) -> set[str]:
+    normalized = report_id.strip()
+    candidates = {normalized}
+    stem = Path(normalized).stem
+    candidates.add(stem)
+    if not normalized.endswith(".json"):
+        candidates.add(f"{normalized}.json")
+    return {candidate for candidate in candidates if candidate}
+
+
 @router.delete("/{report_id}")
 async def delete_report(report_id: str) -> Response:
     """Delete a simulation report by its ID (filename)."""
@@ -36,39 +68,33 @@ async def delete_report(report_id: str) -> Response:
     if manifest_path.exists():
         try:
             content = manifest_path.read_text(encoding="utf-8")
-            # Format: window.reportManifest = [...];
-            prefix = "window.reportManifest = "
-            suffix = ";"
-            if content.startswith(prefix) and content.strip().endswith(suffix):
-                json_part = content[len(prefix) : -1]
-                try:
-                    manifest = json.loads(json_part)
-                    # Filter out the deleted report
-                    # The ID in manifest is usually the filename (e.g. "Strategy_Symbol_Timestamp")
+            manifest = _extract_manifest_items(content)
+            if manifest is None:
+                LOGGER.warning("Failed to parse data_manifest.js")
+            else:
+                removal_ids = _build_manifest_removal_ids(report_id)
+                new_manifest = [
+                    item
+                    for item in manifest
+                    if str(item.get("id", "")).strip() not in removal_ids
+                ]
+                if len(new_manifest) == len(manifest):
                     new_manifest = [
-                        item for item in manifest if item.get("id") != report_id
+                        item
+                        for item in manifest
+                        if all(
+                            candidate not in str(item.get("id", ""))
+                            for candidate in removal_ids
+                        )
                     ]
-                    
-                    if len(new_manifest) < len(manifest):
-                        # Write back
-                        new_content = f"{prefix}{json.dumps(new_manifest, ensure_ascii=False, indent=2)}{suffix}"
-                        manifest_path.write_text(new_content, encoding="utf-8")
-                    else:
-                        # Try to match by filename if ID didn't match
-                        # report_id might be "strategy_symbol..." but manifest id might be full path or different
-                        # Let's try to match by partial ID or filename
-                        filtered = [
-                            item for item in manifest 
-                            if item.get("id") != report_id and report_id not in item.get("id", "")
-                        ]
-                        if len(filtered) < len(manifest):
-                             new_content = f"{prefix}{json.dumps(filtered, ensure_ascii=False, indent=2)}{suffix}"
-                             manifest_path.write_text(new_content, encoding="utf-8")
-                             LOGGER.info(f"Updated manifest removing {report_id}")
-                except json.JSONDecodeError:
-                    LOGGER.warning("Failed to parse data_manifest.js")
+                if len(new_manifest) < len(manifest):
+                    manifest_path.write_text(
+                        _serialize_manifest_items(new_manifest),
+                        encoding="utf-8",
+                    )
+                    LOGGER.info("Updated manifest removing %s", report_id)
         except Exception as exc:
-            LOGGER.error(f"Error updating manifest: {exc}")
+            LOGGER.error("Error updating manifest: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to update report manifest",

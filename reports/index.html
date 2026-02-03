@@ -1060,7 +1060,8 @@
 
         function formatHoldingTimeSeconds(seconds) {
             if (!Number.isFinite(seconds)) return '-';
-            let remaining = Math.max(0, Math.floor(seconds));
+            const negative = seconds < 0;
+            let remaining = Math.abs(Math.floor(seconds));
             const days = Math.floor(remaining / 86400);
             remaining %= 86400;
             const hours = Math.floor(remaining / 3600);
@@ -1072,7 +1073,8 @@
             if (hours > 0) result += `${hours}h `;
             if (minutes > 0) result += `${minutes}m `;
             if (secs > 0 || result === '') result += `${secs}s`;
-            return result.trim();
+            const trimmed = result.trim();
+            return negative ? `-${trimmed}` : trimmed;
         }
 
         function sanitizeFilePart(value) {
