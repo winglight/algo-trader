@@ -29,9 +29,25 @@ def build_split_cache_id(symbol: str, interval: str, split: str) -> str:
 
 def parse_split_cache_id(value: str) -> tuple[str, str, str] | None:
     parts = value.split(ID_DELIMITER)
-    if len(parts) != 3:
+    if len(parts) < 3:
         return None
     return parts[0], parts[1], parts[2]
+
+
+def build_windowed_cache_id(
+    symbol: str,
+    interval: str,
+    split: str,
+    *,
+    start_at: datetime | None,
+    end_at: datetime | None,
+) -> str:
+    base = build_split_cache_id(symbol, interval, split)
+    if start_at is None or end_at is None:
+        return base
+    start_ts = int(start_at.timestamp())
+    end_ts = int(end_at.timestamp())
+    return f"{base}{ID_DELIMITER}{start_ts}-{end_ts}"
 
 
 def build_cache_filename(cache_id: str, fmt: str) -> str:
@@ -218,4 +234,136 @@ def find_cached_split_path(cache_path: Path, split: str) -> Path | None:
         candidate = cache_path / f"{split}{suffix}"
         if candidate.exists():
             return candidate
+    return None
+
+
+def resolve_latest_cache_id(
+    cache_path: Path,
+    *,
+    symbol: str,
+    interval: str,
+    split: str,
+) -> str | None:
+    candidates: list[tuple[datetime, str]] = []
+    norm_symbol = str(symbol).strip().lower()
+    norm_interval = str(interval).strip().lower()
+    norm_split = str(split).strip().lower()
+    for path in iter_cached_split_files(cache_path):
+        metadata = load_split_metadata(path)
+        if not metadata:
+            continue
+        if str(metadata.get("symbol", "")).strip().lower() != norm_symbol:
+            continue
+        if str(metadata.get("interval", "")).strip().lower() != norm_interval:
+            continue
+        if str(metadata.get("split", "")).strip().lower() != norm_split:
+            continue
+        created_value = metadata.get("createdAt") or metadata.get("created_at")
+        created_at = normalise_timestamp(created_value)
+        if created_at is None:
+            created_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        candidates.append((created_at, path.stem))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+    base_id = build_split_cache_id(symbol, interval, split)
+    fallback = find_cached_split_path(cache_path, base_id)
+    if fallback is not None:
+        return fallback.stem
+    return None
+
+
+def list_cached_split_candidates(
+    cache_path: Path,
+    *,
+    symbol: str,
+    interval: str,
+    split: str,
+) -> list[Mapping[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    norm_symbol = str(symbol).strip().lower()
+    norm_interval = str(interval).strip().lower()
+    norm_split = str(split).strip().lower()
+    for path in iter_cached_split_files(cache_path):
+        metadata = load_split_metadata(path)
+        if metadata:
+            if str(metadata.get("symbol", "")).strip().lower() != norm_symbol:
+                continue
+            if str(metadata.get("interval", "")).strip().lower() != norm_interval:
+                continue
+            if str(metadata.get("split", "")).strip().lower() != norm_split:
+                continue
+            created_value = metadata.get("createdAt") or metadata.get("created_at")
+            created_at = normalise_timestamp(created_value)
+            if created_at is None:
+                created_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+            candidates.append(
+                {
+                    "id": path.stem,
+                    "created_at": created_at,
+                    "start_at": normalise_timestamp(metadata.get("startAt") or metadata.get("start_at")),
+                    "end_at": normalise_timestamp(metadata.get("endAt") or metadata.get("end_at")),
+                }
+            )
+            continue
+        parsed = parse_split_cache_id(path.stem)
+        if not parsed:
+            continue
+        parsed_symbol, parsed_interval, parsed_split = parsed
+        if parsed_symbol != norm_symbol or parsed_interval != norm_interval or parsed_split != norm_split:
+            continue
+        created_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        candidates.append(
+            {
+                "id": path.stem,
+                "created_at": created_at,
+                "start_at": None,
+                "end_at": None,
+            }
+        )
+    candidates.sort(key=lambda item: item["created_at"], reverse=True)
+    return candidates
+
+
+def resolve_cache_id_for_window(
+    cache_path: Path,
+    *,
+    symbol: str,
+    interval: str,
+    split: str,
+    start_at: Any,
+    end_at: Any,
+) -> str | None:
+    requested_start = normalise_timestamp(start_at)
+    requested_end = normalise_timestamp(end_at)
+    if requested_start is None or requested_end is None:
+        return None
+    candidates: list[tuple[datetime, str]] = []
+    norm_symbol = str(symbol).strip().lower()
+    norm_interval = str(interval).strip().lower()
+    norm_split = str(split).strip().lower()
+    for path in iter_cached_split_files(cache_path):
+        metadata = load_split_metadata(path)
+        if not metadata:
+            continue
+        if str(metadata.get("symbol", "")).strip().lower() != norm_symbol:
+            continue
+        if str(metadata.get("interval", "")).strip().lower() != norm_interval:
+            continue
+        if str(metadata.get("split", "")).strip().lower() != norm_split:
+            continue
+        meta_start = normalise_timestamp(metadata.get("startAt") or metadata.get("start_at"))
+        meta_end = normalise_timestamp(metadata.get("endAt") or metadata.get("end_at"))
+        if meta_start is None or meta_end is None:
+            continue
+        if meta_start != requested_start or meta_end != requested_end:
+            continue
+        created_value = metadata.get("createdAt") or metadata.get("created_at")
+        created_at = normalise_timestamp(created_value)
+        if created_at is None:
+            created_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        candidates.append((created_at, path.stem))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
     return None

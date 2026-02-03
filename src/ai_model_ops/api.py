@@ -31,7 +31,7 @@ from .dependencies import (
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .dataset_cache import (
-    build_split_cache_id,
+    build_windowed_cache_id,
     extract_feature_names,
     find_cached_split_path,
     infer_time_bounds,
@@ -1046,7 +1046,13 @@ async def create_dataset_split(
             "Failed to prepare dataset split",
         ) from exc
 
-    cache_id = build_split_cache_id(payload.symbol, payload.interval, payload.split)
+    cache_id = build_windowed_cache_id(
+        payload.symbol,
+        payload.interval,
+        payload.split,
+        start_at=start_at,
+        end_at=end_at,
+    )
     cache_path = manager.cache_split(dataset_split, cache_id=cache_id)
     dataset = manager.get_split(dataset_split)
     created_at = datetime.now(UTC)

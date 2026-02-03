@@ -35,7 +35,7 @@ converters:
   - key: ohlcv_enriched
     label: 扩展特征 OHLCV
     description: 在标准 OHLCV 基础上附加技术指标与日历特征。
-    supported_granularities: [5m, 15m, 1h, 4h, 1d]
+    supported_granularities: [1m, 5m, 15m, 1h, 4h, 1d]
   - key: lob_depth_snapshot
     label: LOB 深度快照
     description: 聚合 N 层限价单簿，提供逐价位的深度与成交量特征。
@@ -44,7 +44,7 @@ converters:
   - key: feature_window_aggregator
     label: 窗口特征聚合
     description: 从 OHLCV 序列生成滑动窗口特征向量用于传统机器学习。
-    supported_granularities: [5m, 15m, 1h]
+    supported_granularities: [1m, 5m, 15m, 1h]
   - key: rl_market_environment
     label: 单资产交易环境
     description: 基于历史行情重放的强化学习交易环境。
@@ -59,7 +59,7 @@ models:
     display_name: Temporal Fusion Transformer
     family: timeseries
     status: production
-    required_granularity: 1h
+    required_granularity: 1m
     default_converter: ohlcv_enriched
     capabilities:
       - key: multistep_forecast
@@ -69,7 +69,7 @@ models:
         label: 注意力解释
         description: 内置注意力权重便于解释模型。
     compatibility:
-      timeframes: [1h, 30m]
+      timeframes: [1h, 30m, 15m, 5m, 1m]
       min_sequence_length: 168
       feature_modes: [ohlcv, technical_indicators]
       label_types: [regression, classification]
@@ -80,7 +80,7 @@ models:
     display_name: PatchTST
     family: timeseries
     status: beta
-    required_granularity: 1h
+    required_granularity: 1m
     default_converter: ohlcv_enriched
     capabilities:
       - key: long_horizon
@@ -90,7 +90,7 @@ models:
         label: 协变量支持
         description: 支持多变量输入与多步输出。
     compatibility:
-      timeframes: [1h, 30m, 15m]
+      timeframes: [1h, 30m, 15m, 5m, 1m]
       min_sequence_length: 256
       feature_modes: [ohlcv, technical_indicators]
       label_types: [regression]
@@ -101,7 +101,7 @@ models:
     display_name: N-HiTS
     family: timeseries
     status: beta
-    required_granularity: 1h
+    required_granularity: 1m
     default_converter: ohlcv_standard
     capabilities:
       - key: multiseason
@@ -110,7 +110,7 @@ models:
         label: 轻量部署
         description: 网络结构紧凑，适合低延迟推理。
     compatibility:
-      timeframes: [1h, 30m, 15m]
+      timeframes: [1h, 30m, 15m, 5m, 1m]
       min_sequence_length: 128
       feature_modes: [ohlcv]
       label_types: [regression]
@@ -141,7 +141,7 @@ models:
     display_name: Informer
     family: timeseries
     status: experimental
-    required_granularity: 1h
+    required_granularity: 1m
     default_converter: ohlcv_enriched
     capabilities:
       - key: probabilistic
@@ -149,7 +149,7 @@ models:
       - key: long_horizon
         label: 长序列建模
     compatibility:
-      timeframes: [1h, 30m]
+      timeframes: [1h, 30m, 15m, 5m, 1m]
       min_sequence_length: 192
       feature_modes: [ohlcv, technical_indicators]
       label_types: [regression]
@@ -160,7 +160,7 @@ models:
     display_name: Autoformer
     family: timeseries
     status: experimental
-    required_granularity: 1h
+    required_granularity: 1m
     default_converter: ohlcv_enriched
     capabilities:
       - key: decomposition
@@ -168,7 +168,7 @@ models:
       - key: autocorrelation
         label: 自相关注意力
     compatibility:
-      timeframes: [1h, 30m]
+      timeframes: [1h, 30m, 15m, 5m, 1m]
       min_sequence_length: 192
       feature_modes: [ohlcv]
       label_types: [regression]
@@ -179,7 +179,7 @@ models:
     display_name: LightGBM Alpha Model
     family: machine_learning
     status: production
-    required_granularity: 1h
+    required_granularity: 1m
     default_converter: feature_window_aggregator
     capabilities:
       - key: explainable
@@ -187,7 +187,7 @@ models:
       - key: tabular
         label: 结构化特征
     compatibility:
-      timeframes: [1h, 30m]
+      timeframes: [1h, 30m, 15m, 5m, 1m]
       min_sequence_length: 64
       feature_modes: [tabular]
       label_types: [classification, regression]
