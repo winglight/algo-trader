@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
-
 from src.database.repository import BaseRepository
 from src.database.settings import RetryPolicy
 

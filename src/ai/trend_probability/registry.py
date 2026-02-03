@@ -135,7 +135,10 @@ class TrendModelRegistry:
                 )
             latest_metadata: Mapping[str, Any] | None = None
             if latest_version is not None:
-                latest_metadata = self._build_version_metadata(model_name, latest_version)
+                latest_metadata = dict(
+                    self._build_version_metadata(model_name, latest_version)
+                )
+                latest_metadata.setdefault("version", str(latest_version.version))
             display_name = None
             if latest_metadata and isinstance(latest_metadata, Mapping):
                 display_name = latest_metadata.get("display_name") or latest_metadata.get("name")
@@ -145,7 +148,7 @@ class TrendModelRegistry:
                 {
                     "name": model_name,
                     "display_name": display_name,
-                    "latest_version": latest_version.version if latest_version else None,
+                    "latest_version": str(latest_version.version) if latest_version else None,
                     "latest_version_metadata": latest_metadata,
                 }
             )

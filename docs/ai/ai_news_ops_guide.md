@@ -38,7 +38,7 @@ conda install -y pytorch torchvision torchaudio pytorch-cuda=12.4 -c pytorch -c 
 生成的切片会被缓存到本地（`data/cache/trend/...`）。
 *   训练程序会自动检测并加载这些缓存的切片。
 *   **关键点**：你必须分别生成 `train`, `validation`, `test` 三种类型的切片，且保证它们的 Symbol 和 Interval 一致。训练脚本会自动扫描这些文件。
-*   这就意味着你不需要在训练命令中再次指定时间范围，只需确保 Symbol 和 Interval 一致即可。
+*   训练命令只按 `symbol + interval + split` 匹配缓存分片；若未找到或匹配到多个，会直接报错提示清理或重建。
 *   `lookback` 仅影响分片生成时的窗口长度，用于缓存元数据展示；它与训练命令中的 `--rows` 无关。
 
 ---
@@ -48,23 +48,23 @@ conda install -y pytorch torchvision torchaudio pytorch-cuda=12.4 -c pytorch -c 
 准备好数据集后，使用 CLI 脚本启动训练任务。
 
 ### 2.1 启动训练
-运行以下命令：
+运行以下命令（确保 `--symbol` 与 `--timeframe` 与已缓存分片完全一致）：
 
 ```bash
 python scripts/ai/train_trend_model.py train \
   --model tft \
   --symbol MNQ \
-  --timeframe 1h \
+  --timeframe 1m \
   --rows 1000
 ```
 
-`--rows` 仅用于无缓存分片时生成合成数据，与 Dataset Workbench 的 `lookback` 不是同一个字段；当使用缓存分片训练时，`--rows` 会被忽略且可使用默认值。
+`--rows` 仅用于合成数据调试，与 Dataset Workbench 的 `lookback` 不是同一个字段；使用缓存分片训练时可以保持默认值。
 
 **可用参数列表（CLI）**
 - `--model`：模型标识（见下方“支持的模型标识”）
 - `--config`：显式指定配置文件路径（YAML）
 - `--symbol`：训练交易对（默认 `BTC-USDT`）
-- `--timeframe`：时间粒度（默认 `1h`）
+- `--timeframe`：时间粒度（默认 `1m`）
 - `--rows`：合成数据行数（仅当无缓存分片时生效，默认 256）
 - `--job-id`：可选复用的任务 ID
 - `--output-dir`：训练摘要输出目录（默认 `training_summaries`）
@@ -94,13 +94,13 @@ python scripts/ai/train_trend_model.py train \
 
 | 模型标识 | 支持 timeframes | 需要的数据与格式 | 输出格式 | 特色 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| tft | 1h, 30m | `ohlcv_enriched` / `ohlcv_standard`：OHLCV + 技术指标 + 日历 | 回归预测 `predictions[]` + 指标 `metrics` | 多步预测、注意力解释 | 需稳定日历/节假日特征 |
-| patchtst | 1h, 30m, 15m | `ohlcv_enriched`：OHLCV + 技术指标 | 回归预测 `predictions[]` + 指标 `metrics` | 长序列建模 | 建议正则化/归一化 |
-| nhits | 1h, 30m, 15m | `ohlcv_standard`：基础 OHLCV | 回归预测 `predictions[]` + 指标 `metrics` | 轻量、低延迟 | 建议差分与标准化 |
-| informer | 1h, 30m | `ohlcv_enriched`：OHLCV + 技术指标 | 回归预测 `predictions[]` + 指标 `metrics` | 概率预测、长序列 | 建议 warmup |
-| autoformer | 1h, 30m | `ohlcv_enriched` / `ohlcv_standard` | 回归预测 `predictions[]` + 指标 `metrics` | 时序分解 | 对数据质量敏感 |
+| tft | 1m, 5m, 15m, 30m, 1h | `ohlcv_enriched` / `ohlcv_standard`：OHLCV + 技术指标 + 日历 | 回归预测 `predictions[]` + 指标 `metrics` | 多步预测、注意力解释 | 需稳定日历/节假日特征 |
+| patchtst | 1m, 5m, 15m, 30m, 1h | `ohlcv_enriched`：OHLCV + 技术指标 | 回归预测 `predictions[]` + 指标 `metrics` | 长序列建模 | 建议正则化/归一化 |
+| nhits | 1m, 5m, 15m, 30m, 1h | `ohlcv_standard`：基础 OHLCV | 回归预测 `predictions[]` + 指标 `metrics` | 轻量、低延迟 | 建议差分与标准化 |
+| informer | 1m, 5m, 15m, 30m, 1h | `ohlcv_enriched`：OHLCV + 技术指标 | 回归预测 `predictions[]` + 指标 `metrics` | 概率预测、长序列 | 建议 warmup |
+| autoformer | 1m, 5m, 15m, 30m, 1h | `ohlcv_enriched` / `ohlcv_standard` | 回归预测 `predictions[]` + 指标 `metrics` | 时序分解 | 对数据质量敏感 |
 | deeplob | 1m, 30s, 10s | `lob_depth_snapshot`：N 层盘口深度快照 | 分类 `probabilities[]` + 指标 `metrics` | 高频、微观价格 | 需去噪对齐撮合时间 |
-| lightgbm | 1h, 30m | `feature_window_aggregator` / `ohlcv_enriched`：窗口化特征表或扩展 OHLCV | 回归/分类 `predictions[]` + 重要性 | 可解释、特征重要性 | 建议做特征筛选 |
+| lightgbm | 1m, 5m, 15m, 30m, 1h | `feature_window_aggregator` / `ohlcv_enriched`：窗口化特征表或扩展 OHLCV | 回归/分类 `predictions[]` + 重要性 | 可解释、特征重要性 | 建议做特征筛选 |
 | finrl | 1h, 4h, 1d | `rl_market_environment`：单资产交易环境 | 策略输出（policy）+ 评估指标 | 风险约束、组合优化 | 需配置成本/奖励 |
 | apex_dqn | 5m, 15m | `rl_multi_asset_environment`：多资产环境 | 策略输出（policy）+ 评估指标 | 分布式、离策略 | 需要回放缓冲区 |
 | elegantrl | 15m, 1h | `rl_market_environment` / `rl_multi_asset_environment` | 策略输出（policy）+ 评估指标 | Actor-Critic | 建议 reward shaping |

@@ -13,7 +13,7 @@ from typing import Mapping, Sequence
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
 from src.ai_model_ops.dataset_cache import (
-    build_split_cache_id,
+    build_windowed_cache_id,
     extract_feature_names,
     infer_time_bounds,
     normalise_timestamp,
@@ -125,12 +125,18 @@ def _prepare_dataset_cache(
     if lookback is not None:
         limited = limited[-lookback:]
     manager.prepare_split(limited, split, symbol=symbol, interval=interval)
-    cache_id = build_split_cache_id(symbol, interval, split.value)
-    cache_path = manager.cache_split(split, cache_id=cache_id)
     dataset = manager.get_split(split)
     rows = len(dataset)
     feature_names = extract_feature_names(dataset)
     start_at, end_at = infer_time_bounds(dataset)
+    cache_id = build_windowed_cache_id(
+        symbol,
+        interval,
+        split.value,
+        start_at=start_at,
+        end_at=end_at,
+    )
+    cache_path = manager.cache_split(split, cache_id=cache_id)
     write_split_metadata(
         cache_path,
         symbol=symbol,

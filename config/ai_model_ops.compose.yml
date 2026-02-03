@@ -8,11 +8,11 @@ default_hyperparam_algorithm: bayesian
 data:
   cache_path: data/cache/trend
   default_symbol: MNQ
-  default_interval: 1h
+  default_interval: 1m
   sequence_length: 256
 registry:
-  tracking_uri: file:mlruns
-  registry_uri: file:mlruns
+  tracking_uri: sqlite:///mlflow/mlflow.db
+  registry_uri: sqlite:///mlflow/mlflow.db
   model_name: trend_probability
 news_integration:
   activation_channel: news_service.model.activated

@@ -42,6 +42,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--symbol", default="BTC-USDT", help="Trading pair to model.")
     train_parser.add_argument("--timeframe", default="1h", help="Candle timeframe identifier.")
     train_parser.add_argument("--rows", type=int, default=256, help="Number of synthetic rows when generating mock data")
+    train_parser.add_argument("--start-at", default=None, help="Training window start timestamp (ISO-8601)")
+    train_parser.add_argument("--end-at", default=None, help="Training window end timestamp (ISO-8601)")
     train_parser.add_argument("--job-id", default=None, help="Optional job identifier to reuse.")
     train_parser.add_argument("--output-dir", default="data/training_summaries", help="Directory where summaries should be written")
     train_parser.add_argument(
@@ -137,6 +139,23 @@ def _load_model_config(model: str, config_path: str | None) -> tuple[Mapping[str
     return dict(data), path
 
 
+def _parse_datetime_argument(value: str | None, *, label: str) -> datetime | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise SystemExit(f"Invalid {label} value: {value}") from exc
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _build_training_payload(
     args: argparse.Namespace,
     model_config: Mapping[str, Any],
@@ -144,6 +163,10 @@ def _build_training_payload(
     job_id: str,
 ) -> Mapping[str, Any]:
     now = datetime.now(UTC)
+    start_at = _parse_datetime_argument(args.start_at, label="start-at") or (now - timedelta(days=7))
+    end_at = _parse_datetime_argument(args.end_at, label="end-at") or now
+    if start_at > end_at:
+        raise SystemExit("start-at must be earlier than end-at")
 
     synthetic_rows = int(model_config.get("synthetic_rows", args.rows))
     timeframe = str(model_config.get("timeframe", args.timeframe))
@@ -162,8 +185,8 @@ def _build_training_payload(
     request_payload: MutableMapping[str, Any] = {
         "symbol": symbol,
         "timeframe": timeframe,
-        "start_at": (now - timedelta(days=7)).isoformat(),
-        "end_at": now.isoformat(),
+        "start_at": start_at.isoformat(),
+        "end_at": end_at.isoformat(),
         "features": ["price", "volume", "returns"],
         "synthetic_rows": synthetic_rows,
         "models": models,

@@ -13,7 +13,7 @@ from src.ai_model_ops import schemas
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
-from src.ai_model_ops.dataset_cache import build_split_cache_id
+from src.ai_model_ops.dataset_cache import list_cached_split_candidates
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
 from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
@@ -137,6 +137,31 @@ class Trainer:
         self._fusion_config = fusion_config
         news_window = self._extract_news_signal_window(request)
 
+        def _resolve_unique_cache_id(split: DatasetSplit) -> str:
+            symbol = request.get("symbol")
+            timeframe = request.get("timeframe")
+            if not isinstance(symbol, str) or not symbol or not isinstance(timeframe, str) or not timeframe:
+                raise ValueError("symbol and timeframe are required to resolve cached dataset splits")
+            candidates = list_cached_split_candidates(
+                Path(self._dataset_manager.cache_path),
+                symbol=symbol,
+                interval=timeframe,
+                split=split.value,
+            )
+            if not candidates:
+                raise FileNotFoundError(
+                    f"cached split not found for symbol={symbol} interval={timeframe} split={split.value}"
+                )
+            if len(candidates) > 1:
+                details = ", ".join(
+                    f"{item['id']}[{item['start_at'] or 'unknown'}..{item['end_at'] or 'unknown'}]"
+                    for item in candidates
+                )
+                raise ValueError(
+                    f"multiple cached splits found for symbol={symbol} interval={timeframe} split={split.value}: {details}"
+                )
+            return str(candidates[0]["id"])
+
         # Resolve Train Split
         explicit_train = request.get("train_records")
         if explicit_train and isinstance(explicit_train, Sequence):
@@ -148,35 +173,11 @@ class Trainer:
                 news_signal_window=news_window,
             )
         else:
-            try:
-                symbol = request.get("symbol")
-                timeframe = request.get("timeframe")
-                train_cache_id = None
-                if isinstance(symbol, str) and isinstance(timeframe, str) and symbol and timeframe:
-                    train_cache_id = build_split_cache_id(
-                        symbol,
-                        timeframe,
-                        DatasetSplit.TRAIN.value,
-                    )
-                prepared_train = self._dataset_manager.load_cached_split(
-                    DatasetSplit.TRAIN,
-                    cache_id=train_cache_id,
-                )
-                # Note: When loading from cache, the fusion configuration applied during
-                # generation is preserved in the cached data. The request's fusion config
-                # is effectively ignored for this split.
-            except FileNotFoundError:
-                synthetic_rows = max(
-                    int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
-                    self._loop_config.minimum_rows,
-                )
-                train_records = self._generate_synthetic_records(synthetic_rows)
-                prepared_train = self._dataset_manager.prepare_split(
-                    train_records,
-                    DatasetSplit.TRAIN,
-                    fusion=fusion_config,
-                    news_signal_window=news_window,
-                )
+            train_cache_id = _resolve_unique_cache_id(DatasetSplit.TRAIN)
+            prepared_train = self._dataset_manager.load_cached_split(
+                DatasetSplit.TRAIN,
+                cache_id=train_cache_id,
+            )
 
         # Resolve Validation Split
         explicit_val = request.get("validation_records")
@@ -189,56 +190,17 @@ class Trainer:
                 news_signal_window=news_window,
             )
         else:
-            try:
-                symbol = request.get("symbol")
-                timeframe = request.get("timeframe")
-                validation_cache_id = None
-                if isinstance(symbol, str) and isinstance(timeframe, str) and symbol and timeframe:
-                    validation_cache_id = build_split_cache_id(
-                        symbol,
-                        timeframe,
-                        DatasetSplit.VALIDATION.value,
-                    )
-                prepared_val = self._dataset_manager.load_cached_split(
-                    DatasetSplit.VALIDATION,
-                    cache_id=validation_cache_id,
-                )
-            except FileNotFoundError:
-                # Fallback to synthetic validation derived from synthetic logic or config
-                synthetic_rows = max(
-                    int(request.get("synthetic_rows", self._loop_config.synthetic_rows)),
-                    self._loop_config.minimum_rows,
-                )
-                validation_rows = max(
-                    int(synthetic_rows * self._loop_config.validation_split),
-                    self._loop_config.minimum_rows // 2
-                )
-                validation_records = self._generate_synthetic_records(validation_rows)
-                prepared_val = self._dataset_manager.prepare_split(
-                        validation_records,
-                        DatasetSplit.VALIDATION,
-                        fusion=fusion_config,
-                        news_signal_window=news_window,
-                    )
+            validation_cache_id = _resolve_unique_cache_id(DatasetSplit.VALIDATION)
+            prepared_val = self._dataset_manager.load_cached_split(
+                DatasetSplit.VALIDATION,
+                cache_id=validation_cache_id,
+            )
 
-            # Resolve Test Split (Optional)
-            prepared_test = []
-            try:
-                symbol = request.get("symbol")
-                timeframe = request.get("timeframe")
-                test_cache_id = None
-                if isinstance(symbol, str) and isinstance(timeframe, str) and symbol and timeframe:
-                    test_cache_id = build_split_cache_id(
-                        symbol,
-                        timeframe,
-                        DatasetSplit.TEST.value,
-                    )
-                prepared_test = self._dataset_manager.load_cached_split(
-                    DatasetSplit.TEST,
-                    cache_id=test_cache_id,
-                )
-            except FileNotFoundError:
-                pass  # Test split is optional
+            test_cache_id = _resolve_unique_cache_id(DatasetSplit.TEST)
+            prepared_test = self._dataset_manager.load_cached_split(
+                DatasetSplit.TEST,
+                cache_id=test_cache_id,
+            )
 
             self._artifacts.prepared_splits = {
                 DatasetSplit.TRAIN: prepared_train,
