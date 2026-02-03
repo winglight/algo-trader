@@ -96,6 +96,9 @@ from src.strategy.schedule import StrategySchedule
 
 from src.strategy_service.live_strategy_runner import PredictiveLiveStrategyRunner
 from src.strategy_service.monitoring import StrategyServiceMonitor
+from src.strategy_service.news_trade_execution_repository import (
+    NewsTradeExecutionRepository,
+)
 from src.shared.service_config import ServiceConfigResolver
 
 if TYPE_CHECKING:
@@ -3067,6 +3070,7 @@ class StrategyServiceResources:
     repository: StrategyRepository | None = None
     risk_repository: StrategyRiskSettingsRepository | None = None
     feedback_repository: StrategyFeedbackRepository | None = None
+    news_trade_execution_repository: NewsTradeExecutionRepository | None = None
     redis_manager: RedisClientManager | None = None
     pubsub_channel: PubSubChannel | None = None
     data_layer_manager: DataSourceManagerProtocol | None = None
@@ -4911,6 +4915,11 @@ class StrategyServiceResources:
             if self.feedback_repository is not None:
                 self.shared_dependencies.setdefault(
                     "feedback_repository", self.feedback_repository
+                )
+            if self.news_trade_execution_repository is not None:
+                self.shared_dependencies.setdefault(
+                    "news_trade_execution_repository",
+                    self.news_trade_execution_repository,
                 )
             if self.redis_manager is not None:
                 store = RedisMetricsStore(self.redis_manager)
