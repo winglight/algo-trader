@@ -41,9 +41,50 @@ interface CatalogModel {
   compatibility?: ModelCompatibility;
 }
 
+interface ApiCapabilityTag {
+  key?: string;
+  label?: string;
+  description?: string | null;
+}
+
+interface ApiModelCompatibility {
+  timeframes?: string[];
+  min_sequence_length?: number | null;
+  feature_modes?: string[];
+  label_types?: string[];
+  supported_converters?: string[];
+  notes?: string | null;
+}
+
+interface ApiModelLatestTraining {
+  version?: string;
+  job_id?: string | null;
+  status?: string | null;
+  completed_at?: string | null;
+  metrics?: Record<string, number> | null;
+  dataset_id?: string | null;
+  preferred_converter?: string | null;
+  notes?: string | null;
+  artifact_path?: string | null;
+}
+
+interface ApiCatalogModel {
+  key?: string;
+  display_name?: string;
+  family?: string;
+  granularity?: string;
+  status?: string;
+  default_converter?: string | null;
+  supported?: boolean;
+  documentation_url?: string | null;
+  capabilities?: ApiCapabilityTag[];
+  compatibility?: ApiModelCompatibility | null;
+  latest_training?: ApiModelLatestTraining | null;
+}
+
 interface ModelCatalogResponse {
-  supportedModels: CatalogModel[];
-  generatedAt?: string;
+  models?: ApiCatalogModel[];
+  total?: number;
 }
 
 interface ContextualSection {
@@ -112,6 +153,73 @@ function describeLatestTraining(training?: ModelLatestTraining) {
     .join(' · ');
   const details = training.summary || metricSummary;
   return `最近训练：${statusLabelText} · ${timestamp}${details ? ` · ${details}` : ''}`;
+}
+
+function mapStatus(value?: string): ModelStatus {
+  if (value === 'maintenance' || value === 'deprecated') {
+    return value;
+  }
+  return 'available';
+}
+
+function mapCompatibility(compatibility?: ApiModelCompatibility | null): ModelCompatibility | undefined {
+  if (!compatibility || !compatibility.notes) {
+    return undefined;
+  }
+  return {
+    status: 'warning',
+    message: compatibility.notes ?? undefined
+  };
+}
+
+function mapLatestTraining(latest?: ApiModelLatestTraining | null): ModelLatestTraining | undefined {
+  if (!latest || !latest.version) {
+    return undefined;
+  }
+  const metrics = latest.metrics ?? {};
+  const summary = latest.notes
+    ? latest.notes
+    : Object.entries(metrics)
+        .map(([key, value]) => `${key} ${value}`)
+        .join(' · ');
+  return {
+    modelKey: '',
+    jobId: latest.job_id ?? '',
+    datasetId: latest.dataset_id ?? undefined,
+    finishedAt: latest.completed_at ?? undefined,
+    status: (latest.status as TrainingJobSummary['status']) ?? 'succeeded',
+    metrics,
+    summary: summary || '训练已完成'
+  };
+}
+
+function mapCatalogModel(api: ApiCatalogModel): CatalogModel {
+  const capabilities = Array.isArray(api.capabilities)
+    ? api.capabilities
+        .filter((entry) => entry && typeof entry === 'object')
+        .map((entry) => ({
+          id: entry.key ?? '',
+          label: entry.label ?? entry.key ?? ''
+        }))
+        .filter((entry) => entry.id || entry.label)
+    : [];
+  const latestTraining = mapLatestTraining(api.latest_training ?? null);
+  if (latestTraining) {
+    latestTraining.modelKey = api.key ?? '';
+  }
+  const version = latestTraining?.finishedAt ? (api.latest_training?.version ?? '—') : api.latest_training?.version ?? '—';
+  return {
+    modelKey: api.key ?? '',
+    displayName: api.display_name ?? api.key ?? '—',
+    version,
+    family: api.family ?? '—',
+    status: mapStatus(api.status),
+    capabilities,
+    requiredGranularity: api.granularity ?? '—',
+    defaultConverter: api.default_converter ?? '—',
+    latestTraining,
+    compatibility: mapCompatibility(api.compatibility ?? null)
+  };
 }
 
 function updateLatestTraining(
@@ -231,15 +339,8 @@ function ModelComparison() {
       const response = await modelOpsClient.get<ModelCatalogResponse>('model_catalog', {
         query: { supported: 'true' }
       });
-      const supported = response.supportedModels ?? [];
-      setModels(
-        supported.map((model) => ({
-          ...model,
-          capabilities: model.capabilities ?? [],
-          compatibility: model.compatibility ?? undefined,
-          latestTraining: model.latestTraining ?? undefined
-        }))
-      );
+      const supported = response.models ?? [];
+      setModels(supported.map(mapCatalogModel).filter((model) => model.modelKey));
       setCatalogStatus('ready');
     } catch (error) {
       console.warn('Failed to load model catalog', error);

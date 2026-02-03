@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import json
+import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Protocol
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 try:
@@ -22,7 +23,15 @@ from fastapi import Depends
 
 from . import schemas
 from .news_integration import NewsActivationBridge, NewsModelCatalog
-from .runtime.event_publisher import InMemoryEventPublisher, StructuredEventPublisher
+from .runtime.event_publisher import (
+    FanoutEventPublisher,
+    InMemoryEventPublisher,
+    RedisEventPublisher,
+    StructuredEventPublisher,
+)
+from src.redis_client.manager import RedisClientManager, RedisDependencyError
+from src.redis_client.pubsub import PubSubChannel
+from src.redis_client.settings import RedisSettings
 
 if TYPE_CHECKING:  # pragma: no cover - imported for type checking only.
     from src.ai.trend_probability.registry import TrendModelRegistry
@@ -206,6 +215,118 @@ class AiModelOpsSettings:
         """Return dataset converters keyed by identifier."""
 
         return {converter.key: converter for converter in self.dataset_converters}
+
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSEY = {"0", "false", "no", "off"}
+
+
+def _parse_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    normalised = value.strip().lower()
+    if not normalised:
+        return None
+    if normalised in _TRUTHY:
+        return True
+    if normalised in _FALSEY:
+        return False
+    return None
+
+
+def _redis_settings_from_url(url: str) -> RedisSettings:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("Redis URL must use redis:// or rediss:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Redis URL must include a hostname")
+
+    settings = RedisSettings()
+    settings.host = parsed.hostname
+    if parsed.port:
+        settings.port = parsed.port
+    if parsed.password:
+        settings.password = parsed.password
+    if parsed.username and parsed.password:
+        settings.extra_options["username"] = parsed.username
+    if parsed.path and parsed.path.strip("/"):
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:
+            raise ValueError("Redis URL database must be an integer") from exc
+
+    settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalized = key.lower()
+        bool_value = _parse_bool(value)
+        if normalized in {"ssl", "tls"} and bool_value is not None:
+            settings.use_ssl = bool_value
+            continue
+        if normalized == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if normalized == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                continue
+            continue
+        if normalized == "socket_connect_timeout":
+            try:
+                settings.socket_connect_timeout = float(value)
+            except ValueError:
+                continue
+            continue
+        if normalized == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                continue
+            continue
+        if normalized == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                continue
+            continue
+        settings.extra_options[key] = value
+    return settings
+
+
+def _should_configure_redis(env: Mapping[str, str]) -> bool:
+    raw = env.get("AI_MODEL_OPS_AUTO_CONFIGURE_REDIS")
+    if raw is not None:
+        parsed = _parse_bool(raw)
+        if parsed is not None:
+            return parsed
+    return bool(env.get("AI_MODEL_OPS_REDIS_URL") or env.get("REDIS_URL"))
+
+
+def _resolve_redis_manager(env: Mapping[str, str]) -> RedisClientManager | None:
+    if not _should_configure_redis(env):
+        return None
+    redis_url = env.get("AI_MODEL_OPS_REDIS_URL") or env.get("REDIS_URL")
+    if not redis_url:
+        return None
+    try:
+        settings = _redis_settings_from_url(redis_url)
+    except ValueError:
+        return None
+    if settings.socket_timeout is None:
+        settings.socket_timeout = 30.0
+    if settings.socket_connect_timeout is None:
+        settings.socket_connect_timeout = 30.0
+    try:
+        return RedisClientManager(settings)
+    except RedisDependencyError:
+        return None
 
 
 class TemplateAlreadyExistsError(Exception):
@@ -1555,7 +1676,15 @@ def _resolve_scheduler_backend(config_data: Mapping[str, Any]) -> str:
 def _get_container() -> _Container:
     config_data = _load_ai_model_ops_config()
     settings = _build_settings()
-    event_backend = InMemoryEventPublisher()
+    in_memory_backend = InMemoryEventPublisher()
+    event_backend = in_memory_backend
+    redis_manager = _resolve_redis_manager(os.environ)
+    if redis_manager is not None:
+        pubsub = PubSubChannel(redis_manager)
+        event_backend = FanoutEventPublisher(
+            (in_memory_backend, RedisEventPublisher(pubsub)),
+            history_backend=in_memory_backend,
+        )
     event_publisher = StructuredEventPublisher(
         progress_channel=settings.progress_channel,
         result_channel=settings.result_channel,

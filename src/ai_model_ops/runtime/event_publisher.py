@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Protocol
+from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Protocol, Sequence
+
+from src.redis_client.pubsub import PubSubChannel
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,56 @@ class InMemoryEventPublisher(BaseEventPublisher):
 
     def clear(self) -> None:
         self._events.clear()
+
+
+class RedisEventPublisher(BaseEventPublisher):
+    """Publish events to Redis pub/sub."""
+
+    def __init__(self, pubsub: PubSubChannel) -> None:
+        self._pubsub = pubsub
+
+    def publish(self, channel: str, payload: Mapping[str, Any]) -> None:
+        async def _publish() -> None:
+            try:
+                await self._pubsub.publish(channel, payload)
+            except Exception:
+                return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(_publish())
+            return
+        loop.create_task(_publish())
+
+
+class FanoutEventPublisher(BaseEventPublisher):
+    """Publish events to multiple backends while keeping a local history store."""
+
+    def __init__(
+        self,
+        backends: Sequence[BaseEventPublisher],
+        *,
+        history_backend: BaseEventPublisher | None = None,
+    ) -> None:
+        self._backends = tuple(backends)
+        self._history_backend = history_backend
+
+    def publish(self, channel: str, payload: Mapping[str, Any]) -> None:
+        for backend in self._backends:
+            backend.publish(channel, payload)
+
+    def iter_events(self, channel: Optional[str] = None) -> Iterable[PublishedEvent]:
+        backend = self._history_backend
+        if backend is None:
+            for candidate in self._backends:
+                if getattr(candidate, "iter_events", None) is not None:
+                    backend = candidate
+                    break
+        backend_iter = getattr(backend, "iter_events", None) if backend is not None else None
+        if backend_iter is None:
+            return tuple()
+        return backend_iter(channel)
 
 
 class EventHistoryStore(Protocol):
@@ -137,8 +190,9 @@ class StructuredEventPublisher:
 __all__ = [
     "BaseEventPublisher",
     "EventHistoryStore",
+    "FanoutEventPublisher",
     "InMemoryEventPublisher",
     "PublishedEvent",
+    "RedisEventPublisher",
     "StructuredEventPublisher",
 ]
-

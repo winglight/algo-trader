@@ -509,6 +509,71 @@ async def stream_experiment_events_compat(
 ) -> StreamingResponse:
     return await stream_experiment_events(request, user)
 
+@router.get(
+    "/training/events",
+    summary="Stream training telemetry events",
+    response_class=StreamingResponse,
+)
+async def stream_training_events(
+    request: Request,
+    model_key: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    client = _get_client(request)
+    try:
+        stream = await client.stream_training_events(model_key)
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+    return StreamingResponse(stream, media_type="text/event-stream")
+
+
+@compat_router.get(
+    "/training/events",
+    include_in_schema=False,
+    response_class=StreamingResponse,
+)
+async def stream_training_events_compat(
+    request: Request,
+    model_key: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    return await stream_training_events(request, model_key, user)
+
+@router.get(
+    "/training/monitor",
+    summary="Fetch training monitor snapshot",
+)
+async def get_training_monitor(
+    request: Request,
+    model_key: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_client(request)
+    try:
+        return await client.get_training_monitor(model_key)
+    except ModelOpsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ModelOpsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@compat_router.get(
+    "/training/monitor",
+    include_in_schema=False,
+)
+async def get_training_monitor_compat(
+    request: Request,
+    model_key: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    return await get_training_monitor(request, model_key, user)
+
 
 @router.get(
     "/models",
