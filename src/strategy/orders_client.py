@@ -15,6 +15,9 @@ import httpx
 
 from src.orders.models import OrderSide, OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
+from src.strategy_service.news_trade_execution_repository import (
+    NewsTradeExecutionRepository,
+)
 from src.risk.engine import RiskDecision
 from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
@@ -400,6 +403,7 @@ class StrategyOrderExecutor:
         event_publisher: PubSubChannel | None = None,
         redis_manager: RedisClientManager | None = None,
         feedback_repository: StrategyFeedbackRepository | None = None,
+        news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
         exit_cooldown_seconds: float = 60.0,
         exit_position_epsilon: float = 1e-4,
     ) -> None:
@@ -413,6 +417,7 @@ class StrategyOrderExecutor:
         self._event_publisher = event_publisher
         self._redis_manager = redis_manager
         self._feedback_repository = feedback_repository
+        self._news_trade_execution_repository = news_trade_execution_repository
         self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
@@ -478,6 +483,12 @@ class StrategyOrderExecutor:
                     order=order,
                     submission=submission,
                     status="rejected",
+                    reason=risk_reason or "risk_blocked",
+                )
+                await self._record_news_trade_execution(
+                    order,
+                    status="rejected",
+                    order_id=None,
                     reason=risk_reason or "risk_blocked",
                 )
                 continue
@@ -594,6 +605,12 @@ class StrategyOrderExecutor:
                     status="failed",
                     reason=str(exc),
                 )
+                await self._record_news_trade_execution(
+                    order,
+                    status="failed",
+                    order_id=None,
+                    reason=str(exc),
+                )
             else:
                 response_extra = {
                     "event": "strategy.order.submitted",
@@ -631,6 +648,12 @@ class StrategyOrderExecutor:
                         telemetry=telemetry,
                         strategy_id=strategy_identifier,
                     )
+                await self._record_news_trade_execution(
+                    order,
+                    status="submitted",
+                    order_id=_coerce_optional_int(response.get("id")),
+                    reason=None,
+                )
 
     async def _record_feedback_signal(
         self,
@@ -723,6 +746,41 @@ class StrategyOrderExecutor:
         except Exception:  # pragma: no cover - feedback is best-effort
             self._logger.debug(
                 "Failed to persist execution result for %s", strategy.name, exc_info=True
+            )
+
+    async def _record_news_trade_execution(
+        self,
+        order: Mapping[str, Any],
+        *,
+        status: str,
+        order_id: int | None,
+        reason: str | None,
+    ) -> None:
+        repository = self._news_trade_execution_repository
+        if repository is None:
+            return
+        metadata = _ensure_mapping(order.get("metadata")) or {}
+        signal_type = metadata.get("signal_type")
+        signal_id = _extract_signal_id(metadata)
+        if signal_id is None and signal_type != "news_signal":
+            return
+        if signal_id is None:
+            self._logger.debug(
+                "Skipping news trade execution record due to missing signal_id"
+            )
+            return
+        try:
+            await repository.record_execution(
+                signal_id=str(signal_id),
+                status=status,
+                order_id=order_id,
+                reason=reason,
+                filled_qty=None,
+                filled_price=None,
+            )
+        except Exception:  # pragma: no cover - best effort
+            self._logger.debug(
+                "Failed to persist news trade execution record", exc_info=True
             )
 
     def _is_exit_intent(
@@ -1766,6 +1824,7 @@ class OrdersEventBridge:
         risk_manager: StrategyRiskManager | None = None,
         strategy_repository: "StrategyRepository" | None = None,
         feedback_repository: StrategyFeedbackRepository | None = None,
+        news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
     ) -> None:
         self._pubsub = pubsub
         self._performance = performance_service
@@ -1775,6 +1834,7 @@ class OrdersEventBridge:
         self._risk_manager = risk_manager
         self._strategy_repository = strategy_repository
         self._feedback_repository = feedback_repository
+        self._news_trade_execution_repository = news_trade_execution_repository
         self._tasks: list[asyncio.Task[None]] = []
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
@@ -1875,6 +1935,12 @@ class OrdersEventBridge:
             metrics_owner = _get_metadata_value(payload, "metrics_owner_id")
         if metrics_owner is not None:
             info["metrics_owner_id"] = metrics_owner
+        signal_id = _extract_signal_id(payload)
+        metadata = _ensure_mapping(payload.get("metadata"))
+        if signal_id is None and metadata is not None:
+            signal_id = _extract_signal_id(metadata)
+        if signal_id is not None:
+            info["signal_id"] = signal_id
         ib_id = _normalise_key(payload.get("ib_order_id"))
         if ib_id:
             self._orders_by_ib[ib_id] = info
@@ -1897,6 +1963,7 @@ class OrdersEventBridge:
                     "side": payload.get("side"),
                     "order_id": payload.get("id"),
                     "ib_order_id": payload.get("ib_order_id"),
+                    "signal_id": signal_id,
                     "status": payload.get("status"),
                     "rejection_reason": rejection_reason,
                     "timestamp": payload.get("timestamp") or datetime.now(timezone.utc).isoformat(),
@@ -1904,6 +1971,12 @@ class OrdersEventBridge:
                 await self._pubsub.publish(self._channel("strategy.status"), failure_payload)
             except Exception:
                 LOGGER.debug("Failed to publish order status update", exc_info=True)
+            await self._record_news_trade_execution_status(
+                signal_id=signal_id,
+                status=str(payload.get("status") or ""),
+                order_id=_coerce_optional_int(payload.get("id")),
+                reason=_resolve_status_reason(rejection_reason, payload.get("event")),
+            )
 
     async def _handle_fill(self, message: Any) -> None:
         payload = _ensure_mapping(message)
@@ -2089,8 +2162,35 @@ class OrdersEventBridge:
                     )
                     LOGGER.exception(
                         "Failed to record execution for strategy %s",
-                        identifier_label,
+                    identifier_label,
                     )
+
+    async def _record_news_trade_execution_status(
+        self,
+        *,
+        signal_id: str | None,
+        status: str,
+        order_id: int | None,
+        reason: str | None,
+    ) -> None:
+        repository = self._news_trade_execution_repository
+        if repository is None:
+            return
+        if signal_id is None or order_id is None:
+            return
+        try:
+            await repository.record_execution(
+                signal_id=str(signal_id),
+                status=status,
+                order_id=order_id,
+                reason=reason,
+                filled_qty=None,
+                filled_price=None,
+            )
+        except Exception:  # pragma: no cover - best effort persistence
+            LOGGER.debug(
+                "Failed to persist news trade execution status update", exc_info=True
+            )
 
     def _channel(self, name: str) -> str:
         if self._channel_prefix:
@@ -2110,6 +2210,20 @@ def _get_metadata_value(order: Mapping[str, Any], key: str) -> Any:
     metadata = order.get("metadata")
     if isinstance(metadata, Mapping):
         return metadata.get(key)
+    return None
+
+
+def _extract_signal_id(metadata: Mapping[str, Any]) -> str | None:
+    for key in ("signal_id", "signalId", "signalID", "signal-id"):
+        value = metadata.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            value = value.strip()
+            if value:
+                return value
+            continue
+        return str(value)
     return None
 
 
@@ -2143,6 +2257,28 @@ def _extract_pnl_metric(
         result = _coerce_float(value)
         if result is not None:
             return result
+    return None
+
+
+def _resolve_status_reason(rejection_reason: Any, event_payload: Any) -> str | None:
+    if rejection_reason is not None:
+        if isinstance(rejection_reason, str):
+            text = rejection_reason.strip()
+            if text:
+                return text
+        else:
+            return str(rejection_reason)
+    if isinstance(event_payload, Mapping):
+        for key in ("reason", "message", "error", "detail"):
+            value = event_payload.get(key)
+            if value is None:
+                continue
+            if isinstance(value, str):
+                text = value.strip()
+                if text:
+                    return text
+            else:
+                return str(value)
     return None
 
 

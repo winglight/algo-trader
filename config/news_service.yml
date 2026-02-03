@@ -21,3 +21,5 @@ inference:
 market_data:
   url: http://localhost:8102
   timeout_seconds: 5.0
+news_llm_scheduler:
+  enabled: true

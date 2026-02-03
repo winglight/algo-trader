@@ -31,6 +31,7 @@ from src.redis_client.service_registry import (
 from src.redis_client.settings import RedisSettings
 
 from .api import router
+from .background.news_llm_scheduler import NewsLlmScheduler
 from .config import NewsServiceSettings, load_settings
 from .trade_signal_repository import NewsTradeSignalRepository
 
@@ -282,6 +283,7 @@ def create_app(
 
         registrar: ServiceRegistrar | None = None
         redis_client = None
+        scheduler: NewsLlmScheduler | None = None
         try:
             if manager is not None:
                 try:
@@ -328,8 +330,24 @@ def create_app(
                         raise SystemExit(1) from exc
                     application.state.service_registrar = registrar
 
+            if settings.news_llm_scheduler.enabled:
+                trade_signal_repository = getattr(
+                    application.state, "trade_signal_repository", None
+                )
+                trade_signal_channel = settings.publisher.trade_signal_channel
+                scheduler = NewsLlmScheduler(
+                    redis_manager=manager,
+                    trade_signal_repository=trade_signal_repository,
+                    trade_signal_channel=trade_signal_channel,
+                )
+                await scheduler.start()
+                application.state.news_llm_scheduler = scheduler
+
             yield
         finally:
+            if scheduler is not None:
+                await scheduler.stop()
+                application.state.news_llm_scheduler = None  # type: ignore[attr-defined]
             if registrar is not None:
                 try:
                     await registrar.stop()
