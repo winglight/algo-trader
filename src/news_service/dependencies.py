@@ -8,7 +8,7 @@ from functools import lru_cache
 from typing import Mapping, MutableMapping, MutableSequence, Optional, Sequence
 from uuid import uuid4
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from .market_data import MarketDataClient
 from .llm_logs import NewsLlmLogStore, resolve_news_llm_log_path
 from .news_llm import NewsLlmConfigStore, NewsLlmPayloadBuilder
 from .schemas import ModelMetadata, NewsItem
+from .trade_signal_repository import NewsTradeSignalRepository
 
 
 class InMemoryNewsRepository:
@@ -227,6 +228,10 @@ def get_news_llm_log_store() -> NewsLlmLogStore:
     return _create_container().llm_log_store
 
 
+def get_trade_signal_repository(request: Request) -> NewsTradeSignalRepository | None:
+    return getattr(request.app.state, "trade_signal_repository", None)
+
+
 SettingsDependency = Depends(get_settings)
 RepositoryDependency = Depends(get_repository)
 IngestorDependency = Depends(get_ingestor)
@@ -237,6 +242,7 @@ NewsLlmConfigStoreDependency = Depends(get_news_llm_config_store)
 MarketDataClientDependency = Depends(get_market_data_client)
 NewsLlmPayloadBuilderDependency = Depends(get_news_llm_payload_builder)
 NewsLlmLogStoreDependency = Depends(get_news_llm_log_store)
+TradeSignalRepositoryDependency = Depends(get_trade_signal_repository)
 
 
 __all__ = [
@@ -251,6 +257,7 @@ __all__ = [
     "get_market_data_client",
     "get_news_llm_payload_builder",
     "get_news_llm_log_store",
+    "get_trade_signal_repository",
     "reset_container_for_tests",
     "SettingsDependency",
     "RepositoryDependency",
@@ -262,5 +269,6 @@ __all__ = [
     "MarketDataClientDependency",
     "NewsLlmPayloadBuilderDependency",
     "NewsLlmLogStoreDependency",
+    "TradeSignalRepositoryDependency",
     "InMemoryNewsRepository",
 ]
