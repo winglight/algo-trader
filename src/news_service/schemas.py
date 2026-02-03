@@ -297,6 +297,30 @@ class NewsLlmSignalResponse(BaseModel):
     signals: list[NewsLlmSignalEntry] = Field(default_factory=list)
 
 
+class NewsLlmTradeSignalEntry(BaseModel):
+    """LLM trade signal entry persisted for UI display."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    symbol: str
+    rating: float
+    confidence: float
+    status: str
+    created_at: datetime = Field(alias="createdAt")
+    strategy: Optional[str] = None
+    order_id: Optional[str] = Field(default=None, alias="orderId")
+    execution_status: Optional[str] = Field(default=None, alias="executionStatus")
+    execution_message: Optional[str] = Field(default=None, alias="executionMessage")
+
+
+class NewsLlmTradeSignalsResponse(BaseModel):
+    """Paginated response for persisted LLM trade signals."""
+
+    items: list[NewsLlmTradeSignalEntry]
+    total: int
+
+
 __all__ = [
     "NewsQuery",
     "NewsItem",
@@ -324,4 +348,6 @@ __all__ = [
     "NewsLlmSignalEntry",
     "NewsLlmSignalRequest",
     "NewsLlmSignalResponse",
+    "NewsLlmTradeSignalEntry",
+    "NewsLlmTradeSignalsResponse",
 ]
