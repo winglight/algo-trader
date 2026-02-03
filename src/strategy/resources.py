@@ -5017,6 +5017,7 @@ class StrategyServiceResources:
                 event_publisher=self.pubsub_channel,
                 redis_manager=self.redis_manager,
                 feedback_repository=self.feedback_repository,
+                news_trade_execution_repository=self.news_trade_execution_repository,
                 exit_cooldown_seconds=getattr(settings, "exit_cooldown_seconds", 60.0),
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
             )
