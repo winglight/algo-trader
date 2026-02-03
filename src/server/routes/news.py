@@ -6,6 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from src.server.news import (
     ModelMetadata,
+    NewsLlmConfigResponse,
+    NewsLlmConfigUpdateRequest,
+    NewsLlmLogsResponse,
+    NewsLlmPromptTestRequest,
+    NewsLlmPromptTestResult,
+    NewsLlmSignalsResponse,
     NewsOverviewResponse,
     NewsQueryParams,
     NewsQueryResponse,
@@ -194,6 +200,130 @@ async def get_overview(
     client = _get_client(request)
     try:
         return await client.get_overview()
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/news-llm/config",
+    response_model=NewsLlmConfigResponse,
+    summary="Fetch news LLM configuration",
+)
+async def get_news_llm_config(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsLlmConfigResponse:
+    client = _get_client(request)
+    try:
+        return await client.get_news_llm_config()
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.put(
+    "/news-llm/config",
+    response_model=NewsLlmConfigResponse,
+    summary="Update news LLM configuration",
+)
+async def update_news_llm_config(
+    payload: NewsLlmConfigUpdateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsLlmConfigResponse:
+    client = _get_client(request)
+    try:
+        return await client.update_news_llm_config(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.post(
+    "/news-llm/prompts/test",
+    response_model=NewsLlmPromptTestResult,
+    summary="Test news LLM prompt template",
+)
+async def test_news_llm_prompt(
+    payload: NewsLlmPromptTestRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsLlmPromptTestResult:
+    client = _get_client(request)
+    try:
+        return await client.test_news_llm_prompt(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/news-llm/signals",
+    response_model=NewsLlmSignalsResponse,
+    summary="List news LLM trading signals",
+)
+async def list_news_llm_signals(
+    request: Request,
+    status: str | None = Query(None),
+    execution_status: str | None = Query(None, alias="execution_status"),
+    symbol: str | None = Query(None),
+    page: int | None = Query(None, ge=1),
+    page_size: int | None = Query(None, ge=1, le=200, alias="page_size"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsLlmSignalsResponse:
+    client = _get_client(request)
+    try:
+        return await client.list_news_llm_signals(
+            status=status,
+            execution_status=execution_status,
+            symbol=symbol,
+            page=page,
+            page_size=page_size,
+        )
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/llm/logs",
+    response_model=NewsLlmLogsResponse,
+    summary="List news LLM invocation logs",
+)
+async def list_news_llm_logs(
+    request: Request,
+    status: str | None = Query(None),
+    start: str | None = Query(None),
+    end: str | None = Query(None),
+    page: int | None = Query(None, ge=1),
+    page_size: int | None = Query(None, ge=1, le=200, alias="page_size"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsLlmLogsResponse:
+    client = _get_client(request)
+    try:
+        return await client.list_news_llm_logs(
+            status=status,
+            start=start,
+            end=end,
+            page=page,
+            page_size=page_size,
+        )
     except NewsServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
