@@ -91,6 +91,13 @@ class MarketDataClientSettings:
 
 
 @dataclass(frozen=True)
+class NewsLlmSchedulerSettings:
+    """Settings for automated News LLM scheduling."""
+
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class NewsServiceSettings:
     """Aggregated settings used throughout the news service."""
 
@@ -103,6 +110,7 @@ class NewsServiceSettings:
     model_registry_path: str = "data/models/news"
     service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
     market_data: MarketDataClientSettings = MarketDataClientSettings()
+    news_llm_scheduler: NewsLlmSchedulerSettings = NewsLlmSchedulerSettings()
 
 
 def _load_yaml(path: Path) -> Mapping[str, object]:
@@ -312,6 +320,17 @@ def _build_settings_from_mapping(
         timeout_seconds=timeout_seconds,
     )
 
+    scheduler_section = (
+        data.get("news_llm_scheduler", {})
+        if isinstance(data.get("news_llm_scheduler"), Mapping)
+        else {}
+    )
+    scheduler_enabled = _coerce_bool(
+        env_map.get("NEWS_SERVICE_NEWS_LLM_SCHEDULER_ENABLED"),
+        _coerce_bool(scheduler_section.get("enabled"), NewsLlmSchedulerSettings().enabled),
+    )
+    news_llm_scheduler = NewsLlmSchedulerSettings(enabled=scheduler_enabled)
+
     return NewsServiceSettings(
         namespace=str(data.get("namespace", "news_service")),
         api_prefix=str(data.get("api_prefix", "/news-service")),
@@ -322,6 +341,7 @@ def _build_settings_from_mapping(
         model_registry_path=str(data.get("model_registry_path", "data/models/news")),
         service_registry=service_registry,
         market_data=market_data,
+        news_llm_scheduler=news_llm_scheduler,
     )
 
 
@@ -356,5 +376,6 @@ __all__ = [
     "InferenceSettings",
     "ServiceRegistrySettings",
     "MarketDataClientSettings",
+    "NewsLlmSchedulerSettings",
     "load_settings",
 ]
