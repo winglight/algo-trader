@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 import httpx
+from urllib.parse import urlencode
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
@@ -938,6 +939,21 @@ class ModelOpsServiceClient:
                 await stream_ctx.__aexit__(None, None, None)
 
         return iterator()
+
+    async def stream_training_events(self, model_key: str | None = None) -> AsyncIterator[bytes]:
+        path = "/ai-model-ops/training/events"
+        if model_key:
+            path = f"{path}?{urlencode({'model_key': model_key})}"
+        return await self._stream_request("GET", path)
+
+    async def get_training_monitor(self, model_key: str | None = None) -> Mapping[str, Any]:
+        path = "/ai-model-ops/training/monitor"
+        if model_key:
+            path = f"{path}?{urlencode({'model_key': model_key})}"
+        response = await self._request("GET", path)
+        if isinstance(response, Mapping):
+            return response
+        return {}
 
     async def list_cached_datasets(self) -> DatasetCacheListResponse:
         response = await self._request("GET", "/ai-model-ops/datasets/cache")
