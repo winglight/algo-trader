@@ -185,7 +185,7 @@ function mapLatestTraining(latest?: ApiModelLatestTraining | null): ModelLatestT
   return {
     modelKey: '',
     jobId: latest.job_id ?? '',
-    datasetId: latest.dataset_id ?? undefined,
+    datasetId: latest.dataset_id ?? '',
     finishedAt: latest.completed_at ?? undefined,
     status: (latest.status as TrainingJobSummary['status']) ?? 'succeeded',
     metrics,
