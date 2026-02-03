@@ -20,6 +20,8 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.database.engine import AsyncEngine, create_async_engine, create_session_factory
+from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.service_registry import (
     ServiceRegistrar,
@@ -30,6 +32,7 @@ from src.redis_client.settings import RedisSettings
 
 from .api import router
 from .config import NewsServiceSettings, load_settings
+from .trade_signal_repository import NewsTradeSignalRepository
 
 __all__ = ["create_app"]
 
@@ -130,6 +133,26 @@ def _should_configure_redis(env: Mapping[str, str]) -> bool:
     return bool(env.get("NEWS_SERVICE_REDIS_URL") or env.get("REDIS_URL"))
 
 
+def _should_configure_database(env: Mapping[str, str]) -> bool:
+    raw = env.get("NEWS_SERVICE_AUTO_CONFIGURE_DATABASE")
+    if raw is not None:
+        parsed = _parse_bool(raw)
+        if parsed is not None:
+            return parsed
+    return "MARIADB_URL" in env
+
+
+def _resolve_database_engine(env: Mapping[str, str]) -> AsyncEngine | None:
+    if not _should_configure_database(env):
+        return None
+    try:
+        settings = DatabaseSettings.from_env(env=env)
+    except Exception as exc:  # pragma: no cover - configuration failure
+        LOGGER.warning("Failed to load database settings from environment: %s", exc)
+        return None
+    return create_async_engine(settings)
+
+
 def _resolve_redis_manager(env: Mapping[str, str]) -> RedisClientManager | None:
     if not _should_configure_redis(env):
         return None
@@ -167,6 +190,7 @@ def _build_registration_metadata(settings: NewsServiceSettings) -> dict[str, str
         key: value
         for key, value in {
             "signals": settings.publisher.signal_channel,
+            "trade_signals": settings.publisher.trade_signal_channel,
             "activation": settings.inference.activation_channel,
         }.items()
         if value
@@ -250,6 +274,12 @@ def create_app(
         settings = load_settings()
         application.state.settings = settings
 
+        database_engine = _resolve_database_engine(env_map)
+        if database_engine is not None:
+            session_factory = create_session_factory(database_engine)
+            application.state.trade_signal_repository = NewsTradeSignalRepository(session_factory)
+            application.state.database_engine = database_engine
+
         registrar: ServiceRegistrar | None = None
         redis_client = None
         try:
@@ -312,6 +342,10 @@ def create_app(
                 application.state.redis_client = None  # type: ignore[attr-defined]
             if manager is not None and manager_created:
                 await manager.close()
+            if database_engine is not None:
+                await database_engine.dispose()
+                application.state.trade_signal_repository = None  # type: ignore[attr-defined]
+                application.state.database_engine = None  # type: ignore[attr-defined]
             application.state.logger = None  # type: ignore[attr-defined]
 
     app.router.lifespan_context = lifespan

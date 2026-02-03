@@ -201,6 +201,32 @@ warn() {
   echo "[backend] WARNING: $*" >&2
 }
 
+get_port_pids() {
+  local port="$1"
+  local -a port_pids=()
+  if command -v lsof >/dev/null 2>&1; then
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      port_pids+=("$pid")
+    done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
+  elif command -v ss >/dev/null 2>&1; then
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      port_pids+=("$pid")
+    done < <(
+      ss -ltnp 2>/dev/null | awk -v p=":${port} " '
+        $0 ~ p {
+          while (match($0, /pid=([0-9]+)/, m)) {
+            print m[1]
+            $0 = substr($0, RSTART + RLENGTH)
+          }
+        }
+      ' | sort -u
+    )
+  fi
+  printf '%s\n' "${port_pids[@]}"
+}
+
 normalise_service_name() {
   local raw
   raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
@@ -477,6 +503,75 @@ stop_multiprocessing_orphans() {
   fi
 }
 
+stop_conflicting_service() {
+  local display="$1"
+  local port="$2"
+  if [ ! -f "$PID_FILE" ]; then
+    return 1
+  fi
+  local -a candidate_pids=()
+  while IFS= read -r entry; do
+    [ -z "$entry" ] && continue
+    local pid="${entry%%:*}"
+    local name="${entry#*:}"
+    if [ "$name" != "$display" ]; then
+      continue
+    fi
+    if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      continue
+    fi
+    if kill -0 "$pid" >/dev/null 2>&1; then
+      candidate_pids+=("$pid")
+    fi
+  done <"$PID_FILE"
+
+  if [ "${#candidate_pids[@]}" -eq 0 ]; then
+    return 1
+  fi
+
+  local pid
+  for pid in "${candidate_pids[@]}"; do
+    info "Stopping ${display} (PID $pid) to free port ${port}"
+    kill_pid_group "$pid"
+  done
+  for pid in "${candidate_pids[@]}"; do
+    wait_for_pid_exit "$pid" || true
+  done
+  return 0
+}
+
+ensure_port_available() {
+  local key="$1"
+  local display="$2"
+  local port="$3"
+  local -a port_pids=()
+  while IFS= read -r pid; do
+    [ -z "$pid" ] && continue
+    port_pids+=("$pid")
+  done < <(get_port_pids "$port")
+
+  if [ "${#port_pids[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  if stop_conflicting_service "$display" "$port"; then
+    port_pids=()
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      port_pids+=("$pid")
+    done < <(get_port_pids "$port")
+  fi
+
+  if [ "${#port_pids[@]}" -gt 0 ]; then
+    local upper_key
+    upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+    upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
+    warn "${display} port ${port} already in use (PID(s): ${port_pids[*]})"
+    warn "Run ./scripts/run/backend.sh stop to clear backend services or set BACKEND_${upper_key}_PORT to another port"
+    exit 1
+  fi
+}
+
 service_status() {
   local key="$1"
   local display
@@ -555,6 +650,8 @@ run_service() {
   port="$(get_service_port "$key")"
   local host
   host="$(get_service_host "$key")"
+
+  ensure_port_available "$key" "$display" "$port"
 
   generate_service_env() {
     case "$1" in
@@ -720,6 +817,26 @@ start_main_services_in_background() {
     fi
     sleep 3
   done
+}
+
+start_watchdog() {
+  local delay=15
+  local interval=60
+  local dom_threshold=120
+  local bar_threshold=120
+  
+  info "Starting strategy watchdog (delay=${delay}s, interval=${interval}s)..."
+  
+  "$PYTHON_BIN" tools/strategy_watchdog.py \
+    --dom-threshold "$dom_threshold" \
+    --bar-threshold "$bar_threshold" \
+    --restart-on-failure \
+    --interval "$interval" \
+    --startup-delay "$delay" >/dev/null 2>&1 &
+    
+  local pid=$!
+  add_pid "$pid"
+  pid_names+=("Strategy Watchdog")
 }
 
 monitor_services() {
@@ -910,6 +1027,7 @@ case "$command" in
     if [ "${#pids[@]}" -gt 0 ]; then
       persist_pid_file
     fi
+    start_watchdog
     info "Selected backend services are running. Press Ctrl+C to stop."
     monitor_services
     exit $?

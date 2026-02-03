@@ -70,7 +70,7 @@ class RLAgent:
             torch.tensor(prob_values.reshape(-1, 1), dtype=torch.float32, device=self._device),
             torch.tensor(reward_values, dtype=torch.float32, device=self._device),
         )
-        generator = torch.Generator(device=self._device).manual_seed(self._config.seed)
+        generator = torch.Generator().manual_seed(self._config.seed)
         loader = DataLoader(
             dataset,
             batch_size=self._config.batch_size,
