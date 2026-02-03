@@ -637,6 +637,216 @@ async def stream_experiment_events(
 
     return StreamingResponse(event_source(), media_type="text/event-stream")
 
+@router.get("/training/events")
+async def stream_training_events(
+    model_key: str | None = Query(default=None),
+    settings=SettingsDependency,
+    scheduler=SchedulerDependency,
+    publisher=EventPublisherDependency,
+):
+    async def event_source():
+        index_p = 0
+        index_r = 0
+        progress_channel = settings.progress_channel
+        result_channel = settings.result_channel
+        try:
+            while True:
+                progress_events = tuple(publisher.iter_events(progress_channel))
+                while index_p < len(progress_events):
+                    event = progress_events[index_p]
+                    index_p += 1
+                    payload = dict(event.payload)
+                    job_id = str(payload.get("job_id") or "")
+                    if not job_id:
+                        continue
+                    job = scheduler.get_job(job_id) if hasattr(scheduler, "get_job") else None
+                    request_payload = job.get("request", {}) if isinstance(job, Mapping) else {}
+                    dataset_id = request_payload.get("datasetId") or request_payload.get("dataset_id") or ""
+                    inferred_model_key = (
+                        request_payload.get("modelKey")
+                        or request_payload.get("model_key")
+                        or settings.registry.model_name
+                    )
+                    resolved_model_key = model_key or inferred_model_key
+                    stage = payload.get("stage")
+                    status = str(payload.get("status") or "")
+                    now = datetime.now(UTC).isoformat()
+                    if status in {"running", "update"}:
+                        progress_value = payload.get("progress")
+                        elapsed_value = payload.get("elapsed_seconds") or payload.get("elapsedSeconds")
+                        message = payload.get("message")
+                        data = {
+                            "type": "training_progress_update",
+                            "jobId": job_id,
+                            "modelKey": resolved_model_key,
+                            "datasetId": dataset_id,
+                            "stage": stage if isinstance(stage, str) else None,
+                            "progress": float(progress_value) if isinstance(progress_value, (int, float)) else 0,
+                            "elapsedSeconds": float(elapsed_value) if isinstance(elapsed_value, (int, float)) else 0,
+                            "timestamp": now,
+                        }
+                        if isinstance(message, str) and message:
+                            data["message"] = message
+                    elif status == "completed":
+                        data = {
+                            "type": "training_stage_completed",
+                            "jobId": job_id,
+                            "modelKey": resolved_model_key,
+                            "datasetId": dataset_id,
+                            "stage": stage if isinstance(stage, str) else None,
+                            "timestamp": now,
+                        }
+                    else:
+                        data = None
+                    if data is not None:
+                        yield f"data: {json.dumps(data)}\n\n"
+                result_events = tuple(publisher.iter_events(result_channel))
+                while index_r < len(result_events):
+                    event = result_events[index_r]
+                    index_r += 1
+                    payload = dict(event.payload)
+                    job_id = str(payload.get("job_id") or "")
+                    if not job_id:
+                        continue
+                    job = scheduler.get_job(job_id) if hasattr(scheduler, "get_job") else None
+                    request_payload = job.get("request", {}) if isinstance(job, Mapping) else {}
+                    dataset_id = request_payload.get("datasetId") or request_payload.get("dataset_id") or ""
+                    inferred_model_key = (
+                        request_payload.get("modelKey")
+                        or request_payload.get("model_key")
+                        or settings.registry.model_name
+                    )
+                    resolved_model_key = model_key or inferred_model_key
+                    status = str(payload.get("status") or "").lower()
+                    metrics = {}
+                    if isinstance(payload.get("result"), Mapping):
+                        for k, v in payload["result"].items():
+                            if isinstance(v, (int, float)):
+                                metrics[k] = float(v)
+                    now = datetime.now(UTC).isoformat()
+                    if status in {"completed", "success"}:
+                        data = {
+                            "type": "training_job_completed",
+                            "jobId": job_id,
+                            "modelKey": resolved_model_key,
+                            "datasetId": dataset_id,
+                            "status": "succeeded",
+                            "finishedAt": now,
+                            "metrics": metrics,
+                            "timestamp": now,
+                        }
+                    elif status in {"failed", "error"}:
+                        data = {
+                            "type": "training_job_failed",
+                            "jobId": job_id,
+                            "modelKey": resolved_model_key,
+                            "datasetId": dataset_id,
+                            "failureStage": None,
+                            "status": "failed",
+                            "timestamp": now,
+                        }
+                    else:
+                        data = None
+                    if data is not None:
+                        yield f"data: {json.dumps(data)}\n\n"
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            return
+    return StreamingResponse(event_source(), media_type="text/event-stream")
+
+@router.get("/training/monitor")
+def get_training_monitor(
+    model_key: str | None = Query(default=None),
+    settings=SettingsDependency,
+    scheduler=SchedulerDependency,
+    publisher=EventPublisherDependency,
+):
+    progress_channel = settings.progress_channel
+    result_channel = settings.result_channel
+    progress_events = list(publisher.iter_events(progress_channel))
+    result_events = list(publisher.iter_events(result_channel))
+    jobs = list(scheduler.iter_jobs())
+    active = None
+    for job in jobs:
+        if str(job.get("status", "")).lower() == "running":
+            active = job
+            break
+    active_snapshot = None
+    if active is not None:
+        job_id = str(active.get("id"))
+        request_payload = active.get("request", {}) if isinstance(active, Mapping) else {}
+        dataset_id = request_payload.get("datasetId") or request_payload.get("dataset_id") or ""
+        inferred_model_key = (
+            request_payload.get("modelKey")
+            or request_payload.get("model_key")
+            or settings.registry.model_name
+        )
+        resolved_model_key = model_key or inferred_model_key
+        stages_map: dict[str, str] = {}
+        for e in progress_events:
+            p = e.payload
+            if str(p.get("job_id") or "") != job_id:
+                continue
+            s = str(p.get("stage") or "")
+            st = str(p.get("status") or "")
+            if s:
+                if st in {"running", "update"}:
+                    stages_map[s] = "running"
+                elif st == "completed":
+                    stages_map[s] = "completed"
+        stages = [{"name": k, "status": v} for k, v in stages_map.items()]
+        active_snapshot = {
+            "jobId": job_id,
+            "modelKey": resolved_model_key,
+            "datasetId": dataset_id,
+            "currentStage": stages[-1]["name"] if stages else "准备中",
+            "status": "running",
+            "progress": 0,
+            "elapsedSeconds": 0,
+            "stages": stages,
+            "logs": [],
+        }
+    history: list[dict[str, object]] = []
+    for e in result_events:
+        p = e.payload
+        job_id = str(p.get("job_id") or "")
+        if not job_id:
+            continue
+        job = scheduler.get_job(job_id) if hasattr(scheduler, "get_job") else None
+        request_payload = job.get("request", {}) if isinstance(job, Mapping) else {}
+        dataset_id = request_payload.get("datasetId") or request_payload.get("dataset_id") or ""
+        inferred_model_key = (
+            request_payload.get("modelKey")
+            or request_payload.get("model_key")
+            or settings.registry.model_name
+        )
+        resolved_model_key = model_key or inferred_model_key
+        st = str(p.get("status") or "").lower()
+        metrics = {}
+        if isinstance(p.get("result"), Mapping):
+            for k, v in p["result"].items():
+                if isinstance(v, (int, float)):
+                    metrics[k] = float(v)
+        finished_at = p.get("timestamp") or p.get("completed_at") or p.get("accepted_at")
+        if isinstance(finished_at, datetime):
+            finished_at_value = finished_at.isoformat()
+        else:
+            finished_at_value = str(finished_at) if finished_at else datetime.now(UTC).isoformat()
+        entry = {
+            "modelKey": resolved_model_key,
+            "jobId": job_id,
+            "datasetId": dataset_id,
+            "status": "succeeded" if st in {"completed", "success"} else "failed" if st in {"failed", "error"} else "cancelled",
+            "finishedAt": finished_at_value,
+            "metrics": metrics,
+        }
+        history.append(entry)
+    history.sort(key=lambda x: x.get("finishedAt", ""), reverse=True)
+    return {
+        "modelKey": model_key or settings.registry.model_name,
+        "activeJob": active_snapshot,
+        "history": history,
+    }
 
 @router.get(
     "/fusion/defaults",

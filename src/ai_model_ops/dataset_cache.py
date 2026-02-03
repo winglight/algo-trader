@@ -224,6 +224,8 @@ def iter_cached_split_files(cache_path: Path) -> Iterable[Path]:
     for path in sorted(cache_path.glob("*")):
         if not path.is_file():
             continue
+        if path.name.endswith(METADATA_SUFFIX):
+            continue
         if path.suffix not in {".json", ".parquet", ".npz"}:
             continue
         yield path
