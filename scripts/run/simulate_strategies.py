@@ -979,7 +979,7 @@ class CandleReplayEngine:
             self.position_state.size = new_size
             self.position_state.entry_price = avg_price
             if self.position_state.entry_time is None:
-                self.position_state.entry_time = ensure_utc_datetime(candle.get("end") or candle.get("start"))
+                self.position_state.entry_time = ensure_utc_datetime(candle.get("start") or candle.get("end"))
 
         # Case 2: Reducing position or Closing (Partial or Full)
         elif (current_size > 0 > order_signed_qty) or (current_size < 0 < order_signed_qty):
