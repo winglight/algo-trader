@@ -87,6 +87,22 @@ _TERMINAL_STATUSES: frozenset[OrderStatus] = frozenset(
 
 _FUTURE_MONTH_CODES = frozenset("FGHJKMNQUVXZ")
 
+_SIGNAL_ID_KEYS: tuple[str, ...] = ("signal_id", "signalId")
+
+
+def _extract_signal_id(payload: Mapping[str, Any]) -> str | None:
+    for key in _SIGNAL_ID_KEYS:
+        value = payload.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                return text
+            continue
+        return str(value)
+    return None
+
 def _matches_index_future(symbol: str | None) -> bool:
     symbol_key = (symbol or "").strip().upper()
     if not symbol_key:
@@ -4764,7 +4780,7 @@ class OrderExecutionService:
         await self._publisher.publish(self._channel(self._settings.redis_fill_channel), payload)
 
     def _serialise_record(self, record: OrderRecord, event_time: datetime) -> dict[str, Any]:
-        return {
+        payload = {
             "id": record.id,
             "command_id": record.command_id,
             "client_order_id": record.client_order_id,
@@ -4793,6 +4809,16 @@ class OrderExecutionService:
             "metrics_owner_id": record.metrics_owner_id,
             "timestamp": event_time.isoformat(),
         }
+        raw_payload = record.raw_payload
+        if isinstance(raw_payload, Mapping):
+            signal_id = _extract_signal_id(raw_payload)
+            if signal_id is None:
+                metadata = raw_payload.get("metadata")
+                if isinstance(metadata, Mapping):
+                    signal_id = _extract_signal_id(metadata)
+            if signal_id is not None:
+                payload["signal_id"] = signal_id
+        return payload
 
     def _channel(self, name: str) -> str:
         if self._settings.redis_channel_prefix:
