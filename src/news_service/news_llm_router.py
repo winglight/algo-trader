@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from .dependencies import (
     NewsLlmConfigStoreDependency,
     NewsLlmLogStoreDependency,
     NewsLlmPayloadBuilderDependency,
     RepositoryDependency,
+    TradeSignalRepositoryDependency,
 )
 from .news_llm import (
     NewsLlmConfigResponse,
@@ -23,9 +26,18 @@ from .news_llm import (
     NewsLlmPromptTestResult,
 )
 from .news_llm_client import NewsLlmClient
-from .schemas import NewsLlmSignalEntry, NewsLlmSignalRequest, NewsLlmSignalResponse
+from .schemas import (
+    NewsLlmSignalEntry,
+    NewsLlmSignalRequest,
+    NewsLlmSignalResponse,
+    NewsLlmTradeSignalEntry,
+    NewsLlmTradeSignalsResponse,
+)
+from .trade_signal_repository import NewsTradeSignalRepository
+from src.redis_client.pubsub import PubSubChannel
 
 router = APIRouter(prefix="/news-llm", tags=["News LLM"])
+LOGGER = logging.getLogger(__name__)
 
 
 @router.get("/config", response_model=NewsLlmConfigResponse)
@@ -47,10 +59,12 @@ def update_llm_config(
 @router.post("/generate", response_model=NewsLlmSignalResponse)
 async def generate_signals(
     request: NewsLlmSignalRequest,
+    http_request: Request,
     store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
     repository=RepositoryDependency,
     log_store=NewsLlmLogStoreDependency,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
 ) -> NewsLlmSignalResponse:
     config = store.get_config()
     prompt_id = request.prompt_id or config.active_prompt_id
@@ -108,6 +122,17 @@ async def generate_signals(
     )
     signals, invalid_count = _parse_llm_signals(response_payload, symbol)
     message = _build_signal_message(signals, invalid_count)
+    await _persist_trade_signals(
+        signals,
+        prompt_id=prompt_id,
+        repository=trade_signal_repository,
+    )
+    await _publish_trade_signals(
+        signals,
+        request=http_request,
+        prompt_id=prompt_id,
+        symbol=symbol,
+    )
     return NewsLlmSignalResponse(
         ok=bool(signals),
         message=message,
@@ -157,6 +182,60 @@ async def test_prompt(
     message = "Prompt payload assembled."
     response_snippet = payload.prompt[:500] if payload.prompt else None
     return NewsLlmPromptTestResult(ok=True, message=message, response_snippet=response_snippet)
+
+
+@router.get("/signals", response_model=NewsLlmTradeSignalsResponse)
+async def list_trade_signals(
+    status_filter: str | None = Query(default=None, alias="status"),
+    execution_status: str | None = None,
+    symbol: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+) -> NewsLlmTradeSignalsResponse:
+    if trade_signal_repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Trade signal database is not configured",
+        )
+
+    normalized_symbol = symbol.strip().upper() if symbol else None
+    normalized_status = status_filter.strip().lower() if status_filter else None
+    normalized_execution = execution_status.strip().lower() if execution_status else None
+
+    page_value = max(1, page)
+    page_size_value = min(max(1, page_size), 200)
+    offset = (page_value - 1) * page_size_value
+
+    records = await trade_signal_repository.list_signals(
+        symbol=normalized_symbol,
+        execution_status=normalized_execution,
+        status=normalized_status,
+        limit=page_size_value,
+        offset=offset,
+    )
+    total = await trade_signal_repository.count_signals(
+        symbol=normalized_symbol,
+        execution_status=normalized_execution,
+        status=normalized_status,
+    )
+
+    items = [
+        NewsLlmTradeSignalEntry(
+            id=record.signal_id,
+            symbol=record.symbol,
+            rating=_action_to_rating(record.action),
+            confidence=float(record.confidence or 0.0),
+            status=_resolve_trade_signal_status(record.execution_status),
+            created_at=record.created_at,
+            strategy=record.news_ref,
+            order_id=str(record.execution_order_id) if record.execution_order_id else None,
+            execution_status=record.execution_status,
+            execution_message=record.execution_reason,
+        )
+        for record in records
+    ]
+    return NewsLlmTradeSignalsResponse(items=items, total=total)
 
 
 def _build_signal_message(signals: list[NewsLlmSignalEntry], invalid_count: int) -> str:
@@ -321,6 +400,84 @@ def _coerce_positive_number(value: Any) -> float | None:
     if number is None or number <= 0:
         return None
     return number
+
+
+async def _persist_trade_signals(
+    signals: list[NewsLlmSignalEntry],
+    *,
+    prompt_id: str | None,
+    repository: NewsTradeSignalRepository | None,
+) -> None:
+    if repository is None:
+        if signals:
+            LOGGER.warning("Trade signal repository is unavailable; skipping persistence")
+        return
+    created_at = datetime.now(timezone.utc)
+    for signal in signals:
+        await repository.record_signal(
+            signal_id=signal.signal_id,
+            symbol=signal.symbol,
+            action=signal.action,
+            quantity=signal.qty,
+            stop_loss=signal.sl,
+            take_profit=signal.tp,
+            confidence=signal.confidence,
+            prompt_template_id=prompt_id,
+            news_ref=signal.strategy,
+            created_at=created_at,
+        )
+
+
+async def _publish_trade_signals(
+    signals: list[NewsLlmSignalEntry],
+    *,
+    request: Request,
+    prompt_id: str | None,
+    symbol: str | None,
+) -> None:
+    if not signals:
+        return
+    manager = getattr(request.app.state, "redis_manager", None)
+    settings = getattr(request.app.state, "settings", None)
+    channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
+    if manager is None or not channel:
+        return
+    publisher = PubSubChannel(manager)
+    for signal in signals:
+        payload = {
+            "type": "news_trade_signal",
+            "signal_id": signal.signal_id,
+            "symbol": signal.symbol,
+            "action": signal.action,
+            "qty": signal.qty,
+            "sl": signal.sl,
+            "tp": signal.tp,
+            "confidence": signal.confidence,
+            "prompt_id": prompt_id,
+            "strategy": signal.strategy,
+            "requested_symbol": symbol,
+        }
+        try:
+            await publisher.publish(channel, payload)
+        except Exception:
+            LOGGER.warning("Failed to publish news trade signal to Redis", exc_info=True)
+
+
+def _resolve_trade_signal_status(execution_status: str | None) -> str:
+    if execution_status:
+        return "executed"
+    return "new"
+
+
+def _action_to_rating(action: str | None) -> float:
+    if not action:
+        return 0.0
+    normalized = action.strip().lower()
+    if normalized in {"buy", "long"}:
+        return 1.0
+    if normalized in {"sell", "short"}:
+        return -1.0
+    return 0.0
 
 
 __all__ = ["router"]
