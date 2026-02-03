@@ -1824,6 +1824,7 @@ class OrdersEventBridge:
         risk_manager: StrategyRiskManager | None = None,
         strategy_repository: "StrategyRepository" | None = None,
         feedback_repository: StrategyFeedbackRepository | None = None,
+        news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
     ) -> None:
         self._pubsub = pubsub
         self._performance = performance_service
@@ -1833,6 +1834,7 @@ class OrdersEventBridge:
         self._risk_manager = risk_manager
         self._strategy_repository = strategy_repository
         self._feedback_repository = feedback_repository
+        self._news_trade_execution_repository = news_trade_execution_repository
         self._tasks: list[asyncio.Task[None]] = []
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
@@ -1933,6 +1935,12 @@ class OrdersEventBridge:
             metrics_owner = _get_metadata_value(payload, "metrics_owner_id")
         if metrics_owner is not None:
             info["metrics_owner_id"] = metrics_owner
+        signal_id = _extract_signal_id(payload)
+        metadata = _ensure_mapping(payload.get("metadata"))
+        if signal_id is None and metadata is not None:
+            signal_id = _extract_signal_id(metadata)
+        if signal_id is not None:
+            info["signal_id"] = signal_id
         ib_id = _normalise_key(payload.get("ib_order_id"))
         if ib_id:
             self._orders_by_ib[ib_id] = info
@@ -1955,6 +1963,7 @@ class OrdersEventBridge:
                     "side": payload.get("side"),
                     "order_id": payload.get("id"),
                     "ib_order_id": payload.get("ib_order_id"),
+                    "signal_id": signal_id,
                     "status": payload.get("status"),
                     "rejection_reason": rejection_reason,
                     "timestamp": payload.get("timestamp") or datetime.now(timezone.utc).isoformat(),
@@ -1962,6 +1971,12 @@ class OrdersEventBridge:
                 await self._pubsub.publish(self._channel("strategy.status"), failure_payload)
             except Exception:
                 LOGGER.debug("Failed to publish order status update", exc_info=True)
+            await self._record_news_trade_execution_status(
+                signal_id=signal_id,
+                status=str(payload.get("status") or ""),
+                order_id=_coerce_optional_int(payload.get("id")),
+                reason=_resolve_status_reason(rejection_reason, payload.get("event")),
+            )
 
     async def _handle_fill(self, message: Any) -> None:
         payload = _ensure_mapping(message)
@@ -2147,8 +2162,35 @@ class OrdersEventBridge:
                     )
                     LOGGER.exception(
                         "Failed to record execution for strategy %s",
-                        identifier_label,
+                    identifier_label,
                     )
+
+    async def _record_news_trade_execution_status(
+        self,
+        *,
+        signal_id: str | None,
+        status: str,
+        order_id: int | None,
+        reason: str | None,
+    ) -> None:
+        repository = self._news_trade_execution_repository
+        if repository is None:
+            return
+        if signal_id is None or order_id is None:
+            return
+        try:
+            await repository.record_execution(
+                signal_id=str(signal_id),
+                status=status,
+                order_id=order_id,
+                reason=reason,
+                filled_qty=None,
+                filled_price=None,
+            )
+        except Exception:  # pragma: no cover - best effort persistence
+            LOGGER.debug(
+                "Failed to persist news trade execution status update", exc_info=True
+            )
 
     def _channel(self, name: str) -> str:
         if self._channel_prefix:
@@ -2215,6 +2257,28 @@ def _extract_pnl_metric(
         result = _coerce_float(value)
         if result is not None:
             return result
+    return None
+
+
+def _resolve_status_reason(rejection_reason: Any, event_payload: Any) -> str | None:
+    if rejection_reason is not None:
+        if isinstance(rejection_reason, str):
+            text = rejection_reason.strip()
+            if text:
+                return text
+        else:
+            return str(rejection_reason)
+    if isinstance(event_payload, Mapping):
+        for key in ("reason", "message", "error", "detail"):
+            value = event_payload.get(key)
+            if value is None:
+                continue
+            if isinstance(value, str):
+                text = value.strip()
+                if text:
+                    return text
+            else:
+                return str(value)
     return None
 
 
