@@ -776,6 +776,29 @@ class CandleReplayEngine:
         candidates.sort(key=lambda item: item[0])
         return candidates[0][1]
 
+    def _resolve_execution_price(
+        self,
+        candle: Mapping[str, Any],
+        metadata: Mapping[str, Any] | None,
+        *,
+        allow_hint: bool,
+    ) -> float:
+        base_price = float(candle.get("close") or candle.get("open") or 0.0)
+        if not allow_hint or not isinstance(metadata, Mapping):
+            return base_price
+        hint_value = metadata.get("entry_price_hint")
+        if hint_value is None:
+            return base_price
+        try:
+            hinted = float(hint_value)
+        except (TypeError, ValueError):
+            return base_price
+        low = float(candle.get("low") or base_price)
+        high = float(candle.get("high") or base_price)
+        if low > high:
+            low, high = high, low
+        return max(low, min(high, hinted))
+
     def _build_timeline(self) -> List[Mapping[str, Any]]:
         timeline: list[tuple[datetime, int, Mapping[str, Any]]] = []
         for interval, candles in self.candles_by_interval.items():
@@ -895,14 +918,26 @@ class CandleReplayEngine:
         side = str(order.get("side") or "").strip().upper()
         quantity = float(order.get("quantity") or 0.0)
         metadata = order.get("metadata")
-        
-        # Determine execution price
-        # Default to Close, unless hint provided (e.g. Limit order simulation)
-        execution_price = float(candle.get("close") or 0.0)
-        if isinstance(metadata, Mapping) and metadata.get("entry_price_hint"):
-             execution_price = float(metadata.get("entry_price_hint"))
+        is_explicit_exit = self._is_explicit_exit(order)
 
-        if self._is_explicit_exit(order):
+        if quantity <= 0 or side not in {OrderSide.BUY.value, OrderSide.SELL.value}:
+            return
+
+        direction = 1.0 if side == OrderSide.BUY.value else -1.0
+        order_signed_qty = quantity * direction
+        current_size = self.position_state.size
+        is_reduce = abs(current_size) > 1e-9 and (
+            (current_size > 0 and order_signed_qty < 0)
+            or (current_size < 0 and order_signed_qty > 0)
+        )
+        allow_hint = not (is_explicit_exit or is_reduce)
+        execution_price = self._resolve_execution_price(
+            candle,
+            metadata if isinstance(metadata, Mapping) else None,
+            allow_hint=allow_hint,
+        )
+
+        if is_explicit_exit:
             if abs(self.position_state.size) > 1e-9:
                 self._record_exit(
                     candle=candle,
@@ -911,13 +946,6 @@ class CandleReplayEngine:
                 )
                 self._reset_position()
             return
-
-        if quantity <= 0 or side not in {OrderSide.BUY.value, OrderSide.SELL.value}:
-            return
-            
-        direction = 1.0 if side == OrderSide.BUY.value else -1.0
-        order_signed_qty = quantity * direction
-        current_size = self.position_state.size
 
         # Check Daily Loss Limit before opening/increasing
         # We allow closing orders (reducing risk), but deny opening new risk
@@ -1119,6 +1147,8 @@ class CandleReplayEngine:
     ) -> bool:
         if abs(self.position_state.size) <= 1e-9:
             return False
+        if candle.get("interval") != self.exit_check_interval:
+            return False
 
         candle_end = ensure_utc_datetime(candle.get("end"))
         next_end = ensure_utc_datetime(
@@ -1317,9 +1347,6 @@ class CandleReplayEngine:
                 logging.debug(f"Generated {len(orders)} orders at {candle.get('start')}")
             for order in orders:
                 self._apply_order(order, candle)
-            next_timeline_candle = timeline[index + 1] if index + 1 < len(timeline) else None
-            if self._check_offday_exit(candle, next_timeline_candle):
-                continue
             if candle.get("interval") == self.exit_check_interval:
                 exit_index = exit_candle_index.get(id(candle), -1)
                 next_exit_candle = (
@@ -1327,11 +1354,13 @@ class CandleReplayEngine:
                     if exit_index >= 0 and exit_index + 1 < len(exit_candles)
                     else None
                 )
+                if self._check_offday_exit(candle, next_exit_candle):
+                    continue
                 self._check_exit(candle, next_exit_candle)
         
         # Force close any open position at the end of simulation
         if abs(self.position_state.size) > 1e-9 and timeline:
-            last_candle = timeline[-1]
+            last_candle = exit_candles[-1] if exit_candles else timeline[-1]
             exit_price = float(last_candle.get("close") or 0.0)
             self._record_exit(
                 candle=last_candle,
