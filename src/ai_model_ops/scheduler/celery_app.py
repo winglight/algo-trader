@@ -50,7 +50,7 @@ def create_celery_app(settings: SchedulerSettings):  # pragma: no cover - thin w
             }
     if beat_schedule:
         app.conf.beat_schedule = beat_schedule
-    app.autodiscover_tasks(["ai_model_ops.scheduler"])
+    app.autodiscover_tasks(["src.ai_model_ops.scheduler"])
 
     return app
 
