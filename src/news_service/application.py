@@ -30,10 +30,13 @@ from src.redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from src.redis_client.settings import RedisSettings
+from src.server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 
 from .api import router
 from .background.news_llm_scheduler import NewsLlmScheduler
 from .config import NewsServiceSettings, load_settings
+from .market_data import MarketDataClient
+from .news_llm import NewsLlmPayloadBuilder
 from .trade_signal_repository import NewsTradeSignalRepository
 
 __all__ = ["create_app"]
@@ -288,6 +291,9 @@ def create_app(
 
         registrar: ServiceRegistrar | None = None
         redis_client = None
+        service_discovery = None
+        market_data_resolver = None
+        market_data_client = None
         scheduler: NewsLlmScheduler | None = None
         try:
             if manager is not None:
@@ -334,6 +340,34 @@ def create_app(
                         )
                         raise SystemExit(1) from exc
                     application.state.service_registrar = registrar
+                    service_discovery = RedisServiceDiscovery(
+                        manager,
+                        registry_key=settings.service_registry.key,
+                    )
+                    application.state.service_discovery = service_discovery
+
+            if service_discovery is not None:
+                market_data_resolver = ServiceEndpointResolver(
+                    service_discovery,
+                    "market-data",
+                    default_url=settings.market_data.url,
+                )
+
+            if settings.market_data.url or market_data_resolver is not None:
+                market_data_client = MarketDataClient(
+                    settings.market_data.url,
+                    timeout_seconds=settings.market_data.timeout_seconds,
+                    base_url_resolver=(
+                        market_data_resolver.resolve if market_data_resolver else None
+                    ),
+                )
+                application.state.market_data_client = market_data_client
+                application.state.news_llm_payload_builder = NewsLlmPayloadBuilder(
+                    market_data_client
+                )
+            else:
+                application.state.market_data_client = None
+                application.state.news_llm_payload_builder = NewsLlmPayloadBuilder(None)
 
             if settings.news_llm_scheduler.enabled:
                 trade_signal_repository = getattr(
@@ -363,6 +397,9 @@ def create_app(
                 application.state.service_registrar = None  # type: ignore[attr-defined]
             if redis_client is not None:
                 application.state.redis_client = None  # type: ignore[attr-defined]
+            application.state.market_data_client = None  # type: ignore[attr-defined]
+            application.state.news_llm_payload_builder = None  # type: ignore[attr-defined]
+            application.state.service_discovery = None  # type: ignore[attr-defined]
             if manager is not None and manager_created:
                 await manager.close()
             if database_engine is not None:

@@ -19,7 +19,7 @@ inference:
     ttl_seconds: 900
     max_items: 200
 market_data:
-  url: http://localhost:8102
+  url: null
   timeout_seconds: 5.0
 news_llm_scheduler:
   enabled: true

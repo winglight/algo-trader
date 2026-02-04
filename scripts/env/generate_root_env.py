@@ -17,7 +17,7 @@ TEMPLATE_PATH = ROOT_DIR / ".env.example"
 OUTPUT_PATH = ROOT_DIR / ".env"
 
 
-def generate_root_env() -> str:
+def generate_root_env(output_path: Path = OUTPUT_PATH) -> str:
     """Render the project `.env` file preserving local overrides."""
 
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
@@ -27,7 +27,7 @@ def generate_root_env() -> str:
     merged_values.update(current_values)
 
     rendered = render_env_template(TEMPLATE_PATH, merged_values)
-    OUTPUT_PATH.write_text(rendered, encoding="utf-8")
+    output_path.write_text(rendered, encoding="utf-8")
     return rendered
 
 
@@ -38,9 +38,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Maintained for API parity with other generators; has no effect.",
     )
-    parser.parse_args(argv)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT_PATH,
+        help="Output path for the generated environment file",
+    )
+    args = parser.parse_args(argv)
 
-    generate_root_env()
+    generate_root_env(args.output)
     return 0
 
 

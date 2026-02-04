@@ -220,8 +220,24 @@ def get_market_data_client() -> MarketDataClient | None:
     return _create_container().market_data_client
 
 
+def get_market_data_client_from_request(request: Request) -> MarketDataClient | None:
+    client = getattr(request.app.state, "market_data_client", None)
+    if client is not None:
+        return client
+    return get_market_data_client()
+
+
 def get_news_llm_payload_builder() -> NewsLlmPayloadBuilder:
     return _create_container().llm_payload_builder
+
+
+def get_news_llm_payload_builder_from_request(
+    request: Request,
+) -> NewsLlmPayloadBuilder:
+    builder = getattr(request.app.state, "news_llm_payload_builder", None)
+    if builder is not None:
+        return builder
+    return get_news_llm_payload_builder()
 
 
 def get_news_llm_log_store() -> NewsLlmLogStore:
@@ -239,8 +255,8 @@ SignalPublisherDependency = Depends(get_signal_publisher)
 PredictorDependency = Depends(get_predictor)
 PredictionCacheDependency = Depends(get_prediction_cache)
 NewsLlmConfigStoreDependency = Depends(get_news_llm_config_store)
-MarketDataClientDependency = Depends(get_market_data_client)
-NewsLlmPayloadBuilderDependency = Depends(get_news_llm_payload_builder)
+MarketDataClientDependency = Depends(get_market_data_client_from_request)
+NewsLlmPayloadBuilderDependency = Depends(get_news_llm_payload_builder_from_request)
 NewsLlmLogStoreDependency = Depends(get_news_llm_log_store)
 TradeSignalRepositoryDependency = Depends(get_trade_signal_repository)
 
@@ -255,7 +271,9 @@ __all__ = [
     "get_prediction_cache",
     "get_news_llm_config_store",
     "get_market_data_client",
+    "get_market_data_client_from_request",
     "get_news_llm_payload_builder",
+    "get_news_llm_payload_builder_from_request",
     "get_news_llm_log_store",
     "get_trade_signal_repository",
     "reset_container_for_tests",
