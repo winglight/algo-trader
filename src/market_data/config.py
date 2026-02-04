@@ -57,6 +57,7 @@ _MARKET_DATA_API_BASELINE: Mapping[str, object] = {
     "ib_connection_retry_attempts": 3,
     "ib_connection_retry_delay": 2.0,
     "ib_historical_timeout_seconds": 300.0,
+    "ib_historical_concurrency": 2,
     "allow_degraded_mode": False,
 }
 
@@ -206,6 +207,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_IB_CONNECTION_RETRY_ATTEMPTS": "3",
         "MARKET_DATA_IB_CONNECTION_RETRY_DELAY": "2.0",
         "MARKET_DATA_IB_HISTORICAL_TIMEOUT_SECONDS": "180.0",
+        "MARKET_DATA_IB_HISTORICAL_CONCURRENCY": "2",
         "MARKET_DATA_ALLOW_DEGRADED_MODE": "false",
         "MARKET_DATA_IB_HEALTHCHECK_INTERVAL_SECONDS": "60.0",
         "MARKET_DATA_IB_HEALTHCHECK_FAILURE_THRESHOLD": "3",
@@ -395,6 +397,12 @@ def _resolve_market_data_api_settings(
         env.get("MARKET_DATA_IB_HISTORICAL_TIMEOUT_SECONDS"),
         default=float(defaults.get("ib_historical_timeout_seconds", 300.0)),
     )
+    ib_historical_concurrency = _coerce_int(
+        env.get("MARKET_DATA_IB_HISTORICAL_CONCURRENCY"),
+        default=int(defaults.get("ib_historical_concurrency", 0) or 0),
+    )
+    if ib_historical_concurrency < 0:
+        ib_historical_concurrency = 0
     allow_degraded_mode = _coerce_bool(
         env.get("MARKET_DATA_ALLOW_DEGRADED_MODE"),
         default=bool(defaults["allow_degraded_mode"])
@@ -430,6 +438,7 @@ def _resolve_market_data_api_settings(
         "ib_connection_retry_attempts": ib_connection_retry_attempts,
         "ib_connection_retry_delay": ib_connection_retry_delay,
         "ib_historical_timeout_seconds": ib_historical_timeout_seconds,
+        "ib_historical_concurrency": ib_historical_concurrency,
         "allow_degraded_mode": allow_degraded_mode,
         "ib_healthcheck_interval_seconds": ib_healthcheck_interval_seconds,
         "ib_healthcheck_failure_threshold": ib_healthcheck_failure_threshold,
@@ -1223,6 +1232,11 @@ class MarketDataServiceSettings:
     ib_historical_timeout_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults()["ib_historical_timeout_seconds"]
+        )
+    )
+    ib_historical_concurrency: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults().get("ib_historical_concurrency", 0)
         )
     )
     allow_degraded_mode: bool = field(

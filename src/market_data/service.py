@@ -9,7 +9,7 @@ import inspect
 from collections import deque
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
-from contextlib import suppress, aclosing
+from contextlib import suppress, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import math
@@ -509,6 +509,17 @@ def _normalise_error_text(value: Any) -> str:
     else:
         text = str(value or "")
     return text.strip().lower()
+
+
+@asynccontextmanager
+async def _optional_semaphore(
+    semaphore: asyncio.Semaphore | None,
+) -> Any:
+    if semaphore is None:
+        yield
+        return
+    async with semaphore:
+        yield
 
 
 def _is_dom_qualification_error(message: Any) -> bool:
@@ -1705,6 +1716,13 @@ class MarketDataService:
         except Exception:  # pragma: no cover - defensive
             max_dom = 0
         self._dom_stream_semaphore = asyncio.Semaphore(max_dom) if max_dom > 0 else None
+        try:
+            max_hist = int(getattr(self.settings, "ib_historical_concurrency", 0) or 0)
+        except Exception:  # pragma: no cover - defensive
+            max_hist = 0
+        self._historical_semaphore = (
+            asyncio.Semaphore(max_hist) if max_hist > 0 else None
+        )
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -3433,6 +3451,12 @@ class MarketDataService:
         else:
             interval_td = timedelta(minutes=1)
 
+        explicit_local_symbol = None
+        if isinstance(local_symbol, str):
+            stripped_local = local_symbol.strip()
+            if stripped_local:
+                explicit_local_symbol = stripped_local
+
         is_index_future = is_index_future_symbol(symbol)
         chunks: list[tuple[datetime, datetime]] = []
         
@@ -3456,6 +3480,9 @@ class MarketDataService:
 
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
         all_bars: list[Any] = []
+        historical_semaphore = self._historical_semaphore
+        sub_span_days = 7 if interval_td <= timedelta(minutes=1) else 30
+        sub_span = timedelta(days=sub_span_days)
 
         for chunk_start, chunk_end in chunks:
             # Clone config for this chunk
@@ -3472,6 +3499,22 @@ class MarketDataService:
                 req_config.metadata["include_expired"] = True
                 # Clear existing contract to force re-resolution
                 req_config.contract = None
+            if (is_index_future or req_config.sec_type == "FUT") and not explicit_local_symbol:
+                req_config.local_symbol = None
+                if req_config.metadata:
+                    cleaned_metadata = dict(req_config.metadata)
+                    for key in (
+                        "localSymbol",
+                        "local_symbol",
+                        "expiry",
+                        "lastTradeDateOrContractMonth",
+                        "lastTradeDate",
+                        "last_trade_date",
+                        "contractMonth",
+                        "contract_month",
+                    ):
+                        cleaned_metadata.pop(key, None)
+                    req_config.metadata = cleaned_metadata
 
             try:
                 contract = await self._resolve_contract(req_config)
@@ -3487,46 +3530,80 @@ class MarketDataService:
                 )
                 continue
 
-            duration = _duration_from_bounds(chunk_start, chunk_end)
-            end_stamp = _format_ib_timestamp(chunk_end, tz=timezone)
-
             use_regular_trading_hours = (
                 req_config.resolved_bar_use_rth(self.settings)
                 if use_rth is None
                 else use_rth
             )
 
-            try:
-                chunk_bars = await client.get_historical_data(
-                    contract,
-                    end_datetime=end_stamp,
-                    duration=duration,
-                    bar_size=bar_size,
-                    what_to_show=req_config.resolved_bar_what_to_show(self.settings),
-                    use_rth=use_regular_trading_hours,
+            async def _fetch_range(
+                range_start: datetime, range_end: datetime
+            ) -> list[Any]:
+                duration = _duration_from_bounds(range_start, range_end)
+                end_stamp = _format_ib_timestamp(range_end, tz=timezone)
+                try:
+                    async with _optional_semaphore(historical_semaphore):
+                        chunk_bars = await client.get_historical_data(
+                            contract,
+                            end_datetime=end_stamp,
+                            duration=duration,
+                            bar_size=bar_size,
+                            what_to_show=req_config.resolved_bar_what_to_show(self.settings),
+                            use_rth=use_regular_trading_hours,
+                        )
+                    if not chunk_bars:
+                        LOGGER.debug(
+                            "IB historical request returned no bars for chunk",
+                            extra={
+                                "symbol": symbol,
+                                "start": range_start,
+                                "end": range_end,
+                                "contract": _contract_debug_snapshot(contract),
+                            },
+                        )
+                    return list(chunk_bars or [])
+                except Exception as exc:
+                    LOGGER.warning(
+                        "Failed to fetch historical bars for chunk",
+                        extra={
+                            "symbol": symbol,
+                            "start": range_start,
+                            "end": range_end,
+                            "error": str(exc),
+                        },
+                    )
+                    return []
+
+            chunk_bars = await _fetch_range(chunk_start, chunk_end)
+            if chunk_bars:
+                all_bars.extend(chunk_bars)
+                continue
+
+            if (chunk_end - chunk_start) > sub_span:
+                sub_ranges = list(
+                    iter_chunk_ranges(
+                        chunk_start,
+                        chunk_end,
+                        interval_td,
+                        max_span=sub_span,
+                    )
                 )
-                if chunk_bars:
-                    all_bars.extend(chunk_bars)
-                else:
-                    LOGGER.debug(
-                        "IB historical request returned no bars for chunk",
+                if len(sub_ranges) > 1:
+                    LOGGER.info(
+                        "Retrying historical chunk with smaller windows after empty response",
                         extra={
                             "symbol": symbol,
                             "start": chunk_start,
                             "end": chunk_end,
-                            "contract": _contract_debug_snapshot(contract),
+                            "sub_span_days": sub_span_days,
                         },
                     )
-            except Exception as exc:
-                LOGGER.warning(
-                    "Failed to fetch historical bars for chunk",
-                    extra={
-                        "symbol": symbol,
-                        "start": chunk_start,
-                        "end": chunk_end,
-                        "error": str(exc),
-                    },
-                )
+                for sub_start, sub_end in sub_ranges:
+                    if sub_start >= sub_end:
+                        continue
+                    sub_bars = await _fetch_range(sub_start, sub_end)
+                    if sub_bars:
+                        all_bars.extend(sub_bars)
 
         bars = all_bars
         if not bars:

@@ -183,6 +183,25 @@ class IBAsyncClient:
         ] = []
         self._pending_reconnect_reason: str | None = None
 
+    @staticmethod
+    def _call_async_with_timeout(
+        func: Callable[..., Awaitable[T]],
+        *args: Any,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> Awaitable[T]:
+        if timeout is None:
+            return func(*args, **kwargs)
+        try:
+            return func(*args, **kwargs, timeout=timeout)
+        except TypeError as exc:
+            message = str(exc)
+            if "timeout" in message and (
+                "unexpected keyword" in message or "got an unexpected keyword" in message
+            ):
+                return func(*args, **kwargs)
+            raise
+
     @property
     def is_connected(self) -> bool:
         return self._connected.is_set()
@@ -1115,17 +1134,17 @@ class IBAsyncClient:
 
         async def fetch(ib: IB) -> list[HistoricalBar]:
             timeout = getattr(self._settings, "historical_timeout", 15.0)
-            bars = await asyncio.wait_for(
-                ib.reqHistoricalDataAsync(
-                    contract,
-                    endDateTime=end_value,
-                    durationStr=duration,
-                    barSizeSetting=bar_size,
-                    whatToShow=what_to_show,
-                    useRTH=use_rth,
-                ),
+            request = self._call_async_with_timeout(
+                ib.reqHistoricalDataAsync,
+                contract,
+                endDateTime=end_value,
+                durationStr=duration,
+                barSizeSetting=bar_size,
+                whatToShow=what_to_show,
+                useRTH=use_rth,
                 timeout=timeout,
             )
+            bars = await asyncio.wait_for(request, timeout=timeout)
             result: list[HistoricalBar] = []
             for bar in bars:
                 result.append(_build_historical_bar(bar))
@@ -1158,18 +1177,18 @@ class IBAsyncClient:
 
         async def fetch(ib: IB) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
             timeout = getattr(self._settings, "historical_timeout", 15.0)
-            ticks = await asyncio.wait_for(
-                ib.reqHistoricalTicksAsync(  # type: ignore[attr-defined]
-                    contract,
-                    start_value,
-                    end_value,
-                    number_of_ticks,
-                    what_to_show,
-                    useRth=use_rth,
-                    ignoreSize=ignore_size,
-                ),
+            request = self._call_async_with_timeout(
+                ib.reqHistoricalTicksAsync,  # type: ignore[attr-defined]
+                contract,
+                start_value,
+                end_value,
+                number_of_ticks,
+                what_to_show,
+                useRth=use_rth,
+                ignoreSize=ignore_size,
                 timeout=timeout,
             )
+            ticks = await asyncio.wait_for(request, timeout=timeout)
             result: list[HistoricalTickBidAsk | HistoricalTickLast] = []
             for tick in ticks:
                 payload = _build_historical_tick(tick)
@@ -1208,18 +1227,18 @@ class IBAsyncClient:
 
         async def subscribe(ib: IB) -> Any:
             timeout = getattr(self._settings, "historical_timeout", 15.0)
-            return await asyncio.wait_for(
-                ib.reqHistoricalDataAsync(
-                    contract,
-                    endDateTime=end_value,
-                    durationStr=duration,
-                    barSizeSetting=bar_size,
-                    whatToShow=what_to_show,
-                    useRTH=use_rth,
-                    keepUpToDate=keep_up_to_date,
-                ),
+            request = self._call_async_with_timeout(
+                ib.reqHistoricalDataAsync,
+                contract,
+                endDateTime=end_value,
+                durationStr=duration,
+                barSizeSetting=bar_size,
+                whatToShow=what_to_show,
+                useRTH=use_rth,
+                keepUpToDate=keep_up_to_date,
                 timeout=timeout,
             )
+            return await asyncio.wait_for(request, timeout=timeout)
 
         bars: Any | None = None
         for attempt in range(2):
