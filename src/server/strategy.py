@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import asyncio
+import inspect
+import random
 from datetime import datetime, time
 from typing import Any, Mapping
 from contextlib import suppress
@@ -387,19 +389,29 @@ class StrategyServiceClient:
         *,
         timeout: float = 5.0,
         long_request_timeout: float | None = None,
+        close_timeout: float = 5.0,
+        retry_attempts: int = 2,
+        retry_backoff: float = 0.25,
+        retry_max_backoff: float = 2.0,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: callable | None = None,
+        unavailable_handler: callable | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._long_request_timeout = (
             long_request_timeout if long_request_timeout is not None else timeout
         )
+        self._close_timeout = close_timeout
+        self._retry_attempts = max(0, retry_attempts)
+        self._retry_backoff = max(0.0, retry_backoff)
+        self._retry_max_backoff = max(0.0, retry_max_backoff)
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
+        self._unavailable_handler = unavailable_handler
 
     async def aclose(self) -> None:
         client = self._client
@@ -422,10 +434,20 @@ class StrategyServiceClient:
                 except Exception:
                     pass
             elif client_loop.is_running():
+                future = None
+                coro = None
                 try:
-                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
-                    future.result()
+                    coro = _close()
+                    future = asyncio.run_coroutine_threadsafe(coro, client_loop)
+                    future.result(timeout=self._close_timeout)
                 except Exception:
+                    try:
+                        if future is not None:
+                            future.cancel()
+                        if coro is not None:
+                            coro.close()
+                    except Exception:
+                        pass
                     pass
             else:
                 try:
@@ -474,10 +496,20 @@ class StrategyServiceClient:
                 except Exception:
                     pass
             elif client_loop.is_running():
+                future = None
+                coro = None
                 try:
-                    future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
-                    future.result()
+                    coro = _close()
+                    future = asyncio.run_coroutine_threadsafe(coro, client_loop)
+                    future.result(timeout=self._close_timeout)
                 except Exception:
+                    try:
+                        if future is not None:
+                            future.cancel()
+                        if coro is not None:
+                            coro.close()
+                    except Exception:
+                        pass
                     pass
             else:
                 try:
@@ -507,6 +539,9 @@ class StrategyServiceClient:
                 if running_loop is not None:
                     running_loop.create_task(_close())
         return True
+
+    def set_unavailable_handler(self, handler: callable | None) -> None:
+        self._unavailable_handler = handler
 
     async def list_templates(self) -> StrategyTemplateList:
         payload = await self._request("GET", "/strategies/templates")
@@ -1214,42 +1249,83 @@ class StrategyServiceClient:
                 "Strategy service base URL is not configured"
             )
         client = await self._ensure_client()
+        request_kwargs: dict[str, Any] = {}
+        if params is not None:
+            request_kwargs["params"] = params
+        if json is not None:
+            request_kwargs["json"] = json
+        if timeout is not None:
+            request_kwargs["timeout"] = timeout
         try:
-            request_kwargs: dict[str, Any] = {}
-            if params is not None:
-                request_kwargs["params"] = params
-            if json is not None:
-                request_kwargs["json"] = json
-            if timeout is not None:
-                request_kwargs["timeout"] = timeout
-            try:
-                json_keys = list(json.keys())[:10] if isinstance(json, Mapping) else None
-                LOGGER.debug(
-                    "strategy.client.request method=%s path=%s params=%s json_keys=%s timeout=%s",
-                    method,
-                    path,
-                    params,
-                    json_keys,
-                    timeout or self._timeout,
-                )
-            except Exception:
-                pass
-            response = await client.request(method, path, **request_kwargs)
-        except httpx.RequestError as exc:
-            try:
-                LOGGER.exception(
-                    "strategy.client.unavailable method=%s path=%s base_url=%s",
-                    method,
-                    path,
-                    self._base_url,
-                )
-            except Exception:
-                pass
-            error_message = (
-                "Strategy service request failed "
-                f"(method={method} path={path} base_url={self._base_url}): {exc}"
+            json_keys = list(json.keys())[:10] if isinstance(json, Mapping) else None
+            LOGGER.debug(
+                "strategy.client.request method=%s path=%s params=%s json_keys=%s timeout=%s",
+                method,
+                path,
+                params,
+                json_keys,
+                timeout or self._timeout,
             )
-            raise StrategyServiceUnavailable(error_message) from exc
+        except Exception:
+            pass
+        response: httpx.Response | None = None
+        for attempt in range(self._retry_attempts + 1):
+            try:
+                response = await client.request(method, path, **request_kwargs)
+                break
+            except httpx.RequestError as exc:
+                if attempt >= self._retry_attempts:
+                    handler = self._unavailable_handler
+                    if handler is not None:
+                        try:
+                            result = handler(method, path, exc)
+                            if inspect.isawaitable(result):
+                                await result
+                        except Exception:
+                            try:
+                                LOGGER.debug(
+                                    "strategy.client.unavailable_handler_failed method=%s path=%s",
+                                    method,
+                                    path,
+                                    exc_info=True,
+                                )
+                            except Exception:
+                                pass
+                    try:
+                        LOGGER.exception(
+                            "strategy.client.unavailable method=%s path=%s base_url=%s",
+                            method,
+                            path,
+                            self._base_url,
+                        )
+                    except Exception:
+                        pass
+                    error_message = (
+                        "Strategy service request failed "
+                        f"(method={method} path={path} base_url={self._base_url}): {exc}"
+                    )
+                    raise StrategyServiceUnavailable(error_message) from exc
+                delay = min(
+                    self._retry_max_backoff,
+                    self._retry_backoff * (2**attempt),
+                )
+                if delay > 0:
+                    delay += random.uniform(0, delay * 0.2)
+                try:
+                    LOGGER.warning(
+                        "strategy.client.retry method=%s path=%s attempt=%s delay=%.2f error=%s",
+                        method,
+                        path,
+                        attempt + 1,
+                        delay,
+                        type(exc).__name__,
+                    )
+                except Exception:
+                    pass
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        if response is None:
+            raise StrategyServiceUnavailable("Strategy service request failed")
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
