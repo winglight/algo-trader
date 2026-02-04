@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 import httpx
+
+LOGGER = logging.getLogger(__name__)
 
 
 class MarketDataClientError(RuntimeError):
@@ -19,16 +23,59 @@ class MarketDataClientUnavailable(MarketDataClientError):
 class MarketDataClient:
     """Minimal market data client that fetches latest prices by symbol."""
 
-    def __init__(self, base_url: str, *, timeout_seconds: float = 5.0) -> None:
-        self._base_url = base_url.rstrip("/") + "/"
+    def __init__(
+        self,
+        base_url: str | None,
+        *,
+        timeout_seconds: float = 5.0,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> None:
+        self._base_url = self._normalize_base_url(base_url)
         self._timeout = float(timeout_seconds)
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
 
     @property
     def base_url(self) -> str:
         return self._base_url
 
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        self._base_url_resolver = resolver
+
+    @staticmethod
+    def _normalize_base_url(base_url: str | None) -> str:
+        if not base_url:
+            return ""
+        text = str(base_url).strip().rstrip("/")
+        if not text:
+            return ""
+        return f"{text}/"
+
+    async def _resolve_base_url(self) -> str:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return self._base_url
+        async with self._base_url_lock:
+            resolver = self._base_url_resolver
+            if resolver is None:
+                return self._base_url
+            try:
+                resolved = await resolver()
+            except Exception:
+                LOGGER.exception("Market data base URL resolver failed")
+                return self._base_url
+            normalized = self._normalize_base_url(resolved)
+            if normalized:
+                self._base_url = normalized
+            return self._base_url
+
     async def fetch_latest_ticker(self, symbol: str) -> Mapping[str, Any]:
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client:
+        base_url = await self._resolve_base_url()
+        if not base_url:
+            raise MarketDataClientUnavailable("Market data service URL is not configured")
+        async with httpx.AsyncClient(base_url=base_url, timeout=self._timeout) as client:
             response = await client.get(
                 "/market/ticker/latest",
                 params={"symbol": symbol},
