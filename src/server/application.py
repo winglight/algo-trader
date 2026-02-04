@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager, suppress
 import copy
 from dataclasses import replace
@@ -1703,6 +1704,49 @@ def create_app(
         restart_timeout=settings.service_restart_timeout,
     )
     app.state.service_controller = service_controller
+    strategy_restart_state = getattr(app.state, "strategy_restart_state", None)
+    if not isinstance(strategy_restart_state, dict):
+        strategy_restart_state = {"last_attempt": 0.0, "in_flight": False}
+        app.state.strategy_restart_state = strategy_restart_state
+
+    async def _handle_strategy_unavailable(
+        method: str, path: str, exc: Exception
+    ) -> None:
+        controller = getattr(app.state, "service_controller", None)
+        if controller is None:
+            return
+        state = getattr(app.state, "strategy_restart_state", None)
+        if not isinstance(state, dict):
+            return
+        now = time.monotonic()
+        last_attempt = float(state.get("last_attempt", 0.0) or 0.0)
+        if state.get("in_flight") or (now - last_attempt) < 300.0:
+            return
+        state["in_flight"] = True
+        state["last_attempt"] = now
+        try:
+            await controller.restart_service("strategy")
+            LOGGER.warning(
+                "strategy.client.restart_triggered method=%s path=%s error=%s",
+                method,
+                path,
+                type(exc).__name__,
+            )
+        except Exception:
+            try:
+                LOGGER.warning(
+                    "strategy.client.restart_failed method=%s path=%s error=%s",
+                    method,
+                    path,
+                    type(exc).__name__,
+                    exc_info=True,
+                )
+            except Exception:
+                pass
+        finally:
+            state["in_flight"] = False
+
+    app.state.strategy_client_unavailable_handler = _handle_strategy_unavailable
 
     service_discovery: ServiceDiscovery | None = resources.service_discovery
     if (
@@ -2059,9 +2103,16 @@ def create_app(
                     "",
                     timeout=settings.strategy_request_timeout,
                     long_request_timeout=settings.strategy_long_request_timeout,
+                    unavailable_handler=getattr(
+                        app.state, "strategy_client_unavailable_handler", None
+                    ),
                 )
                 if hasattr(strategy_client, "set_base_url_resolver"):
                     strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                if hasattr(strategy_client, "set_unavailable_handler"):
+                    strategy_client.set_unavailable_handler(
+                        getattr(app.state, "strategy_client_unavailable_handler", None)
+                    )
                 resources.strategy_client = strategy_client
             else:
                 if isinstance(strategy_client, StrategyServiceClient):
@@ -2087,10 +2138,17 @@ def create_app(
                     normalized_strategy_url,
                     timeout=settings.strategy_request_timeout,
                     long_request_timeout=settings.strategy_long_request_timeout,
+                    unavailable_handler=getattr(
+                        app.state, "strategy_client_unavailable_handler", None
+                    ),
                 )
                 if resources.service_discovery is not None and settings.service_discovery_enabled:
                     if hasattr(strategy_client, "set_base_url_resolver"):
                         strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                if hasattr(strategy_client, "set_unavailable_handler"):
+                    strategy_client.set_unavailable_handler(
+                        getattr(app.state, "strategy_client_unavailable_handler", None)
+                    )
                 resources.strategy_client = strategy_client
                 try:
                     LOGGER.info(
@@ -2134,15 +2192,26 @@ def create_app(
                         normalized_strategy_url,
                         timeout=settings.strategy_request_timeout,
                         long_request_timeout=settings.strategy_long_request_timeout,
+                        unavailable_handler=getattr(
+                            app.state, "strategy_client_unavailable_handler", None
+                        ),
                     )
                     if resources.service_discovery is not None and settings.service_discovery_enabled:
                         if hasattr(strategy_client, "set_base_url_resolver"):
                             strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                    if hasattr(strategy_client, "set_unavailable_handler"):
+                        strategy_client.set_unavailable_handler(
+                            getattr(app.state, "strategy_client_unavailable_handler", None)
+                        )
                     resources.strategy_client = strategy_client
                 else:
                     if resources.service_discovery is not None and settings.service_discovery_enabled:
                         if hasattr(strategy_client, "set_base_url_resolver"):
                             strategy_client.set_base_url_resolver(_resolve_strategy_base_url)
+                    if hasattr(strategy_client, "set_unavailable_handler"):
+                        strategy_client.set_unavailable_handler(
+                            getattr(app.state, "strategy_client_unavailable_handler", None)
+                        )
                     resources.strategy_client = strategy_client
         app.state.strategy_client = strategy_client
         if strategy_client is not None:
@@ -2151,6 +2220,11 @@ def create_app(
                 strategy_client,
                 "_timeout",
                 settings.strategy_request_timeout,
+            )
+            app.state.strategy_client_long_timeout = getattr(
+                strategy_client,
+                "_long_request_timeout",
+                settings.strategy_long_request_timeout,
             )
             try:
                 LOGGER.info(
@@ -2165,6 +2239,7 @@ def create_app(
         else:
             app.state.strategy_client_url = None
             app.state.strategy_client_timeout = None
+            app.state.strategy_client_long_timeout = None
 
         ai_model_ops_client = resources.ai_model_ops_client
         configured_ai_url = settings.ai_model_ops_service_url
