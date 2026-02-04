@@ -529,6 +529,17 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         for hour in closed.get("1h", []):
             await self._process_hourly(hour)
 
+    def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
+        was_dispatched = getattr(self, "_base_exit_dispatched", False)
+        super()._maybe_execute_base_exit(candle)
+        now_dispatched = getattr(self, "_base_exit_dispatched", False)
+        if not was_dispatched and now_dispatched:
+            ts = candle.get("end")
+            if isinstance(ts, datetime):
+                self._last_exit_time = ts
+            else:
+                self._last_exit_time = datetime.now(timezone.utc)
+
     def _coerce_source_candle(self, candle: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         try:
             start = parse_timestamp(candle.get("start"))

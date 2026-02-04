@@ -214,11 +214,11 @@ get_service_fallback_env() {
 }
 
 info() {
-  echo "[backend] $*"
+  printf '%s\n' "[backend] $*" || true
 }
 
 warn() {
-  echo "[backend] WARNING: $*" >&2
+  printf '%s\n' "[backend] WARNING: $*" >&2 || true
 }
 
 get_port_pids() {
@@ -335,18 +335,59 @@ select_service_env() {
 
 apply_env_files() {
   if [ -n "$BASE_ENV_PATH" ] && [ -f "$BASE_ENV_PATH" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "$BASE_ENV_PATH"
-    set +a
+    load_env_file "$BASE_ENV_PATH"
   fi
   local service_env="$1"
   if [ -n "$service_env" ] && [ -f "$service_env" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "$service_env"
-    set +a
+    load_env_file "$service_env"
   fi
+}
+
+load_env_file() {
+  local env_path="$1"
+  [ -z "$env_path" ] && return 0
+  [ ! -f "$env_path" ] && return 0
+  local line key value trimmed
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    [ -z "$trimmed" ] && continue
+    case "$trimmed" in
+      \#*) continue ;;
+    esac
+    if [ "${trimmed#export }" != "$trimmed" ]; then
+      trimmed="${trimmed#export }"
+    fi
+    if [ "${trimmed#*=}" = "$trimmed" ]; then
+      continue
+    fi
+    key="${trimmed%%=*}"
+    value="${trimmed#*=}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [[ "$value" != \"* && "$value" != \'* ]]; then
+      value="${value%%\ #*}"
+    fi
+    if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+      if [ "${#value}" -ge 2 ]; then
+        value="${value:1:${#value}-2}"
+      else
+        value=""
+      fi
+    elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+      if [ "${#value}" -ge 2 ]; then
+        value="${value:1:${#value}-2}"
+      else
+        value=""
+      fi
+    fi
+    if [ -n "$key" ]; then
+      export "$key=$value"
+    fi
+  done <"$env_path"
 }
 
 apply_service_runtime_defaults() {
