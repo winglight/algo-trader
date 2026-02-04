@@ -62,6 +62,7 @@ from .config import StrategyServiceSettings, load_strategy_service_settings
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
+from .stream_supervisor import StrategyStreamSupervisor
 
 __all__ = ["create_app"]
 
@@ -72,6 +73,23 @@ _MARKET_DATA_OWNER_ID = "strategy-service"
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 _ORDER_EXECUTOR_RETRY_INTERVAL = 5.0
 _ORDER_EXECUTOR_MAX_ATTEMPTS = 12
+
+
+def _pubsub_kwargs(settings: StrategyServiceSettings) -> dict[str, float]:
+    kwargs: dict[str, float] = {}
+    heartbeat = getattr(settings, "pubsub_heartbeat_interval_seconds", None)
+    if heartbeat is not None:
+        try:
+            kwargs["heartbeat_interval"] = float(heartbeat)
+        except (TypeError, ValueError):
+            pass
+    idle = getattr(settings, "pubsub_idle_timeout_seconds", None)
+    if idle is not None:
+        try:
+            kwargs["idle_timeout"] = float(idle)
+        except (TypeError, ValueError):
+            pass
+    return kwargs
 
 
 async def _refresh_dom_strategies(
@@ -420,6 +438,7 @@ def create_app(
     resources = resources or StrategyServiceResources()
 
     helper_created = False
+    pubsub_kwargs = _pubsub_kwargs(settings)
 
     # Always ensure logging is configured at app startup. Even when callers
     # provide a custom resources instance, default logging should be set if
@@ -438,6 +457,7 @@ def create_app(
         pubsub_channel = PubSubChannel(
             resources.redis_manager,
             restart_on_reconnect_failure=False,
+            **pubsub_kwargs,
         )
         resources.pubsub_channel = pubsub_channel
 
@@ -496,6 +516,7 @@ def create_app(
         strategy_throttles = dict(resources.market_data_throttles)
         orders_config_resolver: ServiceConfigResolver | None = None
         market_data_config_resolver: ServiceConfigResolver | None = None
+        stream_supervisor: StrategyStreamSupervisor | None = None
 
         def _set_runner_status(ready: bool, reason: str | None) -> None:
             app.state.strategy_runner_status = {"ready": ready, "reason": reason}
@@ -566,6 +587,7 @@ def create_app(
                 resources.pubsub_channel = PubSubChannel(
                     resources.redis_manager,
                     restart_on_reconnect_failure=True,
+                    **pubsub_kwargs,
                 )
             if "pubsub" not in resources.shared_dependencies:
                 resources.set_market_data_dependencies(
@@ -584,6 +606,10 @@ def create_app(
                             await asyncio.sleep(0.5)
                             continue
                         app.state.redis_client = client
+                        try:
+                            await resources.ensure_pubsub_channel()
+                        except Exception:
+                            LOGGER.debug("Failed to refresh pubsub channel after redis reconnect", exc_info=True)
                         if settings.service_discovery_enabled and service_discovery is None:
                             service_discovery = RedisServiceDiscovery(
                                 resources.redis_manager,
@@ -1513,6 +1539,33 @@ def create_app(
         )
         background_tasks.append(dom_monitor_task)
 
+        if runner is not None:
+            stream_supervisor = StrategyStreamSupervisor(
+                resources,
+                runner,
+                interval_seconds=getattr(
+                    settings,
+                    "market_data_stream_supervisor_interval_seconds",
+                    30.0,
+                ),
+                inactivity_threshold_seconds=getattr(
+                    settings,
+                    "market_data_inactivity_threshold_seconds",
+                    180.0,
+                ),
+                recovery_max_attempts=getattr(
+                    settings,
+                    "market_data_recovery_max_attempts",
+                    3,
+                ),
+            )
+            app.state.strategy_stream_supervisor = stream_supervisor
+            supervisor_task = asyncio.create_task(
+                stream_supervisor.run(),
+                name="strategy-stream-supervisor",
+            )
+            background_tasks.append(supervisor_task)
+
         if (
             performance_service is not None
             and resources.redis_manager is not None
@@ -1524,6 +1577,7 @@ def create_app(
                 pubsub = PubSubChannel(
                     resources.redis_manager,
                     restart_on_reconnect_failure=True,
+                    **pubsub_kwargs,
                 )
                 resources.pubsub_channel = pubsub
             orders_event_bridge = OrdersEventBridge(
@@ -1661,6 +1715,8 @@ def create_app(
             registrar = None
             raise SystemExit(1) from exc
         finally:
+            if stream_supervisor is not None:
+                stream_supervisor.stop()
             for task in background_tasks:
                 task.cancel()
             if background_tasks:

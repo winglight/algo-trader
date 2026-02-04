@@ -1749,18 +1749,48 @@ async def resync_strategy_subscription(
     coordinator = resources.subscription_coordinator
 
     try:
-        refreshed = await coordinator.refresh_subscription(record.name)
-    except Exception as exc:
-        message = (
-            f"Failed to trigger subscription refresh for '{record.name}': {exc}"
+        refresh_result = await coordinator.refresh_subscription_async(
+            record.name, timeout=2.0
         )
+    except Exception as exc:
+        message = f"Failed to trigger subscription refresh for '{record.name}': {exc}"
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
             content={
                 "strategy_id": record.id,
                 "strategy": record.name,
                 "refreshed": False,
+                "refresh_started": False,
+                "pending": False,
+                "reason": "market_data_refresh_failed",
                 "message": message,
+            },
+        )
+
+    refreshed = bool(refresh_result.get("refreshed"))
+    pending = bool(refresh_result.get("pending"))
+    reason = refresh_result.get("reason")
+    if pending:
+        LOGGER.info(
+            "Subscription refresh enqueued for strategy %s",
+            record.name,
+            extra={
+                "event": "strategy.market_data.subscription_refresh_enqueued",
+                "strategy_id": record.id,
+                "strategy": record.name,
+                "reason": reason,
+            },
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "strategy_id": record.id,
+                "strategy": record.name,
+                "refreshed": False,
+                "refresh_started": True,
+                "pending": True,
+                "reason": reason,
+                "message": "Subscription refresh enqueued",
             },
         )
 
@@ -1794,6 +1824,9 @@ async def resync_strategy_subscription(
                 "strategy_id": record.id,
                 "strategy": record.name,
                 "refreshed": True,
+                "refresh_started": True,
+                "pending": False,
+                "reason": None,
                 "message": "Subscription re-ensured successfully",
             }
 
@@ -1807,6 +1840,9 @@ async def resync_strategy_subscription(
                 "strategy_id": record.id,
                 "strategy": record.name,
                 "refreshed": False,
+                "refresh_started": True,
+                "pending": False,
+                "reason": reason or ensure_error or "market_data_refresh_failed",
                 "message": message,
             },
         )
@@ -1815,6 +1851,9 @@ async def resync_strategy_subscription(
         "strategy_id": record.id,
         "strategy": record.name,
         "refreshed": True,
+        "refresh_started": True,
+        "pending": False,
+        "reason": None,
         "message": "Subscription refresh triggered",
     }
 

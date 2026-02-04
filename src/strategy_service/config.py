@@ -98,6 +98,11 @@ class StrategyServiceSettings:
     market_data_bar_throttle_seconds: float | None = 1.0
     market_data_dom_refresh_seconds: float | None = 5.0
     market_data_retry_interval_seconds: float | None = 5.0
+    market_data_stream_supervisor_interval_seconds: float | None = 30.0
+    market_data_inactivity_threshold_seconds: float | None = 180.0
+    market_data_recovery_max_attempts: int = 3
+    pubsub_heartbeat_interval_seconds: float | None = 15.0
+    pubsub_idle_timeout_seconds: float | None = 120.0
     orders_service_base_url: str | None = None
     orders_service_timeout: float = 30.0
     orders_channel_prefix: str | None = None
@@ -572,6 +577,57 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_MARKET_DATA_RETRY_INTERVAL"),
         default=defaults.market_data_retry_interval_seconds,
     )
+    config_stream_supervisor_interval = defaults.market_data_stream_supervisor_interval_seconds
+    config_inactivity_threshold = defaults.market_data_inactivity_threshold_seconds
+    config_recovery_max_attempts = defaults.market_data_recovery_max_attempts
+    config_pubsub_heartbeat = defaults.pubsub_heartbeat_interval_seconds
+    config_pubsub_idle = defaults.pubsub_idle_timeout_seconds
+    if isinstance(config_data, Mapping):
+        if config_data.get("market_data_stream_supervisor_interval_seconds") is not None:
+            config_stream_supervisor_interval = _coerce_optional_float(
+                config_data.get("market_data_stream_supervisor_interval_seconds"),
+                default=defaults.market_data_stream_supervisor_interval_seconds,
+            )
+        if config_data.get("market_data_inactivity_threshold_seconds") is not None:
+            config_inactivity_threshold = _coerce_optional_float(
+                config_data.get("market_data_inactivity_threshold_seconds"),
+                default=defaults.market_data_inactivity_threshold_seconds,
+            )
+        if config_data.get("market_data_recovery_max_attempts") is not None:
+            config_recovery_max_attempts = _coerce_int(
+                config_data.get("market_data_recovery_max_attempts"),
+                default=defaults.market_data_recovery_max_attempts,
+            )
+        if config_data.get("pubsub_heartbeat_interval_seconds") is not None:
+            config_pubsub_heartbeat = _coerce_optional_float(
+                config_data.get("pubsub_heartbeat_interval_seconds"),
+                default=defaults.pubsub_heartbeat_interval_seconds,
+            )
+        if config_data.get("pubsub_idle_timeout_seconds") is not None:
+            config_pubsub_idle = _coerce_optional_float(
+                config_data.get("pubsub_idle_timeout_seconds"),
+                default=defaults.pubsub_idle_timeout_seconds,
+            )
+    supervisor_interval = _coerce_optional_float(
+        env_map.get("STRATEGY_MARKET_DATA_STREAM_SUPERVISOR_INTERVAL"),
+        default=config_stream_supervisor_interval,
+    )
+    inactivity_threshold = _coerce_optional_float(
+        env_map.get("STRATEGY_MARKET_DATA_INACTIVITY_THRESHOLD_SECONDS"),
+        default=config_inactivity_threshold,
+    )
+    recovery_max_attempts = _coerce_int(
+        env_map.get("STRATEGY_MARKET_DATA_RECOVERY_MAX_ATTEMPTS"),
+        default=config_recovery_max_attempts,
+    )
+    pubsub_heartbeat = _coerce_optional_float(
+        env_map.get("STRATEGY_PUBSUB_HEARTBEAT_INTERVAL_SECONDS"),
+        default=config_pubsub_heartbeat,
+    )
+    pubsub_idle_timeout = _coerce_optional_float(
+        env_map.get("STRATEGY_PUBSUB_IDLE_TIMEOUT_SECONDS"),
+        default=config_pubsub_idle,
+    )
     orders_service_base_url_raw = _coerce_optional_str(
         _select_env_value(
             env_map,
@@ -833,6 +889,11 @@ def load_strategy_service_settings(
         market_data_ticker_throttle_seconds=ticker_throttle_seconds,
         market_data_bar_throttle_seconds=bar_throttle_seconds,
         market_data_retry_interval_seconds=retry_interval,
+        market_data_stream_supervisor_interval_seconds=supervisor_interval,
+        market_data_inactivity_threshold_seconds=inactivity_threshold,
+        market_data_recovery_max_attempts=recovery_max_attempts,
+        pubsub_heartbeat_interval_seconds=pubsub_heartbeat,
+        pubsub_idle_timeout_seconds=pubsub_idle_timeout,
         orders_service_base_url=orders_service_base_url,
         orders_service_timeout=orders_service_timeout,
         orders_channel_prefix=orders_channel_prefix,

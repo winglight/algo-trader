@@ -46,8 +46,13 @@ async def test_resync_strategy_subscription_re_ensure_success():
     mock_manager.get.return_value = mock_strategy
 
     # Setup Coordinator behavior
-    # refresh_subscription returns False (simulating failure or not found)
-    mock_coordinator.refresh_subscription = AsyncMock(return_value=False)
+    mock_coordinator.refresh_subscription_async = AsyncMock(
+        return_value={
+            "refreshed": False,
+            "pending": False,
+            "reason": "market_data_refresh_failed",
+        }
+    )
     
     # ensure returns success
     mock_ensure_outcome = MagicMock()
@@ -69,7 +74,7 @@ async def test_resync_strategy_subscription_re_ensure_success():
     assert response["message"] == "Subscription re-ensured successfully"
     
     mock_repository.get_record.assert_called_once_with(strategy_id)
-    mock_coordinator.refresh_subscription.assert_called_once_with(strategy_name)
+    mock_coordinator.refresh_subscription_async.assert_called_once_with(strategy_name, timeout=2.0)
     mock_manager.get.assert_called_once_with(strategy_name)
     mock_resources.derive_subscription_target.assert_called_once_with(mock_strategy)
     mock_coordinator.ensure.assert_called_once()
@@ -105,7 +110,13 @@ async def test_resync_strategy_subscription_re_ensure_failure():
     mock_strategy.active = True
     mock_manager.get.return_value = mock_strategy
 
-    mock_coordinator.refresh_subscription = AsyncMock(return_value=False)
+    mock_coordinator.refresh_subscription_async = AsyncMock(
+        return_value={
+            "refreshed": False,
+            "pending": False,
+            "reason": "market_data_refresh_failed",
+        }
+    )
     
     # ensure returns failure
     mock_ensure_outcome = MagicMock()
@@ -127,3 +138,43 @@ async def test_resync_strategy_subscription_re_ensure_failure():
     assert content["refreshed"] is False
     assert "Subscription coordinator declined refresh request" in content["message"]
     assert "Ensure failed: Ensure failed reason" in content["message"]
+
+
+@pytest.mark.asyncio
+async def test_resync_strategy_subscription_pending_refresh():
+    mock_request = MagicMock(spec=Request)
+    mock_app = MagicMock()
+    mock_state = MagicMock()
+    mock_request.app = mock_app
+    mock_app.state = mock_state
+
+    mock_repository = AsyncMock()
+    mock_resources = MagicMock(spec=StrategyServiceResources)
+    mock_coordinator = AsyncMock(spec=StrategyMarketDataCoordinator)
+    mock_state.strategy_repository = mock_repository
+    mock_state.strategy_resources = mock_resources
+    mock_resources.subscription_coordinator = mock_coordinator
+
+    strategy_id = 55
+    strategy_name = "pending_strategy"
+    mock_record = MagicMock(spec=StrategyRecord)
+    mock_record.id = strategy_id
+    mock_record.name = strategy_name
+    mock_repository.get_record = AsyncMock(return_value=mock_record)
+
+    mock_coordinator.refresh_subscription_async = AsyncMock(
+        return_value={
+            "refreshed": False,
+            "pending": True,
+            "reason": "market_data_refresh_timeout",
+        }
+    )
+
+    response = await resync_strategy_subscription(strategy_id, mock_request)
+
+    assert isinstance(response, JSONResponse)
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    content = json.loads(response.body)
+    assert content["pending"] is True
+    assert content["refresh_started"] is True
+    assert content["reason"] == "market_data_refresh_timeout"

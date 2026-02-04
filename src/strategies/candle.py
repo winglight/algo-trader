@@ -4248,6 +4248,39 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
 
     # ------------------------------------------------------------------
+    async def recover_streams(self, streams: set[str], reason: str | None = None) -> None:
+        if not getattr(self, "active", False):
+            return
+        target_streams = {stream for stream in streams if stream in {"bar", "ticker"}}
+        if not target_streams:
+            return
+        now = datetime.now(timezone.utc)
+        details = {
+            "streams": sorted(target_streams),
+            "reason": reason or "stream_recovery_requested",
+        }
+        self._telemetry_log(
+            "Strategy stream recovery requested",
+            level="WARN",
+            tone="warning",
+            phase=self._PHASE_SUBSCRIPTION,
+            deduplicate=False,
+            details=details,
+            timestamp=now,
+        )
+        if self._use_unified_data:
+            try:
+                await self._teardown_unified_subscription()
+            except Exception:
+                self.logger.exception("Failed to teardown unified subscription during recovery")
+            try:
+                await self._ensure_unified_subscription()
+            except Exception:
+                self.logger.exception("Failed to re-establish unified subscription during recovery")
+        else:
+            self._restart_bar_listener()
+
+    # ------------------------------------------------------------------
     async def _schedule_periodic_health_check(self) -> None:
         """Schedule periodic health checks for the bar stream."""
         if not self._health_check_enabled:

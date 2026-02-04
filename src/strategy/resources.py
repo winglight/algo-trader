@@ -1466,6 +1466,13 @@ class StrategyMarketDataCoordinator:
                 await self._lock.acquire()
         except asyncio.TimeoutError:
             LOGGER.warning("Failed to acquire lock for refresh_subscription within %ss", lock_timeout)
+            timestamp = datetime.now(timezone.utc)
+            try:
+                self._record_failure_locked(
+                    strategy_id, timestamp, "market_data_refresh_lock_timeout"
+                )
+            except Exception:
+                pass
             return False
 
         try:
@@ -1536,9 +1543,11 @@ class StrategyMarketDataCoordinator:
         finally:
             self._lock.release()
 
-        refresh_results: list[tuple[tuple[str, str | None], bool, FrozenSet[str]]] = []
+        refresh_results: list[
+            tuple[tuple[str, str | None], bool, FrozenSet[str], str | None]
+        ] = []
         for key, subscription_id, desired_streams, channels in refresh_targets:
-            refreshed = await self._refresh_subscription(
+            refreshed, failure_reason = await self._refresh_subscription(
                 key,
                 subscription_id,
                 desired_streams,
@@ -1546,9 +1555,9 @@ class StrategyMarketDataCoordinator:
                 strategy_id,
                 lock_timeout=lock_timeout,
             )
-            refresh_results.append((key, refreshed, desired_streams))
+            refresh_results.append((key, refreshed, desired_streams, failure_reason))
 
-        refreshed_all = all(result for _, result, _ in refresh_results)
+        refreshed_all = all(result for _, result, _, _ in refresh_results)
         self._capture_event_loop()
         try:
             if lock_timeout is not None:
@@ -1561,7 +1570,7 @@ class StrategyMarketDataCoordinator:
 
         try:
             timestamp = datetime.now(timezone.utc)
-            for key, refreshed, desired_streams in refresh_results:
+            for key, refreshed, desired_streams, failure_reason in refresh_results:
                 if refreshed:
                     state = self._subscription_counts.get(key)
                     if state is not None:
@@ -1569,13 +1578,74 @@ class StrategyMarketDataCoordinator:
                     self._record_refresh_locked(strategy_id, timestamp)
                     self._record_success_locked(strategy_id, timestamp)
                 else:
+                    reason = failure_reason or "market_data_refresh_failed"
                     self._record_failure_locked(
-                        strategy_id, timestamp, "market_data_refresh_failed"
+                        strategy_id, timestamp, reason
                     )
                     self._last_failure_at = timestamp
         finally:
             self._lock.release()
         return refreshed_all
+
+    async def refresh_subscription_async(
+        self,
+        strategy_id: str,
+        *,
+        timeout: float = 2.0,
+        lock_timeout: float | None = None,
+    ) -> Mapping[str, Any]:
+        """Trigger a refresh with a bounded timeout, returning status details."""
+
+        async def _run() -> bool:
+            return await self.refresh_subscription(
+                strategy_id, lock_timeout=lock_timeout
+            )
+
+        if timeout <= 0:
+            refreshed = await _run()
+            return {
+                "refreshed": refreshed,
+                "pending": False,
+                "refresh_started": True,
+                "reason": None if refreshed else "market_data_refresh_failed",
+            }
+
+        task = asyncio.create_task(_run(), name="strategy-refresh-subscription")
+        def _handle_refresh_result(result_task: asyncio.Task[bool]) -> None:
+            try:
+                result_task.result()
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                LOGGER.exception(
+                    "Async subscription refresh failed for strategy %s", strategy_id
+                )
+
+        task.add_done_callback(_handle_refresh_result)
+        try:
+            refreshed = await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except asyncio.TimeoutError:
+            return {
+                "refreshed": False,
+                "pending": True,
+                "refresh_started": True,
+                "reason": "market_data_refresh_timeout",
+            }
+        reason = None
+        if not refreshed:
+            try:
+                health = await self.get_subscription_health(strategy_id)
+            except Exception:
+                health = None
+            if isinstance(health, Mapping):
+                reason = health.get("last_failure_reason")
+            reason = reason or "market_data_refresh_failed"
+        return {
+            "refreshed": bool(refreshed),
+            "pending": False,
+            "refresh_started": True,
+            "reason": reason,
+        }
 
     async def ensure_stream_active(self, strategy_id: str, stream: str) -> bool:
         stream_name = _normalise_stream_name(stream)
@@ -1629,13 +1699,13 @@ class StrategyMarketDataCoordinator:
         strategy_id: str | None = None,
         *,
         lock_timeout: float | None = None,
-    ) -> bool:
+    ) -> tuple[bool, str | None]:
         client = self._reconciliation_client
         if client is None:
             client = getattr(self._bootstrapper, "_client", None)
         # Accept any client that exposes a compatible start_subscription coroutine
         if client is None or not hasattr(client, "start_subscription"):
-            return False
+            return False, "market_data_client_unavailable"
         symbol, timeframe = key
 
         # Compose a metadata payload that includes current subscribers snapshot
@@ -1716,7 +1786,7 @@ class StrategyMarketDataCoordinator:
                         timeframe,
                         refreshed_at=datetime.now(timezone.utc),
                     )
-                return True
+                return True, None
             except MarketDataServiceUnavailable as exc:
                 retryable = getattr(exc, "retryable", True)
                 attempt += 1
@@ -1740,7 +1810,7 @@ class StrategyMarketDataCoordinator:
                             "action": action_label,
                         },
                     )
-                    return False
+                    return False, "market_data_unavailable"
                 delay = policy.delay_for_attempt(attempt)
                 if delay:
                     LOGGER.info(
@@ -1778,8 +1848,8 @@ class StrategyMarketDataCoordinator:
                         "action": action_label,
                     },
                 )
-                return False
-        return False
+                return False, "market_data_refresh_failed"
+        return False, "market_data_refresh_failed"
 
     async def _reconcile_once(self) -> None:
         client = self._reconciliation_client
@@ -1979,14 +2049,14 @@ class StrategyMarketDataCoordinator:
             strategies,
         ) in refresh_requests:
             primary_sid = strategies[0] if strategies else None
-            refreshed = await self._refresh_subscription(
+            refreshed_ok, _ = await self._refresh_subscription(
                 key,
                 subscription_id,
                 expected_streams,
                 channels,
                 primary_sid,
             )
-            if not refreshed:
+            if not refreshed_ok:
                 continue
             async with self._lock:
                 state = self._subscription_counts.get(key)
@@ -3182,6 +3252,25 @@ class StrategyServiceResources:
     def __post_init__(self) -> None:
         self._market_data_snapshot_lock = threading.Lock()
 
+    def _pubsub_kwargs(self) -> dict[str, float]:
+        settings = self._settings
+        kwargs: dict[str, float] = {}
+        if settings is None:
+            return kwargs
+        heartbeat = getattr(settings, "pubsub_heartbeat_interval_seconds", None)
+        if heartbeat is not None:
+            try:
+                kwargs["heartbeat_interval"] = float(heartbeat)
+            except (TypeError, ValueError):
+                pass
+        idle = getattr(settings, "pubsub_idle_timeout_seconds", None)
+        if idle is not None:
+            try:
+                kwargs["idle_timeout"] = float(idle)
+            except (TypeError, ValueError):
+                pass
+        return kwargs
+
     def _ensure_market_data_event_loop(self) -> None:
         loop = self._market_data_event_loop
         if loop is not None and loop.is_running() and not loop.is_closed():
@@ -3744,6 +3833,7 @@ class StrategyServiceResources:
             self.pubsub_channel = PubSubChannel(
                 self.redis_manager,
                 restart_on_reconnect_failure=True,
+                **self._pubsub_kwargs(),
             )
 
         if self.redis_manager is not None and self.position_subscriber is None:
@@ -5239,6 +5329,7 @@ class StrategyServiceResources:
             pubsub = PubSubChannel(
                 redis_manager,
                 restart_on_reconnect_failure=True,
+                **self._pubsub_kwargs(),
             )
             self.pubsub_channel = pubsub
 
@@ -6431,6 +6522,32 @@ class StrategyServiceResources:
         )
         self.dom_service = service
         self.shared_dependencies["dom_service"] = service
+
+    async def ensure_pubsub_channel(self) -> PubSubChannel | None:
+        """Ensure a usable PubSubChannel exists, recreating if needed."""
+        redis_manager = self.redis_manager
+        if redis_manager is None:
+            return None
+        try:
+            ok = await redis_manager.ensure_connected()
+        except Exception:
+            ok = False
+        if not ok:
+            self.pubsub_channel = PubSubChannel(
+                redis_manager,
+                restart_on_reconnect_failure=True,
+                **self._pubsub_kwargs(),
+            )
+            self.shared_dependencies["pubsub"] = self.pubsub_channel
+            return self.pubsub_channel
+        if self.pubsub_channel is None:
+            self.pubsub_channel = PubSubChannel(
+                redis_manager,
+                restart_on_reconnect_failure=True,
+                **self._pubsub_kwargs(),
+            )
+            self.shared_dependencies["pubsub"] = self.pubsub_channel
+        return self.pubsub_channel
 
 
 def _create_strategy_service_monitor() -> "StrategyServiceMonitor":

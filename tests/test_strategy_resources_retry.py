@@ -49,7 +49,7 @@ async def test_refresh_subscription_retries_and_succeeds():
     fake = _FakeClient(fail_times_start=2)
     coord._reconciliation_client = fake
 
-    ok = await coord._refresh_subscription(
+    ok, _ = await coord._refresh_subscription(
         ("MNQ", "bar_5m"),
         subscription_id="MNQ",
         desired_streams=frozenset({"bar"}),

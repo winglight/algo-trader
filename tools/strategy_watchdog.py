@@ -4,13 +4,20 @@ import argparse
 import asyncio
 import json
 import os
+import random
+import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 import urllib.request
 import urllib.error
+
+
+DEFAULT_API_URL = "http://localhost:8000"
+DEFAULT_STATE_PATH = "logs/strategy_watchdog.state.json"
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -36,6 +43,36 @@ def _parse_timestamp(value: Any) -> datetime | None:
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _state_path() -> Path:
+    override = os.getenv("WATCHDOG_STATE_PATH")
+    if override:
+        return Path(override).expanduser()
+    root = Path(__file__).resolve().parents[1]
+    return (root / DEFAULT_STATE_PATH).resolve()
+
+
+def _load_state() -> dict[str, Any]:
+    path = _state_path()
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text())
+        if isinstance(payload, dict):
+            return payload
+    except Exception:
+        return {}
+    return {}
+
+
+def _save_state(state: Mapping[str, Any]) -> None:
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
 
 
 @dataclass
@@ -80,7 +117,12 @@ async def _post_json(
 ) -> bool:
     data = json.dumps(payload or {}).encode("utf-8")
     try:
-        req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             code = getattr(resp, "status", 200)
             if int(code) // 100 != 2:
@@ -92,7 +134,7 @@ async def _post_json(
 
 
 def _strategy_api_base() -> str:
-    api_url = os.getenv("API_SERVICE_URL") or "http://localhost:8000"
+    api_url = os.getenv("API_SERVICE_URL") or DEFAULT_API_URL
     return api_url.rstrip("/")
 
 
@@ -113,7 +155,9 @@ def _extract_telemetry(payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return None
 
 
-def _extract_stream_timestamps(telemetry: Mapping[str, Any] | None) -> tuple[datetime | None, datetime | None]:
+def _extract_stream_timestamps(
+    telemetry: Mapping[str, Any] | None
+) -> tuple[datetime | None, datetime | None]:
     if not isinstance(telemetry, Mapping):
         return None, None
     summary = telemetry.get("summary")
@@ -182,7 +226,9 @@ async def _collect_strategy_states() -> list[StrategyStreamState]:
         name = str(entry.get("name") or entry.get("title") or "").strip()
         if strategy_id is None or not name:
             continue
-        tasks.append(asyncio.ensure_future(_fetch_runtime_state(str(strategy_id), name, base)))
+        tasks.append(
+            asyncio.ensure_future(_fetch_runtime_state(str(strategy_id), name, base))
+        )
     if not tasks:
         return []
     results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -197,29 +243,134 @@ async def _refresh_strategy_streams(
     *,
     strategies: Iterable[StrategyStreamState],
     kinds: Sequence[str],
-) -> None:
+) -> dict[str, bool]:
     base = _strategy_api_base()
+    outcomes: dict[str, bool] = {}
     for state in strategies:
         url = f"{base}/strategies/{state.identifier}/subscription/resync"
         ok = await _post_json(url, payload={})
+        outcomes[state.name] = ok
         status = "ok" if ok else "failed"
         suffix = ",".join(kinds) if kinds else "all"
         print(f"[watchdog] resync subscription ({suffix}) for strategy={state.name}: {status}")
+    return outcomes
 
 
-async def _restart_strategy_service() -> None:
+def _resolve_restart_mode(requested: str | None) -> str:
+    if requested:
+        return requested.lower().strip()
+    return "auto"
+
+
+def _docker_config() -> tuple[str | None, str | None]:
+    container = os.getenv("STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER")
+    host = os.getenv("STRATEGY_SERVICE_REGISTRY_DOCKER_HOST")
+    return container, host
+
+
+def _restart_via_command(command: str) -> bool:
+    if not command:
+        return False
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except Exception as exc:
+        print(f"[watchdog] local restart command failed: {exc}", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        print(
+            f"[watchdog] local restart command exited {result.returncode}: {result.stderr}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _restart_via_docker(container: str) -> bool:
+    if not container:
+        return False
+    try:
+        result = subprocess.run(
+            ["docker", "restart", container],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except Exception as exc:
+        print(f"[watchdog] docker restart failed: {exc}", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        print(
+            f"[watchdog] docker restart exited {result.returncode}: {result.stderr}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+async def _restart_via_api() -> bool:
     base = _strategy_api_base()
     url = f"{base}/services/strategy/restart"
-    ok = await _post_json(url, payload={})
-    status = "ok" if ok else "failed"
-    print(f"[watchdog] restart strategy service via API: {status}")
+    return await _post_json(url, payload={})
+
+
+async def _restart_strategy_service(
+    *,
+    mode: str,
+    restart_command: str | None,
+) -> bool:
+    container, _ = _docker_config()
+    command = restart_command or "./scripts/run/restart_strategy.sh"
+
+    if mode == "auto":
+        if await _restart_via_api():
+            return True
+        if container and _restart_via_docker(container):
+            return True
+        if command:
+            return _restart_via_command(command)
+        return False
+
+    if mode == "docker":
+        if not container:
+            print("[watchdog] docker restart requested but container not configured", file=sys.stderr)
+            return False
+        return _restart_via_docker(container)
+
+    if mode == "api":
+        ok = await _restart_via_api()
+        if ok:
+            return True
+        if container and _restart_via_docker(container):
+            return True
+        if command:
+            return _restart_via_command(command)
+        return False
+
+    if mode in {"local", "command"}:
+        return _restart_via_command(command)
+
+    if mode == "disabled":
+        print("[watchdog] restart mode disabled", file=sys.stderr)
+        return False
+
+    return False
 
 
 async def run_once(
     *,
     dom_threshold: float,
     bar_threshold: float,
-    restart_on_failure: bool,
+    restart_mode: str,
+    restart_command: str | None,
+    max_failures: int,
 ) -> int:
     states = await _collect_strategy_states()
     if not states:
@@ -236,19 +387,63 @@ async def run_once(
             stalled_bar.append(state)
     if not stalled_dom and not stalled_bar:
         print("[watchdog] all strategy streams are healthy")
+        state = _load_state()
+        if state.get("failures"):
+            state["failures"] = 0
+            state["last_failure_at"] = None
+            state["next_resync_at"] = None
+            _save_state(state)
         return 0
+
     if stalled_dom:
         names = ", ".join(s.name for s in stalled_dom)
         print(f"[watchdog] stalled DOM streams detected for: {names}")
     if stalled_bar:
         names = ", ".join(s.name for s in stalled_bar)
         print(f"[watchdog] stalled bar streams detected for: {names}")
-    await _refresh_strategy_streams(
-        strategies=stalled_dom or stalled_bar,
-        kinds=("dom", "bar"),
-    )
-    if restart_on_failure:
-        await _restart_strategy_service()
+
+    now = _utc_now()
+    state = _load_state()
+    failures = int(state.get("failures") or 0) + 1
+    state["failures"] = failures
+    state["last_failure_at"] = now.isoformat()
+
+    next_resync_raw = _parse_timestamp(state.get("next_resync_at"))
+    if next_resync_raw is not None and now < next_resync_raw:
+        remaining = (next_resync_raw - now).total_seconds()
+        print(f"[watchdog] resync skipped; next retry in {remaining:.1f}s")
+    else:
+        jitter = random.uniform(0.1, 0.6)
+        await asyncio.sleep(jitter)
+        target_map: dict[str, StrategyStreamState] = {}
+        for entry in stalled_dom:
+            target_map[entry.identifier] = entry
+        for entry in stalled_bar:
+            target_map[entry.identifier] = entry
+        kinds = tuple(
+            kind for kind, items in (("dom", stalled_dom), ("bar", stalled_bar)) if items
+        )
+        await _refresh_strategy_streams(
+            strategies=target_map.values(),
+            kinds=kinds,
+        )
+        backoff = min(300.0, 30.0 * (2 ** max(0, failures - 1)))
+        state["next_resync_at"] = (now + timedelta(seconds=backoff)).isoformat()
+
+    restarted = False
+    if failures >= max_failures:
+        restarted = await _restart_strategy_service(
+            mode=_resolve_restart_mode(restart_mode),
+            restart_command=restart_command,
+        )
+        status = "ok" if restarted else "failed"
+        print(f"[watchdog] restart strategy service via {restart_mode}: {status}")
+        if restarted:
+            state["failures"] = 0
+            state["last_restart_at"] = _utc_now().isoformat()
+            state["next_resync_at"] = None
+
+    _save_state(state)
     return 1
 
 
@@ -267,9 +462,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Bar stream inactivity threshold in seconds (default: 120)",
     )
     parser.add_argument(
-        "--restart-on-failure",
-        action="store_true",
-        help="Restart strategy service via API when stalled streams are detected",
+        "--restart-mode",
+        type=str,
+        default=os.getenv("WATCHDOG_RESTART_MODE", "auto"),
+        help="Restart mode: auto/api/local/docker/disabled",
+    )
+    parser.add_argument(
+        "--restart-command",
+        type=str,
+        default=os.getenv("WATCHDOG_RESTART_COMMAND"),
+        help="Local restart command when restart mode is local",
+    )
+    parser.add_argument(
+        "--max-failures",
+        type=int,
+        default=int(os.getenv("WATCHDOG_MAX_FAILURES", "3")),
+        help="Number of consecutive failures before restart (default: 3)",
     )
     parser.add_argument(
         "--interval",
@@ -284,26 +492,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Delay in seconds before first check (default: 0)",
     )
     args = parser.parse_args(argv)
-    
-    async def _run_loop():
+
+    async def _run_loop() -> None:
         if args.startup_delay > 0:
             print(f"[watchdog] waiting {args.startup_delay}s before starting...")
             await asyncio.sleep(args.startup_delay)
-        
+
         while True:
             try:
                 await run_once(
                     dom_threshold=float(args.dom_threshold),
                     bar_threshold=float(args.bar_threshold),
-                    restart_on_failure=bool(args.restart_on_failure),
+                    restart_mode=str(args.restart_mode),
+                    restart_command=args.restart_command,
+                    max_failures=int(args.max_failures),
                 )
             except Exception as exc:
                 print(f"[watchdog] unexpected error: {exc}", file=sys.stderr)
-            
+
             if args.interval <= 0:
                 break
             await asyncio.sleep(args.interval)
-            
+
     try:
         asyncio.run(_run_loop())
         return 0
