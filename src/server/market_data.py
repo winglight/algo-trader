@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -2784,7 +2785,10 @@ class MarketDataServiceClient:
                 try:
                     coro = _close()
                     future = asyncio.run_coroutine_threadsafe(coro, client_loop)
-                    future.result()
+                    future.result(timeout=5.0)
+                except FutureTimeoutError:
+                    future.cancel()
+                    LOGGER.debug("Timed out closing market data client on background loop")
                 except Exception:
                     try:
                         coro.close()
@@ -2851,7 +2855,10 @@ class MarketDataServiceClient:
             elif client_loop.is_running():
                 try:
                     future = asyncio.run_coroutine_threadsafe(_close(), client_loop)
-                    future.result()
+                    future.result(timeout=5.0)
+                except FutureTimeoutError:
+                    future.cancel()
+                    LOGGER.debug("Timed out closing market data client on background loop")
                 except Exception:
                     LOGGER.debug("Failed to close market data client on background loop", exc_info=True)
             else:
