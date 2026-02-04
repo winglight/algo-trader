@@ -476,14 +476,15 @@ class IBAsyncClient:
             await asyncio.sleep(gate_delay)
 
         backoff = 0.5
-        # Retry up to 12 times (~ up to max_backoff intervals)
-        for _ in range(12):
+        attempt = 0
+        while not self._stop_event.is_set():
+            attempt += 1
             try:
                 await self.connect()
             except IBConnectionError as exc:  # pragma: no cover - network failure
-                LOGGER.warning("IB connect attempt failed: %r", exc)
+                LOGGER.warning("IB connect attempt %d failed: %r", attempt, exc)
             except Exception as exc:  # pragma: no cover - unexpected failure
-                LOGGER.warning("IB connect attempt raised: %r", exc)
+                LOGGER.warning("IB connect attempt %d raised: %r", attempt, exc)
             else:
                 if self._connected.is_set() and self._ib is not None:
                     return self._ib
@@ -492,10 +493,11 @@ class IBAsyncClient:
             jitter = random.uniform(0.0, 0.3)
             delay = min(max(self._reconnect_cooldown, backoff + jitter), self._max_backoff)
             self._next_reconnect_allowed = time.monotonic() + delay
+            LOGGER.info("Retrying IB connection in %.1f seconds", delay)
             await asyncio.sleep(delay)
             backoff = min(backoff * 2.0, self._max_backoff)
 
-        raise IBConnectionError("Unable to connect to IB gateway after retries")
+        raise IBConnectionError("IB connection retry loop stopped")
 
     async def start(self) -> None:
         """Start connection management: connect, install listeners, and keepalive ping."""

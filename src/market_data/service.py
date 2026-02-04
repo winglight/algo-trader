@@ -2779,13 +2779,15 @@ class MarketDataService:
                 "IB client factory returned object without connect()"
             )
 
-        # Try to connect with retries
-        for attempt in range(self.settings.ib_connection_retry_attempts):
+        attempt = 0
+        max_attempts = self.settings.ib_connection_retry_attempts
+        while True:
+            attempt += 1
             try:
                 LOGGER.info(
                     "Attempting IB connection (attempt %d/%d)",
-                    attempt + 1,
-                    self.settings.ib_connection_retry_attempts
+                    attempt,
+                    max_attempts
                 )
                 await asyncio.wait_for(
                     connect(),
@@ -2796,30 +2798,26 @@ class MarketDataService:
             except asyncio.TimeoutError:
                 LOGGER.warning(
                     "IB connection attempt %d timed out after %.1f seconds",
-                    attempt + 1,
+                    attempt,
                     self.settings.ib_connection_timeout
                 )
             except Exception as exc:
                 LOGGER.warning(
                     "IB connection attempt %d failed: %s",
-                    attempt + 1,
+                    attempt,
                     exc
                 )
-            
-            if attempt < self.settings.ib_connection_retry_attempts - 1:
-                await asyncio.sleep(self.settings.ib_connection_retry_delay)
 
-        # All attempts failed
-        if self.settings.ib_connection_required:
-            raise MarketDataServiceError(
-                f"Failed to connect to IB after {self.settings.ib_connection_retry_attempts} attempts"
-            )
-        else:
-            LOGGER.error(
-                "Failed to connect to IB after %d attempts, operating in degraded mode",
-                self.settings.ib_connection_retry_attempts
-            )
-            return None
+            if not self.settings.ib_connection_required and attempt >= max_attempts:
+                LOGGER.error(
+                    "Failed to connect to IB after %d attempts, operating in degraded mode",
+                    max_attempts
+                )
+                return None
+
+            delay = self.settings.ib_connection_retry_delay * (2 ** (attempt - 1))
+            LOGGER.info("Retrying IB connection in %.1f seconds", delay)
+            await asyncio.sleep(delay)
 
     async def _ensure_ib_client(self) -> Any:
         client = self._ib_client
