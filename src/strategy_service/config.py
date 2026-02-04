@@ -229,29 +229,46 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
 
 
 def _coerce_float(value: str | None, *, default: float) -> float:
-    if value is None or value.strip() == "":
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if text == "":
         return default
     try:
-        return float(value)
-    except ValueError:
+        return float(text)
+    except (TypeError, ValueError):
         return default
 
 
 def _coerce_int(value: str | None, *, default: int) -> int:
-    if value is None or value.strip() == "":
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if text == "":
         return default
     try:
-        return int(value)
+        return int(text)
     except (TypeError, ValueError):
         return default
 
 
 def _coerce_optional_float(value: str | None, *, default: float | None) -> float | None:
-    if value is None or value.strip() == "":
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if text == "":
         return default
     try:
-        return float(value)
-    except ValueError:
+        return float(text)
+    except (TypeError, ValueError):
         return default
 
 
