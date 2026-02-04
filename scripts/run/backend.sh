@@ -244,7 +244,9 @@ get_port_pids() {
       ' | sort -u
     )
   fi
-  printf '%s\n' "${port_pids[@]}"
+  if [ "${#port_pids[@]}" -gt 0 ]; then
+    printf '%s\n' "${port_pids[@]}"
+  fi
 }
 
 normalise_service_name() {

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.strategy.resources import StrategySubscriptionDemand
-from src.strategy_service.stream_supervisor import StrategyStreamSupervisor
+from strategy_service.stream_supervisor import StrategyStreamSupervisor
 
 
 @pytest.mark.asyncio

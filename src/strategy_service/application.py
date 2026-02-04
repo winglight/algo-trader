@@ -750,41 +750,34 @@ def create_app(
         account_config: ResolvedServiceConfig | None = None
         risk_config: ResolvedServiceConfig | None = None
         runner: StrategyRunner | None = None
-        attempt = 0
+        attempt = 1
         last_reason: str | None = None
-        while runner is None:
-            attempt += 1
-            force_resolve = attempt == 1
-            orders_config = await orders_config_resolver.resolve(force=force_resolve)
-            market_data_config = await market_data_config_resolver.resolve(force=force_resolve)
-            account_config = await account_config_resolver.resolve(force=force_resolve)
-            risk_config = await risk_config_resolver.resolve(force=force_resolve)
-            if attempt == 1:
-                LOGGER.info(
-                    "Resolved dependent service configuration",
-                    extra={
-                        "event": "strategy.service_config.resolved",
-                        "orders_base_url": orders_config.base_url,
-                        "market_data_base_url": market_data_config.base_url,
-                        "account_base_url": account_config.base_url,
-                        "risk_base_url": risk_config.base_url if risk_config is not None else None,
-                        "orders_channels": dict(orders_config.redis.channels),
-                        "market_data_channels": dict(market_data_config.redis.channels),
-                        "account_channels": dict(account_config.redis.channels),
-                    },
-                )
+        force_resolve = True
+        orders_config = await orders_config_resolver.resolve(force=force_resolve)
+        market_data_config = await market_data_config_resolver.resolve(force=force_resolve)
+        account_config = await account_config_resolver.resolve(force=force_resolve)
+        risk_config = await risk_config_resolver.resolve(force=force_resolve)
+        LOGGER.info(
+            "Resolved dependent service configuration",
+            extra={
+                "event": "strategy.service_config.resolved",
+                "orders_base_url": orders_config.base_url,
+                "market_data_base_url": market_data_config.base_url,
+                "account_base_url": account_config.base_url,
+                "risk_base_url": risk_config.base_url if risk_config is not None else None,
+                "orders_channels": dict(orders_config.redis.channels),
+                "market_data_channels": dict(market_data_config.redis.channels),
+                "account_channels": dict(account_config.redis.channels),
+            },
+        )
 
-            # Ensure Market Data Service is available before proceeding.
-            # This prevents the Strategy Service from starting in a broken state or failing later.
-            if not market_data_config.base_url:
-                LOGGER.warning(
-                    "Market Data Service unavailable (attempt %d): base URL unresolved — retrying in %.1fs",
-                    attempt,
-                    _ORDER_EXECUTOR_RETRY_INTERVAL,
-                )
-                await asyncio.sleep(_ORDER_EXECUTOR_RETRY_INTERVAL)
-                continue
-
+        if not market_data_config.base_url:
+            last_reason = "market_data_base_url_unresolved"
+            _set_runner_status(False, last_reason)
+            LOGGER.warning(
+                "Market Data Service unavailable at startup: base URL unresolved",
+            )
+        else:
             effective_settings = replace(
                 settings,
                 orders_service_base_url=orders_config.base_url
@@ -857,32 +850,15 @@ def create_app(
             if init_error is None and resources.order_executor is not None:
                 runner = resources.create_runner()
                 _set_runner_status(True, None)
-                break
-
-            last_reason = _describe_order_executor_gap(
-                resources, settings, orders_config, error=init_error
-            )
-            _set_runner_status(False, last_reason)
-            if attempt >= _ORDER_EXECUTOR_MAX_ATTEMPTS:
+            else:
+                last_reason = _describe_order_executor_gap(
+                    resources, settings, orders_config, error=init_error
+                )
+                _set_runner_status(False, last_reason)
                 LOGGER.warning(
-                    "Unable to initialise strategy order executor after %d attempts: %s — continuing to retry",
-                    attempt,
+                    "Strategy order executor unavailable at startup: %s",
                     last_reason,
                 )
-                # Reset attempt counter to avoid integer overflow in very long runs (though unlikely)
-                # or just keep it high. Let's just keep retrying.
-                # We don't raise RuntimeError anymore.
-                await asyncio.sleep(_ORDER_EXECUTOR_RETRY_INTERVAL)
-                continue
-
-            LOGGER.warning(
-                "Strategy order executor unavailable (attempt %d/%d): %s — retrying in %.1fs",
-                attempt,
-                _ORDER_EXECUTOR_MAX_ATTEMPTS,
-                last_reason,
-                _ORDER_EXECUTOR_RETRY_INTERVAL,
-            )
-            await asyncio.sleep(_ORDER_EXECUTOR_RETRY_INTERVAL)
 
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
