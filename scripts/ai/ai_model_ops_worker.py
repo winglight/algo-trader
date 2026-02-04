@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
-from ai_model_ops.scheduler.celery_app import create_celery_app
-from ai_model_ops.scheduler.config import SchedulerSettings
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.ai_model_ops.scheduler.celery_app import create_celery_app
+from src.ai_model_ops.scheduler.config import SchedulerSettings
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -40,4 +45,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover - CLI invocation
     sys.exit(main())
-

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 from typing import Iterable
@@ -107,6 +108,7 @@ def _run_generators(generator_scripts: Iterable[str], *, output_dir: pathlib.Pat
 
     if output_dir is not None:
         print(f"Environment files generated in {output_dir / 'config'}")
+        _copy_config_files(output_dir)
         _synchronise_env_service_urls_in_dir(output_dir)
         _synchronise_url_hosts_in_file(output_dir / ".env.container")
     else:
@@ -188,6 +190,22 @@ def _update_root_env(values: dict[str, str]) -> None:
 
     rendered = render_env_template(template_path, merged)
     output_path.write_text(rendered, encoding="utf-8")
+
+
+def _copy_config_files(output_dir: pathlib.Path) -> None:
+    targets = (
+        "config/ai_model_ops.yml",
+        "config/ai_model_ops.compose.yml",
+        "config/integration.yml",
+        "config/news_service.yml",
+    )
+    for rel_path in targets:
+        source = ROOT_DIR / rel_path
+        if not source.exists():
+            continue
+        destination = output_dir / rel_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
 
 
 def _synchronise_root_env_service_urls() -> None:
