@@ -880,6 +880,9 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
         except Exception:
             pass
         timeout_val = getattr(request.app.state, "strategy_client_timeout", None)
+        long_timeout_val = getattr(
+            request.app.state, "strategy_client_long_timeout", None
+        )
         async def _resolve_strategy_base_url() -> str | None:
             discovery = getattr(request.app.state, "service_discovery", None)
             settings = getattr(request.app.state, "settings", None)
@@ -901,13 +904,22 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 client = StrategyServiceClient(
                     base_url,
                     timeout=timeout_val or 5.0,
-                    long_request_timeout=timeout_val or 5.0,
+                    long_request_timeout=long_timeout_val or timeout_val or 5.0,
                     base_url_resolver=_resolve_strategy_base_url,
+                    unavailable_handler=getattr(
+                        request.app.state,
+                        "strategy_client_unavailable_handler",
+                        None,
+                    ),
                 )
                 request.app.state.strategy_client = client
                 request.app.state.strategy_client_url = getattr(client, "_base_url", None)
                 if timeout_val is None:
                     request.app.state.strategy_client_timeout = getattr(client, "_timeout", None)
+                if long_timeout_val is None:
+                    request.app.state.strategy_client_long_timeout = getattr(
+                        client, "_long_request_timeout", None
+                    )
             except Exception as exc:
                 try:
                     LOGGER.exception(
@@ -918,6 +930,17 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                     )
                 except Exception:
                     pass
+        if hasattr(client, "set_unavailable_handler"):
+            try:
+                client.set_unavailable_handler(
+                    getattr(
+                        request.app.state,
+                        "strategy_client_unavailable_handler",
+                        None,
+                    )
+                )
+            except Exception:
+                pass
         if not (hasattr(client, "_request") or isinstance(client, StrategyServiceClient)):
             try:
                 snap = getattr(request.app.state, "service_discovery_snapshot", None)
