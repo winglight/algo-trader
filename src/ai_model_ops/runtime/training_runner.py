@@ -7,6 +7,7 @@ from typing import Callable, Iterable, Mapping, MutableMapping, Optional, Sequen
 
 from .checkpoint import CheckpointManager
 from .event_publisher import StructuredEventPublisher
+from .job_logger import JobStageLogger
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai.trend_probability.registry import TrendModelRegistry
@@ -30,6 +31,8 @@ class TrainingResult:
     job_id: str
     job_type: str
     stage_outputs: Mapping[str, Mapping[str, object]]
+    log_path: Optional[str] = None
+    stage_result_paths: Mapping[str, str] | None = None
 
 
 class TrainingRunner:
@@ -42,6 +45,7 @@ class TrainingRunner:
         checkpoint_manager: CheckpointManager,
         event_publisher: StructuredEventPublisher,
         job_type: str = "training",
+        stage_logger: JobStageLogger | None = None,
     ) -> None:
         if not stages:
             raise ValueError("TrainingRunner requires at least one stage")
@@ -49,6 +53,7 @@ class TrainingRunner:
         self._checkpoint_manager = checkpoint_manager
         self._event_publisher = event_publisher
         self._job_type = job_type
+        self._stage_logger = stage_logger
 
     @property
     def stages(self) -> Sequence[StageDefinition]:
@@ -70,6 +75,11 @@ class TrainingRunner:
             checkpoint.stage for checkpoint in self._checkpoint_manager.get_completed_stages(job_id)
         }
         stage_outputs: MutableMapping[str, Mapping[str, object]] = {}
+        stage_result_paths: MutableMapping[str, str] = {}
+        log_path: str | None = None
+        model_key = None
+        if isinstance(request, Mapping):
+            model_key = request.get("model_key") or request.get("modelKey") or request.get("model")
 
         try:
             for stage in self._stages:
@@ -77,6 +87,16 @@ class TrainingRunner:
                     metadata = self._checkpoint_manager.get_stage_metadata(job_id, stage.name) or {}
                     stage_outputs[stage.name] = dict(metadata)
                     continue
+
+                if self._stage_logger is not None:
+                    log_path = str(
+                        self._stage_logger.log_stage_start(
+                            job_id=job_id,
+                            stage=stage.name,
+                            job_type=self._job_type,
+                            model_key=str(model_key) if model_key else None,
+                        )
+                    )
 
                 self._event_publisher.publish_progress(
                     job_id,
@@ -88,6 +108,23 @@ class TrainingRunner:
                 result = stage.handler(job_id, request, self._checkpoint_manager)
                 self._checkpoint_manager.mark_stage_complete(job_id, stage.name, result)
                 stage_outputs[stage.name] = dict(result)
+                if self._stage_logger is not None:
+                    result_path = self._stage_logger.write_stage_result(
+                        job_id=job_id,
+                        stage=stage.name,
+                        result=result,
+                    )
+                    stage_result_paths[stage.name] = str(result_path)
+                    log_path = str(
+                        self._stage_logger.log_stage_complete(
+                            job_id=job_id,
+                            stage=stage.name,
+                            job_type=self._job_type,
+                            model_key=str(model_key) if model_key else None,
+                            payload=result,
+                            result_path=result_path,
+                        )
+                    )
 
                 self._event_publisher.publish_progress(
                     job_id,
@@ -97,6 +134,16 @@ class TrainingRunner:
                     extra=result,
                 )
         except Exception as exc:  # pragma: no cover - exercised via failure tests
+            if self._stage_logger is not None:
+                log_path = str(
+                    self._stage_logger.log_stage_failed(
+                        job_id=job_id,
+                        stage=stage.name,
+                        job_type=self._job_type,
+                        error=str(exc),
+                        model_key=str(model_key) if model_key else None,
+                    )
+                )
             self._event_publisher.publish_progress(
                 job_id,
                 stage=stage.name,
@@ -112,7 +159,30 @@ class TrainingRunner:
             )
             raise
 
-        training_result = TrainingResult(job_id=job_id, job_type=self._job_type, stage_outputs=dict(stage_outputs))
+        training_result = TrainingResult(
+            job_id=job_id,
+            job_type=self._job_type,
+            stage_outputs=dict(stage_outputs),
+            log_path=log_path,
+            stage_result_paths=dict(stage_result_paths) if stage_result_paths else None,
+        )
+        if self._stage_logger is not None:
+            log_path = str(
+                self._stage_logger.log_job_complete(
+                    job_id=job_id,
+                    job_type=self._job_type,
+                    status="succeeded",
+                    model_key=str(model_key) if model_key else None,
+                    payload={"stages": list(stage_outputs.keys())},
+                )
+            )
+            training_result = training_result.__class__(  # rebuild to include updated log path
+                job_id=training_result.job_id,
+                job_type=training_result.job_type,
+                stage_outputs=training_result.stage_outputs,
+                log_path=log_path,
+                stage_result_paths=training_result.stage_result_paths,
+            )
         self._event_publisher.publish_result(job_id, status="succeeded", job_type=self._job_type, result=training_result.stage_outputs)
         return training_result
 
@@ -154,4 +224,3 @@ def default_optimize_stages() -> Iterable[StageDefinition]:
             },
         ),
     )
-

@@ -28,6 +28,7 @@ from src.ai_model_ops import dependencies
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 from src.ai_model_ops.runtime.training_runner import TrainingResult, TrainingRunner, default_training_stages
+from src.ai_model_ops.runtime.job_logger import JobStageLogger
 from src.ai.trend_probability.registry import TrendModelRegistry
 
 
@@ -252,11 +253,16 @@ def _run_locally(
     registry = TrendModelRegistry.from_settings(settings)
     stages = default_training_stages(settings=settings, event_publisher=event_publisher, registry=registry)
     checkpoint_manager = CheckpointManager(Path(settings.artifact_base_path))
+    stage_logger = JobStageLogger(
+        log_dir=Path("logs/ai_model_ops"),
+        artifact_dir=Path(settings.artifact_base_path),
+    )
     runner = TrainingRunner(
         stages=stages,
         checkpoint_manager=checkpoint_manager,
         event_publisher=event_publisher,
         job_type="training",
+        stage_logger=stage_logger,
     )
 
     logger.info("Starting training job %s with payload: %s", job_id, json.dumps(payload, sort_keys=True))

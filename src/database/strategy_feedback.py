@@ -235,6 +235,60 @@ class StrategyFeedbackRepository(BaseRepository):
         )
         return rows
 
+    async def aggregate_model_telemetry(self) -> Sequence[Mapping[str, Any]]:
+        """Aggregate per-model telemetry metrics for online monitoring."""
+
+        await self._ensure_schema()
+        rows = await self.fetch_all(
+            (
+                "SELECT model_version AS model_version, "
+                "COUNT(*) AS call_count, "
+                "SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END) AS success_count, "
+                "SUM(CASE WHEN realized_pnl <= 0 THEN 1 ELSE 0 END) AS failure_count, "
+                "SUM(CASE WHEN realized_pnl IS NULL THEN 1 ELSE 0 END) AS open_count, "
+                "SUM(CASE WHEN realized_pnl IS NOT NULL THEN realized_pnl ELSE 0 END) AS total_pnl, "
+                "SUM(CASE WHEN return_rate IS NOT NULL THEN return_rate ELSE 0 END) AS total_return_rate, "
+                "SUM(CASE WHEN return_rate IS NOT NULL THEN 1 ELSE 0 END) AS return_rate_count "
+                "FROM strategy_feedback "
+                "WHERE model_version IS NOT NULL AND model_version != '' "
+                "GROUP BY model_version"
+            )
+        )
+
+        aggregated: list[dict[str, Any]] = []
+        for row in rows:
+            model_version = row.get("model_version")
+            if model_version in (None, ""):
+                continue
+            call_count = _coerce_optional_int(row.get("call_count")) or 0
+            success_count = _coerce_optional_int(row.get("success_count")) or 0
+            failure_count = _coerce_optional_int(row.get("failure_count")) or 0
+            open_count = _coerce_optional_int(row.get("open_count")) or 0
+            total_pnl = _coerce_optional_float(row.get("total_pnl")) or 0.0
+            total_return_rate = _coerce_optional_float(row.get("total_return_rate")) or 0.0
+            return_rate_count = _coerce_optional_int(row.get("return_rate_count")) or 0
+
+            closed = success_count + failure_count
+            win_rate = success_count / closed if closed > 0 else None
+            avg_return_rate = (
+                total_return_rate / return_rate_count if return_rate_count > 0 else None
+            )
+
+            aggregated.append(
+                {
+                    "model_version": str(model_version),
+                    "call_count": call_count,
+                    "success_count": success_count,
+                    "failure_count": failure_count,
+                    "open_count": open_count,
+                    "total_pnl": total_pnl,
+                    "avg_return_rate": avg_return_rate,
+                    "win_rate": win_rate,
+                }
+            )
+
+        return aggregated
+
 
 def _serialize_datetime(value: datetime | None) -> str | None:
     if value is None:

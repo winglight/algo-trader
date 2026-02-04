@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Mapping, Optional
+from pathlib import Path
 
 from src.ai.trend_probability.registry import TrendModelRegistry
 
@@ -10,6 +11,7 @@ from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 from src.ai_model_ops.runtime.training_runner import TrainingResult, TrainingRunner, default_training_stages
+from src.ai_model_ops.runtime.job_logger import JobStageLogger
 from src.ai_model_ops.metrics import record_job_run
 
 
@@ -35,11 +37,16 @@ class TrainingPipeline:
             event_publisher=self._event_publisher,
             registry=self._registry,
         )
+        stage_logger = JobStageLogger(
+            log_dir=Path("logs/ai_model_ops"),
+            artifact_dir=Path(self._settings.artifact_base_path),
+        )
         return TrainingRunner(
             stages=stages,
             checkpoint_manager=self._checkpoint_manager,
             event_publisher=self._event_publisher,
             job_type="training",
+            stage_logger=stage_logger,
         )
 
     def run(self, job_id: str, request: Mapping[str, object]) -> TrainingResult:
@@ -55,4 +62,3 @@ class TrainingPipeline:
         runner = self._build_runner()
         with record_job_run("training"):
             return runner.resume_from_checkpoint(job_id, request)
-

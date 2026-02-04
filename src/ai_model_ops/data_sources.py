@@ -176,6 +176,9 @@ class HistoricalDataResolver:
     ) -> tuple[schemas.TrainingJobRequest, Optional[HistoricalDataResult | ResolvedDatasetResult]]:
         """Augment ``request`` with historical data when configured."""
 
+        if request.train_dataset_id or request.validation_dataset_id or request.test_dataset_id:
+            return request, None
+
         if not self._settings.enabled:
             result = self._load_local_dataset(request)
             if result is None:

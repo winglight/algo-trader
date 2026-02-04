@@ -10,6 +10,7 @@ from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
@@ -247,6 +248,10 @@ def create_app(
         docs_url=APP_DOCS_URL,
         openapi_url=APP_OPENAPI_URL,
     )
+
+    @app.get("/swagger", include_in_schema=False)
+    async def swagger_redirect() -> RedirectResponse:
+        return RedirectResponse(url=APP_DOCS_URL)
 
     @app.get("/healthz", summary="Health check")
     async def health(request: Request) -> dict[str, object]:

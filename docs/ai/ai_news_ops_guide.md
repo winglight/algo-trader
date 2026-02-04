@@ -2,6 +2,8 @@
 
 本文档详细说明如何准备数据、训练模型、评估效果以及使用 MLflow 查看实验结果。
 
+> 注意：本文档已迁移到 `docs/ai/ai_news_ops_playbook.md`。请以 Playbook 为准。
+
 ---
 
 ## 0. 环境准备
