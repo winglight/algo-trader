@@ -75,21 +75,20 @@ interface DefaultsResponse {
   synthetic: SyntheticControls;
 }
 
-interface CachedDatasetSplit {
+interface DatasetDefinition {
   id: string;
   symbol: string;
   interval: string;
-  lookbackWindow: string;
+  split: string;
   createdAt: string;
-  rows: number;
-  featureCount: number;
+  updatedAt: string;
+  rows?: number;
   startAt?: string;
   endAt?: string;
-  features?: string[];
 }
 
-interface CachedDatasetSplitResponse {
-  splits: CachedDatasetSplit[];
+interface DatasetDefinitionResponse {
+  datasets: DatasetDefinition[];
 }
 
 const FAVORITES_KEY = 'modelOps.favoriteResourceTemplates';
@@ -105,8 +104,12 @@ function humanizeModelName(name: string) {
     .join(' ');
 }
 
-function formatDatasetLabel(split: CachedDatasetSplit) {
-  return `${split.symbol} • ${split.interval} • ${split.lookbackWindow}`;
+function formatDatasetLabel(split: DatasetDefinition) {
+  const range = split.startAt && split.endAt
+    ? `${split.startAt.slice(0, 10)} → ${split.endAt.slice(0, 10)}`
+    : '未指定区间';
+  const splitLabel = split.split ? split.split.toUpperCase() : 'SPLIT';
+  return `${split.symbol} • ${split.interval} • ${splitLabel} • ${range}`;
 }
 
 function formatNumber(value: number) {
@@ -206,7 +209,7 @@ function inferTemplateModelType(template: ResourceTemplate): TemplateModelType {
 
 function assessEnvironment(
   template: ResourceTemplate | null,
-  dataset: CachedDatasetSplit | null,
+  dataset: DatasetDefinition | null,
   featurePreview: DatasetFeaturePreviewResponse | null,
   useSynthetic: boolean,
   syntheticRows: number
@@ -234,17 +237,20 @@ function assessEnvironment(
     passes.push('内存容量适合中等规模样本');
   }
 
-  if (dataset.rows > 250_000 && template.resources.gpu === undefined) {
+  const rowCount = dataset.rows ?? 0;
+  const featureCount = featurePreview?.statistics.length ?? 0;
+
+  if (rowCount > 250_000 && template.resources.gpu === undefined) {
     warnings.push('数据行数较大，建议使用包含 GPU 的模板。');
     score -= 0.25;
   }
 
-  if (dataset.featureCount > 48 && template.resources.memoryGb < 48) {
+  if (featureCount > 48 && template.resources.memoryGb < 48) {
     warnings.push('特征数量较多，当前内存配置可能不足。');
     score -= 0.2;
   }
 
-  if (useSynthetic && syntheticRows > dataset.rows * 0.6) {
+  if (useSynthetic && rowCount > 0 && syntheticRows > rowCount * 0.6) {
     warnings.push('合成样本超过原始样本 60%，训练耗时可能显著增加。');
     score -= 0.2;
   }
@@ -274,23 +280,26 @@ function assessEnvironment(
 }
 
 function determineRecommendation(
-  dataset: CachedDatasetSplit | null,
+  dataset: DatasetDefinition | null,
   featurePreview: DatasetFeaturePreviewResponse | null
 ): TemplateModelType {
   if (!dataset) {
     return 'balanced';
   }
 
-  if (dataset.rows > 200_000 || (dataset.featureCount > 48 && dataset.rows > 120_000)) {
+  const rowCount = dataset.rows ?? 0;
+  const featureCount = featurePreview?.statistics.length ?? 0;
+
+  if (rowCount > 200_000 || (featureCount > 48 && rowCount > 120_000)) {
     return 'accelerated';
   }
 
   const highVariance = featurePreview?.statistics.some((stat) => stat.std > Math.abs(stat.mean) * 2);
-  if (dataset.featureCount > 48 || highVariance) {
+  if (featureCount > 48 || highVariance) {
     return 'memoryOptimised';
   }
 
-  if (dataset.rows < 50_000 && dataset.featureCount < 24) {
+  if (rowCount > 0 && rowCount < 50_000 && featureCount < 24) {
     return 'lightweight';
   }
 
@@ -301,8 +310,10 @@ function JobCreationWizard() {
   const registryEntries = useAppSelector((state) => state.registry.entries);
   const [jobType, setJobType] = useState<JobType>('train');
   const [name, setName] = useState('');
-  const [datasetId, setDatasetId] = useState('');
-  const [datasetSplits, setDatasetSplits] = useState<CachedDatasetSplit[]>([]);
+  const [trainDatasetId, setTrainDatasetId] = useState('');
+  const [validationDatasetId, setValidationDatasetId] = useState('');
+  const [testDatasetId, setTestDatasetId] = useState('');
+  const [datasetSplits, setDatasetSplits] = useState<DatasetDefinition[]>([]);
   const [templates, setTemplates] = useState<ResourceTemplate[]>([]);
   const [templateRefreshKey, setTemplateRefreshKey] = useState(0);
   const [defaults, setDefaults] = useState<FusionDefaults | null>(null);
@@ -355,8 +366,8 @@ function JobCreationWizard() {
   useEffect(() => {
     async function loadDatasetSplits() {
       try {
-        const response = await modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits');
-        const fetchedSplits = [...(response.splits ?? [])].sort((a, b) => {
+        const response = await modelOpsClient.get<DatasetDefinitionResponse>('datasets/splits');
+        const fetchedSplits = [...(response.datasets ?? [])].sort((a, b) => {
           const aTime = new Date(a.createdAt).getTime();
           const bTime = new Date(b.createdAt).getTime();
           if (Number.isNaN(aTime) && Number.isNaN(bTime)) {
@@ -372,7 +383,7 @@ function JobCreationWizard() {
         });
         setDatasetSplits(fetchedSplits);
       } catch (error) {
-        console.warn('Unable to load cached dataset splits for job wizard', error);
+        console.warn('Unable to load dataset definitions for job wizard', error);
         setDatasetSplits([]);
       }
     }
@@ -382,15 +393,37 @@ function JobCreationWizard() {
 
   useEffect(() => {
     if (datasetSplits.length === 0) {
-      setDatasetId((current) => (current ? '' : current));
+      setTrainDatasetId((current) => (current ? '' : current));
+      setValidationDatasetId((current) => (current ? '' : current));
+      setTestDatasetId((current) => (current ? '' : current));
       return;
     }
 
-    setDatasetId((current) => {
+    const resolveDefault = (split: string) =>
+      datasetSplits.find((dataset) => (dataset.split ?? '').toLowerCase() === split) ??
+      datasetSplits[0];
+
+    const trainDefault = resolveDefault('train');
+    const validationDefault = resolveDefault('validation');
+    const testDefault = resolveDefault('test');
+
+    setTrainDatasetId((current) => {
       if (current && datasetSplits.some((split) => split.id === current)) {
         return current;
       }
-      return datasetSplits[0].id;
+      return trainDefault?.id ?? '';
+    });
+    setValidationDatasetId((current) => {
+      if (current && datasetSplits.some((split) => split.id === current)) {
+        return current;
+      }
+      return validationDefault?.id ?? '';
+    });
+    setTestDatasetId((current) => {
+      if (current && datasetSplits.some((split) => split.id === current)) {
+        return current;
+      }
+      return testDefault?.id ?? '';
     });
   }, [datasetSplits]);
 
@@ -452,7 +485,7 @@ function JobCreationWizard() {
   }, [templates]);
 
   useEffect(() => {
-    if (!datasetId) {
+    if (!trainDatasetId) {
       setFeaturePreview(null);
       setFeatureStatus('idle');
       return;
@@ -473,8 +506,8 @@ function JobCreationWizard() {
       }
     }
 
-    void loadFeaturePreview(datasetId);
-  }, [datasetId]);
+    void loadFeaturePreview(trainDatasetId);
+  }, [trainDatasetId]);
 
   const candidateModelKey = registryEntries[0]?.name ?? modelSummaries[0]?.name ?? '';
 
@@ -507,19 +540,27 @@ function JobCreationWizard() {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoriteTemplateIds));
   }, [favoriteTemplateIds]);
 
-  const selectedDatasetSplit = useMemo(
-    () => datasetSplits.find((split) => split.id === datasetId) ?? null,
-    [datasetSplits, datasetId]
+  const selectedTrainDataset = useMemo(
+    () => datasetSplits.find((split) => split.id === trainDatasetId) ?? null,
+    [datasetSplits, trainDatasetId]
+  );
+  const selectedValidationDataset = useMemo(
+    () => datasetSplits.find((split) => split.id === validationDatasetId) ?? null,
+    [datasetSplits, validationDatasetId]
+  );
+  const selectedTestDataset = useMemo(
+    () => datasetSplits.find((split) => split.id === testDatasetId) ?? null,
+    [datasetSplits, testDatasetId]
   );
 
   const recommendedName = useMemo(() => {
     const registryName = registryEntries[0]?.name ?? 'trend_probability';
     const humanised = humanizeModelName(registryName);
-    if (selectedDatasetSplit) {
-      return `${humanised} • ${selectedDatasetSplit.symbol} (${selectedDatasetSplit.interval})`;
+    if (selectedTrainDataset) {
+      return `${humanised} • ${selectedTrainDataset.symbol} (${selectedTrainDataset.interval})`;
     }
     return `${humanised} job`;
-  }, [registryEntries, selectedDatasetSplit]);
+  }, [registryEntries, selectedTrainDataset]);
 
   useEffect(() => {
     if (!isNameTouched) {
@@ -549,12 +590,12 @@ function JobCreationWizard() {
   }, [templates]);
 
   const recommendedGroup = useMemo(
-    () => determineRecommendation(selectedDatasetSplit, featurePreview),
-    [featurePreview, selectedDatasetSplit]
+    () => determineRecommendation(selectedTrainDataset, featurePreview),
+    [featurePreview, selectedTrainDataset]
   );
 
   const adaptationHint = useMemo(() => {
-    if (!selectedDatasetSplit) {
+    if (!selectedTrainDataset) {
       return '选择数据集后会给出推荐模板。';
     }
     if (recommendedGroup === 'accelerated') {
@@ -567,7 +608,7 @@ function JobCreationWizard() {
       return '数据规模较小，可使用轻量模板快速迭代。';
     }
     return '标准模板适合当前数据规模，可根据需求调整。';
-  }, [recommendedGroup, selectedDatasetSplit]);
+  }, [recommendedGroup, selectedTrainDataset]);
 
   const latestTraining: TrainingJobSummary | null = useMemo(() => {
     if (!trainingSnapshot) {
@@ -591,12 +632,12 @@ function JobCreationWizard() {
     () =>
       assessEnvironment(
         selectedTemplate,
-        selectedDatasetSplit,
+        selectedTrainDataset,
         featurePreview,
         useSyntheticRows,
         syntheticRowLimit
       ),
-    [featurePreview, selectedDatasetSplit, selectedTemplate, syntheticRowLimit, useSyntheticRows]
+    [featurePreview, selectedTrainDataset, selectedTemplate, syntheticRowLimit, useSyntheticRows]
   );
 
   const trainingDescription = useMemo(() => {
@@ -610,15 +651,15 @@ function JobCreationWizard() {
   }, [latestTraining, trainingStatus]);
 
   const trainingEstimate = useMemo(() => {
-    if (!selectedTemplate || !selectedDatasetSplit) {
+    if (!selectedTemplate || !selectedTrainDataset) {
       return null;
     }
 
     const cpuFactor = Math.max(1, selectedTemplate.resources.cpu);
     const gpuBoost = selectedTemplate.resources.gpu ? 1.5 : 1;
     const memoryFactor = Math.max(1, selectedTemplate.resources.memoryGb / 16);
-    const rowFactor = Math.max(1, selectedDatasetSplit.rows);
-    const featureFactor = Math.max(1, selectedDatasetSplit.featureCount);
+    const rowFactor = Math.max(1, selectedTrainDataset.rows ?? 0);
+    const featureFactor = Math.max(1, featurePreview?.statistics.length ?? 0);
 
     const syntheticMultiplier = useSyntheticRows
       ? 1 + Math.min(0.8, syntheticRowLimit / rowFactor)
@@ -646,7 +687,7 @@ function JobCreationWizard() {
       upperSeconds,
       confidence
     };
-  }, [environmentAssessment, selectedDatasetSplit, selectedTemplate, syntheticRowLimit, useSyntheticRows]);
+  }, [environmentAssessment, selectedTrainDataset, selectedTemplate, syntheticRowLimit, useSyntheticRows, featurePreview]);
 
   const activeModelSummary = useMemo(() => {
     if (!candidateModelKey) {
@@ -675,44 +716,51 @@ function JobCreationWizard() {
       return;
     }
 
-    const datasetSplit =
-      selectedDatasetSplit ?? datasetSplits.find((split) => split.id === datasetId) ?? datasetSplits[0] ?? null;
+    const trainDataset = selectedTrainDataset;
+    const validationDataset = selectedValidationDataset;
+    const testDataset = selectedTestDataset;
+    const features = featurePreview?.statistics.map((stat) => stat.feature) ?? [];
 
-    if (!datasetSplit) {
-      setSubmitMessage('Select a cached dataset split to launch a job.');
-      setSubmitting(false);
-      return;
-    }
-
-    if (!datasetSplit.startAt || !datasetSplit.endAt) {
-      setSubmitMessage('The selected dataset split is missing start or end timestamps. Regenerate the split.');
-      setSubmitting(false);
-      return;
-    }
-
-    const features = datasetSplit.features ?? [];
-    if (features.length === 0) {
-      setSubmitMessage('The selected dataset split is missing feature metadata. Regenerate the split.');
-      setSubmitting(false);
-      return;
+    if (jobType === 'train') {
+      if (!trainDataset || !validationDataset) {
+        setSubmitMessage('请选择训练与验证数据集后再提交训练任务。');
+        setSubmitting(false);
+        return;
+      }
+      if (!trainDataset.startAt || !trainDataset.endAt) {
+        setSubmitMessage('训练数据集缺少开始或结束时间，请重新注册。');
+        setSubmitting(false);
+        return;
+      }
+      if (features.length === 0) {
+        setSubmitMessage('训练数据集尚未生成特征摘要，请先加载特征预览。');
+        setSubmitting(false);
+        return;
+      }
     }
 
     try {
       const trimmedName = name.trim();
-      const resolvedDatasetId = datasetSplit.id;
       const payload: Record<string, unknown> = {
         name: trimmedName,
-        datasetId: resolvedDatasetId,
-        symbol: datasetSplit.symbol,
-        timeframe: datasetSplit.interval,
-        start_at: datasetSplit.startAt,
-        end_at: datasetSplit.endAt,
-        features,
         resource_template: selectedTemplateId,
         fusion: {}
       };
 
-      if (useSyntheticRows) {
+      if (jobType === 'train' && trainDataset && validationDataset) {
+        payload.symbol = trainDataset.symbol;
+        payload.timeframe = trainDataset.interval;
+        payload.start_at = trainDataset.startAt;
+        payload.end_at = trainDataset.endAt;
+        payload.features = features;
+        payload.train_dataset_id = trainDataset.id;
+        payload.validation_dataset_id = validationDataset.id;
+        if (testDataset) {
+          payload.test_dataset_id = testDataset.id;
+        }
+      }
+
+      if (jobType === 'train' && useSyntheticRows) {
         payload.synthetic_rows = syntheticRowLimit;
       }
 
@@ -801,15 +849,15 @@ function JobCreationWizard() {
             <input value={name} onChange={handleNameChange} placeholder="Alpha Fusion" required />
           </label>
           <label className={styles.label}>
-            Dataset ID
+            训练数据集
             <select
-              value={datasetId}
-              onChange={(event) => setDatasetId(event.target.value)}
-              required
+              value={trainDatasetId}
+              onChange={(event) => setTrainDatasetId(event.target.value)}
+              required={jobType === 'train'}
               disabled={datasetSplits.length === 0}
             >
               <option value="" disabled>
-                {datasetSplits.length ? 'Select a cached dataset split' : 'No cached dataset splits available'}
+                {datasetSplits.length ? '选择训练数据集' : '暂无数据集'}
               </option>
               {datasetSplits.map((split) => (
                 <option key={split.id} value={split.id}>
@@ -818,8 +866,41 @@ function JobCreationWizard() {
               ))}
             </select>
           </label>
+          <label className={styles.label}>
+            验证数据集
+            <select
+              value={validationDatasetId}
+              onChange={(event) => setValidationDatasetId(event.target.value)}
+              required={jobType === 'train'}
+              disabled={datasetSplits.length === 0}
+            >
+              <option value="" disabled>
+                {datasetSplits.length ? '选择验证数据集' : '暂无数据集'}
+              </option>
+              {datasetSplits.map((split) => (
+                <option key={split.id} value={split.id}>
+                  {formatDatasetLabel(split)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.label}>
+            测试数据集（可选）
+            <select
+              value={testDatasetId}
+              onChange={(event) => setTestDatasetId(event.target.value)}
+              disabled={datasetSplits.length === 0}
+            >
+              <option value="">不使用测试集</option>
+              {datasetSplits.map((split) => (
+                <option key={split.id} value={split.id}>
+                  {formatDatasetLabel(split)}
+                </option>
+              ))}
+            </select>
+          </label>
           {datasetSplits.length === 0 && (
-            <Text tone="muted">Generate a dataset split in the dataset workbench to launch a job.</Text>
+            <Text tone="muted">请先在数据集工作台注册数据集。</Text>
           )}
           {defaults && (
             <div className={styles.defaultsGrid}>
@@ -1019,23 +1100,27 @@ function JobCreationWizard() {
       <PanelCard title="数据规模预览">
         {featureStatus === 'loading' ? (
           <Text tone="muted">正在加载数据规模与特征统计…</Text>
-        ) : selectedDatasetSplit ? (
+        ) : selectedTrainDataset ? (
           <div className={styles.datasetPreview}>
             <div className={styles.datasetHeadline}>
               <div>
                 <Heading as="span" level="subsection">样本总数</Heading>
-                <Text>{formatNumber(selectedDatasetSplit.rows)}</Text>
+                <Text>
+                  {selectedTrainDataset.rows !== undefined
+                    ? formatNumber(selectedTrainDataset.rows)
+                    : '—'}
+                </Text>
               </div>
               <div>
                 <Heading as="span" level="subsection">特征数量</Heading>
-                <Text>{selectedDatasetSplit.featureCount}</Text>
+                <Text>{featurePreview?.statistics?.length ?? '—'}</Text>
               </div>
               <div>
                 <Heading as="span" level="subsection">时间范围</Heading>
                 <Text>
-                  {selectedDatasetSplit.startAt ? new Date(selectedDatasetSplit.startAt).toLocaleString() : '—'}
+                  {selectedTrainDataset.startAt ? new Date(selectedTrainDataset.startAt).toLocaleString() : '—'}
                   {' → '}
-                  {selectedDatasetSplit.endAt ? new Date(selectedDatasetSplit.endAt).toLocaleString() : '—'}
+                  {selectedTrainDataset.endAt ? new Date(selectedTrainDataset.endAt).toLocaleString() : '—'}
                 </Text>
               </div>
             </div>
@@ -1066,7 +1151,7 @@ function JobCreationWizard() {
                 ))}
               </div>
             ) : (
-              <Text tone="muted">暂无特征统计数据，确认缓存中包含原始特征列。</Text>
+              <Text tone="muted">暂无特征统计数据，请先加载特征预览。</Text>
             )}
           </div>
         ) : (

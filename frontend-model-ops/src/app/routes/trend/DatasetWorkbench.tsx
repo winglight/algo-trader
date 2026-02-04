@@ -80,10 +80,6 @@ interface DatasetRecord {
   compatibility?: Partial<DatasetCompatibility>;
 }
 
-interface DatasetRegistryResponse {
-  datasets: DatasetRecord[];
-}
-
 interface CurrentModelInfo {
   key: string;
   displayName: string;
@@ -152,26 +148,20 @@ interface ModelCatalogResponse {
   total?: number;
 }
 
-// Cached dataset split response from backend
-interface CachedDatasetSplit {
+interface DatasetDefinition {
   id: string;
   symbol: string;
   interval: string;
   split: string;
-  lookback: number;
-  synthetic: boolean;
-  lookbackWindow: string;
   createdAt: string;
-  rows: number;
-  featureCount: number;
+  updatedAt: string;
+  rows?: number;
   startAt?: string;
   endAt?: string;
-  features?: string[];
 }
 
-interface CachedDatasetSplitResponse {
-  splits: CachedDatasetSplit[];
-  syntheticEnabled?: boolean;
+interface DatasetDefinitionResponse {
+  datasets: DatasetDefinition[];
   defaults?: {
     cachePath: string;
     defaultSymbol: string;
@@ -202,8 +192,6 @@ interface DatasetSplitFeatureResponse {
 interface DatasetSplitFormState {
   symbol: string;
   intervals: string[];
-  lookback: number;
-  synthetic: boolean;
   split: string;
   startAt: string;
   endAt: string;
@@ -229,14 +217,12 @@ function composeDatasetName({
   symbol,
   interval,
   split,
-  lookbackWindow,
-  synthetic
+  lookbackWindow
 }: {
   symbol: string;
   interval: string;
   split?: string;
   lookbackWindow?: string;
-  synthetic?: boolean;
 }) {
   const parts = [symbol, interval];
   if (split) {
@@ -245,8 +231,7 @@ function composeDatasetName({
   if (lookbackWindow) {
     parts.push(lookbackWindow);
   }
-  const base = parts.filter(Boolean).join(' • ');
-  return synthetic ? `${base}（合成增强）` : base;
+  return parts.filter(Boolean).join(' • ');
 }
 
 function normaliseDataset(record: DatasetRecord): DatasetRow {
@@ -497,7 +482,7 @@ function evaluateCompatibility(dataset: DatasetRow, model: CurrentModelInfo): Co
     });
   }
 
-  if (dataset.sequenceLength < model.minSequenceLength) {
+  if (dataset.sequenceLength > 0 && dataset.sequenceLength < model.minSequenceLength) {
     issues.push({
       severity: 'error',
       code: 'sequence_length',
@@ -692,13 +677,10 @@ function DatasetWorkbench() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [syntheticEnabled, setSyntheticEnabled] = useState<boolean>(false);
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
   const [createForm, setCreateForm] = useState<DatasetSplitFormState>({
     symbol: '',
     intervals: ['1m'],
-    lookback: 256,
-    synthetic: false,
     split: 'train',
     startAt: '',
     endAt: ''
@@ -717,35 +699,32 @@ function DatasetWorkbench() {
   const [timeframeFilter, setTimeframeFilter] = useState('');
   const [converterOptions, setConverterOptions] = useState<ConverterOption[]>([]);
 
-  const datasetFromSplit = useCallback(
-    (split: CachedDatasetSplit, converters: ConverterOption[]): DatasetRow => {
-      const schema: FeatureField[] = (split.features ?? []).map((name) => ({
-        name,
-        type: 'number'
-      }));
+  const datasetFromDefinition = useCallback(
+    (definition: DatasetDefinition, converters: ConverterOption[]): DatasetRow => {
+      const rowCount = typeof definition.rows === 'number' ? definition.rows : 0;
+      const lookbackWindow = rowCount ? `${rowCount.toLocaleString()} bars` : undefined;
       const record: DatasetRecord = {
-        id: split.id,
+        id: definition.id,
         name: composeDatasetName({
-          symbol: split.symbol,
-          interval: split.interval,
-          split: split.split,
-          lookbackWindow: split.lookbackWindow,
-          synthetic: split.synthetic
+          symbol: definition.symbol,
+          interval: definition.interval,
+          split: definition.split,
+          lookbackWindow
         }),
-        symbol: split.symbol,
-        timeframe: split.interval,
-        sequenceLength: split.rows,
+        symbol: definition.symbol,
+        timeframe: definition.interval,
+        sequenceLength: rowCount,
         featureMode: 'tabular',
         labelType: 'regression',
         converterId: null,
         converters,
-        schema,
+        schema: [],
         multiscaleBuckets: [],
-        startAt: split.startAt,
-        endAt: split.endAt,
-        split: split.split,
-        lookback: split.lookback ?? split.rows,
-        synthetic: Boolean(split.synthetic)
+        startAt: definition.startAt,
+        endAt: definition.endAt,
+        split: definition.split,
+        lookback: rowCount || undefined,
+        synthetic: false
       };
       return normaliseDataset(record);
     },
@@ -756,14 +735,14 @@ function DatasetWorkbench() {
     let cancelled = false;
     async function hydrate() {
       try {
-        const [modelResponse, catalogResponse, splitsResponse] = await Promise.all([
+        const [modelResponse, catalogResponse, datasetsResponse] = await Promise.all([
           // Backend returns a list for models/current; we only use it optionally
           // Keep type broad to avoid runtime issues when mapping fields.
           modelOpsClient.get<any>('models/current'),
           modelOpsClient.get<ModelCatalogResponse>('model_catalog', {
             query: { supported: 'true' }
           }),
-          modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits')
+          modelOpsClient.get<DatasetDefinitionResponse>('datasets/splits')
         ]);
 
         if (cancelled) {
@@ -786,18 +765,17 @@ function DatasetWorkbench() {
         setCurrentModel(resolvedCurrentModel);
         setConverterOptions(converters);
 
-        const normalised = (splitsResponse.splits ?? []).map((split) =>
-          datasetFromSplit(split, converters)
+        const normalised = (datasetsResponse.datasets ?? []).map((definition) =>
+          datasetFromDefinition(definition, converters)
         );
         setDatasets(normalised);
         // 不再自动选中首条分片，保持用户选择自由
-        setSyntheticEnabled(Boolean((splitsResponse as any).syntheticEnabled ?? (splitsResponse as any).synthetic_enabled));
-        setDefaults(((splitsResponse as any).defaults ?? null) as any);
+        setDefaults(((datasetsResponse as any).defaults ?? null) as any);
         setError(null);
       } catch (err) {
-        console.warn('Failed to load cached dataset splits', err);
+        console.warn('Failed to load dataset definitions', err);
         if (!cancelled) {
-          setError('无法加载数据集缓存列表，请检查 Model Ops 服务。');
+          setError('无法加载数据集列表，请检查 Model Ops 服务。');
           setDatasets([]);
         }
       } finally {
@@ -811,7 +789,7 @@ function DatasetWorkbench() {
     return () => {
       cancelled = true;
     };
-  }, [datasetFromSplit]);
+  }, [datasetFromDefinition]);
 
   const selectedDataset = useMemo(
     () => datasets.find((dataset) => dataset.id === selectedDatasetId) ?? null,
@@ -872,9 +850,16 @@ function DatasetWorkbench() {
       const byName = new Map(stats.map((s) => [s.feature, s] as const));
       const splitName = resp?.split;
       const lookbackValue = resp?.lookback;
-      const syntheticFlag = resp?.synthetic;
       updateDataset(datasetId, (dataset) => {
-        const schema = dataset.schema.map((field) => {
+        const baseSchema =
+          dataset.schema.length > 0
+            ? dataset.schema
+            : stats.map((stat) => ({
+                name: stat.feature,
+                type: 'number',
+                missingRatio: stat.missingRatio
+              }));
+        const schema = baseSchema.map((field) => {
           const stat = byName.get(field.name);
           return stat ? { ...field, missingRatio: stat.missingRatio ?? field.missingRatio } : field;
         });
@@ -886,20 +871,17 @@ function DatasetWorkbench() {
         const lookbackLabel = numericLookback
           ? `${numericLookback.toLocaleString()} bars`
           : undefined;
-        const synthetic = syntheticFlag ?? dataset.synthetic ?? false;
         const updated: DatasetRow = {
           ...dataset,
           schema,
           split: updatedSplit,
           lookback: numericLookback ?? dataset.lookback,
-          synthetic,
           sequenceLength: numericLookback ?? dataset.sequenceLength,
           name: composeDatasetName({
             symbol: dataset.symbol,
             interval: dataset.timeframe,
             split: updatedSplit ?? undefined,
-            lookbackWindow: lookbackLabel,
-            synthetic
+            lookbackWindow: lookbackLabel
           })
         };
         if (!currentModel) {
@@ -919,7 +901,7 @@ function DatasetWorkbench() {
         const errCount = evaluation.issues.filter((i) => i.severity === 'error').length;
         const warnCount = evaluation.issues.filter((i) => i.severity === 'warning').length;
         setBannerMessage(
-          `已完成${synthetic ? '（合成增强）' : ''}兼容性校验：错误 ${errCount}，警告 ${warnCount}。`
+          `已完成兼容性校验：错误 ${errCount}，警告 ${warnCount}。`
         );
         setSelectedDatasetId(datasetId);
         setDrawerOpen(true);
@@ -1054,30 +1036,10 @@ function DatasetWorkbench() {
     });
   }
 
-  async function handleToggleSynthetic() {
-    const next = !syntheticEnabled;
-    try {
-      await modelOpsClient.post<boolean>('datasets/synthetic', { enabled: next });
-      setSyntheticEnabled(next);
-      setLoading(true);
-      const splitsResponse = await modelOpsClient.get<CachedDatasetSplitResponse>('datasets/splits');
-      const normalised = (splitsResponse.splits ?? []).map((split) =>
-        datasetFromSplit(split, converterOptions)
-      );
-      setDatasets(normalised);
-    } catch (err) {
-      console.error('Failed to toggle synthetic', err);
-    } finally {
-      setLoading(false);
-    }
-  }
-
   function handleOpenCreateSplit() {
     setCreateForm((prev) => ({
       symbol: defaults?.defaultSymbol ?? prev.symbol ?? '',
       intervals: [defaults?.defaultInterval ?? prev.intervals[0] ?? '1m'],
-      lookback: defaults?.sequenceLength ?? prev.lookback ?? 256,
-      synthetic: syntheticEnabled,
       split: 'train',
       startAt: '',
       endAt: ''
@@ -1096,8 +1058,6 @@ function DatasetWorkbench() {
     setCreateForm({
       symbol: dataset.symbol,
       intervals: [dataset.timeframe],
-      lookback: dataset.lookback ?? dataset.sequenceLength,
-      synthetic: dataset.synthetic ?? false,
       split: dataset.split ?? 'train',
       startAt: dataset.startAt ? toLocalDate(dataset.startAt) : '',
       endAt: dataset.endAt ? toLocalDate(dataset.endAt) : ''
@@ -1132,20 +1092,14 @@ function DatasetWorkbench() {
       setCreateError('请选择时间粒度。');
       return;
     }
-    if (!Number.isFinite(createForm.lookback) || createForm.lookback < 1) {
-      setCreateError('Lookback 需为正整数。');
-      return;
-    }
     if (!createForm.startAt || !createForm.endAt) {
       setCreateError('请填写开始时间和结束时间。');
       return;
     }
-    const lookbackValue = Math.max(1, Math.trunc(createForm.lookback));
     setCreateForm((prev) => ({
       ...prev,
       symbol: trimmedSymbol,
-      intervals: selectedIntervals,
-      lookback: lookbackValue
+      intervals: selectedIntervals
     }));
     setCreateSubmitting(true);
     setCreateError(null);
@@ -1154,11 +1108,9 @@ function DatasetWorkbench() {
     try {
       const payloadBase: Record<string, any> = {
         symbol: trimmedSymbol,
-        lookback: lookbackValue,
-        split: createForm.split,
-        synthetic: createForm.synthetic
+        split: createForm.split
       };
-      
+
       if (createForm.startAt) {
         // Send naive string; backend interprets as NY time and converts to UTC
         payloadBase.start_at = `${createForm.startAt}T00:00:00`;
@@ -1170,43 +1122,39 @@ function DatasetWorkbench() {
 
       const results = await Promise.allSettled(
         selectedIntervals.map((interval) =>
-          modelOpsClient.post<CachedDatasetSplit>('datasets/splits', {
+          modelOpsClient.post<DatasetDefinition>('datasets/splits', {
             ...payloadBase,
             interval
           })
         )
       );
       const created = results
-        .filter((result): result is PromiseFulfilledResult<CachedDatasetSplit> => result.status === 'fulfilled')
+        .filter((result): result is PromiseFulfilledResult<DatasetDefinition> => result.status === 'fulfilled')
         .map((result) => result.value);
       const failures = results.filter((result) => result.status === 'rejected');
       if (created.length === 0) {
         throw new Error('no split created');
       }
-      const records = created.map((split) => datasetFromSplit(split, converterOptions));
+      const records = created.map((definition) => datasetFromDefinition(definition, converterOptions));
       setDatasets((prev) => {
         const existing = prev.filter((d) => !records.some((record) => record.id === d.id));
         return [...records, ...existing];
       });
       setSelectedDatasetId(records[0]?.id ?? null);
       if (records.length === 1) {
-        setBannerMessage(
-          `已生成${createForm.synthetic ? '（含合成数据）' : ''}训练分片：${records[0].name}`
-        );
+        setBannerMessage(`已注册数据集：${records[0].name}`);
       } else {
-        setBannerMessage(
-          `已生成${createForm.synthetic ? '（含合成数据）' : ''}${records.length} 个时间粒度分片。`
-        );
+        setBannerMessage(`已注册 ${records.length} 个时间粒度数据集。`);
       }
       if (failures.length) {
-        setCreateError(`部分时间粒度生成失败（成功 ${created.length}/${selectedIntervals.length}）。`);
+        setCreateError(`部分时间粒度注册失败（成功 ${created.length}/${selectedIntervals.length}）。`);
       } else {
         setCreateDrawerOpen(false);
       }
     } catch (err) {
       console.error('Failed to generate split', err);
-      setCreateError('生成训练分片失败，请确认本地蜡烛缓存可用。');
-      setError('生成训练分片失败，请确认本地蜡烛缓存可用。');
+      setCreateError('注册数据集失败，请检查本地市场数据目录。');
+      setError('注册数据集失败，请检查本地市场数据目录。');
     } finally {
       setCreateSubmitting(false);
       setLoading(false);
@@ -1219,7 +1167,7 @@ function DatasetWorkbench() {
       setDatasets((prev) => prev.filter((d) => d.id !== datasetId));
     } catch (err) {
       console.error('Failed to delete split', err);
-      setError('删除缓存分片失败。');
+      setError('删除数据集失败。');
     }
   }
 
@@ -1286,7 +1234,7 @@ function DatasetWorkbench() {
         <div className={styles.tableActions}>
           <div>
             <button type="button" className={styles.linkButton} onClick={handleOpenCreateSplit}>
-              生成训练分片
+              注册数据集
             </button>
           </div>
           <div className={styles.filterRow}>
@@ -1336,18 +1284,13 @@ function DatasetWorkbench() {
               清空筛选
             </button>
           </div>
-          <div className={styles.toggleWrapper}>
-            <label>
-              <input type="checkbox" checked={syntheticEnabled} onChange={handleToggleSynthetic} /> 合成数据
-            </label>
-          </div>
         </div>
         {loading ? (
           <Text tone="muted">正在加载数据集列表…</Text>
         ) : error ? (
           <Text className={styles.error}>{error}</Text>
         ) : datasets.length === 0 ? (
-          <Text tone="muted">尚未缓存任何数据集，请先生成缓存分片。</Text>
+          <Text tone="muted">尚未注册任何数据集，请先创建数据集。</Text>
         ) : filteredDatasets.length === 0 ? (
           <Text tone="muted">没有匹配筛选条件的数据集。</Text>
         ) : (
@@ -1375,8 +1318,10 @@ function DatasetWorkbench() {
                       </Text>
                       <Text tone="muted" className={styles.datasetMeta}>
                         分片：{dataset.split ? dataset.split.toUpperCase() : '未标记'} · 窗口：
-                        {(dataset.lookback ?? dataset.sequenceLength).toLocaleString()} bars
-                        {dataset.synthetic ? ' · 合成增强' : ''}
+                        {(dataset.lookback ?? dataset.sequenceLength)
+                          ? (dataset.lookback ?? dataset.sequenceLength).toLocaleString()
+                          : '—'}{' '}
+                        bars
                       </Text>
                       <Text className={styles.summaryText}>{dataset.compatibility.summary}</Text>
                     </td>
@@ -1418,7 +1363,7 @@ function DatasetWorkbench() {
                           className={styles.linkButton}
                           onClick={() => handleDeleteSplit(dataset.id)}
                         >
-                          删除缓存
+                          删除数据集
                         </button>
                       </div>
                     </td>
@@ -1445,7 +1390,7 @@ function DatasetWorkbench() {
           >
             <div className={styles.createHeader}>
               <Heading as="h2" level="section" id="create-split-heading">
-                生成训练分片
+                注册数据集
               </Heading>
               <button
                 type="button"
@@ -1514,27 +1459,6 @@ function DatasetWorkbench() {
               </select>
             </div>
             <div className={styles.createField}>
-              <label htmlFor="split-lookback" className={styles.createLabel}>
-                Lookback（bars）
-              </label>
-              <input
-                id="split-lookback"
-                name="lookback"
-                className={styles.createInput}
-                type="number"
-                min={1}
-                step={1}
-                value={createForm.lookback}
-                onChange={(event) => {
-                  const value = Number.parseInt(event.target.value, 10);
-                  setCreateForm((prev) => ({
-                    ...prev,
-                    lookback: Number.isNaN(value) ? prev.lookback : value
-                  }));
-                }}
-              />
-            </div>
-            <div className={styles.createField}>
               <label htmlFor="split-start" className={styles.createLabel}>
                 开始时间
               </label>
@@ -1566,17 +1490,6 @@ function DatasetWorkbench() {
                 }
               />
             </div>
-            <label className={styles.createCheckbox} htmlFor="split-synthetic">
-              <input
-                id="split-synthetic"
-                type="checkbox"
-                checked={createForm.synthetic}
-                onChange={(event) =>
-                  setCreateForm((prev) => ({ ...prev, synthetic: event.target.checked }))
-                }
-              />
-              <span>使用合成数据增强</span>
-            </label>
             {createError ? <Text className={styles.error}>{createError}</Text> : null}
             <div className={styles.createActions}>
               <button
@@ -1592,7 +1505,7 @@ function DatasetWorkbench() {
                 className={styles.primaryButton}
                 disabled={createSubmitting}
               >
-                {createSubmitting ? '生成中…' : '生成分片'}
+                {createSubmitting ? '提交中…' : '注册数据集'}
               </button>
             </div>
           </form>

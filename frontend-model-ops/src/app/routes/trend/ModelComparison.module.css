@@ -13,8 +13,8 @@
 .selectorCard {
   flex: 1 1 320px;
   min-width: 260px;
-  background: var(--ui-surface-elevated, #0b1120);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(248, 250, 252, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 1rem;
   padding: 1.5rem;
   display: flex;
@@ -29,10 +29,10 @@
 
 .selector {
   border-radius: 0.75rem;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid rgba(148, 163, 184, 0.4);
   padding: 0.55rem 0.85rem;
-  background: rgba(15, 23, 42, 0.6);
-  color: inherit;
+  background: #fff;
+  color: #0f172a;
 }
 
 .selector:disabled {
@@ -50,8 +50,8 @@
 .retryButton {
   border-radius: 0.75rem;
   border: 1px solid rgba(148, 163, 184, 0.3);
-  background: transparent;
-  color: inherit;
+  background: #fff;
+  color: #1f2937;
   padding: 0.45rem 1.1rem;
   cursor: pointer;
   font-weight: 600;
@@ -70,7 +70,7 @@
 
 .monitorButton:hover {
   border-color: rgba(59, 130, 246, 0.9);
-  background: rgba(37, 99, 235, 0.16);
+  background: rgba(37, 99, 235, 0.12);
 }
 
 .monitorButton:disabled,
@@ -87,8 +87,8 @@
   flex: 1 1 320px;
   min-width: 280px;
   border-radius: 1rem;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(248, 250, 252, 0.9);
   padding: 1.5rem;
   display: flex;
   flex-direction: column;
@@ -113,12 +113,12 @@
 
 .noticeWarning {
   background: rgba(250, 204, 21, 0.15);
-  color: #facc15;
+  color: #a16207;
 }
 
 .noticeError {
   background: rgba(248, 113, 113, 0.2);
-  color: #fecaca;
+  color: #b91c1c;
 }
 
 .contextSections {
@@ -144,7 +144,7 @@
 }
 
 .error {
-  color: #fca5a5;
+  color: #b91c1c;
 }
 
 .layout {
@@ -166,15 +166,15 @@
   border-radius: 0.75rem;
   border: 1px solid transparent;
   padding: 0.6rem 0.85rem;
-  background: rgba(15, 23, 42, 0.4);
-  color: inherit;
+  background: rgba(248, 250, 252, 0.85);
+  color: #1f2937;
   cursor: pointer;
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
 .familyButtonActive {
   border-color: rgba(59, 130, 246, 0.6);
-  background: rgba(37, 99, 235, 0.2);
+  background: rgba(37, 99, 235, 0.12);
 }
 
 .familyButton:hover {
@@ -219,17 +219,17 @@
 
 .statusAvailable {
   background: rgba(34, 197, 94, 0.2);
-  color: #86efac;
+  color: #166534;
 }
 
 .statusMaintenance {
   background: rgba(250, 204, 21, 0.18);
-  color: #facc15;
+  color: #92400e;
 }
 
 .statusDeprecated {
   background: rgba(248, 113, 113, 0.18);
-  color: #fecaca;
+  color: #b91c1c;
 }
 
 .detailList {
@@ -245,7 +245,7 @@
 
 .detailList dt {
   font-size: 0.8rem;
-  color: rgba(203, 213, 225, 0.7);
+  color: #64748b;
   text-transform: uppercase;
 }
 
@@ -261,12 +261,12 @@
 
 .compatibilityWarning {
   background: rgba(250, 204, 21, 0.15);
-  color: #facc15;
+  color: #a16207;
 }
 
 .compatibilityBlocked {
   background: rgba(248, 113, 113, 0.15);
-  color: #fecaca;
+  color: #b91c1c;
 }
 
 .cardActions {
@@ -278,8 +278,8 @@
 .cardActions button {
   border-radius: 0.75rem;
   border: 1px solid rgba(148, 163, 184, 0.25);
-  background: transparent;
-  color: inherit;
+  background: #fff;
+  color: #1f2937;
   padding: 0.45rem 1rem;
   cursor: pointer;
   transition: border-color 0.2s ease, background 0.2s ease;
@@ -287,7 +287,7 @@
 
 .cardActions button:hover {
   border-color: rgba(148, 163, 184, 0.55);
-  background: rgba(15, 23, 42, 0.35);
+  background: rgba(226, 232, 240, 0.6);
 }
 
 @media (max-width: 960px) {

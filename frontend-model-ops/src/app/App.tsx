@@ -8,6 +8,7 @@ import JobCreationWizard from './routes/trend/JobCreationWizard';
 import TemplateManager from './routes/trend/TemplateManager';
 import ExperimentDashboard from './routes/trend/ExperimentDashboard';
 import ModelComparison from './routes/trend/ModelComparison';
+import ModelLedger from './routes/trend/ModelLedger';
 import ObservabilityCenter from './routes/trend/ObservabilityCenter';
 import NewsDashboard from './routes/news/NewsDashboard';
 import NewsLlmTradeConfigPage from './routes/news-llm-trade/ConfigPage';
@@ -27,6 +28,7 @@ function App() {
           <Route path="templates" element={<TemplateManager />} />
           <Route path="experiments" element={<ExperimentDashboard />} />
           <Route path="models" element={<ModelComparison />} />
+          <Route path="models/list" element={<ModelLedger />} />
           <Route path="observability" element={<ObservabilityCenter />} />
         </Route>
         <Route path="/news" element={<NewsLayout />}>

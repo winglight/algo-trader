@@ -138,5 +138,25 @@ function inferModelOpsBaseUrl() {
 const modelOpsBaseUrl = inferModelOpsBaseUrl();
 const newsBaseUrl = import.meta.env.VITE_NEWS_API_BASE_URL ?? '/news';
 
+function inferStrategyBaseUrl() {
+  const configured = import.meta.env.VITE_STRATEGY_API_BASE_URL;
+  if (configured) {
+    return configured.replace(/\/$/, '');
+  }
+
+  if (typeof window !== 'undefined' && window.location) {
+    const { protocol, hostname } = window.location;
+    const url = new URL(`${protocol}//${hostname}`);
+    url.port = '8104';
+    url.pathname = '/strategies';
+    url.search = '';
+    url.hash = '';
+    return url.toString().replace(/\/$/, '');
+  }
+
+  return 'http://localhost:8104/strategies';
+}
+
 export const modelOpsClient = new ApiClient(modelOpsBaseUrl);
 export const newsClient = new ApiClient(newsBaseUrl);
+export const strategyClient = new ApiClient(inferStrategyBaseUrl());

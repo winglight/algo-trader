@@ -6,11 +6,13 @@ import itertools
 import math
 import random
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, List, Mapping, MutableMapping, Optional, Sequence
 
 from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
+from src.ai_model_ops.runtime.job_logger import JobStageLogger
 from .training_pipeline import TrainingPipeline
 from src.ai_model_ops.metrics import record_job_run
 from src.ai_model_ops import schemas
@@ -65,11 +67,16 @@ class HyperparameterPipeline:
         checkpoint_manager: CheckpointManager,
         event_publisher: StructuredEventPublisher,
         training_pipeline: Optional[TrainingPipeline] = None,
+        stage_logger: JobStageLogger | None = None,
     ) -> None:
         self._settings = settings
         self._checkpoint_manager = checkpoint_manager
         self._event_publisher = event_publisher
         self._training_pipeline = training_pipeline
+        self._stage_logger = stage_logger or JobStageLogger(
+            log_dir=Path("logs/ai_model_ops"),
+            artifact_dir=Path(settings.artifact_base_path),
+        )
 
     def run(self, job_id: str, request: Mapping[str, object]) -> HyperparameterSearchResult:
         """Execute a search from scratch."""
@@ -99,127 +106,96 @@ class HyperparameterPipeline:
         *,
         resume: bool,
     ) -> HyperparameterSearchResult:
-        algorithm = str(request.get("algorithm") or self._settings.default_hyperparam_algorithm)
-        search_space = self._normalise_search_space(request.get("search_space", {}))
-        requested_trials = int(request.get("num_trials", 0))
-        seed = int(request.get("seed", 42))
-        candidates = self._expand_candidates(
-            search_space,
-            algorithm=algorithm,
-            num_trials=requested_trials,
-            seed=seed,
-        )
-        if not candidates:
-            candidates = [dict()]
-
-        total_candidates = len(candidates)
-        max_trials = total_candidates if requested_trials <= 0 else min(requested_trials, total_candidates)
-        metadata = self._checkpoint_manager.get_stage_metadata(job_id, "hyperparam") if resume else None
-
-        completed_trials, best_score, best_parameters, trials = self._restore_state(metadata)
-        start_index = min(completed_trials, max_trials)
-
-        if start_index == 0:
-            self._event_publisher.publish_progress(
-                job_id,
+        model_key = None
+        if isinstance(request, Mapping):
+            model_key = request.get("model_key") or request.get("modelKey") or request.get("model")
+        if self._stage_logger is not None:
+            self._stage_logger.log_stage_start(
+                job_id=job_id,
                 stage="hyperparam",
-                status="running",
-                extra={"algorithm": algorithm, "total_trials": max_trials},
                 job_type="optimize",
-            )
-        elif resume:
-            self._event_publisher.publish_progress(
-                job_id,
-                stage="hyperparam",
-                status="running",
-                extra={
-                    "algorithm": algorithm,
-                    "total_trials": max_trials,
-                    "completed_trials": start_index,
-                },
-                job_type="optimize",
+                model_key=str(model_key) if model_key else None,
             )
 
-        for index in range(start_index, max_trials):
-            candidate = candidates[index]
-            trial_number = index + 1
-            self._event_publisher.publish_progress(
-                job_id,
-                stage="hyperparam",
-                status="update",
-                extra={
-                    "algorithm": algorithm,
-                    "trial": trial_number,
-                    "total_trials": max_trials,
-                    "parameters": dict(candidate),
-                },
-                job_type="optimize",
+        def _execute_internal() -> HyperparameterSearchResult:
+            algorithm = str(request.get("algorithm") or self._settings.default_hyperparam_algorithm)
+            search_space = self._normalise_search_space(request.get("search_space", {}))
+            requested_trials = int(request.get("num_trials", 0))
+            seed = int(request.get("seed", 42))
+            candidates = self._expand_candidates(
+                search_space,
+                algorithm=algorithm,
+                num_trials=requested_trials,
+                seed=seed,
             )
-            score = self._score_candidate(candidate, request)
-            trial = HyperparameterTrial(index=trial_number, parameters=dict(candidate), score=score)
-            trials.append(trial)
-            if best_score is None or score > best_score:
-                best_score = score
-                best_parameters = dict(candidate)
+            if not candidates:
+                candidates = [dict()]
 
-            self._persist_state(
-                job_id,
-                algorithm,
-                trials,
-                best_score,
-                best_parameters,
-                completed_trials=trial_number,
-                total_trials=max_trials,
-                completed=False,
-            )
+            total_candidates = len(candidates)
+            max_trials = total_candidates if requested_trials <= 0 else min(requested_trials, total_candidates)
+            metadata = self._checkpoint_manager.get_stage_metadata(job_id, "hyperparam") if resume else None
 
-        if best_score is None:
-            best_score = 0.0
-            best_parameters = {}
+            completed_trials, best_score, best_parameters, trials = self._restore_state(metadata)
+            start_index = min(completed_trials, max_trials)
 
-        self._persist_state(
-            job_id,
-            algorithm,
-            trials,
-            best_score,
-            best_parameters,
-            completed_trials=max_trials,
-            total_trials=max_trials,
-            completed=True,
-        )
+            if start_index == 0:
+                self._event_publisher.publish_progress(
+                    job_id,
+                    stage="hyperparam",
+                    status="running",
+                    extra={"algorithm": algorithm, "total_trials": max_trials},
+                    job_type="optimize",
+                )
+            elif resume:
+                self._event_publisher.publish_progress(
+                    job_id,
+                    stage="hyperparam",
+                    status="running",
+                    extra={
+                        "algorithm": algorithm,
+                        "total_trials": max_trials,
+                        "completed_trials": start_index,
+                    },
+                    job_type="optimize",
+                )
 
-        completion_payload = {
-            "algorithm": algorithm,
-            "best_score": best_score,
-            "best_parameters": dict(best_parameters),
-            "trials": [trial.to_mapping() for trial in trials],
-        }
-        self._event_publisher.publish_progress(
-            job_id,
-            stage="hyperparam",
-            status="completed",
-            extra=completion_payload,
-            job_type="optimize",
-        )
+            for index in range(start_index, max_trials):
+                candidate = candidates[index]
+                trial_number = index + 1
+                self._event_publisher.publish_progress(
+                    job_id,
+                    stage="hyperparam",
+                    status="update",
+                    extra={
+                        "algorithm": algorithm,
+                        "trial": trial_number,
+                        "total_trials": max_trials,
+                        "parameters": dict(candidate),
+                    },
+                    job_type="optimize",
+                )
+                score = self._score_candidate(candidate, request)
+                trial = HyperparameterTrial(index=trial_number, parameters=dict(candidate), score=score)
+                trials.append(trial)
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_parameters = dict(candidate)
 
-        result = HyperparameterSearchResult(
-            job_id=job_id,
-            algorithm=algorithm,
-            best_parameters=dict(best_parameters),
-            best_score=float(best_score),
-            trials=tuple(trials),
-        )
-        self._event_publisher.publish_result(
-            job_id,
-            status="succeeded",
-            result=result.to_mapping(),
-            job_type="optimize",
-        )
+                self._persist_state(
+                    job_id,
+                    algorithm,
+                    trials,
+                    best_score,
+                    best_parameters,
+                    completed_trials=trial_number,
+                    total_trials=max_trials,
+                    completed=False,
+                )
 
-        training_request = self._build_training_request(request, best_parameters)
-        if training_request and self._training_pipeline is not None:
-            self._training_pipeline.run(job_id, training_request)
-            # re-apply hyperparameter checkpoint as the training run resets the file
+            if best_score is None:
+                best_score = 0.0
+                best_parameters = {}
+
             self._persist_state(
                 job_id,
                 algorithm,
@@ -229,6 +205,79 @@ class HyperparameterPipeline:
                 completed_trials=max_trials,
                 total_trials=max_trials,
                 completed=True,
+            )
+
+            completion_payload = {
+                "algorithm": algorithm,
+                "best_score": best_score,
+                "best_parameters": dict(best_parameters),
+                "trials": [trial.to_mapping() for trial in trials],
+            }
+            self._event_publisher.publish_progress(
+                job_id,
+                stage="hyperparam",
+                status="completed",
+                extra=completion_payload,
+                job_type="optimize",
+            )
+
+            result = HyperparameterSearchResult(
+                job_id=job_id,
+                algorithm=algorithm,
+                best_parameters=dict(best_parameters),
+                best_score=float(best_score),
+                trials=tuple(trials),
+            )
+            self._event_publisher.publish_result(
+                job_id,
+                status="succeeded",
+                result=result.to_mapping(),
+                job_type="optimize",
+            )
+
+            training_request = self._build_training_request(request, best_parameters)
+            if training_request and self._training_pipeline is not None:
+                self._training_pipeline.run(job_id, training_request)
+                # re-apply hyperparameter checkpoint as the training run resets the file
+                self._persist_state(
+                    job_id,
+                    algorithm,
+                    trials,
+                    best_score,
+                    best_parameters,
+                    completed_trials=max_trials,
+                    total_trials=max_trials,
+                    completed=True,
+                )
+
+            return result
+
+        try:
+            result = _execute_internal()
+        except Exception as exc:  # pragma: no cover - defensive logging
+            if self._stage_logger is not None:
+                self._stage_logger.log_stage_failed(
+                    job_id=job_id,
+                    stage="hyperparam",
+                    job_type="optimize",
+                    error=str(exc),
+                    model_key=str(model_key) if model_key else None,
+                )
+            raise
+
+        if self._stage_logger is not None:
+            result_path = self._stage_logger.write_stage_result(
+                job_id=job_id,
+                stage="hyperparam",
+                result=result.to_mapping(),
+            )
+            self._stage_logger.log_stage_complete(
+                job_id=job_id,
+                stage="hyperparam",
+                job_type="optimize",
+                model_key=str(model_key) if model_key else None,
+                payload=result.to_mapping(),
+                result_path=result_path,
             )
 
         return result

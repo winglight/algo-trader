@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 import re
 from typing import Any, Dict, List, Literal, Optional
@@ -157,6 +157,24 @@ class TrainingJobRequest(BaseModel):
     data_fetch: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Metadata describing how the training dataset was assembled.",
+    )
+    train_dataset_id: Optional[str] = Field(
+        default=None,
+        serialization_alias="trainDatasetId",
+        validation_alias=AliasChoices("trainDatasetId", "train_dataset_id"),
+        description="Dataset identifier used for the training split.",
+    )
+    validation_dataset_id: Optional[str] = Field(
+        default=None,
+        serialization_alias="validationDatasetId",
+        validation_alias=AliasChoices("validationDatasetId", "validation_dataset_id"),
+        description="Dataset identifier used for the validation split.",
+    )
+    test_dataset_id: Optional[str] = Field(
+        default=None,
+        serialization_alias="testDatasetId",
+        validation_alias=AliasChoices("testDatasetId", "test_dataset_id"),
+        description="Dataset identifier used for the test split.",
     )
 
     @model_validator(mode="after")
@@ -798,7 +816,6 @@ class DatasetSplitCreateRequest(BaseModel):
 
     symbol: str = Field(..., description="Symbol to source historical data from.")
     interval: str = Field(..., description="Interval associated with the cached dataset.")
-    lookback: int = Field(..., ge=1, description="Lookback window requested for the dataset.")
     start_at: datetime = Field(
         ..., description="Start timestamp for the dataset split."
     )
@@ -806,9 +823,42 @@ class DatasetSplitCreateRequest(BaseModel):
         ..., description="End timestamp for the dataset split."
     )
     split: str = Field(..., description="Target dataset split identifier (e.g. train).")
-    synthetic: bool = Field(
-        False,
-        description="Whether synthetic augmentation should be applied during generation.",
+
+
+class DatasetDefinition(BaseModel):
+    """Definition of a dataset selection stored in the registry."""
+
+    id: str = Field(..., description="Dataset definition identifier.")
+    symbol: str = Field(..., description="Symbol associated with the dataset.")
+    interval: str = Field(..., description="Interval associated with the dataset.")
+    split: str = Field(..., description="Dataset split identifier.")
+    start_at: datetime = Field(
+        ..., serialization_alias="startAt", validation_alias=AliasChoices("startAt", "start_at")
+    )
+    end_at: datetime = Field(
+        ..., serialization_alias="endAt", validation_alias=AliasChoices("endAt", "end_at")
+    )
+    created_at: datetime = Field(
+        ..., serialization_alias="createdAt", validation_alias=AliasChoices("createdAt", "created_at")
+    )
+    updated_at: datetime = Field(
+        ..., serialization_alias="updatedAt", validation_alias=AliasChoices("updatedAt", "updated_at")
+    )
+    rows: Optional[int] = Field(
+        default=None,
+        description="Optional row count resolved when sampling data.",
+    )
+
+
+class DatasetDefinitionResponse(BaseModel):
+    """Collection returned when listing dataset definitions."""
+
+    datasets: List[DatasetDefinition] = Field(
+        default_factory=list, description="Dataset definitions known to the service."
+    )
+    defaults: Optional["DatasetDefaults"] = Field(
+        default=None,
+        description="Default dataset preparation settings derived from configuration.",
     )
 
 
@@ -1114,6 +1164,79 @@ class ModelCatalogResponse(BaseModel):
         if self.total != len(self.models):
             self.total = len(self.models)
         return self
+
+
+class StageRunStat(BaseModel):
+    """Aggregate statistics for a specific training stage."""
+
+    stage: str = Field(..., description="Stage identifier.")
+    total: int = Field(..., description="Total number of recorded runs.")
+    success: int = Field(..., description="Successful stage runs.")
+    failed: int = Field(..., description="Failed stage runs.")
+    last_run_at: Optional[datetime] = Field(
+        default=None,
+        serialization_alias="lastRunAt",
+        description="Timestamp of the most recent stage run.",
+    )
+
+
+class StageResultSummary(BaseModel):
+    """Summary of the latest stage result for a model."""
+
+    stage: str = Field(..., description="Stage identifier.")
+    job_id: str = Field(..., serialization_alias="jobId")
+    status: str = Field(..., description="Status of the recorded stage.")
+    completed_at: Optional[datetime] = Field(
+        default=None,
+        serialization_alias="completedAt",
+        description="Completion timestamp for the stage.",
+    )
+    result: Optional[Dict[str, Any]] = Field(
+        default=None, description="Stage result payload summary."
+    )
+    result_path: Optional[str] = Field(
+        default=None,
+        serialization_alias="resultPath",
+        description="Filesystem path to the full stage result.",
+    )
+    log_path: Optional[str] = Field(
+        default=None,
+        serialization_alias="logPath",
+        description="Filesystem path to the job log file.",
+    )
+
+
+class ModelSummaryEntry(BaseModel):
+    """Summary entry used by the model ledger view."""
+
+    model_key: str = Field(..., serialization_alias="modelKey")
+    display_name: str = Field(..., serialization_alias="displayName")
+    stage_run_stats: List[StageRunStat] = Field(
+        default_factory=list, serialization_alias="stageRunStats"
+    )
+    last_stage_results: List[StageResultSummary] = Field(
+        default_factory=list, serialization_alias="lastStageResults"
+    )
+    log_paths: List[str] = Field(default_factory=list, serialization_alias="logPaths")
+    latest_training_metrics: Dict[str, float] = Field(
+        default_factory=dict, serialization_alias="latestTrainingMetrics"
+    )
+    latest_training_version: Optional[str] = Field(
+        default=None, serialization_alias="latestTrainingVersion"
+    )
+    active_version: Optional[str] = Field(
+        default=None, serialization_alias="activeVersion"
+    )
+
+
+class ModelSummaryResponse(BaseModel):
+    """Response payload returned when listing model summary data."""
+
+    models: List[ModelSummaryEntry] = Field(default_factory=list)
+    generated_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        serialization_alias="generatedAt",
+    )
 
 
 class DatasetCacheEntry(BaseModel):

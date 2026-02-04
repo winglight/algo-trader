@@ -14,6 +14,8 @@ from src.ai_model_ops.dependencies import AiModelOpsSettings
 from src.ai_model_ops.runtime.checkpoint import CheckpointManager
 from src.ai_model_ops.runtime.event_publisher import StructuredEventPublisher
 from src.ai_model_ops.dataset_cache import list_cached_split_candidates
+from src.ai_model_ops.dataset_registry import DatasetRegistry, DatasetDefinitionResolver
+from src.market_data.storage import HistoricalDataProvider, LocalDataIndexer
 
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
 from src.ai.trend_probability.models.config import BNNConfig, RLConfig, TrainingLoopConfig
@@ -136,6 +138,73 @@ class Trainer:
         fusion_config = self._extract_fusion_config(request)
         self._fusion_config = fusion_config
         news_window = self._extract_news_signal_window(request)
+
+        train_dataset_id = request.get("train_dataset_id") or request.get("trainDatasetId")
+        validation_dataset_id = request.get("validation_dataset_id") or request.get("validationDatasetId")
+        test_dataset_id = request.get("test_dataset_id") or request.get("testDatasetId")
+
+        if train_dataset_id or validation_dataset_id or test_dataset_id:
+            provider = HistoricalDataProvider(
+                Path("data/market-data"),
+                indexer=LocalDataIndexer(Path("data/market-data")),
+            )
+            resolver = DatasetDefinitionResolver(DatasetRegistry(), provider=provider)
+
+            if not train_dataset_id or not validation_dataset_id:
+                raise ValueError("train_dataset_id and validation_dataset_id are required for training")
+
+            train_def, train_records = resolver.resolve(str(train_dataset_id))
+            val_def, val_records = resolver.resolve(str(validation_dataset_id))
+            if train_def.symbol != val_def.symbol or train_def.interval != val_def.interval:
+                raise ValueError("train/validation datasets must share symbol and interval")
+
+            prepared_train = self._dataset_manager.prepare_split(
+                train_records,
+                DatasetSplit.TRAIN,
+                fusion=fusion_config,
+                news_signal_window=news_window,
+            )
+            prepared_val = self._dataset_manager.prepare_split(
+                val_records,
+                DatasetSplit.VALIDATION,
+                fusion=fusion_config,
+                news_signal_window=news_window,
+            )
+
+            prepared_test: Sequence[Mapping[str, object]] = tuple()
+            if test_dataset_id:
+                test_def, test_records = resolver.resolve(str(test_dataset_id))
+                if test_def.symbol != train_def.symbol or test_def.interval != train_def.interval:
+                    raise ValueError("test dataset must share symbol and interval with train/validation")
+                prepared_test = self._dataset_manager.prepare_split(
+                    test_records,
+                    DatasetSplit.TEST,
+                    fusion=fusion_config,
+                    news_signal_window=news_window,
+                )
+
+            self._artifacts.prepared_splits = {
+                DatasetSplit.TRAIN: prepared_train,
+                DatasetSplit.VALIDATION: prepared_val,
+                DatasetSplit.TEST: prepared_test,
+            }
+
+            metrics = {
+                "train_rows": len(prepared_train),
+                "validation_rows": len(prepared_val),
+                "test_rows": len(prepared_test),
+                "fusion_strategy": fusion_config.strategy.value,
+                "news_features_enabled": fusion_config.enable_news_features,
+                "news_weight": fusion_config.resolved_news_weight(),
+                "news_confidence_threshold": fusion_config.confidence_threshold,
+            }
+            self._event_publisher.publish_progress(
+                job_id,
+                stage="data",
+                status="update",
+                extra=metrics,
+            )
+            return metrics
 
         def _resolve_unique_cache_id(split: DatasetSplit) -> str:
             symbol = request.get("symbol")

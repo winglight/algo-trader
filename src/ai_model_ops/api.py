@@ -26,6 +26,7 @@ from .dependencies import (
     ResourceTemplateRepositoryDependency,
     SchedulerDependency,
     SettingsDependency,
+    ModelCatalogServiceDependency,
     TemplateAlreadyExistsError,
     TemplateNotFoundError,
 )
@@ -42,6 +43,7 @@ from .dataset_cache import (
     summarize_numeric_features,
     write_split_metadata,
 )
+from .dataset_registry import DatasetRegistry, DatasetDefinitionResolver
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 from .dependencies import AiModelOpsSettings
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
@@ -54,6 +56,7 @@ router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
 _SYNTHETIC_DATASET_ENABLED = False
 _DATASET_MANAGER: DatasetManager | None = None
 _LOCAL_DATA_PROVIDER: HistoricalDataProvider | None = None
+_DATASET_REGISTRY: DatasetRegistry | None = None
 
 
 def _reset_dataset_state() -> None:
@@ -86,6 +89,13 @@ def _get_local_data_provider(settings: AiModelOpsSettings) -> HistoricalDataProv
     indexer = LocalDataIndexer(base_path)
     _LOCAL_DATA_PROVIDER = HistoricalDataProvider(base_path, indexer=indexer)
     return _LOCAL_DATA_PROVIDER
+
+
+def _get_dataset_registry() -> DatasetRegistry:
+    global _DATASET_REGISTRY
+    if _DATASET_REGISTRY is None:
+        _DATASET_REGISTRY = DatasetRegistry()
+    return _DATASET_REGISTRY
 
 
 _JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -218,6 +228,137 @@ def _derive_job_status(stages: Iterable[schemas.StageProgress]) -> str:
     if seen and all(stage.status == "completed" for stage in seen):
         return "completed"
     return "pending"
+
+
+def _fetch_dataset_records(
+    provider: HistoricalDataProvider,
+    symbol: str,
+    interval: str,
+    start_at: datetime,
+    end_at: datetime,
+) -> Sequence[Mapping[str, object]]:
+    import asyncio
+
+    return asyncio.run(
+        provider.fetch_bars(
+            symbol,
+            interval,
+            start=start_at,
+            end=end_at,
+        )
+    )
+
+
+def _has_dataset_ids(payload: schemas.TrainingJobRequest) -> bool:
+    return bool(
+        payload.train_dataset_id
+        or payload.validation_dataset_id
+        or payload.test_dataset_id
+    )
+
+
+def _parse_iso_timestamp(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    return None
+
+
+def _load_model_stage_logs(log_dir: Path, *, default_model_key: str) -> tuple[
+    dict[str, dict[str, schemas.StageRunStat]],
+    dict[str, dict[str, schemas.StageResultSummary]],
+    dict[str, set[str]],
+]:
+    stats_map: dict[str, dict[str, schemas.StageRunStat]] = {}
+    latest_results: dict[str, dict[str, schemas.StageResultSummary]] = {}
+    log_paths: dict[str, set[str]] = {}
+
+    if not log_dir.exists():
+        return stats_map, latest_results, log_paths
+
+    for path in log_dir.glob("*.jsonl"):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            model_key = payload.get("model_key") or default_model_key
+            model_key = str(model_key)
+            log_paths.setdefault(model_key, set()).add(str(path))
+            event = str(payload.get("event", ""))
+            stage = payload.get("stage")
+            if not stage:
+                continue
+            stage = str(stage)
+            timestamp = _parse_iso_timestamp(payload.get("timestamp"))
+
+            stats_map.setdefault(model_key, {})
+            stat = stats_map[model_key].get(stage)
+            if stat is None:
+                stat = schemas.StageRunStat(
+                    stage=stage, total=0, success=0, failed=0, last_run_at=None
+                )
+                stats_map[model_key][stage] = stat
+
+            if event in {"stage_complete", "stage_failed"}:
+                stat.total += 1
+                if event == "stage_complete":
+                    stat.success += 1
+                else:
+                    stat.failed += 1
+                if timestamp and (stat.last_run_at is None or timestamp > stat.last_run_at):
+                    stat.last_run_at = timestamp
+
+            if event == "stage_complete":
+                result_path = payload.get("result_path")
+                result_payload = payload.get("payload")
+                if result_payload is None and result_path:
+                    try:
+                        result_payload = json.loads(Path(result_path).read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        result_payload = None
+                summary = schemas.StageResultSummary(
+                    stage=stage,
+                    jobId=str(payload.get("job_id", "")),
+                    status="completed",
+                    completedAt=timestamp,
+                    result=result_payload if isinstance(result_payload, Mapping) else None,
+                    resultPath=str(result_path) if result_path else None,
+                    logPath=str(path),
+                )
+                latest_results.setdefault(model_key, {})[stage] = summary
+            elif event == "stage_failed":
+                summary = schemas.StageResultSummary(
+                    stage=stage,
+                    jobId=str(payload.get("job_id", "")),
+                    status="failed",
+                    completedAt=timestamp,
+                    result=payload.get("payload") if isinstance(payload.get("payload"), Mapping) else None,
+                    resultPath=None,
+                    logPath=str(path),
+                )
+                latest_results.setdefault(model_key, {})[stage] = summary
+
+    return stats_map, latest_results, log_paths
 
 
 def _build_experiment_snapshot(
@@ -402,7 +543,7 @@ def create_training_job(
     payload = payload.model_copy(update={"resource_template": resource_template})
 
     data_settings = MarketDataSourceSettings.from_environment()
-    if not payload.train_records:
+    if not payload.train_records and not _has_dataset_ids(payload):
         resolver = HistoricalDataResolver(
             data_settings,
             dataset_manager=_get_dataset_manager(settings),
@@ -552,6 +693,52 @@ def list_models(registry=ModelRegistryDependency) -> schemas.ModelRegistryRespon
             )
         entries.append(summary)
     return schemas.ModelRegistryResponse(models=entries)
+
+
+@router.get("/models/summary", response_model=schemas.ModelSummaryResponse)
+def list_model_summaries(
+    settings=SettingsDependency,
+    registry=ModelRegistryDependency,
+    catalog_service=ModelCatalogServiceDependency,
+) -> schemas.ModelSummaryResponse:
+    """Return model summary data for the ledger view."""
+
+    catalog = catalog_service.list_models()
+    stats_map, results_map, log_paths = _load_model_stage_logs(
+        Path("logs/ai_model_ops"),
+        default_model_key=settings.registry.model_name,
+    )
+
+    active_model = registry.latest_activation(settings.registry.model_name)
+    active_version = active_model.version if active_model is not None else None
+
+    summaries: list[schemas.ModelSummaryEntry] = []
+    for model in catalog.models:
+        model_key = model.key
+        latest_metrics: dict[str, float] = {}
+        latest_version: str | None = None
+        if model.latest_training is not None:
+            latest_metrics = dict(model.latest_training.metrics or {})
+            latest_version = model.latest_training.version
+
+        stage_stats = list(stats_map.get(model_key, {}).values())
+        stage_results = list(results_map.get(model_key, {}).values())
+        logs = sorted(log_paths.get(model_key, set()))
+
+        summaries.append(
+            schemas.ModelSummaryEntry(
+                modelKey=model_key,
+                displayName=model.display_name,
+                stageRunStats=stage_stats,
+                lastStageResults=stage_results,
+                logPaths=logs,
+                latestTrainingMetrics=latest_metrics,
+                latestTrainingVersion=latest_version,
+                activeVersion=active_version if (model.registry_model_name or model.key) == settings.registry.model_name else None,
+            )
+        )
+
+    return schemas.ModelSummaryResponse(models=summaries)
 
 
 @router.get(
@@ -952,89 +1139,29 @@ def delete_resource_template(
 
 @router.get(
     "/datasets/splits",
-    response_model=schemas.CachedDatasetSplitResponse,
+    response_model=schemas.DatasetDefinitionResponse,
 )
-def list_cached_splits(settings=SettingsDependency) -> schemas.CachedDatasetSplitResponse:
-    """Return cached dataset splits known to the service."""
+def list_dataset_definitions(settings=SettingsDependency) -> schemas.DatasetDefinitionResponse:
+    """Return dataset definitions known to the service."""
 
-    manager = _get_dataset_manager(settings)
-    cache_path = Path(manager.cache_path)
-    splits: list[schemas.CachedDatasetSplit] = []
-    if cache_path.exists():
-        for path in iter_cached_split_files(cache_path):
-            if path.suffix == ".npz":
-                metadata = load_split_metadata(path)
-                if not metadata:
-                    continue
-                try:
-                    entry = schemas.CachedDatasetSplit.model_validate(metadata)
-                except ValueError:
-                    continue
-                splits.append(entry)
-                continue
-            metadata = load_split_metadata(path)
-            if metadata:
-                metadata = dict(metadata)
-                metadata.setdefault("interval", manager.default_interval)
-                raw_features = metadata.get("features")
-                if isinstance(raw_features, Iterable) and not isinstance(
-                    raw_features, (str, bytes)
-                ):
-                    metadata["features"] = [
-                        str(feature)
-                        for feature in raw_features
-                        if isinstance(feature, str)
-                    ]
-                else:
-                    metadata["features"] = []
-                for key in ("startAt", "endAt"):
-                    value = metadata.get(key)
-                    if isinstance(value, datetime):
-                        metadata[key] = value.isoformat()
-                try:
-                    entry = schemas.CachedDatasetSplit.model_validate(metadata)
-                except ValueError:
-                    entry = None
-                if entry is not None:
-                    splits.append(entry)
-                    continue
-
-            try:
-                records = load_cached_split_records(path)
-            except (OSError, ValueError, RuntimeError):
-                continue
-
-            rows = len(records)
-            feature_names = extract_feature_names(records)
-            feature_count = len(feature_names)
-            symbol = str(records[0].get("symbol", "")) if records else ""
-            interval = str(records[0].get("interval", manager.default_interval)) if records else manager.default_interval
-            stat_result = path.stat()
-            created_at = datetime.fromtimestamp(stat_result.st_mtime, tz=UTC)
-            lookback_window = f"{rows} bars"
-            start_at, end_at = infer_time_bounds(records)
-            splits.append(
-                schemas.CachedDatasetSplit(
-                    id=path.stem,
-                    symbol=symbol,
-                    interval=interval,
-                    split="train",
-                    lookback=rows,
-                    synthetic=False,
-                    lookback_window=lookback_window,
-                    created_at=created_at,
-                    rows=rows,
-                    feature_count=feature_count,
-                    start_at=start_at,
-                    end_at=end_at,
-                    features=feature_names,
-                )
+    registry = _get_dataset_registry()
+    datasets = list(registry.list())
+    provider = _get_local_data_provider(settings)
+    enriched: list[schemas.DatasetDefinition] = []
+    for definition in datasets:
+        try:
+            records = _fetch_dataset_records(
+                provider,
+                definition.symbol,
+                definition.interval,
+                definition.start_at,
+                definition.end_at,
             )
-
-    splits.sort(key=lambda entry: entry.created_at, reverse=True)
-    return schemas.CachedDatasetSplitResponse(
-        splits=list(splits),
-        synthetic_enabled=_SYNTHETIC_DATASET_ENABLED,
+            enriched.append(definition.model_copy(update={"rows": len(records)}))
+        except Exception:
+            enriched.append(definition)
+    return schemas.DatasetDefinitionResponse(
+        datasets=enriched,
         defaults=schemas.DatasetDefaults(
             cache_path=settings.data.cache_path,
             default_symbol=settings.data.default_symbol,
@@ -1056,42 +1183,28 @@ def get_synthetic_state() -> Mapping[str, bool]:
     response_model=schemas.FeaturePreviewResponse,
 )
 def get_split_features(split_id: str, settings=SettingsDependency) -> schemas.FeaturePreviewResponse:
-    """Return placeholder feature statistics for a cached split."""
+    """Return placeholder feature statistics for a dataset definition."""
 
-    manager = _get_dataset_manager(settings)
-    cache_path = Path(manager.cache_path)
-    cached_path = find_cached_split_path(cache_path, split_id)
-    if cached_path is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Cached dataset split not found")
+    registry = _get_dataset_registry()
+    definition = registry.get(split_id)
+    if definition is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dataset definition not found")
 
     warnings: list[str] = []
-    records: Sequence[Mapping[str, Any]] = ()
-    if cached_path.suffix == ".npz":
-        warnings.append("Cached split uses tensor encoding; preview is not available.")
-    else:
-        try:
-            records = load_cached_split_records(cached_path)
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                "Failed to load cached dataset split",
-            ) from exc
-
-    summary = load_split_metadata(cached_path) or {}
-    symbol = summary.get("symbol")
-    interval = summary.get("interval")
-    split = summary.get("split")
-    lookback = summary.get("lookback")
-    synthetic = summary.get("synthetic")
-
-    if not symbol and records:
-        raw_symbol = records[0].get("symbol")
-        if isinstance(raw_symbol, str) and raw_symbol:
-            symbol = raw_symbol
-    if not interval and records:
-        raw_interval = records[0].get("interval")
-        if isinstance(raw_interval, str) and raw_interval:
-            interval = raw_interval
+    provider = _get_local_data_provider(settings)
+    try:
+        records = _fetch_dataset_records(
+            provider,
+            definition.symbol,
+            definition.interval,
+            definition.start_at,
+            definition.end_at,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Failed to load dataset records",
+        ) from exc
 
     statistics_payload = summarize_numeric_features(records)
     statistics = [
@@ -1106,18 +1219,18 @@ def get_split_features(split_id: str, settings=SettingsDependency) -> schemas.Fe
         for entry in statistics_payload
     ]
     if not records:
-        warnings.append("Cached split does not contain any rows.")
+        warnings.append("Dataset does not contain any rows.")
     elif not statistics:
-        warnings.append("Cached split does not contain numeric features to summarise.")
+        warnings.append("Dataset does not contain numeric features to summarise.")
 
     return schemas.FeaturePreviewResponse(
         statistics=statistics,
         warnings=warnings,
-        split=str(split) if isinstance(split, str) else None,
-        symbol=str(symbol) if isinstance(symbol, str) else None,
-        interval=str(interval) if isinstance(interval, str) else None,
-        lookback=int(lookback) if isinstance(lookback, int) else None,
-        synthetic=bool(synthetic) if isinstance(synthetic, bool) else None,
+        split=definition.split,
+        symbol=definition.symbol,
+        interval=definition.interval,
+        lookback=len(records) if records else None,
+        synthetic=None,
     )
 
 
@@ -1148,21 +1261,18 @@ def _parse_interval(interval: str) -> timedelta:
 
 @router.post(
     "/datasets/splits",
-    response_model=schemas.CachedDatasetSplit,
+    response_model=schemas.DatasetDefinition,
     status_code=status.HTTP_201_CREATED,
 )
 async def create_dataset_split(
     payload: schemas.DatasetSplitCreateRequest,
     settings=SettingsDependency,
-) -> schemas.CachedDatasetSplit:
-    """Record a cached dataset split generated from local data."""
-
-    manager = _get_dataset_manager(settings)
-    provider = _get_local_data_provider(settings)
+) -> schemas.DatasetDefinition:
+    """Register a dataset definition without caching data."""
 
     start_utc = payload.start_at
     end_utc = payload.end_at
-    
+
     # User requirement: Input is NY time, storage is UTC.
     # If naive, assume NY time and convert to UTC.
     ny_tz = ZoneInfo("America/New_York")
@@ -1177,131 +1287,9 @@ async def create_dataset_split(
             end_utc = end_utc.replace(tzinfo=ny_tz)
         end_utc = end_utc.astimezone(UTC)
 
-    try:
-        target_td = _parse_interval(payload.interval)
-        is_1m = target_td == timedelta(minutes=1)
-
-        if is_1m:
-            records = await provider.fetch_bars(payload.symbol, payload.interval, start=start_utc, end=end_utc)
-        else:
-            # Aggregate from 1m data as requested by user
-            source_records = await provider.fetch_bars(payload.symbol, "1m", start=start_utc, end=end_utc)
-            if not source_records:
-                records = []
-            else:
-                records = aggregate_records(
-                    source_records,
-                    symbol=payload.symbol,
-                    interval=target_td,
-                    timestamp_getter=lambda r: normalise_timestamp(r.get("timestamp")),
-                )
-    except (RuntimeError, DataUnavailableError) as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-
-    if not records:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "No cached candles were found for the requested symbol and interval",
-        )
-
-    # Only apply lookback limit if explicit date range was NOT provided
-    if not (start_utc and end_utc):
-        limited = list(records)[-payload.lookback :]
-    else:
-        limited = list(records)
-
-    if not limited:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "Requested lookback or time range yields no data",
-        )
-
-    normalized_records: list[Mapping[str, Any]] = []
-    for entry in limited:
-        candidate = dict(entry)
-        ts = normalise_timestamp(
-            candidate.get("timestamp")
-            or candidate.get("start")
-            or candidate.get("open_time")
-            or candidate.get("end")
-            or candidate.get("close_time")
-        )
-        if ts is not None:
-            candidate["timestamp"] = int(ts.timestamp())
-        normalized_records.append(candidate)
-
-    try:
-        dataset_split = DatasetSplit(payload.split)
-    except ValueError as exc:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "Invalid dataset split value",
-        ) from exc
-
-    if start_utc and end_utc:
-        start_at, end_at = start_utc, end_utc
-    else:
-        start_at, end_at = infer_time_bounds(normalized_records)
-
-    try:
-        manager.prepare_split(
-            normalized_records,
-            dataset_split,
-            symbol=payload.symbol,
-            interval=payload.interval,
-        )
-    except Exception as exc:  # pragma: no cover - defensive guard for feature extraction failures
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "Failed to prepare dataset split",
-        ) from exc
-
-    cache_id = build_windowed_cache_id(
-        payload.symbol,
-        payload.interval,
-        payload.split,
-        start_at=start_at,
-        end_at=end_at,
-    )
-    cache_path = manager.cache_split(dataset_split, cache_id=cache_id)
-    dataset = manager.get_split(dataset_split)
-    created_at = datetime.now(UTC)
-    rows = len(dataset)
-    feature_names = extract_feature_names(dataset)
-    feature_count = len(feature_names)
-    write_split_metadata(
-        cache_path,
-        symbol=payload.symbol,
-        interval=payload.interval,
-        split=payload.split,
-        lookback=payload.lookback if not (payload.start_at and payload.end_at) else rows,
-        rows=rows,
-        feature_count=feature_count,
-        created_at=created_at,
-        start_at=start_at,
-        end_at=end_at,
-        features=feature_names,
-        synthetic=payload.synthetic,
-        id=cache_id,
-    )
-
-    manager.to_artifact("cache", dataset_split)
-
-    return schemas.CachedDatasetSplit(
-        id=cache_id,
-        symbol=payload.symbol,
-        interval=payload.interval,
-        split=payload.split,
-        lookback=payload.lookback if not (payload.start_at and payload.end_at) else rows,
-        synthetic=payload.synthetic,
-        lookback_window=f"{payload.lookback} bars" if not (payload.start_at and payload.end_at) else "custom range",
-        created_at=created_at,
-        rows=rows,
-        feature_count=feature_count,
-        start_at=start_at,
-        end_at=end_at,
-        features=feature_names,
-    )
+    payload = payload.model_copy(update={"start_at": start_utc, "end_at": end_utc})
+    registry = _get_dataset_registry()
+    return registry.create(payload)
 
 
 @router.get(

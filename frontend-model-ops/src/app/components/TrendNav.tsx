@@ -15,6 +15,7 @@ const links: TrendNavLink[] = [
   { to: '/trend/templates', label: 'Templates', description: 'Manage compute resource profiles' },
   { to: '/trend/experiments', label: 'Experiments', description: 'Monitor live experiment stages' },
   { to: '/trend/models', label: 'Models', description: 'Compare and activate versions' },
+  { to: '/trend/models/list', label: 'Model Ledger', description: 'Stage runs, metrics, and online status' },
   { to: '/trend/observability', label: 'Observability', description: 'Metrics and artefacts' }
 ];
 

@@ -46,30 +46,28 @@ describe('JobCreationWizard', () => {
     localStorage.clear();
   });
 
-  test('loads cached dataset splits and seeds the display name', async () => {
+  test('loads dataset definitions and seeds the display name', async () => {
     const latestSplit = {
       id: 'btc-usdt-1h-train-256-999',
       symbol: 'BTC-USDT',
       interval: '1h',
-      lookbackWindow: '256 rows',
+      split: 'train',
       createdAt: new Date('2024-05-10T10:00:00Z').toISOString(),
+      updatedAt: new Date('2024-05-10T10:00:00Z').toISOString(),
       rows: 256,
-      featureCount: 32,
       startAt: new Date('2024-05-01T10:00:00Z').toISOString(),
-      endAt: new Date('2024-05-10T09:59:00Z').toISOString(),
-      features: ['open', 'close']
+      endAt: new Date('2024-05-10T09:59:00Z').toISOString()
     };
     const olderSplit = {
       id: 'eth-usd-30m-train-128-111',
       symbol: 'ETH-USD',
       interval: '30m',
-      lookbackWindow: '128 rows',
+      split: 'train',
       createdAt: new Date('2024-04-01T10:00:00Z').toISOString(),
+      updatedAt: new Date('2024-04-01T10:00:00Z').toISOString(),
       rows: 128,
-      featureCount: 20,
       startAt: new Date('2024-03-20T10:00:00Z').toISOString(),
-      endAt: new Date('2024-03-25T10:00:00Z').toISOString(),
-      features: ['open', 'close', 'volume']
+      endAt: new Date('2024-03-25T10:00:00Z').toISOString()
     };
 
     mockGet.mockImplementation((path: string, options?: Record<string, unknown>) => {
@@ -92,7 +90,7 @@ describe('JobCreationWizard', () => {
         });
       }
       if (path === 'datasets/splits') {
-        return Promise.resolve({ splits: [olderSplit, latestSplit] });
+        return Promise.resolve({ datasets: [olderSplit, latestSplit] });
       }
       if (path.startsWith('datasets/splits/') && path.endsWith('/features')) {
         return Promise.resolve({
@@ -162,7 +160,7 @@ describe('JobCreationWizard', () => {
       )
     );
 
-    const datasetSelect = await screen.findByLabelText(/Dataset ID/i);
+    const datasetSelect = await screen.findByLabelText(/训练数据集/i);
     expect(datasetSelect).toHaveValue(latestSplit.id);
     expect(datasetSelect).toHaveTextContent('BTC-USDT');
 
@@ -194,7 +192,7 @@ describe('JobCreationWizard', () => {
         return Promise.resolve({ templates: [] });
       }
       if (path === 'datasets/splits') {
-        return Promise.resolve({ splits: [] });
+        return Promise.resolve({ datasets: [] });
       }
       if (path === 'models') {
         return Promise.resolve({ models: [] });
@@ -239,25 +237,23 @@ describe('JobCreationWizard', () => {
       id: 'btc-usdt-1h-train-256-999',
       symbol: 'BTC-USDT',
       interval: '1h',
-      lookbackWindow: '256 rows',
+      split: 'train',
       createdAt: new Date('2024-05-10T10:00:00Z').toISOString(),
+      updatedAt: new Date('2024-05-10T10:00:00Z').toISOString(),
       rows: 256,
-      featureCount: 32,
       startAt: new Date('2024-05-01T10:00:00Z').toISOString(),
-      endAt: new Date('2024-05-10T09:59:00Z').toISOString(),
-      features: ['open', 'close']
+      endAt: new Date('2024-05-10T09:59:00Z').toISOString()
     };
     const olderSplit = {
       id: 'eth-usd-30m-train-128-111',
       symbol: 'ETH-USD',
       interval: '30m',
-      lookbackWindow: '128 rows',
+      split: 'train',
       createdAt: new Date('2024-04-01T10:00:00Z').toISOString(),
+      updatedAt: new Date('2024-04-01T10:00:00Z').toISOString(),
       rows: 128,
-      featureCount: 20,
       startAt: new Date('2024-03-20T10:00:00Z').toISOString(),
-      endAt: new Date('2024-03-25T10:00:00Z').toISOString(),
-      features: ['open', 'close', 'volume']
+      endAt: new Date('2024-03-25T10:00:00Z').toISOString()
     };
 
     mockGet.mockImplementation((path: string, options?: Record<string, unknown>) => {
@@ -271,7 +267,7 @@ describe('JobCreationWizard', () => {
         return Promise.resolve({ templates: [] });
       }
       if (path === 'datasets/splits') {
-        return Promise.resolve({ splits: [olderSplit, latestSplit] });
+        return Promise.resolve({ datasets: [olderSplit, latestSplit] });
       }
       if (path.startsWith('datasets/splits/') && path.endsWith('/features')) {
         return Promise.resolve({ statistics: [], warnings: [] });
@@ -302,7 +298,7 @@ describe('JobCreationWizard', () => {
       </MemoryRouter>
     );
 
-    const datasetSelect = await screen.findByLabelText(/Dataset ID/i);
+    const datasetSelect = await screen.findByLabelText(/训练数据集/i);
     const displayNameInput = screen.getByLabelText(/Display name/i) as HTMLInputElement;
 
     const user = userEvent.setup();
@@ -349,7 +345,7 @@ describe('JobCreationWizard', () => {
         return Promise.resolve({ templates: response });
       }
       if (path === 'datasets/splits') {
-        return Promise.resolve({ splits: [] });
+        return Promise.resolve({ datasets: [] });
       }
       if (path === 'models') {
         return Promise.resolve({ models: [] });

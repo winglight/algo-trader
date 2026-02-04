@@ -42,6 +42,7 @@ from src.server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
+from src.database import StrategyFeedbackRepository
 from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
@@ -427,6 +428,19 @@ class StrategyRiskSettingsPayload(BaseModel):
             payload["notify_on_breach"] = True
         identifier = int(strategy_id)
         return StrategyRiskSettingsModel(strategy_ref_id=identifier, **payload)
+
+
+class StrategyModelTelemetry(BaseModel):
+    model_version: str = Field(..., serialization_alias="modelVersion")
+    call_count: int = Field(..., serialization_alias="callCount")
+    success_count: int = Field(..., serialization_alias="successCount")
+    failure_count: int = Field(..., serialization_alias="failureCount")
+    open_count: int = Field(..., serialization_alias="openCount")
+    total_pnl: float = Field(..., serialization_alias="totalPnl")
+    avg_return_rate: float | None = Field(
+        default=None, serialization_alias="avgReturnRate"
+    )
+    win_rate: float | None = Field(default=None, serialization_alias="winRate")
 
 
 def _isoformat(value: datetime | None) -> str | None:
@@ -831,6 +845,15 @@ def _get_repository(request: Request) -> StrategyRepository | None:
 
 def _get_screener_repository(request: Request) -> ScreenerResultRepository | None:
     return getattr(request.app.state, "screener_repository", None)
+
+
+def _get_feedback_repository(request: Request) -> StrategyFeedbackRepository | None:
+    resources = getattr(request.app.state, "strategy_resources", None)
+    if resources is not None:
+        repository = getattr(resources, "feedback_repository", None)
+        if repository is not None:
+            return repository
+    return getattr(request.app.state, "strategy_feedback_repository", None)
 
 
 def _get_screener_service(request: Request, *, required: bool = False) -> ScreenerService | None:
@@ -2912,6 +2935,34 @@ async def get_strategy_risk_logs(
         generated_at=generated_at,
         entries=paginated,
     )
+
+
+@router.get(
+    "/models/telemetry",
+    summary="Aggregate strategy model telemetry",
+    response_model=list[StrategyModelTelemetry],
+)
+async def list_model_telemetry(request: Request) -> list[StrategyModelTelemetry]:
+    repository = _get_feedback_repository(request)
+    if repository is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Strategy feedback repository unavailable",
+        )
+    rows = await repository.aggregate_model_telemetry()
+    return [
+        StrategyModelTelemetry(
+            model_version=row["model_version"],
+            call_count=int(row["call_count"]),
+            success_count=int(row["success_count"]),
+            failure_count=int(row["failure_count"]),
+            open_count=int(row["open_count"]),
+            total_pnl=float(row["total_pnl"]),
+            avg_return_rate=row.get("avg_return_rate"),
+            win_rate=row.get("win_rate"),
+        )
+        for row in rows
+    ]
 
 
 @router.get("/{strategy_id:int}/candles", summary="Retrieve aggregated candles for visualisation")

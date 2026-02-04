@@ -10,6 +10,7 @@ from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
@@ -231,6 +232,10 @@ def create_app(
         docs_url=APP_DOCS_URL,
         openapi_url=APP_OPENAPI_URL,
     )
+
+    @app.get("/swagger", include_in_schema=False)
+    async def swagger_redirect() -> RedirectResponse:
+        return RedirectResponse(url=APP_DOCS_URL)
 
     # Configure CORS for frontend access
     cors_enabled_raw = env_map.get("AI_MODEL_OPS_CORS_ENABLED")
