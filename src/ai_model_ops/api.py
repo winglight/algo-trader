@@ -26,29 +26,21 @@ from .dependencies import (
     ResourceTemplateRepositoryDependency,
     SchedulerDependency,
     SettingsDependency,
-    ModelCatalogServiceDependency,
     TemplateAlreadyExistsError,
     TemplateNotFoundError,
 )
 from .data_sources import HistoricalDataResolver, MarketDataSourceSettings
 from .dataset_cache import (
-    build_windowed_cache_id,
-    extract_feature_names,
     find_cached_split_path,
-    infer_time_bounds,
     iter_cached_split_files,
-    load_cached_split_records,
     load_split_metadata,
-    normalise_timestamp,
     summarize_numeric_features,
-    write_split_metadata,
 )
-from .dataset_registry import DatasetRegistry, DatasetDefinitionResolver
+from .dataset_registry import DatasetRegistry
 from .metrics import CONTENT_TYPE_LATEST, collect_metrics, snapshot_gpu_utilisation
 from .dependencies import AiModelOpsSettings
 from src.ai.trend_probability.data.dataset_manager import DatasetManager, DatasetSplit
-from src.common.market_data import aggregate_records
-from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
+from src.market_data.storage import HistoricalDataProvider, LocalDataIndexer
 
 router = APIRouter(prefix="/ai-model-ops", tags=["AI Model Ops"])
 
