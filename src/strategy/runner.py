@@ -152,6 +152,36 @@ class StrategyRunner:
         self._subscriptions.pop(strategy_id, None)
 
     # ------------------------------------------------------------------
+    async def recover_strategy_streams(
+        self,
+        strategy_id: str,
+        streams: set[str],
+        *,
+        reason: str | None = None,
+    ) -> bool:
+        """Invoke strategy-level recovery hook if available."""
+        if not streams:
+            return False
+        strategy = self._manager.get(strategy_id)
+        if not getattr(strategy, "active", False):
+            return False
+        handler = getattr(strategy, "recover_streams", None)
+        if handler is None or not callable(handler):
+            return False
+        try:
+            result = handler(streams, reason)
+            if asyncio.iscoroutine(result):
+                await result
+            return True
+        except Exception:
+            LOGGER.exception(
+                "Strategy stream recovery handler failed for %s (streams=%s)",
+                strategy_id,
+                sorted(streams),
+            )
+            return False
+
+    # ------------------------------------------------------------------
     async def dispatch_market_event(self, strategy_id: str, event: StrategyEvent) -> None:
         strategy = self._manager.get(strategy_id)
         queue_map = self._event_queues.get(strategy_id)

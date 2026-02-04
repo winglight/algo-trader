@@ -28,6 +28,7 @@
 - 启动核心服务：`./scripts/run/backend.sh main --reload`
 - 启动常用服务：`./scripts/run/backend.sh start --reload`
 - 重启：`./scripts/run/backend.sh restart`
+- 单服务重启：`./scripts/run/backend.sh restart strategy`（仅重启策略服务）
 - 停止：`./scripts/run/backend.sh stop`
 - 单服务前台运行：`./scripts/run/backend.sh orders`、`./scripts/run/backend.sh api`
 - 单服务状态检查：`./scripts/run/backend.sh orders status`
@@ -54,6 +55,7 @@
   - CLI 使用：先解析 `REDIS_URL`，再执行：`redis-cli -h <host> -p <port> -a <password>`。
   - 若 `.env` 未配置，请参考 `.env.example` 复制为 `.env` 并按需修改。
 - 其他关键变量参考根目录 `.env.example`（日志、认证、数据库、特性开关等）。
+- 服务重启托管：在 `.env` 配置 `APP_MANAGED_SERVICES`（示例见 `.env.example`），启用 `POST /services/strategy/restart` 能重启策略服务。
 
 ## 日志与运行信息
 

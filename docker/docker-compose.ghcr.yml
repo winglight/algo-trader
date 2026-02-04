@@ -92,6 +92,35 @@ services:
       default:
         ipv4_address: 172.21.0.15
 
+  strategy-watchdog:
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
+    container_name: algo-trader-strategy-watchdog
+    command:
+      [
+        "python3",
+        "tools/strategy_watchdog.py",
+        "--interval",
+        "60",
+        "--startup-delay",
+        "15",
+        "--dom-threshold",
+        "120",
+        "--bar-threshold",
+        "120"
+      ]
+    environment:
+      API_SERVICE_URL: http://backend:8000
+      WATCHDOG_RESTART_MODE: api
+    volumes:
+      - ../logs:/app/logs
+    depends_on:
+      backend:
+        condition: service_started
+      strategy-service:
+        condition: service_started
+      market-data-service:
+        condition: service_started
+
   frontend:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/frontend:latest
     container_name: algo-trader-frontend

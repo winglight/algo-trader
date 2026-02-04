@@ -43,6 +43,7 @@ RUN chmod +x ./scripts/run/backend.sh
 # Copy shared env helpers used by config modules
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/debug/pubsub_channels.py ./scripts/debug/pubsub_channels.py
+COPY tools/strategy_watchdog.py ./tools/strategy_watchdog.py
 
 # Set environment variables
 ENV PYTHONPATH=/app/src \

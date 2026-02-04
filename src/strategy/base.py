@@ -113,6 +113,11 @@ class BaseStrategy:
         return []
 
     # ------------------------------------------------------------------
+    async def recover_streams(self, streams: set[str], reason: str | None = None) -> None:
+        """Optional hook to recover market data streams after inactivity."""
+        return None
+
+    # ------------------------------------------------------------------
     def start(self) -> bool:
         """Activate the strategy runtime."""
 

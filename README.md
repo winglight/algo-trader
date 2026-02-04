@@ -268,5 +268,16 @@ npm run dev
 
 如需仅调整传递给 Uvicorn 的参数，可以在命令后追加，例如 `./scripts/run/backend.sh start --reload` 会为所有服务启用热重载。
 
+#### 策略看门狗（watchdog）
+
+- `./scripts/run/backend.sh main` 会在启动核心服务后自动拉起 `tools/strategy_watchdog.py`（见 `start_watchdog`）。
+- `./scripts/run/backend.sh start` 与 `./scripts/run/backend.sh restart` **不会**自动启动看门狗；如需启用请单独运行：
+
+```bash
+python3 tools/strategy_watchdog.py --interval 60 --startup-delay 15
+```
+
+- Docker/compose 模式下默认也**不会**启动看门狗。需要额外添加一个容器/宿主机任务来运行 `tools/strategy_watchdog.py`，或自行编排为 sidecar 服务。
+
 ## 后续规划
 下一阶段将补充账户、订单、风控等微服务，以及前端界面与实时可视化能力，逐步构建完整的自动化交易闭环。

@@ -8,7 +8,10 @@ if [[ -n "${PY311_ACTIVATE}" ]]; then
   source "${PY311_ACTIVATE}"
 fi
 cd "${ROOT_DIR}"
-python3 "tools/strategy_watchdog.py" --dom-threshold "${DOM_THRESHOLD:-120}" --bar-threshold "${BAR_THRESHOLD:-120}" --restart-on-failure
+python3 "tools/strategy_watchdog.py" \
+  --dom-threshold "${DOM_THRESHOLD:-120}" \
+  --bar-threshold "${BAR_THRESHOLD:-120}" \
+  --restart-mode "${WATCHDOG_RESTART_MODE:-auto}"
 LOG_DIR="${ROOT_DIR}/logs/strategy_service"
 if [[ -d "${ROOT_DIR}/public/logs/strategy_service" ]]; then
   LOG_DIR="${ROOT_DIR}/public/logs/strategy_service"

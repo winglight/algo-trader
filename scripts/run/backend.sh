@@ -10,7 +10,7 @@ Commands:
   start                 Start selected services: market_data, account, orders, risk, strategy, api
   main                  Start only core services: market_data, account, strategy, orders, risk, api
   stop                  Stop all backend microservices started via this script
-  restart               Stop then start selected services
+  restart [service]     Stop then start selected services (or a single service)
   api                   Run only the API gateway
   account               Run only the account service
   orders                Run only the orders service
@@ -112,6 +112,26 @@ persist_pid_file() {
   for ((i = 0; i < ${#pids[@]}; i++)); do
     printf '%s:%s\n' "${pids[$i]}" "${pid_names[$i]}" >>"$PID_FILE"
   done
+}
+
+remove_pid_entries_by_name() {
+  local display="$1"
+  if [ -z "$display" ] || [ ! -f "$PID_FILE" ]; then
+    return
+  fi
+  local tmp="${PID_FILE}.tmp"
+  grep -v ":${display}\$" "$PID_FILE" >"$tmp" 2>/dev/null || true
+  mv "$tmp" "$PID_FILE" 2>/dev/null || true
+}
+
+append_pid_entry() {
+  local pid="$1"
+  local display="$2"
+  if [ -z "$pid" ] || [ -z "$display" ]; then
+    return
+  fi
+  ensure_pid_dir
+  printf '%s:%s\n' "$pid" "$display" >>"$PID_FILE"
 }
 
 remove_pid_file() {
@@ -496,6 +516,68 @@ stop_services_by_port() {
   return 1
 }
 
+stop_single_service() {
+  local key="$1"
+  local display
+  display="$(get_service_display_name "$key")"
+  local port
+  port="$(get_service_port "$key" 2>/dev/null || true)"
+  local -a pids_to_stop=()
+
+  if [ -f "$PID_FILE" ]; then
+    while IFS= read -r entry; do
+      [ -z "$entry" ] && continue
+      local pid="${entry%%:*}"
+      local name="${entry#*:}"
+      if [ "$name" = "$display" ]; then
+        pids_to_stop+=("$pid")
+      fi
+    done <"$PID_FILE"
+  fi
+
+  if [ -n "$port" ]; then
+    if command -v lsof >/dev/null 2>&1; then
+      while IFS= read -r pid; do
+        [ -z "$pid" ] && continue
+        pids_to_stop+=("$pid")
+      done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
+    elif command -v ss >/dev/null 2>&1; then
+      while IFS= read -r line; do
+        case "$line" in
+          *":${port} "*)
+            if [[ "$line" =~ pid=([0-9]+) ]]; then
+              pids_to_stop+=("${BASH_REMATCH[1]}")
+            fi
+            ;;
+        esac
+      done < <(ss -ltnp 2>/dev/null || true)
+    fi
+  fi
+
+  if [ "${#pids_to_stop[@]}" -gt 0 ]; then
+    local pid
+    for pid in "${pids_to_stop[@]}"; do
+      if kill -0 "$pid" >/dev/null 2>&1; then
+        info "Stopping ${display} (PID $pid)"
+        kill_pid_group "$pid"
+      fi
+    done
+  fi
+  remove_pid_entries_by_name "$display"
+}
+
+restart_single_service() {
+  local key="$1"
+  stop_single_service "$key"
+  run_service "$key" background
+  local display
+  display="$(get_service_display_name "$key")"
+  local new_pid="${pids[-1]}"
+  if [ -n "$new_pid" ]; then
+    append_pid_entry "$new_pid" "$display"
+  fi
+}
+
 stop_multiprocessing_orphans() {
   if command -v pkill >/dev/null 2>&1; then
     pkill -f "multiprocessing.spawn" >/dev/null 2>&1 || true
@@ -830,7 +912,7 @@ start_watchdog() {
   "$PYTHON_BIN" tools/strategy_watchdog.py \
     --dom-threshold "$dom_threshold" \
     --bar-threshold "$bar_threshold" \
-    --restart-on-failure \
+    --restart-mode "${WATCHDOG_RESTART_MODE:-auto}" \
     --interval "$interval" \
     --startup-delay "$delay" >/dev/null 2>&1 &
     
@@ -945,6 +1027,25 @@ else
 fi
 
 command="$(normalise_service_name "$command")"
+requested_command="$command"
+restart_single_service_target=""
+start_watchdog_enabled=0
+
+if [ "$command" = "restart" ] && [ -n "${1:-}" ]; then
+  candidate="$(normalise_service_name "$1")"
+  if get_service_module "$candidate" >/dev/null 2>&1; then
+    restart_single_service_target="$candidate"
+    command="$candidate"
+    shift
+  fi
+fi
+
+if [ "$requested_command" = "restart" ] && [ -z "$restart_single_service_target" ]; then
+  start_watchdog_enabled=1
+fi
+if [ "$requested_command" = "main" ]; then
+  start_watchdog_enabled=1
+fi
 
 case "$command" in
   news_service)
@@ -1018,6 +1119,9 @@ case "$command" in
     if [ "${#pids[@]}" -gt 0 ]; then
       persist_pid_file
     fi
+    if [ "$start_watchdog_enabled" -eq 1 ]; then
+      start_watchdog
+    fi
     info "All backend services are running. Press Ctrl+C to stop."
     monitor_services
     exit $?
@@ -1027,7 +1131,9 @@ case "$command" in
     if [ "${#pids[@]}" -gt 0 ]; then
       persist_pid_file
     fi
-    start_watchdog
+    if [ "$start_watchdog_enabled" -eq 1 ]; then
+      start_watchdog
+    fi
     info "Selected backend services are running. Press Ctrl+C to stop."
     monitor_services
     exit $?
@@ -1036,6 +1142,10 @@ case "$command" in
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
+    fi
+    if [ -n "$restart_single_service_target" ]; then
+      restart_single_service "$command"
+      exit 0
     fi
     if [ "${1:-}" = "start" ]; then
       shift
