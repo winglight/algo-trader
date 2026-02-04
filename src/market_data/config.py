@@ -960,6 +960,11 @@ class MarketDataApiSettings:
             _market_data_api_defaults()["ib_historical_timeout_seconds"]
         )
     )
+    ib_historical_concurrency: int = field(
+        default_factory=lambda: int(
+            _market_data_api_defaults().get("ib_historical_concurrency", 0)
+        )
+    )
     allow_degraded_mode: bool = field(
         default_factory=lambda: bool(_market_data_api_defaults()["allow_degraded_mode"])
     )
