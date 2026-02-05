@@ -38,6 +38,11 @@ Environment overrides:
   BACKEND_<SERVICE>_ENV       Override env file for a specific service
   BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
   BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
+  BACKEND_WATCHDOG_ENABLED    Enable both watchdogs (default: 1)
+  STRATEGY_WATCHDOG_ENABLED   Enable strategy stream watchdog (default: 1)
+  SERVICE_WATCHDOG_ENABLED    Enable service /healthz watchdog (default: 1)
+  SERVICE_WATCHDOG_SERVICES   Override health/restart targets:
+                              name|health_url|restart_command;...
 
 <SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
 RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS. Example: BACKEND_ACCOUNT_PORT=8200.
@@ -944,30 +949,144 @@ start_main_services_in_background() {
   done
 }
 
-start_watchdog() {
-  local delay=15
-  local interval=60
-  local dom_threshold=120
-  local bar_threshold=120
-  
+build_service_watchdog_targets() {
+  local api_port
+  local account_port
+  local orders_port
+  local market_data_port
+  local risk_port
+  local strategy_port
+  api_port="$(get_service_port "api")"
+  account_port="$(get_service_port "account")"
+  orders_port="$(get_service_port "orders")"
+  market_data_port="$(get_service_port "market_data")"
+  risk_port="$(get_service_port "risk")"
+  strategy_port="$(get_service_port "strategy")"
+
+  printf '%s' \
+"api|http://127.0.0.1:${api_port}/healthz|./scripts/run/backend.sh restart api;\
+account|http://127.0.0.1:${account_port}/healthz|./scripts/run/backend.sh restart account;\
+orders|http://127.0.0.1:${orders_port}/healthz|./scripts/run/backend.sh restart orders;\
+market_data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.sh restart market_data;\
+risk|http://127.0.0.1:${risk_port}/healthz|./scripts/run/backend.sh restart risk;\
+strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy"
+}
+
+start_strategy_watchdog() {
+  local enabled="${STRATEGY_WATCHDOG_ENABLED:-1}"
+  case "$(printf '%s' "$enabled" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      info "Strategy watchdog disabled by STRATEGY_WATCHDOG_ENABLED=${enabled}"
+      return 0
+      ;;
+  esac
+
+  local delay="${WATCHDOG_STARTUP_DELAY:-15}"
+  local interval="${WATCHDOG_INTERVAL:-60}"
+  local dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
+  local bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
+
   info "Starting strategy watchdog (delay=${delay}s, interval=${interval}s)..."
-  
+
   "$PYTHON_BIN" tools/strategy_watchdog.py \
     --dom-threshold "$dom_threshold" \
     --bar-threshold "$bar_threshold" \
     --restart-mode "${WATCHDOG_RESTART_MODE:-auto}" \
+    --max-failures "${WATCHDOG_MAX_FAILURES:-3}" \
     --interval "$interval" \
     --startup-delay "$delay" >/dev/null 2>&1 &
-    
+
   local pid=$!
-  add_pid "$pid"
-  pid_names+=("Strategy Watchdog")
+  if kill -0 "$pid" >/dev/null 2>&1; then
+    pids+=("$pid")
+    pid_names+=("Strategy Watchdog")
+    append_pid_entry "$pid" "Strategy Watchdog"
+  fi
+}
+
+start_service_watchdog() {
+  local enabled="${SERVICE_WATCHDOG_ENABLED:-1}"
+  case "$(printf '%s' "$enabled" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      info "Service watchdog disabled by SERVICE_WATCHDOG_ENABLED=${enabled}"
+      return 0
+      ;;
+  esac
+
+  local delay="${SERVICE_WATCHDOG_STARTUP_DELAY:-20}"
+  local interval="${SERVICE_WATCHDOG_INTERVAL:-20}"
+  local timeout="${SERVICE_WATCHDOG_TIMEOUT:-3}"
+  local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-3}"
+  local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"
+  local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-180}"
+  local targets="${SERVICE_WATCHDOG_SERVICES:-$(build_service_watchdog_targets)}"
+
+  info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures})..."
+
+  "$PYTHON_BIN" tools/service_watchdog.py \
+    --services "$targets" \
+    --interval "$interval" \
+    --startup-delay "$delay" \
+    --timeout "$timeout" \
+    --max-failures "$max_failures" \
+    --restart-timeout "$restart_timeout" \
+    --restart-cooldown "$restart_cooldown" >/dev/null 2>&1 &
+
+  local pid=$!
+  if kill -0 "$pid" >/dev/null 2>&1; then
+    pids+=("$pid")
+    pid_names+=("Service Watchdog")
+    append_pid_entry "$pid" "Service Watchdog"
+  fi
+}
+
+start_watchdog() {
+  local enabled="${BACKEND_WATCHDOG_ENABLED:-1}"
+  case "$(printf '%s' "$enabled" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      info "Watchdogs disabled by BACKEND_WATCHDOG_ENABLED=${enabled}"
+      return 0
+      ;;
+  esac
+
+  start_strategy_watchdog
+  start_service_watchdog
+}
+
+sync_pids_from_pid_file() {
+  if [ ! -f "$PID_FILE" ]; then
+    return 0
+  fi
+  while IFS= read -r entry; do
+    [ -z "$entry" ] && continue
+    local pid="${entry%%:*}"
+    local name="${entry#*:}"
+    if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      continue
+    fi
+    if ! kill -0 "$pid" >/dev/null 2>&1; then
+      continue
+    fi
+    local exists=0
+    local i
+    for ((i = 0; i < ${#pids[@]}; i++)); do
+      if [ "${pids[$i]}" = "$pid" ]; then
+        exists=1
+        break
+      fi
+    done
+    if [ "$exists" -eq 0 ]; then
+      pids+=("$pid")
+      pid_names+=("${name:-PID $pid}")
+    fi
+  done <"$PID_FILE"
 }
 
 monitor_services() {
   local status=0
   while true; do
     sleep 1
+    sync_pids_from_pid_file
     local i
     for ((i = 0; i < ${#pids[@]}; i++)); do
       local pid="${pids[$i]}"
@@ -1096,6 +1215,9 @@ if [ "$requested_command" = "restart" ] && [ -z "$restart_single_service_target"
   start_watchdog_enabled=1
 fi
 if [ "$requested_command" = "main" ]; then
+  start_watchdog_enabled=1
+fi
+if [ "$requested_command" = "start" ]; then
   start_watchdog_enabled=1
 fi
 

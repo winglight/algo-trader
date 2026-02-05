@@ -1,0 +1,453 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import shlex
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+from urllib import error as urllib_error
+from urllib import request as urllib_request
+
+
+DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
+DEFAULT_SERVICES = (
+    "api|http://127.0.0.1:8000/healthz|./scripts/run/backend.sh restart api;"
+    "account|http://127.0.0.1:8100/healthz|./scripts/run/backend.sh restart account;"
+    "orders|http://127.0.0.1:8101/healthz|./scripts/run/backend.sh restart orders;"
+    "market_data|http://127.0.0.1:8102/healthz|./scripts/run/backend.sh restart market_data;"
+    "risk|http://127.0.0.1:8103/healthz|./scripts/run/backend.sh restart risk;"
+    "strategy|http://127.0.0.1:8104/healthz|./scripts/run/backend.sh restart strategy"
+)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return value
+        return value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except Exception:
+            return None
+    if isinstance(value, (float, int)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except Exception:
+            return None
+    return None
+
+
+def _state_path() -> Path:
+    override = os.getenv("SERVICE_WATCHDOG_STATE_PATH")
+    if override:
+        return Path(override).expanduser()
+    root = Path(__file__).resolve().parents[1]
+    return (root / DEFAULT_STATE_PATH).resolve()
+
+
+def _load_state() -> dict[str, Any]:
+    path = _state_path()
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text())
+    except Exception:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return payload
+
+
+def _save_state(payload: Mapping[str, Any]) -> None:
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
+
+
+def _log(message: str) -> None:
+    now = _utc_now().isoformat()
+    print(f"[service-watchdog] {now} {message}")
+
+
+@dataclass(frozen=True)
+class ServiceTarget:
+    name: str
+    health_url: str
+    restart_command: str
+
+
+@dataclass
+class ServiceState:
+    failures: int = 0
+    last_checked_at: datetime | None = None
+    last_error: str | None = None
+    last_status_code: int | None = None
+    last_restart_at: datetime | None = None
+    restart_count: int = 0
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "ServiceState":
+        return cls(
+            failures=max(0, int(payload.get("failures") or 0)),
+            last_checked_at=_parse_timestamp(payload.get("last_checked_at")),
+            last_error=(str(payload.get("last_error")) if payload.get("last_error") else None),
+            last_status_code=(
+                int(payload["last_status_code"])
+                if isinstance(payload.get("last_status_code"), (int, float))
+                else None
+            ),
+            last_restart_at=_parse_timestamp(payload.get("last_restart_at")),
+            restart_count=max(0, int(payload.get("restart_count") or 0)),
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "failures": self.failures,
+            "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
+            "last_error": self.last_error,
+            "last_status_code": self.last_status_code,
+            "last_restart_at": self.last_restart_at.isoformat() if self.last_restart_at else None,
+            "restart_count": self.restart_count,
+        }
+
+
+@dataclass(frozen=True)
+class HealthResult:
+    healthy: bool
+    status_code: int | None
+    error: str | None
+    latency_ms: float | None
+
+
+def _parse_services(raw: str | None) -> list[ServiceTarget]:
+    text = (raw or "").strip()
+    if not text:
+        text = DEFAULT_SERVICES
+    targets: list[ServiceTarget] = []
+    for raw_entry in text.split(";"):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        parts = [part.strip() for part in entry.split("|")]
+        if len(parts) < 3:
+            _log(f"skip invalid entry: {entry}")
+            continue
+        name, health_url, restart_command = parts[0], parts[1], parts[2]
+        if not name or not health_url or not restart_command:
+            _log(f"skip incomplete entry: {entry}")
+            continue
+        targets.append(
+            ServiceTarget(
+                name=name,
+                health_url=health_url,
+                restart_command=restart_command,
+            )
+        )
+    deduped: dict[str, ServiceTarget] = {}
+    for target in targets:
+        deduped[target.name] = target
+    return list(deduped.values())
+
+
+async def _check_health(target: ServiceTarget, timeout: float) -> HealthResult:
+    def _request() -> HealthResult:
+        start = time.monotonic()
+        try:
+            req = urllib_request.Request(target.health_url, method="GET")
+            with urllib_request.urlopen(req, timeout=timeout) as resp:
+                status_code = getattr(resp, "status", None)
+                if status_code is None:
+                    status_code = resp.getcode()
+                resp.read()
+            latency_ms = (time.monotonic() - start) * 1000
+            code = int(status_code)
+            if 200 <= code < 400:
+                return HealthResult(
+                    healthy=True,
+                    status_code=code,
+                    error=None,
+                    latency_ms=latency_ms,
+                )
+            return HealthResult(
+                healthy=False,
+                status_code=code,
+                error=f"status={code}",
+                latency_ms=latency_ms,
+            )
+        except urllib_error.HTTPError as exc:
+            latency_ms = (time.monotonic() - start) * 1000
+            return HealthResult(
+                healthy=False,
+                status_code=int(exc.code),
+                error=f"http_error={exc.code}",
+                latency_ms=latency_ms,
+            )
+        except Exception as exc:
+            return HealthResult(
+                healthy=False,
+                status_code=None,
+                error=str(exc),
+                latency_ms=None,
+            )
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_request), timeout=timeout + 0.5)
+    except asyncio.TimeoutError:
+        return HealthResult(
+            healthy=False,
+            status_code=None,
+            error=f"timeout>{timeout:.1f}s",
+            latency_ms=None,
+        )
+
+
+def _restart_service(
+    target: ServiceTarget,
+    *,
+    timeout: float,
+) -> tuple[bool, str | None]:
+    command = target.restart_command.strip()
+    if not command:
+        return False, "missing restart command"
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"restart timeout>{timeout:.1f}s"
+    except Exception as exc:
+        return False, str(exc)
+
+    if result.returncode == 0:
+        return True, None
+
+    detail = (result.stderr or result.stdout or "").strip()
+    if not detail:
+        detail = f"exit={result.returncode}"
+    return False, detail
+
+
+async def _run_once(
+    *,
+    targets: Sequence[ServiceTarget],
+    states: dict[str, ServiceState],
+    timeout: float,
+    max_failures: int,
+    restart_timeout: float,
+    restart_cooldown: float,
+) -> None:
+    checks = [asyncio.create_task(_check_health(target, timeout)) for target in targets]
+    results = await asyncio.gather(*checks, return_exceptions=True)
+    now = _utc_now()
+
+    for target, raw_result in zip(targets, results):
+        state = states.setdefault(target.name, ServiceState())
+        state.last_checked_at = now
+
+        if isinstance(raw_result, Exception):
+            result = HealthResult(
+                healthy=False,
+                status_code=None,
+                error=str(raw_result),
+                latency_ms=None,
+            )
+        else:
+            result = raw_result
+
+        state.last_status_code = result.status_code
+
+        if result.healthy:
+            if state.failures > 0:
+                _log(
+                    f"{target.name} recovered after {state.failures} failures"
+                    f" (latency={result.latency_ms:.1f}ms)"
+                    if result.latency_ms is not None
+                    else f"{target.name} recovered after {state.failures} failures"
+                )
+            state.failures = 0
+            state.last_error = None
+            continue
+
+        state.failures += 1
+        state.last_error = result.error
+        _log(
+            f"{target.name} unhealthy #{state.failures}/{max_failures} "
+            f"status={result.status_code} error={result.error}"
+        )
+
+        if state.failures < max_failures:
+            continue
+
+        if state.last_restart_at is not None:
+            elapsed = (now - state.last_restart_at).total_seconds()
+            if elapsed < restart_cooldown:
+                remaining = restart_cooldown - elapsed
+                _log(
+                    f"{target.name} restart skipped due to cooldown "
+                    f"({remaining:.1f}s remaining)"
+                )
+                continue
+
+        ok, reason = await asyncio.to_thread(
+            _restart_service, target, timeout=restart_timeout
+        )
+        state.last_restart_at = _utc_now()
+        state.restart_count += 1
+
+        if ok:
+            _log(
+                f"{target.name} restarted by command: {shlex.quote(target.restart_command)}"
+            )
+            state.failures = 0
+            state.last_error = None
+        else:
+            _log(
+                f"{target.name} restart failed: {reason or 'unknown error'}"
+            )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Watch service /healthz endpoints and restart on repeated failures."
+    )
+    parser.add_argument(
+        "--services",
+        type=str,
+        default=os.getenv("SERVICE_WATCHDOG_SERVICES", ""),
+        help=(
+            "Semicolon separated entries: "
+            "name|health_url|restart_command"
+        ),
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_INTERVAL", "20")),
+        help="Watch interval seconds (<=0 means run once).",
+    )
+    parser.add_argument(
+        "--startup-delay",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_STARTUP_DELAY", "15")),
+        help="Delay before first check in seconds.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_TIMEOUT", "3")),
+        help="Health check timeout in seconds.",
+    )
+    parser.add_argument(
+        "--max-failures",
+        type=int,
+        default=int(os.getenv("SERVICE_WATCHDOG_MAX_FAILURES", "3")),
+        help="Consecutive failures before restart.",
+    )
+    parser.add_argument(
+        "--restart-timeout",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_RESTART_TIMEOUT", "90")),
+        help="Restart command timeout in seconds.",
+    )
+    parser.add_argument(
+        "--restart-cooldown",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_RESTART_COOLDOWN", "180")),
+        help="Minimum seconds between restarts for the same service.",
+    )
+    args = parser.parse_args(argv)
+
+    targets = _parse_services(args.services)
+    if not targets:
+        _log("no valid service targets configured")
+        return 1
+
+    max_failures = max(1, int(args.max_failures))
+    timeout = max(0.2, float(args.timeout))
+    restart_timeout = max(1.0, float(args.restart_timeout))
+    restart_cooldown = max(0.0, float(args.restart_cooldown))
+    interval = float(args.interval)
+    startup_delay = max(0.0, float(args.startup_delay))
+
+    loaded = _load_state()
+    states_payload = loaded.get("services")
+    states: dict[str, ServiceState] = {}
+    if isinstance(states_payload, Mapping):
+        for name, payload in states_payload.items():
+            if not isinstance(name, str) or not isinstance(payload, Mapping):
+                continue
+            states[name] = ServiceState.from_payload(payload)
+
+    _log(
+        "watching targets: "
+        + ", ".join(f"{target.name}={target.health_url}" for target in targets)
+    )
+
+    async def _loop() -> None:
+        if startup_delay > 0:
+            _log(f"startup delay {startup_delay:.1f}s")
+            await asyncio.sleep(startup_delay)
+
+        while True:
+            await _run_once(
+                targets=targets,
+                states=states,
+                timeout=timeout,
+                max_failures=max_failures,
+                restart_timeout=restart_timeout,
+                restart_cooldown=restart_cooldown,
+            )
+            _save_state(
+                {
+                    "updated_at": _utc_now().isoformat(),
+                    "services": {
+                        target.name: states.setdefault(target.name, ServiceState()).to_payload()
+                        for target in targets
+                    },
+                    "config": {
+                        "interval": interval,
+                        "timeout": timeout,
+                        "max_failures": max_failures,
+                        "restart_timeout": restart_timeout,
+                        "restart_cooldown": restart_cooldown,
+                    },
+                }
+            )
+            if interval <= 0:
+                break
+            await asyncio.sleep(interval)
+
+    try:
+        asyncio.run(_loop())
+        return 0
+    except KeyboardInterrupt:
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
