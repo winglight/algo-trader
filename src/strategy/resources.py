@@ -2465,7 +2465,14 @@ class StrategyMarketDataCoordinator:
             for strategy_id, demands in pending:
                 for demand in list(demands.values()):
                     if demand.is_active():
-                        await self._release_target_locked(strategy_id, demand)
+                        try:
+                            await self._release_target_locked(strategy_id, demand)
+                        except asyncio.CancelledError:
+                            LOGGER.info(
+                                "Release all cancelled while freeing subscription (strategy=%s)",
+                                strategy_id,
+                            )
+                            raise
                         state_changed = True
             if self._strategy_targets:
                 self._strategy_targets.clear()

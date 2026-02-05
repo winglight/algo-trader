@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import suppress
 from dataclasses import dataclass
@@ -54,6 +55,10 @@ class StrategyRunner:
         self._starting: set[str] = set()
         self._drop_log_deadline: dict[str, float] = {}
         self._drop_log_interval: float = 5.0
+        self._slow_handler_threshold = max(
+            0.0,
+            float(os.getenv("STRATEGY_SLOW_HANDLER_THRESHOLD_SECONDS", "0.1")),
+        )
 
     # ------------------------------------------------------------------
     def add_order_handler(self, handler: OrderHandler) -> None:
@@ -654,11 +659,63 @@ class StrategyRunner:
                         event,
                     )
                     self._record_runtime_telemetry(strategy, event, subscription)
+                    
+                    event_type = None
+                    event_getter = getattr(event, "get", None)
+                    if callable(event_getter):
+                        event_type = event_getter("type")
+                    if not event_type:
+                        event_type = type(event).__name__
+                    event_symbol = None
+                    if callable(event_getter):
+                        event_symbol = event_getter("symbol")
+                        if not event_symbol:
+                            contract = event_getter("contract")
+                            if isinstance(contract, Mapping):
+                                event_symbol = contract.get("symbol")
+                    if not event_symbol:
+                        event_symbol = subscription.symbol
+
+                    t0 = time.monotonic()
                     await strategy.on_market_event(event)
+                    dt = time.monotonic() - t0
+                    if dt > self._slow_handler_threshold:
+                        LOGGER.warning(
+                            "Strategy '%s' blocked loop for %.3fs during on_market_event (stream: %s, event: %s, symbol: %s)",
+                            strategy.name,
+                            dt,
+                            subscription.stream,
+                            event_type,
+                            event_symbol,
+                        )
+
+                    t0 = time.monotonic()
                     orders = await strategy.generate_orders()
+                    dt = time.monotonic() - t0
+                    if dt > self._slow_handler_threshold:
+                        LOGGER.warning(
+                            "Strategy '%s' blocked loop for %.3fs during generate_orders (stream: %s, event: %s, symbol: %s)",
+                            strategy.name,
+                            dt,
+                            subscription.stream,
+                            event_type,
+                            event_symbol,
+                        )
+
+                    t0 = time.monotonic()
                     self._evaluate_exit_targets(
                         strategy, event, stream=subscription.stream
                     )
+                    dt = time.monotonic() - t0
+                    if dt > self._slow_handler_threshold:
+                        LOGGER.warning(
+                            "Strategy '%s' blocked loop for %.3fs during evaluate_exit_targets (stream: %s, event: %s, symbol: %s)",
+                            strategy.name,
+                            dt,
+                            subscription.stream,
+                            event_type,
+                            event_symbol,
+                        )
                     if not orders:
                         LOGGER.debug(
                             "Strategy %s generated no orders for event: %s",
