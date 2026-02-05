@@ -139,9 +139,9 @@ class PubSubChannel:
                     "Redis connectivity unrecoverable during publish to %s",
                     channel,
                 )
-                if self._restart_on_reconnect_failure:
-                    raise SystemExit(1)
-                raise
+                raise RuntimeError(
+                    f"Redis connectivity unrecoverable during publish to {channel}"
+                ) from exc
             client = await self._manager.get_client()
             return await client.publish(channel, payload)
         except Exception as exc:
@@ -169,9 +169,9 @@ class PubSubChannel:
                         "Redis connectivity unrecoverable during publish to %s",
                         channel,
                     )
-                    if self._restart_on_reconnect_failure:
-                        raise SystemExit(1)
-                    raise
+                    raise RuntimeError(
+                        f"Redis connectivity unrecoverable during publish to {channel}"
+                    ) from exc
                 client = await self._manager.get_client()
                 return await client.publish(channel, payload)
 
@@ -444,7 +444,16 @@ class PubSubChannel:
                                     channels,
                                 )
                                 if self._restart_on_reconnect_failure:
-                                    raise SystemExit(1)
+                                    LOGGER.error(
+                                        "restart_on_reconnect_failure requested for %s, "
+                                        "but process-level exits are disabled; "
+                                        "continuing with backoff retry",
+                                        channels,
+                                    )
+                                await asyncio.sleep(
+                                    max(retry_pause, self._reconnect_max_delay)
+                                )
+                                continue
                             if len(channels) == 1:
                                 pubsub = await self.subscribe(channels[0])
                             else:

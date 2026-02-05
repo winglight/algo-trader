@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from datetime import datetime, timezone
 from importlib.util import find_spec
@@ -28,6 +30,8 @@ __all__ = [
     "AuthMiddleware",
     "CredentialedWildcardCORSMiddleware",
 ]
+
+LOGGER = logging.getLogger(__name__)
 
 
 class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
@@ -118,12 +122,57 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         request_id = header_value or uuid.uuid4().hex
         token = self._manager.set_request_id(request_id)
         request.state.request_id = request_id
+        response: Response | None = None
         try:
             response = await call_next(request)
+        except asyncio.CancelledError:
+            disconnected = False
+            try:
+                disconnected = await request.is_disconnected()
+            except BaseException:
+                disconnected = False
+            if disconnected:
+                # Preserve cancellation semantics when client already disconnected.
+                raise
+            LOGGER.warning(
+                "Request cancelled before response: method=%s path=%s request_id=%s",
+                request.method,
+                request.url.path,
+                request_id,
+            )
+            response = Response(status_code=503)
+        except KeyboardInterrupt:
+            raise
+        except SystemExit as exc:
+            LOGGER.critical(
+                "Request aborted by SystemExit: method=%s path=%s request_id=%s code=%s",
+                request.method,
+                request.url.path,
+                request_id,
+                getattr(exc, "code", None),
+            )
+            response = Response(status_code=503)
         except Exception:
+            LOGGER.exception(
+                "Unhandled request exception: method=%s path=%s request_id=%s",
+                request.method,
+                request.url.path,
+                request_id,
+            )
+            response = Response(status_code=500)
+        except BaseException as exc:
+            LOGGER.critical(
+                "Unhandled request base exception: method=%s path=%s request_id=%s type=%s",
+                request.method,
+                request.url.path,
+                request_id,
+                type(exc).__name__,
+            )
             response = Response(status_code=500)
         finally:
             self._manager.reset(token)
+        if response is None:
+            response = Response(status_code=500)
         response.headers.setdefault(self._header_name, request_id)
         return response
 

@@ -20,11 +20,22 @@ _LEGACY_APP_MANAGED_SERVICES = (
     "strategy|http://localhost:8104/healthz|./scripts/run/backend.sh restart strategy|"
     "logs/strategy_service/strategy_service.log|restart_mode=command"
 )
+_LEGACY_APP_MANAGED_SERVICES_WITH_UNDERSCORE = (
+    "api|http://localhost:8000/healthz|./scripts/run/backend.sh restart api||restart_mode=command;"
+    "account|http://localhost:8100/healthz|./scripts/run/backend.sh restart account||restart_mode=command;"
+    "orders|http://localhost:8101/healthz|./scripts/run/backend.sh restart orders||restart_mode=command;"
+    "market_data|http://localhost:8102/healthz|./scripts/run/backend.sh restart market_data||restart_mode=command;"
+    "risk|http://localhost:8103/healthz|./scripts/run/backend.sh restart risk||restart_mode=command;"
+    "strategy|http://localhost:8104/healthz|./scripts/run/backend.sh restart strategy||restart_mode=command"
+)
 
 # Keys that should follow new template defaults when the current value is a known
 # legacy default produced by older templates.
-_MIGRATION_FROM_LEGACY_DEFAULTS: dict[str, str] = {
-    "APP_MANAGED_SERVICES": _LEGACY_APP_MANAGED_SERVICES,
+_MIGRATION_FROM_LEGACY_DEFAULTS: dict[str, tuple[str, ...]] = {
+    "APP_MANAGED_SERVICES": (
+        _LEGACY_APP_MANAGED_SERVICES,
+        _LEGACY_APP_MANAGED_SERVICES_WITH_UNDERSCORE,
+    ),
 }
 
 
@@ -33,13 +44,13 @@ def _apply_legacy_default_migrations(
     current_values: dict[str, str],
 ) -> dict[str, str]:
     migrated = dict(current_values)
-    for key, legacy_value in _MIGRATION_FROM_LEGACY_DEFAULTS.items():
+    for key, legacy_values in _MIGRATION_FROM_LEGACY_DEFAULTS.items():
         if key not in template_values:
             continue
         current_value = migrated.get(key)
         if current_value is None:
             continue
-        if current_value.strip() == legacy_value:
+        if current_value.strip() in legacy_values:
             migrated.pop(key, None)
     return migrated
 

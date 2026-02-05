@@ -393,27 +393,12 @@ def create_app(
             except Exception:
                 LOGGER.exception("Failed to start market data streaming service")
 
-        try:
-            if registrar is not None:
-                await registrar.start()
-                app.state.service_registrar = registrar
+        if registrar is not None:
+            await registrar.start()
+            app.state.service_registrar = registrar
 
+        try:
             yield
-        except ServiceRegistrationError as exc:
-            attempts = settings.service_registry_registration_attempts
-            attempt_description = (
-                f"{attempts} attempts"
-                if attempts and attempts > 0
-                else "multiple attempts"
-            )
-            cause = exc.__cause__ or exc
-            LOGGER.critical(
-                "Failed to register market data service in Redis after %s: %s",
-                attempt_description,
-                cause,
-            )
-            registrar = None
-            raise SystemExit(1) from exc
         finally:
             if registrar is not None:
                 try:

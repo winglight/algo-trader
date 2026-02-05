@@ -758,27 +758,12 @@ def create_app(
         if monitor is not None:
             await monitor.start()
 
-        try:
-            if registrar is not None:
-                await registrar.start()
-                app.state.service_registrar = registrar
+        if registrar is not None:
+            await registrar.start()
+            app.state.service_registrar = registrar
 
+        try:
             yield
-        except ServiceRegistrationError as exc:
-            attempts = settings.service_registry_registration_attempts
-            attempt_description = (
-                f"{attempts} attempts"
-                if attempts and attempts > 0
-                else "multiple attempts"
-            )
-            cause = exc.__cause__ or exc
-            LOGGER.critical(
-                "Failed to register risk service in Redis after %s: %s",
-                attempt_description,
-                cause,
-            )
-            registrar = None
-            raise SystemExit(1) from exc
         finally:
             for task in background_tasks:
                 task.cancel()

@@ -351,22 +351,7 @@ def create_app(
                         registration,
                         retry_attempts=settings.service_registry.registration_attempts,
                     )
-                    try:
-                        await registrar.start()
-                    except ServiceRegistrationError as exc:
-                        attempts = settings.service_registry.registration_attempts
-                        attempt_description = (
-                            f"{attempts} attempts"
-                            if attempts and attempts > 0
-                            else "multiple attempts"
-                        )
-                        cause = exc.__cause__ or exc
-                        LOGGER.critical(
-                            "Failed to register AI Model Ops service in Redis after %s: %s",
-                            attempt_description,
-                            cause,
-                        )
-                        raise SystemExit(1) from exc
+                    await registrar.start()
                     application.state.service_registrar = registrar
 
             yield

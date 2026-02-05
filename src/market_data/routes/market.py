@@ -645,47 +645,64 @@ async def get_historical(
 
     timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     source_value = (source or "").strip().lower() or None
-    
-    if stream:
-        return StreamingResponse(
-            _stream_historical_generator(
+
+    try:
+        if stream:
+            return StreamingResponse(
+                _stream_historical_generator(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                    use_fallback=(source_value == "ib"),
+                    query_service=service
+                ),
+                media_type="application/json"
+            )
+
+        if source_value == "ib":
+            items = await _fetch_ib_bars(
                 request,
                 symbol=symbol,
                 timeframe=timeframe_value,
                 start=start,
                 end=end,
                 timezone=timezone,
-                use_fallback=(source_value == "ib"),
-                query_service=service
-            ),
-            media_type="application/json"
-        )
+            )
+            return _build_historical_response(
+                symbol=symbol,
+                timeframe=timeframe_value,
+                items=items,
+                start=start,
+                end=end,
+            )
+        try:
+            items = await service.fetch_range(
+                symbol,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+            )
+        except MarketDataQueryError as exc:
+            if _should_use_ib_fallback(exc):
+                return await _historical_ib_fallback(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                )
 
-    if source_value == "ib":
-        items = await _fetch_ib_bars(
-            request,
-            symbol=symbol,
-            timeframe=timeframe_value,
-            start=start,
-            end=end,
-            timezone=timezone,
-        )
-        return _build_historical_response(
-            symbol=symbol,
-            timeframe=timeframe_value,
-            items=items,
-            start=start,
-            end=end,
-        )
-    try:
-        items = await service.fetch_range(
-            symbol,
-            timeframe=timeframe_value,
-            start=start,
-            end=end,
-        )
-    except MarketDataQueryError as exc:
-        if _should_use_ib_fallback(exc):
+            detail: dict[str, object] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
+            if exc.hint:
+                detail["hint"] = exc.hint
+            raise HTTPException(status_code=exc.status_code, detail=detail) from exc
+        if not items:
             return await _historical_ib_fallback(
                 request,
                 symbol=symbol,
@@ -694,29 +711,31 @@ async def get_historical(
                 end=end,
                 timezone=timezone,
             )
-
-        detail: dict[str, object] = {"message": str(exc)}
-        if exc.reason:
-            detail["reason"] = exc.reason
-        if exc.hint:
-            detail["hint"] = exc.hint
-        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
-    if not items:
-        return await _historical_ib_fallback(
-            request,
+        return _build_historical_response(
             symbol=symbol,
             timeframe=timeframe_value,
+            items=items,
             start=start,
             end=end,
-            timezone=timezone,
         )
-    return _build_historical_response(
-        symbol=symbol,
-        timeframe=timeframe_value,
-        items=items,
-        start=start,
-        end=end,
-    )
+    except asyncio.CancelledError:
+        raise
+    except HTTPException:
+        raise
+    except Exception as exc:
+        LOGGER.exception(
+            "Unexpected historical query failure: symbol=%s timeframe=%s source=%s",
+            symbol,
+            timeframe_value,
+            source_value,
+        )
+        return _build_historical_response(
+            symbol=symbol,
+            timeframe=timeframe_value,
+            items=[],
+            start=start,
+            end=end,
+        )
 
 
 @router.get("/kline", summary="Aggregate historical bars into higher intervals")

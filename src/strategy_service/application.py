@@ -1670,27 +1670,12 @@ def create_app(
                     "Strategy market data helper configured without enabled streams",
                 )
 
-        try:
-            if registrar is not None:
-                await registrar.start()
-                app.state.service_registrar = registrar
+        if registrar is not None:
+            await registrar.start()
+            app.state.service_registrar = registrar
 
+        try:
             yield
-        except ServiceRegistrationError as exc:
-            attempts = settings.service_registry_registration_attempts
-            attempt_description = (
-                f"{attempts} attempts"
-                if attempts and attempts > 0
-                else "multiple attempts"
-            )
-            cause = exc.__cause__ or exc
-            LOGGER.critical(
-                "Failed to register strategy service in Redis after %s: %s",
-                attempt_description,
-                cause,
-            )
-            registrar = None
-            raise SystemExit(1) from exc
         finally:
             if stream_supervisor is not None:
                 stream_supervisor.stop()
