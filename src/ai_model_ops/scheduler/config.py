@@ -52,6 +52,7 @@ class SchedulerSettings:
         training_data = scheduler_data.get("scheduled_training", {}) if isinstance(scheduler_data, Mapping) else {}
         env_broker = os.getenv("AI_MODEL_OPS_BROKER_URL")
         env_backend = os.getenv("AI_MODEL_OPS_RESULT_BACKEND")
+        env_redis_url = os.getenv("REDIS_URL")
         env_train_queue = os.getenv("AI_MODEL_OPS_TRAIN_QUEUE")
         env_optimize_queue = os.getenv("AI_MODEL_OPS_OPTIMIZE_QUEUE")
         env_soft_limit = os.getenv("AI_MODEL_OPS_TASK_SOFT_TIME_LIMIT")
@@ -101,8 +102,10 @@ class SchedulerSettings:
             return default
 
         return cls(
-            broker_url=env_broker or scheduler_data.get("broker_url", cls.broker_url),
-            result_backend=env_backend or scheduler_data.get("result_backend", cls.result_backend),
+            broker_url=env_broker or env_redis_url or scheduler_data.get("broker_url", cls.broker_url),
+            result_backend=env_backend
+            or env_redis_url
+            or scheduler_data.get("result_backend", cls.result_backend),
             train_queue=env_train_queue or scheduler_data.get("train_queue", cls.train_queue),
             optimize_queue=env_optimize_queue
             or scheduler_data.get("optimize_queue", cls.optimize_queue),
