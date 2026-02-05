@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -367,7 +368,10 @@ def create_app(
                 await scheduler.start()
                 application.state.news_llm_scheduler = scheduler
 
-            yield
+            try:
+                yield
+            except asyncio.CancelledError:
+                LOGGER.info("News service lifespan cancelled; shutting down")
         finally:
             if scheduler is not None:
                 await scheduler.stop()

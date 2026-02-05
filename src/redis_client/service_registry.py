@@ -213,6 +213,11 @@ class ServiceRegistrar:
         if task is not None:
             try:
                 await task
+            except asyncio.CancelledError:
+                LOGGER.debug(
+                    "Service registration heartbeat task cancelled during stop for '%s'",
+                    self._config.name,
+                )
             finally:
                 task = None
 

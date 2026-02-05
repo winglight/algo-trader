@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import http.client as http_client
 import json
 import os
 import shlex
+import socket
 import subprocess
 import time
 from dataclasses import dataclass
@@ -12,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib import error as urllib_error
+from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 
@@ -92,7 +95,10 @@ def _log(message: str) -> None:
 class ServiceTarget:
     name: str
     health_url: str
-    restart_command: str
+    restart_command: str | None = None
+    restart_mode: str = "command"
+    docker_container: str | None = None
+    docker_host: str | None = None
 
 
 @dataclass
@@ -152,6 +158,39 @@ class HealthResult:
     latency_ms: float | None
 
 
+def _normalize_restart_mode(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = value.strip().lower()
+    if not text:
+        return None
+    if text in {"docker", "container", "docker_api", "docker-remote", "docker-compose"}:
+        return "docker"
+    if text in {"command", "shell", "local", "script", "process"}:
+        return "command"
+    if text in {"auto", "default", "detect"}:
+        return "auto"
+    if text in {"disabled", "off", "none"}:
+        return "disabled"
+    return text
+
+
+def _parse_metadata(text: str | None) -> dict[str, str]:
+    metadata: dict[str, str] = {}
+    raw = (text or "").strip()
+    if not raw:
+        return metadata
+    for token in raw.split(","):
+        key, sep, value = token.partition("=")
+        if not sep:
+            continue
+        normalized_key = key.strip().lower().replace("-", "_")
+        normalized_value = value.strip()
+        if normalized_key and normalized_value:
+            metadata[normalized_key] = normalized_value
+    return metadata
+
+
 def _parse_services(raw: str | None) -> list[ServiceTarget]:
     text = (raw or "").strip()
     if not text:
@@ -162,18 +201,54 @@ def _parse_services(raw: str | None) -> list[ServiceTarget]:
         if not entry:
             continue
         parts = [part.strip() for part in entry.split("|")]
-        if len(parts) < 3:
+        if len(parts) < 2:
             _log(f"skip invalid entry: {entry}")
             continue
-        name, health_url, restart_command = parts[0], parts[1], parts[2]
-        if not name or not health_url or not restart_command:
+        name = parts[0]
+        health_url = parts[1] if len(parts) > 1 else ""
+        restart_command = parts[2] if len(parts) > 2 and parts[2] else None
+        metadata_raw = "|".join(parts[3:]) if len(parts) > 3 else ""
+        metadata = _parse_metadata(metadata_raw)
+        restart_mode = _normalize_restart_mode(metadata.get("restart_mode"))
+        docker_container = (
+            metadata.get("docker_container")
+            or metadata.get("container")
+            or metadata.get("container_id")
+            or metadata.get("docker_id")
+        )
+        docker_host = (
+            metadata.get("docker_host")
+            or metadata.get("docker_api")
+            or metadata.get("docker_url")
+            or metadata.get("docker_endpoint")
+            or metadata.get("docker_base_url")
+        )
+
+        if restart_mode is None:
+            if docker_container:
+                restart_mode = "docker"
+            elif restart_command:
+                restart_mode = "command"
+            else:
+                restart_mode = "auto"
+
+        if not name or not health_url:
             _log(f"skip incomplete entry: {entry}")
+            continue
+        if restart_mode == "docker" and not docker_container:
+            _log(f"skip entry without docker container: {entry}")
+            continue
+        if restart_mode in {"command", "auto"} and not restart_command and not docker_container:
+            _log(f"skip entry without restart strategy: {entry}")
             continue
         targets.append(
             ServiceTarget(
                 name=name,
                 health_url=health_url,
                 restart_command=restart_command,
+                restart_mode=restart_mode,
+                docker_container=docker_container,
+                docker_host=docker_host,
             )
         )
     deduped: dict[str, ServiceTarget] = {}
@@ -239,9 +314,26 @@ def _restart_service(
     *,
     timeout: float,
 ) -> tuple[bool, str | None]:
-    command = target.restart_command.strip()
+    mode = _normalize_restart_mode(target.restart_mode) or "command"
+    command = (target.restart_command or "").strip()
+
+    if mode == "disabled":
+        return False, "restart mode disabled"
+    if mode == "docker":
+        return _restart_service_via_docker(target, timeout=timeout)
+    if mode == "auto":
+        if target.docker_container:
+            return _restart_service_via_docker(target, timeout=timeout)
+        if not command:
+            return False, "missing restart command"
+        return _restart_service_via_command(command, timeout=timeout)
+
     if not command:
         return False, "missing restart command"
+    return _restart_service_via_command(command, timeout=timeout)
+
+
+def _restart_service_via_command(command: str, *, timeout: float) -> tuple[bool, str | None]:
     try:
         # Restart commands may daemonize/background child processes (e.g. uvicorn
         # launched by backend.sh). Using PIPE here can block until all descendants
@@ -263,6 +355,59 @@ def _restart_service(
         return True, None
 
     return False, f"exit={result.returncode}"
+
+
+class _UnixSocketHTTPConnection(http_client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._socket_path)
+
+
+def _restart_service_via_docker(target: ServiceTarget, *, timeout: float) -> tuple[bool, str | None]:
+    container_id = (target.docker_container or "").strip()
+    if not container_id:
+        return False, "missing docker container"
+
+    host = (target.docker_host or "").strip() or "unix:///var/run/docker.sock"
+    path = f"/containers/{urllib_parse.quote(container_id, safe='')}/restart"
+
+    if host.startswith("unix://"):
+        socket_path = host[len("unix://") :] or "/var/run/docker.sock"
+        connection = _UnixSocketHTTPConnection(socket_path, timeout=timeout)
+        try:
+            connection.request("POST", path)
+            response = connection.getresponse()
+            response.read()
+            if 200 <= int(response.status) < 300:
+                return True, None
+            return False, f"docker status={response.status}"
+        except Exception as exc:
+            return False, f"docker request failed: {exc}"
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+    base = host if "://" in host else f"http://{host}"
+    endpoint = f"{base.rstrip('/')}{path}"
+    request = urllib_request.Request(endpoint, method="POST", data=b"")
+    try:
+        with urllib_request.urlopen(request, timeout=timeout) as response:
+            status_code = int(getattr(response, "status", 200))
+            response.read()
+        if 200 <= status_code < 300:
+            return True, None
+        return False, f"docker status={status_code}"
+    except urllib_error.HTTPError as exc:
+        return False, f"docker status={int(exc.code)}"
+    except Exception as exc:
+        return False, f"docker request failed: {exc}"
 
 
 async def _run_once(
@@ -334,13 +479,19 @@ async def _run_once(
         state.restart_count += 1
 
         if ok:
-            _log(f"{target.name} restart command succeeded, validating health...")
+            _log(f"{target.name} restart request succeeded, validating health...")
             if post_restart_grace > 0:
                 await asyncio.sleep(post_restart_grace)
             check_after_restart = await _check_health(target, timeout)
             if check_after_restart.healthy:
+                if target.restart_mode == "docker" or (
+                    target.restart_mode == "auto" and target.docker_container
+                ):
+                    restart_detail = f"docker://{target.docker_container}"
+                else:
+                    restart_detail = shlex.quote(target.restart_command or "")
                 _log(
-                    f"{target.name} restarted by command: {shlex.quote(target.restart_command)}"
+                    f"{target.name} restarted by {restart_detail}"
                 )
                 state.failures = 0
                 state.last_error = None
@@ -373,7 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=os.getenv("SERVICE_WATCHDOG_SERVICES", ""),
         help=(
             "Semicolon separated entries: "
-            "name|health_url|restart_command"
+            "name|health_url|restart_command[|restart_mode=...,docker_container=...,docker_host=...]"
         ),
     )
     parser.add_argument(

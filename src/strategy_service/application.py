@@ -1676,6 +1676,8 @@ def create_app(
 
         try:
             yield
+        except asyncio.CancelledError:
+            LOGGER.info("Strategy service lifespan cancelled; shutting down")
         finally:
             if stream_supervisor is not None:
                 stream_supervisor.stop()

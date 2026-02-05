@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -354,7 +355,10 @@ def create_app(
                     await registrar.start()
                     application.state.service_registrar = registrar
 
-            yield
+            try:
+                yield
+            except asyncio.CancelledError:
+                LOGGER.info("AI Model Ops service lifespan cancelled; shutting down")
         finally:
             if registrar is not None:
                 try:

@@ -13,6 +13,7 @@ services:
       - ../src/strategies:/app/src/strategies
 
     command: ["./scripts/run/backend.sh", "--no-reload", "api"]
+    restart: unless-stopped
     environment:
       AI_MODEL_OPS_SERVICE_URL: http://ai-model-ops:8000
       AI_MODEL_OPS_SERVICE_TIMEOUT: 5.0
@@ -33,6 +34,7 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.11
@@ -50,6 +52,7 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.12
@@ -67,6 +70,7 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.13
@@ -84,6 +88,7 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.14
@@ -101,6 +106,7 @@ services:
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
+    restart: unless-stopped
     depends_on:
       orders-service:
         condition: service_started
@@ -130,14 +136,61 @@ services:
     environment:
       API_SERVICE_URL: http://backend:8000
       WATCHDOG_RESTART_MODE: api
+      STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy
+      STRATEGY_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     volumes:
       - ../logs:/app/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
     depends_on:
       backend:
         condition: service_started
       strategy-service:
         condition: service_started
       market-data-service:
+        condition: service_started
+
+  # Service health watchdog
+  service-watchdog:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: algo-trader-service-watchdog
+    command:
+      [
+        "python3",
+        "tools/service_watchdog.py",
+        "--interval",
+        "20",
+        "--startup-delay",
+        "20",
+        "--timeout",
+        "3",
+        "--max-failures",
+        "3",
+        "--restart-timeout",
+        "30",
+        "--restart-cooldown",
+        "90",
+      ]
+    environment:
+      SERVICE_WATCHDOG_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock"
+    volumes:
+      - ../logs:/app/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+      account-service:
+        condition: service_started
+      orders-service:
+        condition: service_started
+      market-data-service:
+        condition: service_started
+      risk-service:
+        condition: service_started
+      strategy-service:
         condition: service_started
 
   # AI Model Ops service
@@ -159,6 +212,7 @@ services:
     depends_on:
       redis:
         condition: service_started
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.16
@@ -193,6 +247,7 @@ services:
     depends_on:
       redis:
         condition: service_started
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.17
@@ -205,6 +260,7 @@ services:
       - "6379:6379"
     volumes:
       - redis-data:/data
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.18
@@ -223,6 +279,7 @@ services:
     depends_on:
       backend:
         condition: service_started
+    restart: unless-stopped
 
 networks:
   default:

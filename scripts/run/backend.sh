@@ -637,6 +637,52 @@ stop_services_by_logs() {
   return 1
 }
 
+stop_watchdog_by_logs() {
+  if ! command -v lsof >/dev/null 2>&1; then
+    return 1
+  fi
+
+  local stopped_any=0
+  local log_file
+  for log_file in \
+    "${project_root}/logs/strategy_watchdog.log" \
+    "${project_root}/logs/service_watchdog.log"; do
+    if [ ! -f "$log_file" ]; then
+      continue
+    fi
+
+    local -a log_pids=()
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      log_pids+=("$pid")
+    done < <(lsof -t -c python -- "$log_file" 2>/dev/null | sort -u || true)
+
+    if [ "${#log_pids[@]}" -eq 0 ]; then
+      continue
+    fi
+
+    local pid
+    for pid in "${log_pids[@]}"; do
+      if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+        continue
+      fi
+      if ! kill -0 "$pid" >/dev/null 2>&1; then
+        continue
+      fi
+      stopped_any=1
+      info "Force stopping watchdog process from log file (PID $pid)"
+      kill -9 "$pid" >/dev/null 2>&1 || true
+    done
+  done
+
+  if [ "$stopped_any" -eq 1 ]; then
+    info "Watchdog orphan processes tied to logs have been cleared"
+    return 0
+  fi
+
+  return 1
+}
+
 cleanup_service_log_orphans() {
   local key="$1"
   local port="$2"
@@ -1446,6 +1492,7 @@ if [ "$command" = "stop" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
   stop_services_by_logs || true
+  stop_watchdog_by_logs || true
   stop_multiprocessing_orphans || true
   exit 0
 fi
@@ -1455,6 +1502,7 @@ if [ "$command" = "reload" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
   stop_services_by_logs || true
+  stop_watchdog_by_logs || true
   stop_multiprocessing_orphans || true
   command="start"
 fi
@@ -1463,6 +1511,7 @@ if [ "$command" = "restart" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
   stop_services_by_logs || true
+  stop_watchdog_by_logs || true
   stop_multiprocessing_orphans || true
   command="start"
 fi

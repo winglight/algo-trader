@@ -52,3 +52,29 @@ async def test_heartbeat_loop_uses_exponential_retry_backoff(
     assert any("retrying in 0.01s" in message for message in messages)
     assert any("retrying in 0.02s" in message for message in messages)
     assert any("retrying in 0.04s" in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_stop_ignores_cancelled_heartbeat_task_and_unregisters() -> None:
+    registrar = ServiceRegistrar(
+        _DummyManager(),  # type: ignore[arg-type]
+        ServiceRegistrationConfig(name="strategy", heartbeat_interval=0.05),
+    )
+
+    async def _heartbeat() -> None:
+        await asyncio.sleep(3600)
+
+    task = asyncio.create_task(_heartbeat())
+    registrar._task = task  # type: ignore[attr-defined]
+    task.cancel()
+
+    removed: list[bool] = []
+
+    async def _remove_registration() -> None:
+        removed.append(True)
+
+    registrar._remove_registration = _remove_registration  # type: ignore[method-assign]
+
+    await registrar.stop()
+
+    assert removed == [True]
