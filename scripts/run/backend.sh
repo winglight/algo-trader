@@ -618,6 +618,38 @@ get_service_host() {
   fi
 }
 
+pid_matches_service_module() {
+  local key="$1"
+  local pid="$2"
+
+  if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+    return 1
+  fi
+  if ! kill -0 "$pid" >/dev/null 2>&1; then
+    return 1
+  fi
+  if ! command -v ps >/dev/null 2>&1; then
+    return 1
+  fi
+
+  local module
+  module="$(get_service_module "$key" 2>/dev/null || true)"
+  if [ -z "$module" ]; then
+    return 1
+  fi
+
+  local cmdline
+  cmdline="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  if [ -z "$cmdline" ]; then
+    return 1
+  fi
+
+  case "$cmdline" in
+    *"$module"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 kill_pid_group() {
   local pid="$1"
   if [ -z "$pid" ]; then
@@ -876,6 +908,11 @@ cleanup_service_log_orphans() {
     if ! kill -0 "$pid" >/dev/null 2>&1; then
       continue
     fi
+    # Service logs can be shared; only reclaim processes that match the
+    # service module we are targeting.
+    if ! pid_matches_service_module "$key" "$pid"; then
+      continue
+    fi
 
     local on_service_port=0
     if [ "${#port_pids[@]}" -gt 0 ]; then
@@ -905,6 +942,9 @@ cleanup_service_log_orphans() {
       continue
     fi
     if ! kill -0 "$pid" >/dev/null 2>&1; then
+      continue
+    fi
+    if ! pid_matches_service_module "$key" "$pid"; then
       continue
     fi
 
@@ -970,7 +1010,9 @@ stop_single_service() {
   if [ -n "$service_log" ] && [ -f "$service_log" ] && command -v lsof >/dev/null 2>&1; then
     while IFS= read -r pid; do
       [ -z "$pid" ] && continue
-      pids_to_stop+=("$pid")
+      if pid_matches_service_module "$key" "$pid"; then
+        pids_to_stop+=("$pid")
+      fi
     done < <(lsof -t -c python -- "$service_log" 2>/dev/null | sort -u || true)
   fi
 

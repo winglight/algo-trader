@@ -10,7 +10,7 @@ import socket
 import subprocess
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib import error as urllib_error
@@ -111,6 +111,9 @@ class ServiceState:
     restart_count: int = 0
     last_restart_ok: bool | None = None
     last_restart_error: str | None = None
+    seen_healthy: bool = False
+    prehealthy_failures: int = 0
+    prehealthy_next_check_at: datetime | None = None
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "ServiceState":
@@ -135,6 +138,9 @@ class ServiceState:
                 if payload.get("last_restart_error")
                 else None
             ),
+            seen_healthy=bool(payload.get("seen_healthy") is True),
+            prehealthy_failures=max(0, int(payload.get("prehealthy_failures") or 0)),
+            prehealthy_next_check_at=_parse_timestamp(payload.get("prehealthy_next_check_at")),
         )
 
     def to_payload(self) -> dict[str, Any]:
@@ -147,6 +153,11 @@ class ServiceState:
             "restart_count": self.restart_count,
             "last_restart_ok": self.last_restart_ok,
             "last_restart_error": self.last_restart_error,
+            "seen_healthy": self.seen_healthy,
+            "prehealthy_failures": self.prehealthy_failures,
+            "prehealthy_next_check_at": (
+                self.prehealthy_next_check_at.isoformat() if self.prehealthy_next_check_at else None
+            ),
         }
 
 
@@ -175,6 +186,10 @@ def _restore_states(
         if reset_failures:
             # Do not inherit cooldown windows across watchdog process restarts.
             state.last_restart_at = None
+            # Healthy history should be from current watchdog lifecycle.
+            state.seen_healthy = False
+            state.prehealthy_failures = 0
+            state.prehealthy_next_check_at = None
         if reset_failures and state.failures > 0:
             # Failures are only meaningful for one watchdog process lifetime.
             state.failures = 0
@@ -443,6 +458,7 @@ async def _run_once(
     targets: Sequence[ServiceTarget],
     states: dict[str, ServiceState],
     timeout: float,
+    check_interval: float,
     max_failures: int,
     restart_timeout: float,
     restart_cooldown: float,
@@ -469,6 +485,14 @@ async def _run_once(
         state.last_status_code = result.status_code
 
         if result.healthy:
+            if not state.seen_healthy:
+                _log(
+                    f"{target.name} reported healthy for the first time in this watchdog session; "
+                    "enabling restart checks"
+                )
+            state.seen_healthy = True
+            state.prehealthy_failures = 0
+            state.prehealthy_next_check_at = None
             if state.failures > 0:
                 _log(
                     f"{target.name} recovered after {state.failures} failures"
@@ -478,6 +502,26 @@ async def _run_once(
                 )
             state.failures = 0
             state.last_error = None
+            continue
+
+        if not state.seen_healthy:
+            state.last_error = result.error
+            should_probe = (
+                state.prehealthy_next_check_at is None or now >= state.prehealthy_next_check_at
+            )
+            if should_probe:
+                state.prehealthy_failures += 1
+                base = max(1.0, float(check_interval))
+                cap = max(base, float(restart_cooldown))
+                exponent = min(16, max(0, state.prehealthy_failures - 1))
+                delay = min(cap, base * (2**exponent))
+                state.prehealthy_next_check_at = now + timedelta(seconds=delay)
+                _log(
+                    f"{target.name} not ready yet (status={result.status_code} error={result.error}); "
+                    f"retry gate in {delay:.1f}s with exponential backoff, restart disabled "
+                    "until first healthy signal"
+                )
+            state.failures = 0
             continue
 
         state.failures += 1
@@ -559,12 +603,13 @@ async def _await_startup_readiness(
     timeout: float,
     interval: float,
     max_wait: float,
-) -> None:
+) -> set[str]:
     if max_wait <= 0 or not targets:
-        return
+        return set()
 
     started_at = time.monotonic()
     pending = {target.name for target in targets}
+    seen_healthy: set[str] = set()
     total = len(pending)
 
     while pending:
@@ -576,11 +621,12 @@ async def _await_startup_readiness(
             if isinstance(raw_result, Exception):
                 continue
             if raw_result.healthy:
+                seen_healthy.add(target.name)
                 pending.discard(target.name)
 
         if not pending:
             _log("startup readiness reached; all services reported healthy at least once")
-            return
+            return seen_healthy
 
         elapsed = time.monotonic() - started_at
         remaining = max_wait - elapsed
@@ -596,9 +642,10 @@ async def _await_startup_readiness(
                 "startup readiness wait timed out; entering active monitoring with "
                 "failure counters enabled"
             )
-            return
+            return seen_healthy
         sleep_for = min(max(0.5, interval), remaining)
         await asyncio.sleep(sleep_for)
+    return seen_healthy
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -701,18 +748,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "startup readiness wait enabled "
                 f"(max_wait={startup_max_wait:.1f}s)"
             )
-            await _await_startup_readiness(
+            ready_targets = await _await_startup_readiness(
                 targets=targets,
                 timeout=timeout,
                 interval=max(1.0, interval),
                 max_wait=startup_max_wait,
             )
+            for target_name in ready_targets:
+                states.setdefault(target_name, ServiceState()).seen_healthy = True
 
         while True:
             await _run_once(
                 targets=targets,
                 states=states,
                 timeout=timeout,
+                check_interval=max(1.0, interval),
                 max_failures=max_failures,
                 restart_timeout=restart_timeout,
                 restart_cooldown=restart_cooldown,

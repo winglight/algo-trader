@@ -89,6 +89,9 @@ def test_restore_states_resets_persisted_failures_by_default() -> None:
     assert states["api"].last_status_code is None
     assert states["api"].last_checked_at is None
     assert states["api"].last_restart_at is None
+    assert states["api"].seen_healthy is False
+    assert states["api"].prehealthy_failures == 0
+    assert states["api"].prehealthy_next_check_at is None
     assert states["orders"].failures == 0
 
 
@@ -147,7 +150,7 @@ def test_startup_readiness_waits_until_all_targets_seen_healthy(monkeypatch) -> 
     monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
     monkeypatch.setattr(service_watchdog.asyncio, "sleep", _fast_sleep)
 
-    asyncio.run(
+    seen = asyncio.run(
         service_watchdog._await_startup_readiness(
             targets=targets,
             timeout=1.0,
@@ -156,5 +159,104 @@ def test_startup_readiness_waits_until_all_targets_seen_healthy(monkeypatch) -> 
         )
     )
 
+    assert seen == {"api", "market_data"}
     assert calls["api"] >= 1
     assert calls["market_data"] >= 2
+
+
+def test_run_once_skips_restart_until_service_seen_healthy(monkeypatch) -> None:
+    target = service_watchdog.ServiceTarget(
+        name="api",
+        health_url="http://127.0.0.1:8000/healthz",
+        restart_command="echo restart",
+    )
+    states: dict[str, service_watchdog.ServiceState] = {}
+    restart_calls = {"count": 0}
+
+    async def _fake_check(
+        _: service_watchdog.ServiceTarget, timeout: float
+    ) -> service_watchdog.HealthResult:
+        return service_watchdog.HealthResult(
+            healthy=False,
+            status_code=503,
+            error="status=503",
+            latency_ms=1.0,
+        )
+
+    def _fake_restart(
+        _: service_watchdog.ServiceTarget, *, timeout: float
+    ) -> tuple[bool, str | None]:
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
+    monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+
+    asyncio.run(
+        service_watchdog._run_once(
+            targets=[target],
+            states=states,
+            timeout=1.0,
+            check_interval=5.0,
+            max_failures=3,
+            restart_timeout=1.0,
+            restart_cooldown=30.0,
+            post_restart_grace=0.0,
+        )
+    )
+
+    state = states["api"]
+    assert state.seen_healthy is False
+    assert state.failures == 0
+    assert state.prehealthy_failures == 1
+    assert restart_calls["count"] == 0
+
+
+def test_run_once_restarts_after_service_seen_healthy(monkeypatch) -> None:
+    target = service_watchdog.ServiceTarget(
+        name="api",
+        health_url="http://127.0.0.1:8000/healthz",
+        restart_command="echo restart",
+    )
+    states: dict[str, service_watchdog.ServiceState] = {}
+    restart_calls = {"count": 0}
+    responses = [
+        service_watchdog.HealthResult(True, 200, None, 1.0),
+        service_watchdog.HealthResult(False, 503, "status=503", 1.0),
+        service_watchdog.HealthResult(False, 503, "status=503", 1.0),
+        service_watchdog.HealthResult(False, 503, "status=503", 1.0),
+        service_watchdog.HealthResult(True, 200, None, 1.0),
+    ]
+
+    async def _fake_check(
+        _: service_watchdog.ServiceTarget, timeout: float
+    ) -> service_watchdog.HealthResult:
+        return responses.pop(0)
+
+    def _fake_restart(
+        _: service_watchdog.ServiceTarget, *, timeout: float
+    ) -> tuple[bool, str | None]:
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
+    monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+
+    for _ in range(4):
+        asyncio.run(
+            service_watchdog._run_once(
+                targets=[target],
+                states=states,
+                timeout=1.0,
+                check_interval=5.0,
+                max_failures=3,
+                restart_timeout=1.0,
+                restart_cooldown=0.0,
+                post_restart_grace=0.0,
+            )
+        )
+
+    state = states["api"]
+    assert state.seen_healthy is True
+    assert state.last_restart_ok is True
+    assert restart_calls["count"] == 1
