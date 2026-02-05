@@ -1350,6 +1350,8 @@ def create_app(
 
         try:
             yield
+        except asyncio.CancelledError:
+            LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
             if redis_ready_task is not None:
                 redis_ready_task.cancel()
@@ -1401,7 +1403,9 @@ def create_app(
             if redis_forward_stop is not None:
                 redis_forward_stop.set()
             if redis_forward_task is not None:
-                await redis_forward_task
+                redis_forward_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await redis_forward_task
             if predictive_listener_tasks:
                 for task in predictive_listener_tasks:
                     task.cancel()
