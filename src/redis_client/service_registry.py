@@ -313,17 +313,47 @@ class ServiceRegistrar:
         )
 
     async def _heartbeat_loop(self, interval: float) -> None:
+        max_retry_delay = self._retry_max_delay if self._retry_max_delay > 0 else interval
+        if max_retry_delay <= 0:
+            max_retry_delay = self._effective_initial_delay()
+        retry_delay = self._effective_initial_delay()
+        if retry_delay <= 0:
+            retry_delay = min(interval if interval > 0 else 0.5, max_retry_delay)
+        next_wait = interval
+        failure_count = 0
         try:
             while not self._stop_event.is_set():
                 try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=next_wait)
                 except asyncio.TimeoutError:
                     try:
                         await self._write_registration()
-                    except ServiceRegistrationError:
-                        LOGGER.exception("Failed to refresh service registration")
-                        # Continue looping so we can try again on the next interval.
+                    except ServiceRegistrationError as exc:
+                        failure_count += 1
+                        wait_time = self._apply_jitter(retry_delay)
+                        cause = exc.__cause__ or exc
+                        LOGGER.warning(
+                            "Failed to refresh service registration for '%s' (attempt %d): %s; "
+                            "retrying in %.2fs",
+                            self._config.name,
+                            failure_count,
+                            cause,
+                            wait_time,
+                        )
+                        next_wait = max(0.1, wait_time)
+                        retry_delay = min(self._next_delay(retry_delay), max_retry_delay)
                         continue
+                    if failure_count > 0:
+                        LOGGER.info(
+                            "Service '%s' registration refresh recovered after %d failed attempt(s)",
+                            self._config.name,
+                            failure_count,
+                        )
+                    failure_count = 0
+                    retry_delay = self._effective_initial_delay()
+                    if retry_delay <= 0:
+                        retry_delay = min(interval if interval > 0 else 0.5, max_retry_delay)
+                    next_wait = interval
         finally:
             self._stop_event.clear()
 

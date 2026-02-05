@@ -689,10 +689,6 @@ def create_app(
     if service_discovery is not None and discovery_enabled:
         async def _resolve_required() -> dict[str, ServiceInstance | None]:
             names = discovery_snapshot["queried"]
-            results: dict[str, ServiceInstance | None] = {}
-            resolved: dict[str, object] = {}
-            missing: list[str] = []
-            errors: dict[str, str] = {}
             optional_map = {
                 "account": base_settings.account_service_url,
                 "orders": base_settings.orders_service_url,
@@ -713,32 +709,101 @@ def create_app(
                 for k, v in optional_map.items()
                 if not (isinstance(v, str) and v.strip())
             } | optional_env_names | default_optional
-            for name in names:
+
+            def _env_float(name: str, default: float) -> float:
+                raw = os.environ.get(name)
+                if raw is None:
+                    return default
                 try:
-                    instance = await service_discovery.get_service(name)
-                except ServiceDiscoveryError as exc:
-                    LOGGER.error("Service discovery error for '%s': %s", name, exc)
-                    errors[name] = str(exc)
-                    results[name] = None
-                    continue
-                if instance is None:
-                    if name in optional_names:
-                        LOGGER.info(
-                            "Optional service '%s' not found in discovery registry", name
-                        )
-                    else:
-                        LOGGER.warning(
-                            "Required service '%s' not found in discovery registry", name
-                        )
-                        missing.append(name)
-                    results[name] = None
-                    continue
-                resolved[name] = _snapshot_instance(instance, name, base_settings)
-                results[name] = instance
-            discovery_snapshot["resolved"] = resolved
-            discovery_snapshot["missing"] = missing
-            discovery_snapshot["errors"] = errors
-            return results
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    return default
+                if value <= 0:
+                    return default
+                return value
+
+            def _env_int(name: str, default: int) -> int:
+                raw = os.environ.get(name)
+                if raw is None:
+                    return default
+                try:
+                    return int(raw)
+                except (TypeError, ValueError):
+                    return default
+
+            retry_initial_delay = _env_float(
+                "SERVICE_DISCOVERY_RETRY_INITIAL_DELAY", 0.5
+            )
+            retry_max_delay = _env_float("SERVICE_DISCOVERY_RETRY_MAX_DELAY", 30.0)
+            retry_multiplier = _env_float("SERVICE_DISCOVERY_RETRY_MULTIPLIER", 2.0)
+            retry_multiplier = retry_multiplier if retry_multiplier >= 1.0 else 1.0
+            max_attempts = _env_int("SERVICE_DISCOVERY_REQUIRED_MAX_ATTEMPTS", 0)
+
+            attempt = 0
+            delay = retry_initial_delay
+
+            while True:
+                attempt += 1
+                results: dict[str, ServiceInstance | None] = {}
+                resolved: dict[str, object] = {}
+                missing: list[str] = []
+                errors: dict[str, str] = {}
+
+                for name in names:
+                    try:
+                        instance = await service_discovery.get_service(name)
+                    except ServiceDiscoveryError as exc:
+                        LOGGER.error("Service discovery error for '%s': %s", name, exc)
+                        errors[name] = str(exc)
+                        results[name] = None
+                        continue
+                    if instance is None:
+                        if name in optional_names:
+                            LOGGER.info(
+                                "Optional service '%s' not found in discovery registry", name
+                            )
+                        else:
+                            LOGGER.warning(
+                                "Required service '%s' not found in discovery registry", name
+                            )
+                            missing.append(name)
+                        results[name] = None
+                        continue
+                    resolved[name] = _snapshot_instance(instance, name, base_settings)
+                    results[name] = instance
+
+                discovery_snapshot["resolved"] = resolved
+                discovery_snapshot["missing"] = missing
+                discovery_snapshot["errors"] = errors
+                discovery_snapshot["attempt"] = attempt
+
+                required_errors = [
+                    name for name in errors.keys() if name not in optional_names
+                ]
+                if not missing and not required_errors:
+                    return results
+
+                if max_attempts > 0 and attempt >= max_attempts:
+                    LOGGER.error(
+                        "Service discovery missing required registrations after %d attempts "
+                        "(missing=%s, errors=%s); proceeding with partial snapshot",
+                        attempt,
+                        missing,
+                        required_errors,
+                    )
+                    return results
+
+                wait_time = min(delay, retry_max_delay)
+                LOGGER.warning(
+                    "Service discovery missing required registrations (attempt %d, missing=%s, "
+                    "errors=%s); retrying in %.2fs",
+                    attempt,
+                    missing,
+                    required_errors,
+                    wait_time,
+                )
+                await asyncio.sleep(wait_time)
+                delay = min(wait_time * retry_multiplier, retry_max_delay)
 
         resolve_required_fn = _resolve_required
         try:
@@ -1864,17 +1929,55 @@ def create_app(
             app.state.account_client_url = None
             app.state.account_client_timeout = None
 
-        async def _resolve_orders_base_url() -> str | None:
+        async def _resolve_discovered_service_url(name: str) -> str | None:
             discovery = resources.service_discovery
             if discovery is None or not settings.service_discovery_enabled:
                 return None
-            try:
-                instance = await discovery.get_service("orders")
-            except Exception:
-                return None
-            if instance is None:
-                return None
-            return build_service_url(instance)
+
+            def _env_float(key: str, default: float) -> float:
+                raw = os.environ.get(key)
+                if raw is None:
+                    return default
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    return default
+                if value <= 0:
+                    return default
+                return value
+
+            def _env_int(key: str, default: int) -> int:
+                raw = os.environ.get(key)
+                if raw is None:
+                    return default
+                try:
+                    return int(raw)
+                except (TypeError, ValueError):
+                    return default
+
+            attempts = _env_int("SERVICE_DISCOVERY_LOOKUP_ATTEMPTS", 3)
+            initial_delay = _env_float("SERVICE_DISCOVERY_LOOKUP_INITIAL_DELAY", 0.2)
+            max_delay = _env_float("SERVICE_DISCOVERY_LOOKUP_MAX_DELAY", 2.0)
+            multiplier = _env_float("SERVICE_DISCOVERY_LOOKUP_MULTIPLIER", 2.0)
+            multiplier = multiplier if multiplier >= 1.0 else 1.0
+
+            attempt = 0
+            delay = initial_delay
+            while True:
+                attempt += 1
+                try:
+                    instance = await discovery.get_service(name)
+                except Exception:
+                    instance = None
+                if instance is not None:
+                    return build_service_url(instance)
+                if attempts > 0 and attempt >= attempts:
+                    return None
+                await asyncio.sleep(delay)
+                delay = min(delay * multiplier, max_delay)
+
+        async def _resolve_orders_base_url() -> str | None:
+            return await _resolve_discovered_service_url("orders")
 
         orders_client = resources.orders_client
         orders_resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
@@ -1911,16 +2014,7 @@ def create_app(
         )
 
         async def _resolve_market_base_url() -> str | None:
-            discovery = resources.service_discovery
-            if discovery is None or not settings.service_discovery_enabled:
-                return None
-            try:
-                instance = await discovery.get_service("market-data")
-            except Exception:
-                return None
-            if instance is None:
-                return None
-            return build_service_url(instance)
+            return await _resolve_discovered_service_url("market-data")
 
         resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
 
@@ -2034,14 +2128,7 @@ def create_app(
         except Exception:
             pass
         async def _resolve_strategy_base_url() -> str | None:
-            discovery = resources.service_discovery
-            if discovery is None or not settings.service_discovery_enabled:
-                return None
-            try:
-                instance = await discovery.get_service("strategy")
-            except Exception:
-                return None
-            return build_service_url(instance)
+            return await _resolve_discovered_service_url("strategy")
         if not normalized_strategy_url:
             snap = getattr(app.state, "service_discovery_snapshot", None)
             url_candidate: str | None = None

@@ -3,6 +3,7 @@
 
 import datetime
 import hashlib
+import logging
 from typing import Any, List, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -16,6 +17,7 @@ __all__ = ["router"]
 
 
 router = APIRouter(tags=["trade_logs"])
+LOGGER = logging.getLogger(__name__)
 
 
 WEEKLY_READONLY_FIELDS = {
@@ -158,6 +160,24 @@ def _apply_identity(payload: dict[str, Any], user_id: int | None, account_id: in
         payload["account_id"] = account_id
 
 
+def _is_missing_trade_logs_table_error(exc: Exception) -> bool:
+    original = getattr(exc, "orig", None)
+    args = getattr(original, "args", None)
+    if isinstance(args, tuple) and args:
+        code = args[0]
+        if code == 1146:
+            return True
+
+    message = str(exc).lower()
+    if "trade_logs" not in message:
+        return False
+    return (
+        "doesn't exist" in message
+        or "does not exist" in message
+        or "no such table" in message
+    )
+
+
 async def _apply_weekly_metrics(
     payload: dict[str, Any],
     request: Request,
@@ -180,12 +200,18 @@ async def list_trade_logs(
 ) -> List[dict[str, Any]]:
     repository = _get_trade_log_repository(request)
     resolved_user_id, resolved_account_id = _resolve_identity(request, user_id, account_id)
-    records = await repository.list(
-        start=start,
-        end=end,
-        user_id=resolved_user_id,
-        account_id=resolved_account_id,
-    )
+    try:
+        records = await repository.list(
+            start=start,
+            end=end,
+            user_id=resolved_user_id,
+            account_id=resolved_account_id,
+        )
+    except Exception as exc:
+        if _is_missing_trade_logs_table_error(exc):
+            LOGGER.warning("trade_logs table is missing; returning empty trade logs list")
+            return []
+        raise
     return [record.as_dict() for record in records]
 
 

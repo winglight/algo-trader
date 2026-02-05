@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Iterable, Mapping
 
@@ -14,6 +15,7 @@ from src.market_data.service import (
     ContractQualificationError,
     ActiveSubscriptionSnapshot,
     MarketDataService,
+    MarketDataServiceError,
     RealTimeDataUnavailableError,
     SubscriptionNotFoundError,
     SubscriptionUpsertResult,
@@ -538,76 +540,120 @@ async def start_subscription(
             detail="At least one enable_* flag must be true to start a subscription",
         )
 
-    owner_id, source, metadata = payload.resolve_owner_context()
-    symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
-        payload.symbol,
-        payload.sec_type,
-        payload.exchange,
-        payload_metadata=metadata,
-        service=service,
-    )
-    subscription_id_hint = payload.subscription_id
-    last_result: SubscriptionUpsertResult | None = None
-
-    for index, stream in enumerate(requested_streams):
-        config = _build_stream_config(
-            stream,
-            symbol=symbol_key,
-            sec_type=sec_type_value,
-            exchange=exchange_value,
-            payload=payload,
-            metadata=metadata,
+    try:
+        owner_id, source, metadata = payload.resolve_owner_context()
+        symbol_key, sec_type_value, exchange_value = _normalise_subscription_coordinates(
+            payload.symbol,
+            payload.sec_type,
+            payload.exchange,
+            payload_metadata=metadata,
+            service=service,
         )
-        owner_token = _compose_owner_token(owner_id, source, stream)
-        try:
-            try:
-                last_result = await service.upsert_subscription(
-                    config,
-                    replace_subscription_id=subscription_id_hint if index == 0 else None,
-                    owner_id=owner_token,
-                    force_restart=True,
-                )
-            except TypeError:
-                last_result = await service.upsert_subscription(
-                    config,
-                    replace_subscription_id=subscription_id_hint if index == 0 else None,
-                    owner_id=owner_token,
-                )
-        except ContractQualificationError as exc:
-            LOGGER.warning(
-                "Failed to start subscription due to contract qualification error: %s",
-                exc,
-                extra={
-                    "subscription_id": payload.subscription_id,
-                    "symbol": symbol_key,
-                    "sec_type": sec_type_value,
-                    "exchange": exchange_value,
-                    "currency": payload.currency,
-                    "local_symbol": payload.local_symbol,
-                    "owner_id": payload.owner_id,
-                    "source": payload.source,
-                    "stream": stream,
-                },
+        subscription_id_hint = payload.subscription_id
+        last_result: SubscriptionUpsertResult | None = None
+
+        for index, stream in enumerate(requested_streams):
+            config = _build_stream_config(
+                stream,
+                symbol=symbol_key,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                payload=payload,
+                metadata=metadata,
             )
+            owner_token = _compose_owner_token(owner_id, source, stream)
+            try:
+                try:
+                    last_result = await service.upsert_subscription(
+                        config,
+                        replace_subscription_id=subscription_id_hint if index == 0 else None,
+                        owner_id=owner_token,
+                        force_restart=True,
+                    )
+                except TypeError:
+                    last_result = await service.upsert_subscription(
+                        config,
+                        replace_subscription_id=subscription_id_hint if index == 0 else None,
+                        owner_id=owner_token,
+                    )
+            except ContractQualificationError as exc:
+                LOGGER.warning(
+                    "Failed to start subscription due to contract qualification error: %s",
+                    exc,
+                    extra={
+                        "subscription_id": payload.subscription_id,
+                        "symbol": symbol_key,
+                        "sec_type": sec_type_value,
+                        "exchange": exchange_value,
+                        "currency": payload.currency,
+                        "local_symbol": payload.local_symbol,
+                        "owner_id": payload.owner_id,
+                        "source": payload.source,
+                        "stream": stream,
+                    },
+                )
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+                ) from exc
+            except (MarketDataServiceError, RealTimeDataUnavailableError) as exc:
+                LOGGER.warning(
+                    "Failed to start subscription due to market data service error: %s",
+                    exc,
+                    extra={
+                        "subscription_id": payload.subscription_id,
+                        "symbol": symbol_key,
+                        "sec_type": sec_type_value,
+                        "exchange": exchange_value,
+                        "currency": payload.currency,
+                        "local_symbol": payload.local_symbol,
+                        "owner_id": payload.owner_id,
+                        "source": payload.source,
+                        "stream": stream,
+                    },
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=str(exc) or "Market data service temporarily unavailable",
+                ) from exc
+            if last_result is not None:
+                subscription_id_hint = last_result.subscription_id
+
+        if last_result is None:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
-        if last_result is not None:
-            subscription_id_hint = last_result.subscription_id
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Subscription request did not create any streams",
+            )
 
-    if last_result is None:
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Subscription request did not create any streams",
+        status_payload = await _fetch_subscription_status(
+            service,
+            subscription_id=last_result.subscription_id,
+            symbol=symbol_key,
         )
-
-    status_payload = await _fetch_subscription_status(
-        service,
-        subscription_id=last_result.subscription_id,
-        symbol=symbol_key,
-    )
-    status_payload.status = last_result.status
-    return status_payload
+        status_payload.status = last_result.status
+        return status_payload
+    except asyncio.CancelledError as exc:
+        LOGGER.warning(
+            "Subscription start cancelled for %s (%s)",
+            payload.symbol,
+            payload.subscription_id or "no-subscription-id",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Subscription start interrupted, please retry",
+        ) from exc
+    except HTTPException:
+        raise
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        LOGGER.exception(
+            "Unexpected base exception while starting subscription for %s",
+            payload.symbol,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service temporarily unavailable",
+        ) from exc
 
 
 @router.post(
@@ -937,6 +983,28 @@ async def get_latest_dom(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=detail,
+        ) from exc
+    except asyncio.CancelledError as exc:
+        LOGGER.warning(
+            "DOM latest lookup cancelled for symbol=%s subscription_id=%s",
+            symbol_value,
+            subscription_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="DOM snapshot request interrupted, please retry",
+        ) from exc
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        LOGGER.exception(
+            "Unexpected base exception during DOM lookup: symbol=%s subscription_id=%s",
+            symbol_value,
+            subscription_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service temporarily unavailable",
         ) from exc
     if latest is None:
         raise HTTPException(

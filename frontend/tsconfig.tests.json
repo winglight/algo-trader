@@ -28,6 +28,7 @@
   "include": [
     "src/services/config.test.ts",
     "src/services/ordersApi.test.ts",
+    "src/services/pnlCalendarApi.test.ts",
     "src/services/optimizerApi.plan.test.ts",
     "src/services/ordersRealtime.test.ts",
     "src/services/marketRealtime.test.ts",

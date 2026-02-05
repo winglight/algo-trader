@@ -182,6 +182,20 @@ async def start_market_subscription(
         ) from exc
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except Exception as exc:
+        LOGGER.exception(
+            "Unexpected error while starting market subscription",
+            extra={
+                "event": "market.subscription.start_unexpected",
+                "symbol": payload.symbol,
+                "owner_id": payload.owner_id,
+                "source": payload.source,
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service temporarily unavailable",
+        ) from exc
 
 
 @router.post(
@@ -1061,6 +1075,17 @@ async def get_historical_market_data(
         ) from exc
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    except Exception as exc:
+        LOGGER.exception(
+            "Unexpected historical fetch failure: symbol=%s timeframe=%s",
+            symbol,
+            timeframe,
+            extra={"event": "market.historical.unexpected"},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service temporarily unavailable",
+        ) from exc
 
 
 @router.get(

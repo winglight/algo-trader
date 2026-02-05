@@ -1,4 +1,5 @@
 import type { OrderItem } from '@features/dashboard/types';
+import { DEFAULT_MARKET_TIMEZONE } from '@utils/timezone';
 import { listOrders } from './ordersApi';
 
 export interface PnLCalendarTrade {
@@ -26,6 +27,56 @@ const resolveDateTime = (value?: string | null): string | null => {
   return parsed.toISOString();
 };
 
+const marketDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: DEFAULT_MARKET_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+});
+
+const formatDateInMarketTimezone = (value: Date): string | null => {
+  const parts = marketDateFormatter.formatToParts(value);
+  const year = parts.find((part) => part.type === 'year')?.value;
+  const month = parts.find((part) => part.type === 'month')?.value;
+  const day = parts.find((part) => part.type === 'day')?.value;
+  if (!year || !month || !day) {
+    return null;
+  }
+  return `${year}-${month}-${day}`;
+};
+
+const shiftDateKey = (dateKey: string, offsetDays: number): string => {
+  const [yearRaw, monthRaw, dayRaw] = dateKey.split('-');
+  const year = Number(yearRaw);
+  const month = Number(monthRaw);
+  const day = Number(dayRaw);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return dateKey;
+  }
+  const shifted = new Date(Date.UTC(year, month - 1, day));
+  shifted.setUTCDate(shifted.getUTCDate() + offsetDays);
+  return shifted.toISOString().slice(0, 10);
+};
+
+// Futures sessions can open on Sunday evening; attribute weekend fills to the nearest business day.
+const normalizeBusinessTradeDate = (dateKey: string): string => {
+  const [yearRaw, monthRaw, dayRaw] = dateKey.split('-');
+  const year = Number(yearRaw);
+  const month = Number(monthRaw);
+  const day = Number(dayRaw);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return dateKey;
+  }
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  if (weekday === 0) {
+    return shiftDateKey(dateKey, 1);
+  }
+  if (weekday === 6) {
+    return shiftDateKey(dateKey, -1);
+  }
+  return dateKey;
+};
+
 const resolveOrderDateTime = (order: OrderItem): string | null => {
   const candidates = [order.executedAt, order.updatedAt, order.createdAt, resolveRawDateTime(order)];
   for (const candidate of candidates) {
@@ -41,11 +92,17 @@ const resolveTradeDate = (dateTime: string | null): string => {
   if (!dateTime) {
     return '';
   }
-  // Robustly handle ISO strings or YYYY-MM-DD strings without timezone shifting
-  if (dateTime.includes('T')) {
-    return dateTime.split('T')[0];
+  if (!dateTime.includes('T')) {
+    return normalizeBusinessTradeDate(dateTime);
   }
-  return dateTime;
+  const parsed = new Date(dateTime);
+  if (!Number.isNaN(parsed.valueOf())) {
+    const dateKey = formatDateInMarketTimezone(parsed);
+    if (dateKey) {
+      return normalizeBusinessTradeDate(dateKey);
+    }
+  }
+  return normalizeBusinessTradeDate(dateTime.split('T')[0]);
 };
 
 const resolveRawOpenDateTime = (order: OrderItem): string | null => {

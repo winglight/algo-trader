@@ -66,7 +66,7 @@ SELECTED_ENV_SOURCE=""
 pids=()
 pid_names=()
 
-RELOAD_ENABLED=1
+RELOAD_ENABLED=0
 
 SERVICE_ORDER=(
   market_data
@@ -218,6 +218,21 @@ get_service_fallback_env() {
   esac
 }
 
+get_service_default_log() {
+  case "$1" in
+    api) echo "${project_root}/logs/algo_trader_backend/algo_trader_backend.log" ;;
+    account) echo "${project_root}/logs/account_service/account_service.log" ;;
+    orders) echo "${project_root}/logs/orders_service/orders_service.log" ;;
+    market_data) echo "${project_root}/logs/market_data_service/market_data_service.log" ;;
+    risk) echo "${project_root}/logs/risk_service/risk_service.log" ;;
+    strategy) echo "${project_root}/logs/strategy_service/strategy_service.log" ;;
+    optimizer) echo "${project_root}/logs/optimizer_service/optimizer_service.log" ;;
+    ai_model_ops) echo "${project_root}/logs/ai_model_ops_service/ai_model_ops_service.log" ;;
+    news) echo "${project_root}/logs/news_service/news_service.log" ;;
+    *) return 1 ;;
+  esac
+}
+
 info() {
   printf '%s\n' "[backend] $*" || true
 }
@@ -264,6 +279,15 @@ normalise_service_name() {
 ensure_python() {
   if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
     echo "Python interpreter not found: $PYTHON_BIN" >&2
+    exit 1
+  fi
+  if ! "$PYTHON_BIN" - <<'PY' >/dev/null 2>&1
+import sys
+raise SystemExit(0 if sys.version_info >= (3, 11) else 1)
+PY
+  then
+    echo "Python 3.11+ is required by backend services (detected: $("$PYTHON_BIN" -V 2>/dev/null || echo unknown))" >&2
+    echo "Hint: conda activate py311, or set BACKEND_PYTHON to a Python 3.11+ interpreter." >&2
     exit 1
   fi
 }
@@ -564,6 +588,147 @@ stop_services_by_port() {
   return 1
 }
 
+stop_services_by_logs() {
+  if ! command -v lsof >/dev/null 2>&1; then
+    warn "lsof command not found; cannot scan for orphan service processes by log file"
+    return 1
+  fi
+
+  local stopped_any=0
+  local service
+  for service in "${SERVICE_ORDER[@]}"; do
+    local log_file
+    log_file="$(get_service_default_log "$service" 2>/dev/null || true)"
+    if [ -z "$log_file" ] || [ ! -f "$log_file" ]; then
+      continue
+    fi
+
+    local -a log_pids=()
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      log_pids+=("$pid")
+    done < <(lsof -t -c python -- "$log_file" 2>/dev/null | sort -u || true)
+
+    if [ "${#log_pids[@]}" -eq 0 ]; then
+      continue
+    fi
+
+    local display
+    display="$(get_service_display_name "$service")"
+    local pid
+    for pid in "${log_pids[@]}"; do
+      if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+        continue
+      fi
+      if ! kill -0 "$pid" >/dev/null 2>&1; then
+        continue
+      fi
+      stopped_any=1
+      info "Force stopping ${display} orphan process from log file (PID $pid)"
+      kill -9 "$pid" >/dev/null 2>&1 || true
+    done
+  done
+
+  if [ "$stopped_any" -eq 1 ]; then
+    info "Backend orphan processes tied to service logs have been cleared"
+    return 0
+  fi
+
+  return 1
+}
+
+cleanup_service_log_orphans() {
+  local key="$1"
+  local port="$2"
+  local display="$3"
+
+  if ! command -v lsof >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local service_log=""
+  service_log="$(get_service_default_log "$key" 2>/dev/null || true)"
+  if [ -z "$service_log" ] || [ ! -f "$service_log" ]; then
+    return 0
+  fi
+
+  local -a log_pids=()
+  while IFS= read -r pid; do
+    [ -z "$pid" ] && continue
+    log_pids+=("$pid")
+  done < <(lsof -t -c python -- "$service_log" 2>/dev/null | sort -u || true)
+  if [ "${#log_pids[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  local -a port_pids=()
+  if [ -n "$port" ]; then
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      port_pids+=("$pid")
+    done < <(get_port_pids "$port")
+  fi
+
+  local reclaimed=0
+  local pid
+  for pid in "${log_pids[@]}"; do
+    if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      continue
+    fi
+    if ! kill -0 "$pid" >/dev/null 2>&1; then
+      continue
+    fi
+
+    local on_service_port=0
+    if [ "${#port_pids[@]}" -gt 0 ]; then
+      local port_pid
+      for port_pid in "${port_pids[@]}"; do
+        if [ "$port_pid" = "$pid" ]; then
+          on_service_port=1
+          break
+        fi
+      done
+    fi
+    if [ "$on_service_port" -eq 1 ]; then
+      continue
+    fi
+
+    reclaimed=1
+    warn "Reclaiming orphan ${display} process tied to ${service_log} (PID $pid)"
+    kill_pid_group "$pid"
+  done
+
+  if [ "$reclaimed" -eq 0 ]; then
+    return 0
+  fi
+
+  for pid in "${log_pids[@]}"; do
+    if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      continue
+    fi
+    if ! kill -0 "$pid" >/dev/null 2>&1; then
+      continue
+    fi
+
+    local on_service_port=0
+    if [ "${#port_pids[@]}" -gt 0 ]; then
+      local port_pid
+      for port_pid in "${port_pids[@]}"; do
+        if [ "$port_pid" = "$pid" ]; then
+          on_service_port=1
+          break
+        fi
+      done
+    fi
+    if [ "$on_service_port" -eq 1 ]; then
+      continue
+    fi
+
+    warn "Force killing orphan ${display} process (PID $pid)"
+    kill -9 "$pid" >/dev/null 2>&1 || true
+  done
+}
+
 stop_single_service() {
   local key="$1"
   local display
@@ -600,6 +765,15 @@ stop_single_service() {
         esac
       done < <(ss -ltnp 2>/dev/null || true)
     fi
+  fi
+
+  local service_log=""
+  service_log="$(get_service_default_log "$key" 2>/dev/null || true)"
+  if [ -n "$service_log" ] && [ -f "$service_log" ] && command -v lsof >/dev/null 2>&1; then
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      pids_to_stop+=("$pid")
+    done < <(lsof -t -c python -- "$service_log" 2>/dev/null | sort -u || true)
   fi
 
   if [ "${#pids_to_stop[@]}" -gt 0 ]; then
@@ -813,6 +987,9 @@ run_service() {
   local host
   host="$(get_service_host "$key")"
 
+  if [ "$key" = "market_data" ]; then
+    cleanup_service_log_orphans "$key" "$port" "$display"
+  fi
   ensure_port_available "$key" "$display" "$port"
 
   generate_service_env() {
@@ -1023,7 +1200,7 @@ start_strategy_watchdog() {
 
   info "Starting strategy watchdog (delay=${delay}s, interval=${interval}s)..."
 
-  "$PYTHON_BIN" tools/strategy_watchdog.py \
+  BACKEND_PYTHON="$PYTHON_BIN" "$PYTHON_BIN" tools/strategy_watchdog.py \
     --dom-threshold "$dom_threshold" \
     --bar-threshold "$bar_threshold" \
     --restart-mode "${WATCHDOG_RESTART_MODE:-auto}" \
@@ -1061,7 +1238,7 @@ start_service_watchdog() {
 
   info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures})..."
 
-  "$PYTHON_BIN" tools/service_watchdog.py \
+  BACKEND_PYTHON="$PYTHON_BIN" "$PYTHON_BIN" tools/service_watchdog.py \
     --services "$targets" \
     --interval "$interval" \
     --startup-delay "$delay" \
@@ -1142,8 +1319,8 @@ monitor_services() {
         else
           warn "$name exited with status $status"
         fi
-        unset 'pids[i]'
-        unset 'pid_names[i]'
+        pids[$i]=""
+        pid_names[$i]=""
       fi
     done
     pids=("${pids[@]}")
@@ -1268,6 +1445,7 @@ esac
 if [ "$command" = "stop" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
+  stop_services_by_logs || true
   stop_multiprocessing_orphans || true
   exit 0
 fi
@@ -1276,6 +1454,7 @@ if [ "$command" = "reload" ]; then
   info "Reloading all backend services"
   stop_services_from_file || true
   stop_services_by_port || true
+  stop_services_by_logs || true
   stop_multiprocessing_orphans || true
   command="start"
 fi
@@ -1283,6 +1462,7 @@ fi
 if [ "$command" = "restart" ]; then
   stop_services_from_file || true
   stop_services_by_port || true
+  stop_services_by_logs || true
   stop_multiprocessing_orphans || true
   command="start"
 fi

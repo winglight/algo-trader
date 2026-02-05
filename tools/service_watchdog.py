@@ -85,7 +85,7 @@ def _save_state(payload: Mapping[str, Any]) -> None:
 
 def _log(message: str) -> None:
     now = _utc_now().isoformat()
-    print(f"[service-watchdog] {now} {message}")
+    print(f"[service-watchdog] {now} {message}", flush=True)
 
 
 @dataclass(frozen=True)
@@ -243,14 +243,16 @@ def _restart_service(
     if not command:
         return False, "missing restart command"
     try:
+        # Restart commands may daemonize/background child processes (e.g. uvicorn
+        # launched by backend.sh). Using PIPE here can block until all descendants
+        # close inherited fds, causing false watchdog timeouts.
         result = subprocess.run(
             command,
             shell=True,
             check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=timeout,
-            text=True,
         )
     except subprocess.TimeoutExpired:
         return False, f"restart timeout>{timeout:.1f}s"
@@ -260,10 +262,7 @@ def _restart_service(
     if result.returncode == 0:
         return True, None
 
-    detail = (result.stderr or result.stdout or "").strip()
-    if not detail:
-        detail = f"exit={result.returncode}"
-    return False, detail
+    return False, f"exit={result.returncode}"
 
 
 async def _run_once(

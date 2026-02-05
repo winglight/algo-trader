@@ -500,6 +500,12 @@ def _config_from_discovery(
     )
 
 
+def _canonical_service_name(name: str) -> str:
+    """Normalize service naming variants (e.g. market_data vs market-data)."""
+
+    return name.strip().lower().replace("_", "-")
+
+
 def _merge_managed_services_with_discovery(
     base: tuple[ManagedServiceConfig, ...],
     discovered: Mapping[str, ServiceInstance | None],
@@ -509,14 +515,23 @@ def _merge_managed_services_with_discovery(
 
     merged: list[ManagedServiceConfig] = []
     seen: set[str] = set()
+    discovered_by_canonical: dict[str, tuple[str, ServiceInstance | None]] = {}
+    for discovered_name, instance in discovered.items():
+        canonical_name = _canonical_service_name(discovered_name)
+        discovered_by_canonical.setdefault(
+            canonical_name, (discovered_name, instance)
+        )
     for config in base:
-        seen.add(config.name)
-        merged.append(_merge_managed_service_config(config, discovered.get(config.name)))
+        canonical_name = _canonical_service_name(config.name)
+        seen.add(canonical_name)
+        discovered_entry = discovered_by_canonical.get(canonical_name)
+        instance = discovered_entry[1] if discovered_entry is not None else None
+        merged.append(_merge_managed_service_config(config, instance))
 
-    for name, instance in discovered.items():
-        if name in seen:
+    for canonical_name, (discovered_name, instance) in discovered_by_canonical.items():
+        if canonical_name in seen:
             continue
-        created = _config_from_discovery(name, instance)
+        created = _config_from_discovery(discovered_name, instance)
         if created is not None:
             merged.append(created)
 
@@ -530,12 +545,19 @@ def _service_url_from_discovery(
 ) -> str | None:
     """Resolve a service URL preferring discovery entries when available."""
 
-    if name in discovered:
-        instance = discovered.get(name)
-        if instance is None:
-            return None
+    instance = discovered.get(name)
+    if name not in discovered:
+        canonical_name = _canonical_service_name(name)
+        for discovered_name, discovered_instance in discovered.items():
+            if _canonical_service_name(discovered_name) == canonical_name:
+                instance = discovered_instance
+                break
+
+    if instance is not None:
         url = build_service_url(instance)
         return url or None
+    if name in discovered:
+        return None
 
     return fallback or None
 
