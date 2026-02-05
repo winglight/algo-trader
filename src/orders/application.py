@@ -306,6 +306,8 @@ def create_app(
 
         redis_client = None
         registrar: ServiceRegistrar | None = None
+        registration_config: ServiceRegistrationConfig | None = None
+        background_tasks: list[asyncio.Task[None]] = []
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -313,6 +315,11 @@ def create_app(
                 raise RuntimeError(
                     "Redis support is required but the dependency is not available."
                 ) from exc
+            except Exception:
+                LOGGER.exception(
+                    "Failed to initialise Redis client; orders service will continue and retry in background"
+                )
+                redis_client = None
             app.state.redis_client = redis_client
             if publisher is None:
                 publisher_obj = PubSubChannel(resources.redis_manager)
@@ -320,7 +327,7 @@ def create_app(
                 publisher_obj = publisher
             if settings.service_registry_enabled:
                 if hasattr(resources.redis_manager, "get_client"):
-                    registration = ServiceRegistrationConfig(
+                    registration_config = ServiceRegistrationConfig(
                         name=settings.service_registry_name,
                         registry_key=settings.service_registry_key,
                         url=settings.service_registry_url,
@@ -330,15 +337,56 @@ def create_app(
                         metadata=_build_registration_metadata(settings),
                         heartbeat_interval=settings.service_registry_heartbeat,
                     )
-                    registrar = ServiceRegistrar(
-                        resources.redis_manager,
-                        registration,
-                        retry_attempts=settings.service_registry_registration_attempts,
-                    )
                 else:  # pragma: no cover - defensive branch for stubs
                     LOGGER.warning(
                         "Redis manager does not expose get_client(); skipping service discovery registration",
                     )
+
+            if redis_client is not None and registration_config is not None:
+                registrar = ServiceRegistrar(
+                    resources.redis_manager,
+                    registration_config,
+                    retry_attempts=settings.service_registry_registration_attempts,
+                )
+                try:
+                    await registrar.start()
+                    app.state.service_registrar = registrar
+                except Exception:
+                    LOGGER.exception("Failed to start orders service registrar")
+                    registrar = None
+
+            async def _bootstrap_redis() -> None:
+                nonlocal registrar
+                delay = 1.0
+                max_delay = 30.0
+                while True:
+                    ok = await resources.redis_manager.ensure_connected()
+                    if ok:
+                        try:
+                            app.state.redis_client = await resources.redis_manager.get_client()
+                        except Exception:
+                            await asyncio.sleep(0.5)
+                            continue
+                        if (
+                            registration_config is not None
+                            and settings.service_registry_enabled
+                            and registrar is None
+                        ):
+                            registrar = ServiceRegistrar(
+                                resources.redis_manager,
+                                registration_config,
+                                retry_attempts=settings.service_registry_registration_attempts,
+                            )
+                            try:
+                                await registrar.start()
+                                app.state.service_registrar = registrar
+                            except Exception:
+                                LOGGER.exception("Failed to start orders service registrar")
+                        break
+                    await asyncio.sleep(delay)
+                    delay = min(max_delay, delay * 2)
+
+            background_tasks.append(asyncio.create_task(_bootstrap_redis()))
         else:
             publisher_obj = publisher
 
@@ -383,15 +431,15 @@ def create_app(
 
         await service.startup()
 
-        if registrar is not None:
-            await registrar.start()
-            app.state.service_registrar = registrar
-
         try:
             yield
         except asyncio.CancelledError:
             LOGGER.info("Orders service lifespan cancelled; shutting down")
         finally:
+            for task in background_tasks:
+                task.cancel()
+            if background_tasks:
+                await asyncio.gather(*background_tasks, return_exceptions=True)
             await service.shutdown()
             if registrar is not None:
                 try:
