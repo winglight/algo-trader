@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import inspect
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 
@@ -652,10 +654,14 @@ class BaseStrategy:
         current_position = getattr(self, "_current_position", None)
         if callable(current_position):
             try:
-                resolved = float(current_position())
+                resolved = self._resolve_maybe_awaitable_float(
+                    current_position(),
+                    default=0.0,
+                    label=f"{self.name}.current_position",
+                )
             except Exception:
                 resolved = 0.0
-            if abs(resolved) > 1e-9:
+            if resolved is not None and abs(resolved) > 1e-9:
                 return abs(resolved)
         if fallback_quantity is None:
             return 0.0
@@ -711,6 +717,64 @@ class BaseStrategy:
             "metadata": payload_metadata,
         }
         return order_payload, exit_label
+
+    # ------------------------------------------------------------------
+    def _schedule_background_task(
+        self,
+        awaitable: Awaitable[Any],
+        *,
+        label: str = "background task",
+    ) -> None:
+        try:
+            task = asyncio.ensure_future(awaitable)
+        except RuntimeError:
+            return
+
+        def _consume(task_ref: asyncio.Future[Any]) -> None:
+            try:
+                task_ref.result()
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                self.logger.debug("%s failed", label, exc_info=True)
+
+        task.add_done_callback(_consume)
+
+    def _resolve_maybe_awaitable_float(
+        self,
+        value: Any,
+        *,
+        default: float | None = 0.0,
+        label: str = "value",
+    ) -> float | None:
+        if inspect.isawaitable(value):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                try:
+                    return float(asyncio.run(value))
+                except Exception:
+                    if inspect.iscoroutine(value) and hasattr(value, "close"):
+                        try:
+                            value.close()
+                        except Exception:
+                            pass
+                    return default
+            else:
+                if asyncio.isfuture(value):
+                    self._schedule_background_task(value, label=label)
+                elif inspect.iscoroutine(value) and hasattr(value, "close"):
+                    try:
+                        value.close()
+                    except Exception:
+                        pass
+                else:
+                    self._schedule_background_task(value, label=label)
+                return default
+        try:
+            return float(value)
+        except Exception:
+            return default
 
     # ------------------------------------------------------------------
     def _coerce_float(self, value: Any, *, default: float | None = None) -> float | None:

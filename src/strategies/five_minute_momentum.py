@@ -1185,7 +1185,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         
         if callable(provider):
             try:
-                return float(provider(self.symbol))
+                resolved = self._resolve_maybe_awaitable_float(
+                    provider(self.symbol),
+                    default=0.0,
+                    label=f"{self.name}.position_provider",
+                )
+                return float(resolved or 0.0)
             except Exception:
                 pass
 
