@@ -61,6 +61,7 @@ def _default_content() -> str:
         "ORDERS_SERVICE_REGISTRY_HEARTBEAT": orders_settings.service_registry_heartbeat,
         "ORDERS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": orders_settings.service_registry_registration_attempts,
         "ORDERS_AUTO_CONFIGURE_IB": 1,
+        "ORDERS_SYNC_TIMEOUT_SECONDS": orders_settings.sync_timeout_seconds,
     }
 
     for key, value in computed_values.items():

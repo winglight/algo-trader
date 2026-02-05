@@ -54,12 +54,22 @@ class OrdersServiceSettings:
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
     max_unmatched_update_age_seconds: float = 43200.0
+    sync_timeout_seconds: float = 30.0
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _coerce_float(value: str | None, *, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
 
 
 def _stringify_env_value(value: object) -> str:
@@ -107,6 +117,7 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
         "ORDERS_MAX_UNMATCHED_UPDATE_AGE_SECONDS": defaults.max_unmatched_update_age_seconds,
+        "ORDERS_SYNC_TIMEOUT_SECONDS": defaults.sync_timeout_seconds,
     }
 
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
@@ -256,10 +267,12 @@ def load_orders_settings(
             )
             or None
         ),
-        max_unmatched_update_age_seconds=float(
-            env_map.get(
-                "ORDERS_MAX_UNMATCHED_UPDATE_AGE_SECONDS",
-                str(defaults.max_unmatched_update_age_seconds),
-            )
+        max_unmatched_update_age_seconds=_coerce_float(
+            env_map.get("ORDERS_MAX_UNMATCHED_UPDATE_AGE_SECONDS"),
+            default=defaults.max_unmatched_update_age_seconds,
+        ),
+        sync_timeout_seconds=_coerce_float(
+            env_map.get("ORDERS_SYNC_TIMEOUT_SECONDS"),
+            default=defaults.sync_timeout_seconds,
         ),
     )
