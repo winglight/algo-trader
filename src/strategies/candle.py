@@ -1882,6 +1882,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return False
 
         is_replay = getattr(self, "_history_replay_in_progress", False)
+        if is_replay:
+            self.logger.warning(
+                "Order suppressed during history replay for strategy %s", self.name
+            )
+            self._telemetry_log(
+                "Order suppressed during history replay",
+                tone="warning",
+            )
+            self._record_order_block(
+                "history_replay",
+                message="History replay suppressing new order",
+            )
+            return False
 
         cooldown = max(0.0, float(self.cooldown_seconds))
         if not is_replay and cooldown > 0.0 and now_monotonic < self._cooldown_until and not is_exit_like:

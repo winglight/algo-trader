@@ -4725,19 +4725,26 @@ class StrategyServiceResources:
                 )
                 client = self.account_client
                 if client is not None:
-                    try:
-                        status = await client.subscribe()
-                    except Exception:
-                        LOGGER.warning(
-                            "Failed to subscribe to account service updates; positions may be stale",
-                            exc_info=True,
-                        )
-                    else:
-                        LOGGER.info(
-                            "Account service subscription status: %s (subscriptions=%s)",
-                            getattr(status, "status", "unknown"),
-                            getattr(status, "subscriptions", "unknown"),
-                        )
+                    async def _subscribe_account_updates() -> None:
+                        try:
+                            status = await client.subscribe()
+                        except Exception:
+                            LOGGER.warning(
+                                "Failed to subscribe to account service updates; positions may be stale",
+                                exc_info=True,
+                            )
+                        else:
+                            LOGGER.info(
+                                "Account service subscription status: %s (subscriptions=%s)",
+                                getattr(status, "status", "unknown"),
+                                getattr(status, "subscriptions", "unknown"),
+                            )
+
+                    # Fire-and-forget to avoid blocking service startup on account connectivity.
+                    asyncio.create_task(
+                        _subscribe_account_updates(),
+                        name="strategy-account-subscribe",
+                    )
         finally:
             self._position_subscriber_starting = False
 
