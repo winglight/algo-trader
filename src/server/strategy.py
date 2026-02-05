@@ -9,6 +9,7 @@ import random
 from datetime import datetime, time
 from typing import Any, Mapping
 from contextlib import suppress
+import time as time_module
 
 from urllib.parse import quote
 import logging
@@ -412,6 +413,10 @@ class StrategyServiceClient:
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
         self._unavailable_handler = unavailable_handler
+        self._unavailable_until = 0.0
+        self._unavailable_base_backoff = max(0.5, self._retry_backoff)
+        self._unavailable_backoff = self._unavailable_base_backoff
+        self._unavailable_max_backoff = 30.0
 
     async def aclose(self) -> None:
         client = self._client
@@ -469,6 +474,8 @@ class StrategyServiceClient:
         if normalized == self._base_url:
             return False
         self._base_url = normalized
+        self._unavailable_until = 0.0
+        self._unavailable_backoff = self._unavailable_base_backoff
         client = self._client
         client_loop = self._client_loop
         self._client = None
@@ -1248,6 +1255,13 @@ class StrategyServiceClient:
             raise StrategyServiceUnavailable(
                 "Strategy service base URL is not configured"
             )
+        now = time_module.monotonic()
+        if now < self._unavailable_until:
+            retry_after = max(0.0, self._unavailable_until - now)
+            raise StrategyServiceUnavailable(
+                "Strategy service temporarily unavailable "
+                f"(retry_after={retry_after:.1f}s)"
+            )
         client = await self._ensure_client()
         request_kwargs: dict[str, Any] = {}
         if params is not None:
@@ -1292,14 +1306,22 @@ class StrategyServiceClient:
                             except Exception:
                                 pass
                     try:
-                        LOGGER.exception(
-                            "strategy.client.unavailable method=%s path=%s base_url=%s",
+                        LOGGER.warning(
+                            "strategy.client.unavailable method=%s path=%s base_url=%s error=%s",
                             method,
                             path,
                             self._base_url,
+                            type(exc).__name__,
                         )
                     except Exception:
                         pass
+                    self._unavailable_until = (
+                        time_module.monotonic() + self._unavailable_backoff
+                    )
+                    self._unavailable_backoff = min(
+                        self._unavailable_max_backoff,
+                        max(self._unavailable_base_backoff, self._unavailable_backoff * 2.0),
+                    )
                     error_message = (
                         "Strategy service request failed "
                         f"(method={method} path={path} base_url={self._base_url}): {exc}"
@@ -1324,6 +1346,9 @@ class StrategyServiceClient:
                     pass
                 if delay > 0:
                     await asyncio.sleep(delay)
+        if response is not None:
+            self._unavailable_until = 0.0
+            self._unavailable_backoff = self._unavailable_base_backoff
         if response is None:
             raise StrategyServiceUnavailable("Strategy service request failed")
 
