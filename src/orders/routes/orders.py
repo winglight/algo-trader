@@ -4,6 +4,8 @@
 from typing import Any, List
 
 from datetime import datetime, timezone, timedelta
+import asyncio
+import logging
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -22,6 +24,7 @@ __all__ = ["router"]
 
 
 router = APIRouter(tags=["orders"])
+LOGGER = logging.getLogger(__name__)
 
 
 class OrderSubmissionPayload(BaseModel):
@@ -315,13 +318,29 @@ async def cancel_all_orders(
 @router.post("/orders/sync", summary="Synchronize order status with IB")
 async def sync_orders(request: Request) -> dict[str, Any]:
     service = _get_service(request)
+    settings = getattr(request.app.state, "settings", None)
+    timeout_seconds = getattr(settings, "sync_timeout_seconds", None)
+    if timeout_seconds is None:
+        timeout_seconds = 30.0
+    else:
+        try:
+            timeout_seconds = float(timeout_seconds)
+        except (TypeError, ValueError):
+            timeout_seconds = 30.0
     try:
-        updated = await service.sync_with_broker(
-            lookback=timedelta(days=2),
-            match_window=timedelta(days=2),
-            include_stale=True,
+        updated = await asyncio.wait_for(
+            service.sync_with_broker(
+                lookback=timedelta(days=2),
+                match_window=timedelta(days=2),
+                include_stale=True,
+            ),
+            timeout=timeout_seconds,
         )
-    except Exception:
+    except asyncio.TimeoutError:
+        LOGGER.warning("orders.sync.timeout")
+        updated = []
+    except Exception as exc:
+        LOGGER.exception("orders.sync.failed", exc_info=exc)
         updated = []
     return {
         "updated": [record.as_dict() for record in updated],
