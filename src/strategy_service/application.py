@@ -1705,12 +1705,16 @@ def create_app(
                 try:
                     await resources.stop_position_subscriber()
                     LOGGER.info("Position subscriber stopped successfully")
+                except asyncio.CancelledError:
+                    LOGGER.info("Position subscriber shutdown cancelled; continuing teardown")
                 except Exception:
                     LOGGER.exception("Failed to stop position subscriber")
             if resources.account_snapshot_listener is not None:
                 try:
                     await resources.stop_account_snapshot_listener()
                     LOGGER.info("Account snapshot listener stopped successfully")
+                except asyncio.CancelledError:
+                    LOGGER.info("Account snapshot listener shutdown cancelled; continuing teardown")
                 except Exception:
                     LOGGER.exception("Failed to stop account snapshot listener")
             if resources.subscription_coordinator is not None:

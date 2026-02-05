@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -15,6 +16,7 @@ from src.server.services import (
 )
 
 router = APIRouter(prefix="/services", tags=["services"])
+LOGGER = logging.getLogger(__name__)
 
 
 def _get_health_checker(request: Request) -> ServiceHealthChecker:
@@ -138,6 +140,52 @@ def _restart_result_to_dict(result: RestartResult) -> dict[str, object]:
     return payload
 
 
+async def _publish_restart_notification(
+    request: Request,
+    *,
+    service_name: str,
+    succeeded: bool,
+    reason: str,
+    error: str | None = None,
+    source: str = "api:manual",
+) -> None:
+    manager = getattr(request.app.state, "notifications", None)
+    if manager is None:
+        return
+    occurred_at = datetime.now(timezone.utc)
+    status_text = "成功" if succeeded else "失败"
+    message = (
+        f"{service_name} 服务触发重启，结果：{status_text}。"
+        f"时间：{occurred_at.isoformat()}。原因：{reason}"
+    )
+    if error:
+        message = f"{message}。错误：{error}"
+    try:
+        notification = await manager.push(
+            message,
+            level="warning" if not succeeded else "info",
+            category="system",
+            title="服务重启通知",
+            metadata={
+                "service": service_name,
+                "status": "succeeded" if succeeded else "failed",
+                "reason": reason,
+                "error": error,
+                "source": source,
+                "timestamp": occurred_at.isoformat(),
+            },
+        )
+        hub = getattr(request.app.state, "websocket_hub", None)
+        if hub is not None:
+            await hub.broadcast("notifications", notification.to_dict())
+    except Exception:
+        LOGGER.warning(
+            "Failed to publish restart notification for service=%s",
+            service_name,
+            exc_info=True,
+        )
+
+
 @router.post(
     "/{service_name}/restart",
     summary="Restart a managed service",
@@ -147,12 +195,28 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
     controller = _get_controller(request)
     try:
         result = await controller.restart_service(service_name)
+        await _publish_restart_notification(
+            request,
+            service_name=service_name,
+            succeeded=result.return_code == 0,
+            reason="manual restart request",
+            error=None if result.return_code == 0 else (result.stderr or result.detail),
+            source="api:manual",
+        )
     except ServiceNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Service '{service_name}' is not registered",
         ) from exc
     except RestartError as exc:
+        await _publish_restart_notification(
+            request,
+            service_name=service_name,
+            succeeded=False,
+            reason="manual restart request",
+            error=str(exc),
+            source="api:manual",
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
@@ -164,5 +228,14 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
 async def restart_all_services(request: Request) -> dict[str, object]:
     controller = _get_controller(request)
     results = await controller.restart_all()
+    for result in results:
+        await _publish_restart_notification(
+            request,
+            service_name=result.service.name,
+            succeeded=result.return_code == 0,
+            reason="manual restart-all request",
+            error=None if result.return_code == 0 else (result.stderr or result.detail),
+            source="api:manual-bulk",
+        )
     payloads = [_restart_result_to_dict(result) for result in results]
     return {"results": payloads}

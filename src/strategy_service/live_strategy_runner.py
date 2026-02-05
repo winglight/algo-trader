@@ -18,7 +18,7 @@ __all__ = ["PredictiveRuntimeConfig", "PredictiveLiveStrategyRunner"]
 
 @dataclass(frozen=True)
 class PredictiveRuntimeConfig:
-    """Runtime configuration extracted from ``strategy_service.yml``."""
+    """Runtime configuration for predictive strategies."""
 
     result_channel: str
     activation_channel: str

@@ -54,12 +54,9 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.strategy
     image: algo-trader/strategy-service:integration
-    environment:
-      - STRATEGY_SERVICE_CONFIG=/app/config/strategy_service.yml
     ports:
       - "8104:8104"
     volumes:
-      - ../config/strategy_service.yml:/app/config/strategy_service.yml:ro
       - ../logs:/app/logs
       - ../data:/app/data
     depends_on:
