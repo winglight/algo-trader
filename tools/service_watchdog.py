@@ -158,6 +158,34 @@ class HealthResult:
     latency_ms: float | None
 
 
+def _restore_states(
+    states_payload: Any,
+    *,
+    reset_failures: bool = True,
+) -> tuple[dict[str, ServiceState], int]:
+    states: dict[str, ServiceState] = {}
+    reset_count = 0
+    if not isinstance(states_payload, Mapping):
+        return states, reset_count
+
+    for name, payload in states_payload.items():
+        if not isinstance(name, str) or not isinstance(payload, Mapping):
+            continue
+        state = ServiceState.from_payload(payload)
+        if reset_failures:
+            # Do not inherit cooldown windows across watchdog process restarts.
+            state.last_restart_at = None
+        if reset_failures and state.failures > 0:
+            # Failures are only meaningful for one watchdog process lifetime.
+            state.failures = 0
+            state.last_checked_at = None
+            state.last_error = None
+            state.last_status_code = None
+            reset_count += 1
+        states[name] = state
+    return states, reset_count
+
+
 def _normalize_restart_mode(value: str | None) -> str | None:
     if value is None:
         return None
@@ -472,6 +500,17 @@ async def _run_once(
                 )
                 continue
 
+        restart_desc = (
+            f"docker://{target.docker_container}"
+            if target.restart_mode == "docker" or (
+                target.restart_mode == "auto" and target.docker_container
+            )
+            else shlex.quote(target.restart_command or "")
+        )
+        _log(
+            f"{target.name} triggering restart via {restart_desc} "
+            f"(timeout={restart_timeout:.1f}s)"
+        )
         ok, reason = await asyncio.to_thread(
             _restart_service, target, timeout=restart_timeout
         )
@@ -514,6 +553,54 @@ async def _run_once(
             state.last_restart_error = reason or "unknown error"
 
 
+async def _await_startup_readiness(
+    *,
+    targets: Sequence[ServiceTarget],
+    timeout: float,
+    interval: float,
+    max_wait: float,
+) -> None:
+    if max_wait <= 0 or not targets:
+        return
+
+    started_at = time.monotonic()
+    pending = {target.name for target in targets}
+    total = len(pending)
+
+    while pending:
+        checks = [asyncio.create_task(_check_health(target, timeout)) for target in targets]
+        results = await asyncio.gather(*checks, return_exceptions=True)
+        for target, raw_result in zip(targets, results):
+            if target.name not in pending:
+                continue
+            if isinstance(raw_result, Exception):
+                continue
+            if raw_result.healthy:
+                pending.discard(target.name)
+
+        if not pending:
+            _log("startup readiness reached; all services reported healthy at least once")
+            return
+
+        elapsed = time.monotonic() - started_at
+        remaining = max_wait - elapsed
+        sample = ", ".join(sorted(pending)[:3])
+        suffix = "..." if len(pending) > 3 else ""
+        _log(
+            "startup readiness pending "
+            f"{len(pending)}/{total} service(s): {sample}{suffix}; "
+            f"remaining_wait={max(0.0, remaining):.1f}s"
+        )
+        if remaining <= 0:
+            _log(
+                "startup readiness wait timed out; entering active monitoring with "
+                "failure counters enabled"
+            )
+            return
+        sleep_for = min(max(0.5, interval), remaining)
+        await asyncio.sleep(sleep_for)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Watch service /healthz endpoints and restart on repeated failures."
@@ -538,6 +625,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float,
         default=float(os.getenv("SERVICE_WATCHDOG_STARTUP_DELAY", "15")),
         help="Delay before first check in seconds.",
+    )
+    parser.add_argument(
+        "--startup-max-wait",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_STARTUP_MAX_WAIT", "300")),
+        help=(
+            "Additional startup readiness window in seconds. During this phase, "
+            "watchdog waits for each service to be healthy at least once before "
+            "counting failures."
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -583,15 +680,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     post_restart_grace = max(0.0, float(args.post_restart_grace))
     interval = float(args.interval)
     startup_delay = max(0.0, float(args.startup_delay))
+    startup_max_wait = max(0.0, float(args.startup_max_wait))
 
     loaded = _load_state()
-    states_payload = loaded.get("services")
-    states: dict[str, ServiceState] = {}
-    if isinstance(states_payload, Mapping):
-        for name, payload in states_payload.items():
-            if not isinstance(name, str) or not isinstance(payload, Mapping):
-                continue
-            states[name] = ServiceState.from_payload(payload)
+    states, reset_count = _restore_states(loaded.get("services"), reset_failures=True)
+    if reset_count > 0:
+        _log(f"reset persisted failure counters for {reset_count} service(s) on startup")
 
     _log(
         "watching targets: "
@@ -602,6 +696,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if startup_delay > 0:
             _log(f"startup delay {startup_delay:.1f}s")
             await asyncio.sleep(startup_delay)
+        if startup_max_wait > 0:
+            _log(
+                "startup readiness wait enabled "
+                f"(max_wait={startup_max_wait:.1f}s)"
+            )
+            await _await_startup_readiness(
+                targets=targets,
+                timeout=timeout,
+                interval=max(1.0, interval),
+                max_wait=startup_max_wait,
+            )
 
         while True:
             await _run_once(

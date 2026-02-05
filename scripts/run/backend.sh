@@ -41,6 +41,19 @@ Environment overrides:
   BACKEND_WATCHDOG_ENABLED    Enable both watchdogs (default: 1)
   STRATEGY_WATCHDOG_ENABLED   Enable strategy stream watchdog (default: 1)
   SERVICE_WATCHDOG_ENABLED    Enable service /healthz watchdog (default: 1)
+  SERVICE_WATCHDOG_STARTUP_MAX_WAIT
+                              Max seconds to wait for startup readiness before
+                              enabling failure counting (default: 300)
+  BACKEND_EXIT_RESTART_ENABLED
+                              Restart a service process when it exits (default: 1)
+  BACKEND_EXIT_RESTART_BASE_DELAY
+                              Initial restart backoff in seconds (default: 2)
+  BACKEND_EXIT_RESTART_MAX_DELAY
+                              Max restart backoff in seconds (default: 60)
+  BACKEND_EXIT_RESTART_STABLE_WINDOW
+                              Reset restart backoff after this many stable seconds (default: 90)
+  BACKEND_EXIT_RESTART_ON_TERM
+                              Also restart on intentional TERM/INT exits (130/143); default: 0
   SERVICE_WATCHDOG_SERVICES   Override health/restart targets:
                               name|health_url|restart_command;...
 
@@ -65,6 +78,10 @@ SELECTED_ENV_SOURCE=""
 
 pids=()
 pid_names=()
+pid_keys=()
+
+service_restart_failures=()
+service_last_start_epoch=()
 
 RELOAD_ENABLED=0
 
@@ -79,6 +96,140 @@ SERVICE_ORDER=(
   news
   api
 )
+
+service_index() {
+  local key="$1"
+  local i
+  for ((i = 0; i < ${#SERVICE_ORDER[@]}; i++)); do
+    if [ "${SERVICE_ORDER[$i]}" = "$key" ]; then
+      echo "$i"
+      return 0
+    fi
+  done
+  echo "-1"
+  return 1
+}
+
+display_name_to_service_key() {
+  local display="$1"
+  case "$display" in
+    "API Gateway") echo "api" ;;
+    "Account Service") echo "account" ;;
+    "Orders Service") echo "orders" ;;
+    "Market Data Service") echo "market_data" ;;
+    "Risk Service") echo "risk" ;;
+    "Strategy Service") echo "strategy" ;;
+    "Optimizer Service") echo "optimizer" ;;
+    "AI Model Ops Service") echo "ai_model_ops" ;;
+    "News Service") echo "news" ;;
+    "Strategy Watchdog") echo "strategy_watchdog" ;;
+    "Service Watchdog") echo "service_watchdog" ;;
+    *) echo "" ;;
+  esac
+}
+
+record_service_start() {
+  local key="$1"
+  local idx
+  idx="$(service_index "$key" 2>/dev/null || true)"
+  if [ -z "$idx" ] || [ "$idx" -lt 0 ]; then
+    return 0
+  fi
+  service_last_start_epoch[$idx]="$(date +%s)"
+}
+
+next_service_restart_backoff_seconds() {
+  local key="$1"
+  local idx
+  idx="$(service_index "$key" 2>/dev/null || true)"
+  if [ -z "$idx" ] || [ "$idx" -lt 0 ]; then
+    echo "1"
+    return 0
+  fi
+
+  local now
+  now="$(date +%s)"
+  local stable_window="${BACKEND_EXIT_RESTART_STABLE_WINDOW:-90}"
+  local base_delay="${BACKEND_EXIT_RESTART_BASE_DELAY:-2}"
+  local max_delay="${BACKEND_EXIT_RESTART_MAX_DELAY:-60}"
+
+  local failures="${service_restart_failures[$idx]:-0}"
+  local last_start="${service_last_start_epoch[$idx]:-0}"
+  if [ "$last_start" -gt 0 ] && [ $((now - last_start)) -ge "$stable_window" ]; then
+    failures=0
+  fi
+
+  local delay="$base_delay"
+  local step=0
+  while [ "$step" -lt "$failures" ]; do
+    delay=$((delay * 2))
+    if [ "$delay" -ge "$max_delay" ]; then
+      delay="$max_delay"
+      break
+    fi
+    step=$((step + 1))
+  done
+
+  service_restart_failures[$idx]=$((failures + 1))
+  echo "$delay"
+}
+
+is_service_key() {
+  case "$1" in
+    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+service_has_running_instance() {
+  local key="$1"
+  local i
+  for ((i = 0; i < ${#pids[@]}; i++)); do
+    local pid="${pids[$i]:-}"
+    local pid_key="${pid_keys[$i]:-}"
+    if [ -z "$pid" ] || [ "$pid_key" != "$key" ]; then
+      continue
+    fi
+    if kill -0 "$pid" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+
+  local port
+  port="$(get_service_port "$key" 2>/dev/null || true)"
+  if [ -z "$port" ]; then
+    return 1
+  fi
+
+  local probe_pid
+  while IFS= read -r probe_pid; do
+    [ -z "$probe_pid" ] && continue
+    if kill -0 "$probe_pid" >/dev/null 2>&1; then
+      return 0
+    fi
+  done < <(get_port_pids "$port")
+
+  return 1
+}
+
+compact_process_arrays() {
+  local -a new_pids=()
+  local -a new_names=()
+  local -a new_keys=()
+  local i
+  for ((i = 0; i < ${#pids[@]}; i++)); do
+    local pid="${pids[$i]:-}"
+    if [ -z "$pid" ]; then
+      continue
+    fi
+    new_pids+=("$pid")
+    new_names+=("${pid_names[$i]:-PID $pid}")
+    new_keys+=("${pid_keys[$i]:-}")
+  done
+  pids=("${new_pids[@]}")
+  pid_names=("${new_names[@]}")
+  pid_keys=("${new_keys[@]}")
+}
 
 PID_FILE="${project_root}/logs/backend.pids"
 
@@ -115,6 +266,7 @@ persist_pid_file() {
   : >"$PID_FILE"
   local i
   for ((i = 0; i < ${#pids[@]}; i++)); do
+    [ -z "${pids[$i]:-}" ] && continue
     printf '%s:%s\n' "${pids[$i]}" "${pid_names[$i]}" >>"$PID_FILE"
   done
 }
@@ -865,7 +1017,12 @@ stop_single_service() {
 restart_single_service() {
   local key="$1"
   stop_single_service "$key"
-  run_service "$key" background
+  if ! run_service "$key" background; then
+    local display_failed
+    display_failed="$(get_service_display_name "$key")"
+    warn "Failed to restart ${display_failed}; will retry later"
+    return 1
+  fi
   local display
   display="$(get_service_display_name "$key")"
   local count="${#pids[@]}"
@@ -876,6 +1033,7 @@ restart_single_service() {
       append_pid_entry "$new_pid" "$display"
     fi
   fi
+  return 0
 }
 
 stop_multiprocessing_orphans() {
@@ -950,7 +1108,7 @@ ensure_port_available() {
     upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
     warn "${display} port ${port} already in use (PID(s): ${port_pids[*]})"
     warn "Run ./scripts/run/backend.sh stop to clear backend services or set BACKEND_${upper_key}_PORT to another port"
-    exit 1
+    return 1
   fi
 }
 
@@ -1022,6 +1180,10 @@ run_service() {
   local module
   module="$(get_service_module "$key" 2>/dev/null || true)"
   if [ -z "$module" ]; then
+    if [ "$mode" = "background" ]; then
+      warn "Unknown service: $key"
+      return 1
+    fi
     echo "Unknown service: $key" >&2
     exit 1
   fi
@@ -1036,7 +1198,9 @@ run_service() {
   if [ "$key" = "market_data" ]; then
     cleanup_service_log_orphans "$key" "$port" "$display"
   fi
-  ensure_port_available "$key" "$display" "$port"
+  if ! ensure_port_available "$key" "$display" "$port"; then
+    return 1
+  fi
 
   generate_service_env() {
     case "$1" in
@@ -1089,10 +1253,18 @@ run_service() {
       env_source="default"
     fi
     if [ -z "$env_file" ]; then
+      if [ "$mode" = "background" ]; then
+        warn "API Gateway requires an environment file at $required_env"
+        return 1
+      fi
       echo "API Gateway requires an environment file at $required_env" >&2
       exit 1
     fi
     if [ "$env_source" = "example" ]; then
+      if [ "$mode" = "background" ]; then
+        warn "API Gateway must not use the example environment; copy ${required_env}.example to ${required_env}"
+        return 1
+      fi
       echo "API Gateway must not use the example environment; copy ${required_env}.example to ${required_env}" >&2
       exit 1
     fi
@@ -1147,6 +1319,8 @@ run_service() {
     local pid=$!
     pids+=("$pid")
     pid_names+=("$display")
+    pid_keys+=("$key")
+    record_service_start "$key"
   else
     (
       set -euo pipefail
@@ -1160,9 +1334,13 @@ run_service() {
 start_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     if [ "$#" -gt 0 ]; then
-      run_service "$key" background "$@"
+      if ! run_service "$key" background "$@"; then
+        warn "Failed to start $(get_service_display_name "$key"); continuing startup"
+      fi
     else
-      run_service "$key" background
+      if ! run_service "$key" background; then
+        warn "Failed to start $(get_service_display_name "$key"); continuing startup"
+      fi
     fi
     sleep 3
   done
@@ -1173,9 +1351,13 @@ start_selected_services_in_background() {
     case "$key" in
       api|account|orders|market_data|risk|strategy)
         if [ "$#" -gt 0 ]; then
-          run_service "$key" background "$@"
+          if ! run_service "$key" background "$@"; then
+            warn "Failed to start $(get_service_display_name "$key"); continuing startup"
+          fi
         else
-          run_service "$key" background
+          if ! run_service "$key" background; then
+            warn "Failed to start $(get_service_display_name "$key"); continuing startup"
+          fi
         fi
         sleep 5
         ;;
@@ -1196,9 +1378,13 @@ start_main_services_in_background() {
   )
   for key in "${main_order[@]}"; do
     if [ "$#" -gt 0 ]; then
-      run_service "$key" background "$@"
+      if ! run_service "$key" background "$@"; then
+        warn "Failed to start $(get_service_display_name "$key"); continuing startup"
+      fi
     else
-      run_service "$key" background
+      if ! run_service "$key" background; then
+        warn "Failed to start $(get_service_display_name "$key"); continuing startup"
+      fi
     fi
     sleep 3
   done
@@ -1258,6 +1444,7 @@ start_strategy_watchdog() {
   if kill -0 "$pid" >/dev/null 2>&1; then
     pids+=("$pid")
     pid_names+=("Strategy Watchdog")
+    pid_keys+=("strategy_watchdog")
     append_pid_entry "$pid" "Strategy Watchdog"
   fi
 }
@@ -1272,6 +1459,7 @@ start_service_watchdog() {
   esac
 
   local delay="${SERVICE_WATCHDOG_STARTUP_DELAY:-20}"
+  local startup_max_wait="${SERVICE_WATCHDOG_STARTUP_MAX_WAIT:-300}"
   local interval="${SERVICE_WATCHDOG_INTERVAL:-20}"
   local timeout="${SERVICE_WATCHDOG_TIMEOUT:-3}"
   local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-3}"
@@ -1288,6 +1476,7 @@ start_service_watchdog() {
     --services "$targets" \
     --interval "$interval" \
     --startup-delay "$delay" \
+    --startup-max-wait "$startup_max_wait" \
     --timeout "$timeout" \
     --max-failures "$max_failures" \
     --restart-timeout "$restart_timeout" \
@@ -1297,6 +1486,7 @@ start_service_watchdog() {
   if kill -0 "$pid" >/dev/null 2>&1; then
     pids+=("$pid")
     pid_names+=("Service Watchdog")
+    pid_keys+=("service_watchdog")
     append_pid_entry "$pid" "Service Watchdog"
   fi
 }
@@ -1337,14 +1527,22 @@ sync_pids_from_pid_file() {
       fi
     done
     if [ "$exists" -eq 0 ]; then
+      local key_from_name
+      key_from_name="$(display_name_to_service_key "${name:-}")"
       pids+=("$pid")
       pid_names+=("${name:-PID $pid}")
+      pid_keys+=("$key_from_name")
+      if is_service_key "$key_from_name"; then
+        record_service_start "$key_from_name"
+      fi
     fi
   done <"$PID_FILE"
 }
 
 monitor_services() {
   local status=0
+  local auto_restart_enabled="${BACKEND_EXIT_RESTART_ENABLED:-1}"
+  local restart_on_term="${BACKEND_EXIT_RESTART_ON_TERM:-0}"
   while true; do
     sleep 1
     sync_pids_from_pid_file
@@ -1360,17 +1558,65 @@ monitor_services() {
         status=$?
         set -e
         local name="${pid_names[$i]:-PID $pid}"
+        local key="${pid_keys[$i]:-}"
         if [ "$status" -eq 0 ]; then
           warn "$name stopped"
         else
           warn "$name exited with status $status"
         fi
+
+        local should_restart=0
+        case "$(printf '%s' "$auto_restart_enabled" | tr '[:upper:]' '[:lower:]')" in
+          0|false|no|off)
+            should_restart=0
+            ;;
+          *)
+            if is_service_key "$key"; then
+              should_restart=1
+            fi
+            ;;
+        esac
+
+        local intentional_exit=0
+        case "$status" in
+          130|143)
+            intentional_exit=1
+            ;;
+        esac
+        case "$(printf '%s' "$restart_on_term" | tr '[:upper:]' '[:lower:]')" in
+          1|true|yes|on)
+            intentional_exit=0
+            ;;
+        esac
+
+        if [ "$should_restart" -eq 1 ] && [ "$intentional_exit" -eq 1 ]; then
+          info "${name} exit status ${status} treated as intentional; skip auto-restart"
+        elif [ "$should_restart" -eq 1 ]; then
+          if service_has_running_instance "$key"; then
+            info "${name} already has another running instance; skip auto-restart"
+          else
+            local delay
+            delay="$(next_service_restart_backoff_seconds "$key")"
+            warn "${name} will auto-restart in ${delay}s"
+            sleep "$delay"
+            if service_has_running_instance "$key"; then
+              info "${name} recovered during backoff; skip auto-restart"
+            else
+              if restart_single_service "$key"; then
+                info "${name} auto-restart triggered"
+              else
+                warn "${name} auto-restart command failed; watchdog will retry"
+              fi
+            fi
+          fi
+        fi
+
         pids[$i]=""
         pid_names[$i]=""
+        pid_keys[$i]=""
       fi
     done
-    pids=("${pids[@]}")
-    pid_names=("${pid_names[@]}")
+    compact_process_arrays
     if [ "${#pids[@]}" -eq 0 ]; then
       return "$status"
     fi
@@ -1585,7 +1831,10 @@ case "$command" in
       exit $?
     fi
     if [ -n "$restart_single_service_target" ]; then
-      restart_single_service "$command"
+      if ! restart_single_service "$command"; then
+        trap - EXIT INT TERM
+        exit 1
+      fi
       trap - EXIT INT TERM
       exit 0
     fi

@@ -25,6 +25,7 @@ from typing import (
     Sequence,
     TYPE_CHECKING,
 )
+from concurrent.futures import CancelledError as _ThreadCancelledError
 from concurrent.futures import Future as _ThreadFuture
 
 from .discovery import discover_strategy_templates
@@ -148,6 +149,8 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
 def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> None:
     try:
         future.result()
+    except _ThreadCancelledError:
+        LOGGER.debug("%s (cancelled)", context)
     except Exception:
         LOGGER.exception(context)
 

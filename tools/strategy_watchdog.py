@@ -78,6 +78,31 @@ def _save_state(state: Mapping[str, Any]) -> None:
         pass
 
 
+def _env_truthy(value: str | None) -> bool:
+    text = (value or "").strip().lower()
+    return text in {"1", "true", "yes", "on"}
+
+
+def _reset_persisted_failures_on_start() -> None:
+    if _env_truthy(os.getenv("WATCHDOG_CARRY_FAILURES")):
+        return
+    state = _load_state()
+    raw_failures = state.get("failures")
+    try:
+        failures = int(raw_failures or 0)
+    except (TypeError, ValueError):
+        failures = 0
+    if failures <= 0:
+        return
+    state["failures"] = 0
+    state["last_failure_at"] = None
+    state["next_resync_at"] = None
+    _save_state(state)
+    print(
+        f"[watchdog] reset persisted failures on startup: {failures} -> 0"
+    )
+
+
 @dataclass
 class StrategyStreamState:
     identifier: str
@@ -559,6 +584,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Delay in seconds before first check (default: 0)",
     )
     args = parser.parse_args(argv)
+    _reset_persisted_failures_on_start()
 
     async def _run_loop() -> None:
         if args.startup_delay > 0:
