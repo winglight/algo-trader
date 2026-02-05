@@ -16,12 +16,40 @@ from scripts.env._env_shared import load_env_file, render_env_template
 TEMPLATE_PATH = ROOT_DIR / ".env.example"
 OUTPUT_PATH = ROOT_DIR / ".env"
 
+_LEGACY_APP_MANAGED_SERVICES = (
+    "strategy|http://localhost:8104/healthz|./scripts/run/backend.sh restart strategy|"
+    "logs/strategy_service/strategy_service.log|restart_mode=command"
+)
+
+# Keys that should follow new template defaults when the current value is a known
+# legacy default produced by older templates.
+_MIGRATION_FROM_LEGACY_DEFAULTS: dict[str, str] = {
+    "APP_MANAGED_SERVICES": _LEGACY_APP_MANAGED_SERVICES,
+}
+
+
+def _apply_legacy_default_migrations(
+    template_values: dict[str, str],
+    current_values: dict[str, str],
+) -> dict[str, str]:
+    migrated = dict(current_values)
+    for key, legacy_value in _MIGRATION_FROM_LEGACY_DEFAULTS.items():
+        if key not in template_values:
+            continue
+        current_value = migrated.get(key)
+        if current_value is None:
+            continue
+        if current_value.strip() == legacy_value:
+            migrated.pop(key, None)
+    return migrated
+
 
 def generate_root_env(output_path: Path = OUTPUT_PATH) -> str:
     """Render the project `.env` file preserving local overrides."""
 
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     current_values = load_env_file(OUTPUT_PATH, keep_quotes=True)
+    current_values = _apply_legacy_default_migrations(template_values, current_values)
 
     merged_values = dict(template_values)
     merged_values.update(current_values)

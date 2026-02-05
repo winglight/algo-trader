@@ -103,6 +103,8 @@ class ServiceState:
     last_status_code: int | None = None
     last_restart_at: datetime | None = None
     restart_count: int = 0
+    last_restart_ok: bool | None = None
+    last_restart_error: str | None = None
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "ServiceState":
@@ -117,6 +119,16 @@ class ServiceState:
             ),
             last_restart_at=_parse_timestamp(payload.get("last_restart_at")),
             restart_count=max(0, int(payload.get("restart_count") or 0)),
+            last_restart_ok=(
+                bool(payload.get("last_restart_ok"))
+                if payload.get("last_restart_ok") is not None
+                else None
+            ),
+            last_restart_error=(
+                str(payload.get("last_restart_error"))
+                if payload.get("last_restart_error")
+                else None
+            ),
         )
 
     def to_payload(self) -> dict[str, Any]:
@@ -127,6 +139,8 @@ class ServiceState:
             "last_status_code": self.last_status_code,
             "last_restart_at": self.last_restart_at.isoformat() if self.last_restart_at else None,
             "restart_count": self.restart_count,
+            "last_restart_ok": self.last_restart_ok,
+            "last_restart_error": self.last_restart_error,
         }
 
 
@@ -260,6 +274,7 @@ async def _run_once(
     max_failures: int,
     restart_timeout: float,
     restart_cooldown: float,
+    post_restart_grace: float,
 ) -> None:
     checks = [asyncio.create_task(_check_health(target, timeout)) for target in targets]
     results = await asyncio.gather(*checks, return_exceptions=True)
@@ -320,15 +335,33 @@ async def _run_once(
         state.restart_count += 1
 
         if ok:
-            _log(
-                f"{target.name} restarted by command: {shlex.quote(target.restart_command)}"
-            )
-            state.failures = 0
-            state.last_error = None
+            _log(f"{target.name} restart command succeeded, validating health...")
+            if post_restart_grace > 0:
+                await asyncio.sleep(post_restart_grace)
+            check_after_restart = await _check_health(target, timeout)
+            if check_after_restart.healthy:
+                _log(
+                    f"{target.name} restarted by command: {shlex.quote(target.restart_command)}"
+                )
+                state.failures = 0
+                state.last_error = None
+                state.last_restart_ok = True
+                state.last_restart_error = None
+            else:
+                detail = (
+                    f"post-restart health failed status={check_after_restart.status_code} "
+                    f"error={check_after_restart.error}"
+                )
+                _log(f"{target.name} restart validation failed: {detail}")
+                state.last_restart_ok = False
+                state.last_restart_error = detail
+                state.last_error = detail
         else:
             _log(
                 f"{target.name} restart failed: {reason or 'unknown error'}"
             )
+            state.last_restart_ok = False
+            state.last_restart_error = reason or "unknown error"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -380,6 +413,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=float(os.getenv("SERVICE_WATCHDOG_RESTART_COOLDOWN", "180")),
         help="Minimum seconds between restarts for the same service.",
     )
+    parser.add_argument(
+        "--post-restart-grace",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_POST_RESTART_GRACE", "8")),
+        help="Seconds to wait before health validation after restart.",
+    )
     args = parser.parse_args(argv)
 
     targets = _parse_services(args.services)
@@ -391,6 +430,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     timeout = max(0.2, float(args.timeout))
     restart_timeout = max(1.0, float(args.restart_timeout))
     restart_cooldown = max(0.0, float(args.restart_cooldown))
+    post_restart_grace = max(0.0, float(args.post_restart_grace))
     interval = float(args.interval)
     startup_delay = max(0.0, float(args.startup_delay))
 
@@ -421,6 +461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_failures=max_failures,
                 restart_timeout=restart_timeout,
                 restart_cooldown=restart_cooldown,
+                post_restart_grace=post_restart_grace,
             )
             _save_state(
                 {
@@ -435,6 +476,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "max_failures": max_failures,
                         "restart_timeout": restart_timeout,
                         "restart_cooldown": restart_cooldown,
+                        "post_restart_grace": post_restart_grace,
                     },
                 }
             )

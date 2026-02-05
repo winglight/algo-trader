@@ -610,6 +610,34 @@ stop_single_service() {
         kill_pid_group "$pid"
       fi
     done
+    for pid in "${pids_to_stop[@]}"; do
+      if kill -0 "$pid" >/dev/null 2>&1; then
+        wait_for_pid_exit "$pid" || true
+      fi
+    done
+    for pid in "${pids_to_stop[@]}"; do
+      if kill -0 "$pid" >/dev/null 2>&1; then
+        warn "Force killing ${display} (PID $pid)"
+        kill -9 "$pid" >/dev/null 2>&1 || true
+      fi
+    done
+  fi
+
+  if [ -n "$port" ]; then
+    local -a remaining_port_pids=()
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      remaining_port_pids+=("$pid")
+    done < <(get_port_pids "$port")
+    if [ "${#remaining_port_pids[@]}" -gt 0 ]; then
+      local pid
+      for pid in "${remaining_port_pids[@]}"; do
+        if kill -0 "$pid" >/dev/null 2>&1; then
+          warn "Force reclaiming ${display} port ${port} from PID $pid"
+          kill -9 "$pid" >/dev/null 2>&1 || true
+        fi
+      done
+    fi
   fi
   remove_pid_entries_by_name "$display"
 }
@@ -620,9 +648,13 @@ restart_single_service() {
   run_service "$key" background
   local display
   display="$(get_service_display_name "$key")"
-  local new_pid="${pids[-1]}"
-  if [ -n "$new_pid" ]; then
-    append_pid_entry "$new_pid" "$display"
+  local count="${#pids[@]}"
+  if [ "$count" -gt 0 ]; then
+    local idx=$((count - 1))
+    local new_pid="${pids[$idx]}"
+    if [ -n "$new_pid" ]; then
+      append_pid_entry "$new_pid" "$display"
+    fi
   fi
 }
 
@@ -985,6 +1017,9 @@ start_strategy_watchdog() {
   local interval="${WATCHDOG_INTERVAL:-60}"
   local dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
   local bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
+  local log_file="${project_root}/logs/strategy_watchdog.log"
+
+  mkdir -p "${project_root}/logs"
 
   info "Starting strategy watchdog (delay=${delay}s, interval=${interval}s)..."
 
@@ -994,7 +1029,7 @@ start_strategy_watchdog() {
     --restart-mode "${WATCHDOG_RESTART_MODE:-auto}" \
     --max-failures "${WATCHDOG_MAX_FAILURES:-3}" \
     --interval "$interval" \
-    --startup-delay "$delay" >/dev/null 2>&1 &
+    --startup-delay "$delay" >>"$log_file" 2>&1 &
 
   local pid=$!
   if kill -0 "$pid" >/dev/null 2>&1; then
@@ -1020,6 +1055,9 @@ start_service_watchdog() {
   local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"
   local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-180}"
   local targets="${SERVICE_WATCHDOG_SERVICES:-$(build_service_watchdog_targets)}"
+  local log_file="${project_root}/logs/service_watchdog.log"
+
+  mkdir -p "${project_root}/logs"
 
   info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures})..."
 
@@ -1030,7 +1068,7 @@ start_service_watchdog() {
     --timeout "$timeout" \
     --max-failures "$max_failures" \
     --restart-timeout "$restart_timeout" \
-    --restart-cooldown "$restart_cooldown" >/dev/null 2>&1 &
+    --restart-cooldown "$restart_cooldown" >>"$log_file" 2>&1 &
 
   local pid=$!
   if kill -0 "$pid" >/dev/null 2>&1; then
@@ -1319,6 +1357,7 @@ case "$command" in
     fi
     if [ -n "$restart_single_service_target" ]; then
       restart_single_service "$command"
+      trap - EXIT INT TERM
       exit 0
     fi
     if [ "${1:-}" = "start" ]; then
