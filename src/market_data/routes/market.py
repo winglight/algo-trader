@@ -722,7 +722,7 @@ async def get_historical(
         raise
     except HTTPException:
         raise
-    except Exception as exc:
+    except Exception:
         LOGGER.exception(
             "Unexpected historical query failure: symbol=%s timeframe=%s source=%s",
             symbol,

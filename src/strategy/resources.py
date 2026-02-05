@@ -10,6 +10,7 @@ import re
 import time
 import threading
 import math
+import httpx
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -118,6 +119,49 @@ LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_OWNER_ID = "strategy-service"
 
 _FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
+
+
+@dataclass(slots=True)
+class ThresholdModelHttpClient:
+    endpoint: str
+    timeout: float = 0.25
+    auth_token: str | None = None
+
+    def __post_init__(self) -> None:
+        self.endpoint = self.endpoint.strip()
+        self.timeout = max(0.0, float(self.timeout))
+        if self.auth_token is not None:
+            token = self.auth_token.strip()
+            self.auth_token = token or None
+
+    def predict_thresholds(self, features: Mapping[str, float]) -> Mapping[str, float]:
+        if not self.endpoint:
+            return {}
+        headers: dict[str, str] = {}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        timeout = self.timeout or None
+        payload = {"features": dict(features)}
+        with httpx.Client(timeout=timeout) as client:
+            response = client.post(self.endpoint, json=payload, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+        if not isinstance(data, Mapping):
+            return {}
+        candidate = data.get("thresholds") if "thresholds" in data else data
+        if not isinstance(candidate, Mapping):
+            return {}
+        result: dict[str, float] = {}
+        for key, value in candidate.items():
+            if not isinstance(key, str):
+                continue
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(numeric):
+                result[key] = numeric
+        return result
 _MONTH_TO_CODE: dict[int, str] = {
     1: "F",
     2: "G",
@@ -4760,6 +4804,13 @@ class StrategyServiceResources:
         if client is not None:
             try:
                 await client.unsubscribe()
+            except asyncio.CancelledError:
+                # Shutdown cancellation can interrupt downstream unsubscribe;
+                # avoid propagating and terminating lifespan teardown.
+                LOGGER.debug(
+                    "Account unsubscribe cancelled during shutdown; skipping",
+                    exc_info=True,
+                )
             except Exception:
                 LOGGER.debug(
                     "Failed to unsubscribe from account service updates",
@@ -4872,6 +4923,24 @@ class StrategyServiceResources:
             self.shared_dependencies["news_signal_provider"] = (
                 runner.news_signal_provider
             )
+
+    def _ensure_threshold_model_client(
+        self, settings: "StrategyServiceSettings | None"
+    ) -> None:
+        if settings is None:
+            return
+        endpoint = getattr(settings, "threshold_model_endpoint", None)
+        if isinstance(endpoint, str):
+            endpoint = endpoint.strip()
+        if endpoint:
+            timeout = getattr(settings, "threshold_model_timeout_seconds", 0.25)
+            auth_token = getattr(settings, "threshold_model_auth_token", None)
+            client = ThresholdModelHttpClient(
+                endpoint, timeout=timeout, auth_token=auth_token
+            )
+            self.shared_dependencies["threshold_model_client"] = client
+        else:
+            self.shared_dependencies.pop("threshold_model_client", None)
 
     def _resolve_market_data_endpoint_details(
         self,
@@ -5000,6 +5069,7 @@ class StrategyServiceResources:
         active_settings = settings or self._settings
         if active_settings is not None:
             self._ensure_predictive_runner(active_settings)
+            self._ensure_threshold_model_client(active_settings)
 
         self._ensure_market_data_bootstrapper(active_settings)
 

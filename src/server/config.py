@@ -84,7 +84,7 @@ class AppSettings:
     service_health_timeout: float = 2.0
     service_status_refresh_interval: float = 30.0
     metrics_queue_poll_interval: float = 5.0
-    service_restart_timeout: float = 30.0
+    service_restart_timeout: float = 120.0
     market_data_path: str = "data/market-data"
     market_data_preferred_symbol: str | None = None
     backfill_queue_name: str | None = None
@@ -655,9 +655,12 @@ def load_app_settings(
         env.get("METRICS_QUEUE_POLL_INTERVAL"),
         defaults.metrics_queue_poll_interval,
     )
-    service_restart_timeout = float(
-        env.get("SERVICE_RESTART_TIMEOUT", str(defaults.service_restart_timeout))
+    service_restart_timeout = _coerce_float(
+        env.get("SERVICE_RESTART_TIMEOUT"),
+        defaults.service_restart_timeout,
     )
+    if service_restart_timeout <= 0:
+        service_restart_timeout = defaults.service_restart_timeout
     service_discovery_enabled = env.get(
         "SERVICE_DISCOVERY_ENABLED",
         str(defaults.service_discovery_enabled),

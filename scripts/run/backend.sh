@@ -981,7 +981,9 @@ stop_single_service() {
       local pid="${entry%%:*}"
       local name="${entry#*:}"
       if [ "$name" = "$display" ]; then
-        pids_to_stop+=("$pid")
+        if pid_matches_service_module "$key" "$pid"; then
+          pids_to_stop+=("$pid")
+        fi
       fi
     done <"$PID_FILE"
   fi
@@ -1348,14 +1350,32 @@ run_service() {
   fi
 
   if [ "$mode" = "background" ]; then
+    local service_log=""
+    service_log="$(get_service_default_log "$key" 2>/dev/null || true)"
+    local redirect_output=0
+    if [ -z "$service_log" ]; then
+      service_log="${project_root}/logs/${key}.log"
+    fi
+    if [ ! -t 1 ] || [ ! -t 2 ]; then
+      redirect_output=1
+      mkdir -p "$(dirname "$service_log")"
+    fi
     (
       set -euo pipefail
       apply_env_files "$env_file"
       apply_service_runtime_defaults "$key"
-      if command -v setsid >/dev/null 2>&1; then
-        exec setsid "${uvicorn_cmd[@]}"
+      if [ "$redirect_output" -eq 1 ]; then
+        if command -v setsid >/dev/null 2>&1; then
+          exec setsid "${uvicorn_cmd[@]}" >>"$service_log" 2>&1
+        else
+          exec "${uvicorn_cmd[@]}" >>"$service_log" 2>&1
+        fi
       else
-        exec "${uvicorn_cmd[@]}"
+        if command -v setsid >/dev/null 2>&1; then
+          exec setsid "${uvicorn_cmd[@]}"
+        else
+          exec "${uvicorn_cmd[@]}"
+        fi
       fi
     ) &
     local pid=$!
@@ -1571,6 +1591,11 @@ sync_pids_from_pid_file() {
     if [ "$exists" -eq 0 ]; then
       local key_from_name
       key_from_name="$(display_name_to_service_key "${name:-}")"
+      if is_service_key "$key_from_name"; then
+        if ! pid_matches_service_module "$key_from_name" "$pid"; then
+          continue
+        fi
+      fi
       pids+=("$pid")
       pid_names+=("${name:-PID $pid}")
       pid_keys+=("$key_from_name")
@@ -1595,13 +1620,19 @@ monitor_services() {
         continue
       fi
       if ! kill -0 "$pid" >/dev/null 2>&1; then
+        local non_child_exit=0
         set +e
-        wait "$pid"
+        wait "$pid" 2>/dev/null
         status=$?
         set -e
+        if [ "$status" -eq 127 ]; then
+          non_child_exit=1
+        fi
         local name="${pid_names[$i]:-PID $pid}"
         local key="${pid_keys[$i]:-}"
-        if [ "$status" -eq 0 ]; then
+        if [ "$non_child_exit" -eq 1 ]; then
+          info "${name} is no longer running (not a child process); skipping exit-status handling"
+        elif [ "$status" -eq 0 ]; then
           warn "$name stopped"
         else
           warn "$name exited with status $status"
@@ -1631,7 +1662,25 @@ monitor_services() {
             ;;
         esac
 
-        if [ "$should_restart" -eq 1 ] && [ "$intentional_exit" -eq 1 ]; then
+        if [ "$non_child_exit" -eq 1 ] && [ "$should_restart" -eq 1 ]; then
+          if service_has_running_instance "$key"; then
+            info "${name} already has another running instance; skip auto-restart"
+          else
+            local delay
+            delay="$(next_service_restart_backoff_seconds "$key")"
+            warn "${name} has no running instance after stale PID detection; auto-restart in ${delay}s"
+            sleep "$delay"
+            if service_has_running_instance "$key"; then
+              info "${name} recovered during backoff; skip auto-restart"
+            else
+              if restart_single_service "$key"; then
+                info "${name} auto-restart triggered"
+              else
+                warn "${name} auto-restart command failed; watchdog will retry"
+              fi
+            fi
+          fi
+        elif [ "$should_restart" -eq 1 ] && [ "$intentional_exit" -eq 1 ]; then
           info "${name} exit status ${status} treated as intentional; skip auto-restart"
         elif [ "$should_restart" -eq 1 ]; then
           if service_has_running_instance "$key"; then

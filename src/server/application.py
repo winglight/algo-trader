@@ -98,6 +98,7 @@ from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs
 from .services import (
     ManagedServiceConfig,
+    RestartError,
     ServiceController,
     ServiceHealthChecker,
     ServiceRegistry,
@@ -957,6 +958,7 @@ def create_app(
                         max_size=max_size,
                         repository=notification_repository,
                         dispatcher=getattr(app.state, "notification_dispatcher", None),
+                        redis_manager=resources.redis_manager,
                     )
 
         if resources.redis_manager is not None and settings.websocket_channels:
@@ -1487,6 +1489,7 @@ def create_app(
 
     notifications = resources.notification_manager or NotificationManager(
         dispatcher=notification_dispatcher,
+        redis_manager=resources.redis_manager,
     )
     app.state.notifications = notifications
     app.state.ai_model_ops_event_store = resources.ai_model_ops_event_store
@@ -1773,9 +1776,58 @@ def create_app(
         restart_timeout=settings.service_restart_timeout,
     )
     app.state.service_controller = service_controller
+    
+    async def _publish_restart_notification(
+        *,
+        service_name: str,
+        succeeded: bool,
+        reason: str,
+        error: str | None = None,
+        source: str = "auto",
+    ) -> None:
+        manager = getattr(app.state, "notifications", None)
+        if manager is None:
+            return
+        occurred_at = datetime.now(timezone.utc)
+        status_text = "成功" if succeeded else "失败"
+        message = (
+            f"{service_name} 服务触发重启，结果：{status_text}。"
+            f"时间：{occurred_at.isoformat()}。原因：{reason}"
+        )
+        if error:
+            message = f"{message}。错误：{error}"
+        try:
+            notification = await manager.push(
+                message,
+                level="warning" if not succeeded else "info",
+                category="system",
+                title="服务重启通知",
+                metadata={
+                    "service": service_name,
+                    "status": "succeeded" if succeeded else "failed",
+                    "reason": reason,
+                    "error": error,
+                    "source": source,
+                    "timestamp": occurred_at.isoformat(),
+                },
+            )
+            hub = getattr(app.state, "websocket_hub", None)
+            if hub is not None:
+                await hub.broadcast("notifications", notification.to_dict())
+        except Exception:
+            LOGGER.warning(
+                "Failed to publish restart notification for service=%s",
+                service_name,
+                exc_info=True,
+            )
+
     strategy_restart_state = getattr(app.state, "strategy_restart_state", None)
     if not isinstance(strategy_restart_state, dict):
-        strategy_restart_state = {"last_attempt": 0.0, "in_flight": False}
+        strategy_restart_state = {
+            "next_attempt_after": 0.0,
+            "failure_count": 0,
+            "in_flight": False,
+        }
         app.state.strategy_restart_state = strategy_restart_state
 
     async def _handle_strategy_unavailable(
@@ -1788,30 +1840,82 @@ def create_app(
         if not isinstance(state, dict):
             return
         now = time.monotonic()
-        last_attempt = float(state.get("last_attempt", 0.0) or 0.0)
-        if state.get("in_flight") or (now - last_attempt) < 300.0:
+        next_attempt_after = float(state.get("next_attempt_after", 0.0) or 0.0)
+        if state.get("in_flight") or now < next_attempt_after:
             return
         state["in_flight"] = True
-        state["last_attempt"] = now
         try:
             await controller.restart_service("strategy")
+            state["failure_count"] = 0
+            state["next_attempt_after"] = now + 30.0
+            restart_reason = (
+                f"strategy client unavailable: {type(exc).__name__}"
+            )
+            await _publish_restart_notification(
+                service_name="strategy",
+                succeeded=True,
+                reason=restart_reason,
+                source="api:auto-recovery",
+            )
             LOGGER.warning(
                 "strategy.client.restart_triggered method=%s path=%s error=%s",
                 method,
                 path,
                 type(exc).__name__,
             )
-        except Exception:
+        except RestartError as restart_exc:
+            failure_count = int(state.get("failure_count", 0) or 0) + 1
+            state["failure_count"] = failure_count
+            backoff_delay = min(300.0, 5.0 * (2 ** max(0, failure_count - 1)))
+            state["next_attempt_after"] = now + backoff_delay
+            restart_reason = (
+                f"strategy client unavailable: {type(exc).__name__}"
+            )
+            await _publish_restart_notification(
+                service_name="strategy",
+                succeeded=False,
+                reason=restart_reason,
+                error=str(restart_exc),
+                source="api:auto-recovery",
+            )
             try:
                 LOGGER.warning(
-                    "strategy.client.restart_failed method=%s path=%s error=%s",
+                    "strategy.client.restart_failed method=%s path=%s error=%s "
+                    "retry_in=%.1fs attempts=%d reason=%s",
                     method,
                     path,
                     type(exc).__name__,
-                    exc_info=True,
+                    backoff_delay,
+                    failure_count,
+                    str(restart_exc),
                 )
             except Exception:
                 pass
+        except Exception:
+            failure_count = int(state.get("failure_count", 0) or 0) + 1
+            state["failure_count"] = failure_count
+            backoff_delay = min(300.0, 5.0 * (2 ** max(0, failure_count - 1)))
+            state["next_attempt_after"] = now + backoff_delay
+            restart_reason = (
+                f"strategy client unavailable: {type(exc).__name__}"
+            )
+            await _publish_restart_notification(
+                service_name="strategy",
+                succeeded=False,
+                reason=restart_reason,
+                error=str(exc),
+                source="api:auto-recovery",
+            )
+            LOGGER.warning(
+                "strategy.client.restart_failed method=%s path=%s error=%s "
+                "retry_in=%.1fs attempts=%d",
+                method,
+                path,
+                type(exc).__name__,
+                backoff_delay,
+                failure_count,
+                exc_info=True,
+            )
         finally:
             state["in_flight"] = False
 

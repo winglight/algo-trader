@@ -9,13 +9,18 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
-from typing import Any, Iterable, Sequence, TYPE_CHECKING
+from typing import Any, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
 
 if find_spec("database") is not None:  # pragma: no cover - optional package layout
     from database import BaseRepository
 else:  # pragma: no cover - fallback when executed as part of the src package
     from src.database import BaseRepository
+
+if find_spec("redis_client") is not None:  # pragma: no cover - optional package layout
+    from redis_client.manager import RedisClientManager
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.redis_client.manager import RedisClientManager
 
 __all__ = [
     "Notification",
@@ -30,6 +35,10 @@ if TYPE_CHECKING:  # pragma: no cover - used for typing only
 
 
 logger = logging.getLogger(__name__)
+
+_SYSTEM_NOTIFICATION_REDIS_KEY = "notifications:system"
+_SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
+_SYSTEM_NOTIFICATION_ID_PREFIX = "sys:"
 
 
 NOTIFICATIONS_SCHEMA = """
@@ -339,6 +348,9 @@ class NotificationManager:
         max_size: int = 200,
         repository: NotificationRepository | None = None,
         dispatcher: "NotificationDispatcher | None" = None,
+        redis_manager: RedisClientManager | None = None,
+        system_redis_key: str = _SYSTEM_NOTIFICATION_REDIS_KEY,
+        system_ttl_seconds: int = _SYSTEM_NOTIFICATION_TTL_SECONDS,
     ) -> None:
         self._max_size = max(1, max_size)
         self._notifications: deque[Notification] = deque()
@@ -346,6 +358,9 @@ class NotificationManager:
         self._repository = repository
         self._loaded = repository is None
         self._dispatcher = dispatcher
+        self._redis_manager = redis_manager
+        self._system_redis_key = (system_redis_key or _SYSTEM_NOTIFICATION_REDIS_KEY).strip()
+        self._system_ttl_seconds = max(60, int(system_ttl_seconds))
 
     async def push(
         self,
@@ -366,6 +381,16 @@ class NotificationManager:
             title=title,
             metadata=dict(metadata or {}),
         )
+        if self._use_redis_system_storage(notification.category):
+            notification.id = f"{_SYSTEM_NOTIFICATION_ID_PREFIX}{uuid4().hex}"
+            async with self._lock:
+                await self._append_system_notification_locked(notification)
+            if self._dispatcher is not None:
+                try:
+                    await self._dispatcher.dispatch(notification)
+                except Exception as exc:  # pragma: no cover - downstream integrations optional
+                    logger.warning("Notification dispatch error: %s", exc)
+            return notification
         if self._repository is not None:
             notification = await self._repository.create(notification)
         else:
@@ -396,6 +421,20 @@ class NotificationManager:
         await self._ensure_loaded()
         async with self._lock:
             items = list(self._notifications)
+            if self._use_redis_system_storage():
+                items.extend(await self._load_system_notifications_locked())
+        if items:
+            items.sort(key=lambda item: item.created_at, reverse=True)
+            unique: dict[str, Notification] = {}
+            deduped: list[Notification] = []
+            for item in items:
+                identifier = item.id or ""
+                if identifier and identifier in unique:
+                    continue
+                if identifier:
+                    unique[identifier] = item
+                deduped.append(item)
+            items = deduped
         if unread_only:
             items = [item for item in items if not item.read]
         if limit is not None and limit >= 0:
@@ -407,8 +446,18 @@ class NotificationManager:
 
         await self._ensure_loaded()
         async with self._lock:
-            total = len(self._notifications)
-            unread = sum(1 for item in self._notifications if not item.read)
+            items = list(self._notifications)
+            if self._use_redis_system_storage():
+                items.extend(await self._load_system_notifications_locked())
+            if items:
+                items.sort(key=lambda item: item.created_at, reverse=True)
+                dedup: dict[str, Notification] = {}
+                for item in items:
+                    key = item.id or f"{item.created_at.isoformat()}:{item.message}:{item.level}"
+                    dedup.setdefault(key, item)
+                items = list(dedup.values())
+            total = len(items)
+            unread = sum(1 for item in items if not item.read)
         return total, unread
 
     async def acknowledge(self, notification_id: str) -> Notification | None:
@@ -416,6 +465,22 @@ class NotificationManager:
 
         now = datetime.now(timezone.utc)
         await self._ensure_loaded()
+        if self._is_system_notification_id(notification_id):
+            async with self._lock:
+                system_items = await self._load_system_notifications_locked()
+                updated: Notification | None = None
+                for item in system_items:
+                    if item.id != notification_id:
+                        continue
+                    if not item.read:
+                        item.read = True
+                        item.read_at = now
+                    updated = item
+                    break
+                if updated is None:
+                    return None
+                await self._replace_system_notifications_locked(system_items)
+                return updated
         if self._repository is not None:
             await self._repository.acknowledge(notification_id, read_at=now)
         async with self._lock:
@@ -440,8 +505,25 @@ class NotificationManager:
         count = 0
         now = datetime.now(timezone.utc)
         await self._ensure_loaded()
+        system_ids = {item for item in ids if self._is_system_notification_id(item)}
+        if system_ids:
+            async with self._lock:
+                system_items = await self._load_system_notifications_locked()
+                changed = False
+                for item in system_items:
+                    if item.id not in system_ids or item.read:
+                        continue
+                    item.read = True
+                    item.read_at = now
+                    count += 1
+                    changed = True
+                if changed:
+                    await self._replace_system_notifications_locked(system_items)
+            ids = ids.difference(system_ids)
+            if not ids:
+                return count
         if self._repository is not None:
-            count = await self._repository.acknowledge_many(sorted(ids), read_at=now)
+            count += await self._repository.acknowledge_many(sorted(ids), read_at=now)
         async with self._lock:
             for item in self._notifications:
                 if item.id in ids and not item.read:
@@ -457,8 +539,21 @@ class NotificationManager:
         now = datetime.now(timezone.utc)
         count = 0
         await self._ensure_loaded()
+        if self._use_redis_system_storage():
+            async with self._lock:
+                system_items = await self._load_system_notifications_locked()
+                changed = False
+                for item in system_items:
+                    if item.read:
+                        continue
+                    item.read = True
+                    item.read_at = now
+                    count += 1
+                    changed = True
+                if changed:
+                    await self._replace_system_notifications_locked(system_items)
         if self._repository is not None:
-            count = await self._repository.acknowledge_all(read_at=now)
+            count += await self._repository.acknowledge_all(read_at=now)
         async with self._lock:
             for item in self._notifications:
                 if not item.read:
@@ -472,6 +567,15 @@ class NotificationManager:
         """Remove a notification if it exists."""
 
         await self._ensure_loaded()
+        if self._is_system_notification_id(notification_id):
+            async with self._lock:
+                system_items = await self._load_system_notifications_locked()
+                original_len = len(system_items)
+                system_items = [item for item in system_items if item.id != notification_id]
+                if len(system_items) == original_len:
+                    return False
+                await self._replace_system_notifications_locked(system_items)
+                return True
         removed = False
         if self._repository is not None:
             removed = await self._repository.remove(notification_id)
@@ -492,6 +596,8 @@ class NotificationManager:
             await self._repository.clear()
         async with self._lock:
             self._notifications.clear()
+            if self._use_redis_system_storage():
+                await self._clear_system_notifications_locked()
 
     async def _ensure_loaded(self) -> None:
         if self._repository is None or self._loaded:
@@ -502,3 +608,106 @@ class NotificationManager:
                 return
             self._notifications = deque(records)
             self._loaded = True
+
+    def _use_redis_system_storage(self, category: str | None = None) -> bool:
+        if self._redis_manager is None:
+            return False
+        if category is None:
+            return True
+        return str(category).strip().lower() == "system"
+
+    @staticmethod
+    def _is_system_notification_id(notification_id: str | None) -> bool:
+        if not notification_id:
+            return False
+        return str(notification_id).startswith(_SYSTEM_NOTIFICATION_ID_PREFIX)
+
+    @staticmethod
+    def _notification_from_payload(payload: Mapping[str, Any]) -> Notification:
+        created_at = _deserialize_datetime(payload.get("created_at")) or datetime.now(timezone.utc)
+        read_at = _deserialize_datetime(payload.get("read_at"))
+        metadata = payload.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        return Notification(
+            message=str(payload.get("message", "")),
+            level=str(payload.get("level", "info")),
+            category=str(payload.get("category", "general")),
+            title=payload.get("title"),
+            created_at=created_at,
+            read=bool(payload.get("read", False)),
+            read_at=read_at,
+            metadata=dict(metadata),
+            id=str(payload.get("id")) if payload.get("id") is not None else None,
+        )
+
+    async def _append_system_notification_locked(self, notification: Notification) -> None:
+        if self._redis_manager is None:
+            return
+        try:
+            client = await self._redis_manager.get_client()
+            payload = json.dumps(notification.to_dict(), ensure_ascii=False)
+            key = self._system_redis_key
+            pipe = client.pipeline()
+            pipe.lpush(key, payload)
+            pipe.ltrim(key, 0, self._max_size - 1)
+            pipe.expire(key, self._system_ttl_seconds)
+            await pipe.execute()
+        except Exception:
+            logger.warning("Failed to persist system notification to Redis", exc_info=True)
+
+    async def _load_system_notifications_locked(self) -> list[Notification]:
+        if self._redis_manager is None:
+            return []
+        try:
+            client = await self._redis_manager.get_client()
+            raw_items = await client.lrange(self._system_redis_key, 0, self._max_size - 1)
+        except Exception:
+            logger.warning("Failed to load system notifications from Redis", exc_info=True)
+            return []
+        items: list[Notification] = []
+        for raw in raw_items:
+            if isinstance(raw, bytes):
+                text = raw.decode("utf-8", errors="replace")
+            else:
+                text = str(raw)
+            try:
+                payload = json.loads(text)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            notification = self._notification_from_payload(payload)
+            if not notification.id:
+                continue
+            items.append(notification)
+        return items
+
+    async def _replace_system_notifications_locked(
+        self, notifications: Sequence[Notification]
+    ) -> None:
+        if self._redis_manager is None:
+            return
+        try:
+            client = await self._redis_manager.get_client()
+            key = self._system_redis_key
+            pipe = client.pipeline()
+            pipe.delete(key)
+            if notifications:
+                for notification in reversed(list(notifications)):
+                    payload = json.dumps(notification.to_dict(), ensure_ascii=False)
+                    pipe.lpush(key, payload)
+                pipe.ltrim(key, 0, self._max_size - 1)
+                pipe.expire(key, self._system_ttl_seconds)
+            await pipe.execute()
+        except Exception:
+            logger.warning("Failed to replace system notifications in Redis", exc_info=True)
+
+    async def _clear_system_notifications_locked(self) -> None:
+        if self._redis_manager is None:
+            return
+        try:
+            client = await self._redis_manager.get_client()
+            await client.delete(self._system_redis_key)
+        except Exception:
+            logger.warning("Failed to clear system notifications from Redis", exc_info=True)

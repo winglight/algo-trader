@@ -7,11 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Tuple
 
-try:  # pragma: no cover - optional dependency
-    import yaml
-except Exception:  # pragma: no cover - executed when PyYAML is absent
-    yaml = None  # type: ignore[assignment]
-
 from scripts.env._env_shared import _parse_env_file
 from scripts.debug.pubsub_channels import resolve_account_channels
 
@@ -48,7 +43,7 @@ class PredictiveFusionDefaults:
 
 @dataclass(slots=True, frozen=True)
 class PredictiveSettings:
-    """Runtime configuration derived from ``strategy_service.yml``."""
+    """Runtime configuration for predictive strategies."""
 
     result_channel: str = "ai_model_ops.result"
     activation_channel: str = "ai_model_ops.model.activated"
@@ -102,7 +97,7 @@ class StrategyServiceSettings:
     market_data_inactivity_threshold_seconds: float | None = 180.0
     market_data_recovery_max_attempts: int = 3
     pubsub_heartbeat_interval_seconds: float | None = 15.0
-    pubsub_idle_timeout_seconds: float | None = 120.0
+    pubsub_idle_timeout_seconds: float | None = 0.0
     orders_service_base_url: str | None = None
     orders_service_timeout: float = 30.0
     orders_channel_prefix: str | None = None
@@ -135,6 +130,9 @@ class StrategyServiceSettings:
     account_service_name: str = "account"
     screener_defaults: ScreenerDefaults = field(default_factory=ScreenerDefaults)
     predictive: PredictiveSettings = field(default_factory=PredictiveSettings)
+    threshold_model_endpoint: str | None = None
+    threshold_model_timeout_seconds: float = 0.25
+    threshold_model_auth_token: str | None = None
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -143,76 +141,44 @@ def _split_env_list(value: str | None) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
-def _load_strategy_config_file(path: Path) -> Mapping[str, object]:
-    if yaml is None:
-        return {}
-    if not path.exists():
-        return {}
-    with path.open("r", encoding="utf-8") as handle:
-        payload = yaml.safe_load(handle) or {}
-    if not isinstance(payload, Mapping):
-        raise ValueError("strategy_service.yml must contain a mapping at the top level")
-    return payload
-
-
-def _resolve_config_data(env: Mapping[str, str]) -> Mapping[str, object]:
-    raw_path = env.get("STRATEGY_SERVICE_CONFIG") or os.getenv("STRATEGY_SERVICE_CONFIG")
-    if raw_path:
-        config_path = Path(raw_path)
-        if not config_path.is_absolute():
-            config_path = (Path.cwd() / config_path).resolve()
-    else:
-        config_path = Path(__file__).resolve().parents[2] / "config" / "strategy_service.yml"
-    return _load_strategy_config_file(config_path)
-
-
 def _build_predictive_settings(
-    data: Mapping[str, object] | None,
+    env_map: Mapping[str, str],
     defaults: PredictiveSettings,
 ) -> PredictiveSettings:
-    if not isinstance(data, Mapping):
-        return defaults
-
-    result_channel = str(data.get("ai_model_ops_result_channel") or defaults.result_channel)
-    activation_channel = str(
-        data.get("ai_model_ops_activation_channel") or defaults.activation_channel
+    result_channel = env_map.get(
+        "STRATEGY_PREDICTIVE_RESULT_CHANNEL", defaults.result_channel
     )
-    model_name = str(data.get("model_name") or defaults.model_name)
+    activation_channel = env_map.get(
+        "STRATEGY_PREDICTIVE_ACTIVATION_CHANNEL", defaults.activation_channel
+    )
+    model_name = env_map.get("STRATEGY_PREDICTIVE_MODEL_NAME", defaults.model_name)
 
-    fusion_section = data.get("fusion_defaults")
     fusion_defaults = defaults.fusion_defaults
-    if isinstance(fusion_section, Mapping):
-        strategy = fusion_section.get("strategy", fusion_defaults.strategy)
-        news_weight = fusion_section.get("news_weight", fusion_defaults.news_weight)
-        confidence = fusion_section.get(
-            "confidence_threshold", fusion_defaults.confidence_threshold
-        )
-        enabled = fusion_section.get(
-            "enable_news_features", fusion_defaults.enable_news_features
-        )
-        news_model_version = fusion_section.get(
-            "news_model_version", fusion_defaults.news_model_version
-        )
-        try:
-            news_weight_value = float(news_weight)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            news_weight_value = fusion_defaults.news_weight
-        try:
-            confidence_value = float(confidence)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            confidence_value = fusion_defaults.confidence_threshold
-
-        fusion_defaults = PredictiveFusionDefaults(
-            strategy=str(strategy) if strategy is not None else fusion_defaults.strategy,
-            news_weight=news_weight_value,
-            confidence_threshold=confidence_value,
-            enable_news_features=bool(enabled),
-            news_model_version=(
-                str(news_model_version).strip() or None
-                if news_model_version is not None
-                else None
-            ),
-        )
+    strategy = env_map.get(
+        "STRATEGY_PREDICTIVE_FUSION_STRATEGY", fusion_defaults.strategy
+    )
+    news_weight_value = _coerce_float(
+        env_map.get("STRATEGY_PREDICTIVE_FUSION_NEWS_WEIGHT"),
+        default=fusion_defaults.news_weight,
+    )
+    confidence_value = _coerce_float(
+        env_map.get("STRATEGY_PREDICTIVE_FUSION_CONFIDENCE_THRESHOLD"),
+        default=fusion_defaults.confidence_threshold,
+    )
+    enabled = _coerce_bool(
+        env_map.get("STRATEGY_PREDICTIVE_FUSION_ENABLE_NEWS_FEATURES"),
+        default=fusion_defaults.enable_news_features,
+    )
+    news_model_version = _coerce_optional_str(
+        env_map.get("STRATEGY_PREDICTIVE_FUSION_NEWS_MODEL_VERSION")
+    )
+    fusion_defaults = PredictiveFusionDefaults(
+        strategy=str(strategy) if strategy is not None else fusion_defaults.strategy,
+        news_weight=news_weight_value,
+        confidence_threshold=confidence_value,
+        enable_news_features=enabled,
+        news_model_version=news_model_version or fusion_defaults.news_model_version,
+    )
 
     return PredictiveSettings(
         result_channel=result_channel,
@@ -323,6 +289,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_PUBLISH_METRIC_EVENTS": defaults.publish_metric_events,
         "STRATEGY_METRICS_REFRESH_INTERVAL": defaults.metrics_refresh_interval,
         "STRATEGY_PERFORMANCE_PERIODS": defaults.performance_periods,
+        "STRATEGY_MARKET_TIMEZONE": defaults.market_timezone,
         "STRATEGY_SOURCE_DIR": defaults.strategy_source_dir,
         "STRATEGY_PACKAGE": defaults.strategy_package,
         "STRATEGY_MARKET_DATA_BASE_URL": (
@@ -339,6 +306,21 @@ def load_strategy_example_defaults() -> dict[str, str]:
         ),
         "STRATEGY_MARKET_DATA_RETRY_INTERVAL": (
             defaults.market_data_retry_interval_seconds
+        ),
+        "STRATEGY_MARKET_DATA_STREAM_SUPERVISOR_INTERVAL": (
+            defaults.market_data_stream_supervisor_interval_seconds
+        ),
+        "STRATEGY_MARKET_DATA_INACTIVITY_THRESHOLD_SECONDS": (
+            defaults.market_data_inactivity_threshold_seconds
+        ),
+        "STRATEGY_MARKET_DATA_RECOVERY_MAX_ATTEMPTS": (
+            defaults.market_data_recovery_max_attempts
+        ),
+        "STRATEGY_PUBSUB_HEARTBEAT_INTERVAL_SECONDS": (
+            defaults.pubsub_heartbeat_interval_seconds
+        ),
+        "STRATEGY_PUBSUB_IDLE_TIMEOUT_SECONDS": (
+            defaults.pubsub_idle_timeout_seconds
         ),
         "STRATEGY_ACCOUNT_BASE_URL": (
             defaults.account_service_base_url or "http://127.0.0.1:8100"
@@ -379,6 +361,29 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_SCREENER_LOCATION_CODE": defaults.screener_defaults.location_code,
         "STRATEGY_SCREENER_INSTRUMENT": defaults.screener_defaults.instrument,
         "STRATEGY_SCREENER_SELECTION_LIMIT": defaults.screener_defaults.selection_limit,
+        "STRATEGY_PREDICTIVE_RESULT_CHANNEL": defaults.predictive.result_channel,
+        "STRATEGY_PREDICTIVE_ACTIVATION_CHANNEL": defaults.predictive.activation_channel,
+        "STRATEGY_PREDICTIVE_MODEL_NAME": defaults.predictive.model_name,
+        "STRATEGY_PREDICTIVE_FUSION_STRATEGY": (
+            defaults.predictive.fusion_defaults.strategy
+        ),
+        "STRATEGY_PREDICTIVE_FUSION_NEWS_WEIGHT": (
+            defaults.predictive.fusion_defaults.news_weight
+        ),
+        "STRATEGY_PREDICTIVE_FUSION_CONFIDENCE_THRESHOLD": (
+            defaults.predictive.fusion_defaults.confidence_threshold
+        ),
+        "STRATEGY_PREDICTIVE_FUSION_ENABLE_NEWS_FEATURES": (
+            defaults.predictive.fusion_defaults.enable_news_features
+        ),
+        "STRATEGY_PREDICTIVE_FUSION_NEWS_MODEL_VERSION": (
+            defaults.predictive.fusion_defaults.news_model_version
+        ),
+        "STRATEGY_THRESHOLD_MODEL_ENDPOINT": defaults.threshold_model_endpoint,
+        "STRATEGY_THRESHOLD_MODEL_TIMEOUT_SECONDS": (
+            defaults.threshold_model_timeout_seconds
+        ),
+        "STRATEGY_THRESHOLD_MODEL_AUTH_TOKEN": defaults.threshold_model_auth_token,
     }
 
     if defaults.market_data_rest_instruments:
@@ -450,7 +455,6 @@ def load_strategy_service_settings(
 
     env_map = _build_strategy_env(env)
     defaults = StrategyServiceSettings()
-    config_data = _resolve_config_data(env_map)
 
     app_name = env_map.get("STRATEGY_APP_NAME", defaults.app_name)
     version = env_map.get("STRATEGY_APP_VERSION", defaults.version)
@@ -507,14 +511,9 @@ def load_strategy_service_settings(
         _split_env_list(env_map.get("STRATEGY_PERFORMANCE_PERIODS"))
         or defaults.performance_periods
     )
-    config_market_timezone = defaults.market_timezone
-    if isinstance(config_data, Mapping):
-        config_tz_value = config_data.get("market_timezone")
-        if config_tz_value is not None:
-            config_market_timezone = str(config_tz_value).strip() or defaults.market_timezone
     market_timezone = _coerce_optional_str(
         env_map.get("STRATEGY_MARKET_TIMEZONE")
-    ) or config_market_timezone
+    ) or defaults.market_timezone
     strategy_source_dir = env_map.get(
         "STRATEGY_SOURCE_DIR",
         defaults.strategy_source_dir,
@@ -594,56 +593,25 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_MARKET_DATA_RETRY_INTERVAL"),
         default=defaults.market_data_retry_interval_seconds,
     )
-    config_stream_supervisor_interval = defaults.market_data_stream_supervisor_interval_seconds
-    config_inactivity_threshold = defaults.market_data_inactivity_threshold_seconds
-    config_recovery_max_attempts = defaults.market_data_recovery_max_attempts
-    config_pubsub_heartbeat = defaults.pubsub_heartbeat_interval_seconds
-    config_pubsub_idle = defaults.pubsub_idle_timeout_seconds
-    if isinstance(config_data, Mapping):
-        if config_data.get("market_data_stream_supervisor_interval_seconds") is not None:
-            config_stream_supervisor_interval = _coerce_optional_float(
-                config_data.get("market_data_stream_supervisor_interval_seconds"),
-                default=defaults.market_data_stream_supervisor_interval_seconds,
-            )
-        if config_data.get("market_data_inactivity_threshold_seconds") is not None:
-            config_inactivity_threshold = _coerce_optional_float(
-                config_data.get("market_data_inactivity_threshold_seconds"),
-                default=defaults.market_data_inactivity_threshold_seconds,
-            )
-        if config_data.get("market_data_recovery_max_attempts") is not None:
-            config_recovery_max_attempts = _coerce_int(
-                config_data.get("market_data_recovery_max_attempts"),
-                default=defaults.market_data_recovery_max_attempts,
-            )
-        if config_data.get("pubsub_heartbeat_interval_seconds") is not None:
-            config_pubsub_heartbeat = _coerce_optional_float(
-                config_data.get("pubsub_heartbeat_interval_seconds"),
-                default=defaults.pubsub_heartbeat_interval_seconds,
-            )
-        if config_data.get("pubsub_idle_timeout_seconds") is not None:
-            config_pubsub_idle = _coerce_optional_float(
-                config_data.get("pubsub_idle_timeout_seconds"),
-                default=defaults.pubsub_idle_timeout_seconds,
-            )
     supervisor_interval = _coerce_optional_float(
         env_map.get("STRATEGY_MARKET_DATA_STREAM_SUPERVISOR_INTERVAL"),
-        default=config_stream_supervisor_interval,
+        default=defaults.market_data_stream_supervisor_interval_seconds,
     )
     inactivity_threshold = _coerce_optional_float(
         env_map.get("STRATEGY_MARKET_DATA_INACTIVITY_THRESHOLD_SECONDS"),
-        default=config_inactivity_threshold,
+        default=defaults.market_data_inactivity_threshold_seconds,
     )
     recovery_max_attempts = _coerce_int(
         env_map.get("STRATEGY_MARKET_DATA_RECOVERY_MAX_ATTEMPTS"),
-        default=config_recovery_max_attempts,
+        default=defaults.market_data_recovery_max_attempts,
     )
     pubsub_heartbeat = _coerce_optional_float(
         env_map.get("STRATEGY_PUBSUB_HEARTBEAT_INTERVAL_SECONDS"),
-        default=config_pubsub_heartbeat,
+        default=defaults.pubsub_heartbeat_interval_seconds,
     )
     pubsub_idle_timeout = _coerce_optional_float(
         env_map.get("STRATEGY_PUBSUB_IDLE_TIMEOUT_SECONDS"),
-        default=config_pubsub_idle,
+        default=defaults.pubsub_idle_timeout_seconds,
     )
     orders_service_base_url_raw = _coerce_optional_str(
         _select_env_value(
@@ -693,7 +661,7 @@ def load_strategy_service_settings(
     )
     if not orders_fill_channel:
         orders_fill_channel = defaults.orders_fill_channel
-    
+
     account_service_base_url_raw = _coerce_optional_str(
         _select_env_value(
             env_map,
@@ -755,7 +723,7 @@ def load_strategy_service_settings(
     )
     if exit_position_epsilon is None or exit_position_epsilon <= 0:
         exit_position_epsilon = defaults.exit_position_epsilon
-    
+
     service_registry_enabled = _coerce_bool(
         env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
         default=defaults.service_registry_enabled,
@@ -864,10 +832,20 @@ def load_strategy_service_settings(
             else None
         )
 
-    predictive_settings = _build_predictive_settings(
-        config_data.get("predictive") if isinstance(config_data, Mapping) else None,
-        defaults.predictive,
+    predictive_settings = _build_predictive_settings(env_map, defaults.predictive)
+
+    threshold_model_endpoint = _coerce_optional_str(
+        env_map.get("STRATEGY_THRESHOLD_MODEL_ENDPOINT")
+    ) or defaults.threshold_model_endpoint
+    threshold_model_timeout_seconds = _coerce_optional_float(
+        env_map.get("STRATEGY_THRESHOLD_MODEL_TIMEOUT_SECONDS"),
+        default=defaults.threshold_model_timeout_seconds,
     )
+    if threshold_model_timeout_seconds is None:
+        threshold_model_timeout_seconds = defaults.threshold_model_timeout_seconds
+    threshold_model_auth_token = _coerce_optional_str(
+        env_map.get("STRATEGY_THRESHOLD_MODEL_AUTH_TOKEN")
+    ) or defaults.threshold_model_auth_token
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -947,4 +925,7 @@ def load_strategy_service_settings(
             selection_limit=screener_selection_limit,
         ),
         predictive=predictive_settings,
+        threshold_model_endpoint=threshold_model_endpoint,
+        threshold_model_timeout_seconds=threshold_model_timeout_seconds,
+        threshold_model_auth_token=threshold_model_auth_token,
     )

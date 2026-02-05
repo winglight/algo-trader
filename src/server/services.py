@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shlex
 import time
 from dataclasses import dataclass, field
@@ -448,7 +449,7 @@ class ServiceController:
         registry: ServiceRegistry,
         *,
         runner: RestartRunner | None = None,
-        restart_timeout: float = 30.0,
+        restart_timeout: float = 120.0,
     ) -> None:
         self._registry = registry
         self._runner = runner or self._default_runner
@@ -462,9 +463,7 @@ class ServiceController:
             raise RestartError(reason)
 
         try:
-            return await asyncio.wait_for(
-                self._runner(service, context), timeout=self._timeout
-            )
+            return await self._runner(service, context)
         except asyncio.TimeoutError as exc:  # pragma: no cover - defensive timeout
             raise RestartError(f"Restart command for '{name}' timed out") from exc
 
@@ -503,7 +502,45 @@ class ServiceController:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=self._timeout
+            )
+        except asyncio.TimeoutError as exc:
+            if process.returncode is not None:
+                duration_ms = (time.monotonic() - start) * 1000
+                return RestartResult(
+                    service=service,
+                    command=command,
+                    return_code=process.returncode,
+                    stdout="",
+                    stderr="",
+                    duration_ms=duration_ms,
+                    mode="command",
+                    detail=(
+                        "重启命令已退出（输出流仍被后台进程持有，忽略输出采集）"
+                        if process.returncode == 0
+                        else f"重启命令退出码 {process.returncode}（输出采集超时）"
+                    ),
+                )
+            with contextlib.suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                with contextlib.suppress(Exception):
+                    await process.wait()
+            raise RestartError(
+                f"Restart command for '{service.name}' timed out after {self._timeout:.1f}s"
+            ) from exc
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                process.terminate()
+            with contextlib.suppress(Exception):
+                await process.wait()
+            raise
         duration_ms = (time.monotonic() - start) * 1000
         return RestartResult(
             service=service,
