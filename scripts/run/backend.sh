@@ -971,6 +971,9 @@ monitor_services() {
     local i
     for ((i = 0; i < ${#pids[@]}; i++)); do
       local pid="${pids[$i]}"
+      if [ -z "$pid" ]; then
+        continue
+      fi
       if ! kill -0 "$pid" >/dev/null 2>&1; then
         set +e
         wait "$pid"
@@ -978,13 +981,19 @@ monitor_services() {
         set -e
         local name="${pid_names[$i]:-PID $pid}"
         if [ "$status" -eq 0 ]; then
-          warn "$name stopped; shutting down remaining services"
+          warn "$name stopped"
         else
-          warn "$name exited with status $status; shutting down remaining services"
+          warn "$name exited with status $status"
         fi
-        return "$status"
+        unset 'pids[i]'
+        unset 'pid_names[i]'
       fi
     done
+    pids=("${pids[@]}")
+    pid_names=("${pid_names[@]}")
+    if [ "${#pids[@]}" -eq 0 ]; then
+      return "$status"
+    fi
   done
 }
 
