@@ -1718,7 +1718,12 @@ def create_app(
                 except Exception:
                     LOGGER.exception("Failed to stop account snapshot listener")
             if resources.subscription_coordinator is not None:
-                await resources.subscription_coordinator.release_all()
+                try:
+                    await resources.subscription_coordinator.release_all()
+                except asyncio.CancelledError:
+                    LOGGER.info(
+                        "Subscription coordinator release cancelled; continuing teardown"
+                    )
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:
