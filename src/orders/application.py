@@ -1,6 +1,7 @@
 """FastAPI application factory for the Orders service."""
 
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -388,6 +389,8 @@ def create_app(
 
         try:
             yield
+        except asyncio.CancelledError:
+            LOGGER.info("Orders service lifespan cancelled; shutting down")
         finally:
             await service.shutdown()
             if registrar is not None:

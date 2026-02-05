@@ -764,6 +764,8 @@ def create_app(
 
         try:
             yield
+        except asyncio.CancelledError:
+            LOGGER.info("Risk service lifespan cancelled; shutting down")
         finally:
             for task in background_tasks:
                 task.cancel()

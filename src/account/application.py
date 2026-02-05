@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
@@ -466,6 +467,8 @@ def create_app(
 
         try:
             yield
+        except asyncio.CancelledError:
+            LOGGER.info("Account service lifespan cancelled; shutting down")
         finally:
             if registrar is not None:
                 try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 import os
@@ -399,6 +400,8 @@ def create_app(
 
         try:
             yield
+        except asyncio.CancelledError:
+            LOGGER.info("Market data service lifespan cancelled; shutting down")
         finally:
             if registrar is not None:
                 try:

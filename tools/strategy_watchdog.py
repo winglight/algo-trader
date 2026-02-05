@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import http.client as http_client
 import json
 import os
 import random
+import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -12,6 +14,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+import urllib.parse
 import urllib.request
 import urllib.error
 
@@ -295,6 +298,9 @@ def _restart_via_command(command: str) -> bool:
 def _restart_via_docker(container: str) -> bool:
     if not container:
         return False
+    _, host = _docker_config()
+    if _restart_via_docker_api(container, host):
+        return True
     try:
         result = subprocess.run(
             ["docker", "restart", container],
@@ -313,6 +319,67 @@ def _restart_via_docker(container: str) -> bool:
         )
         return False
     return True
+
+
+class _UnixSocketHTTPConnection(http_client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._socket_path)
+
+
+def _restart_via_docker_api(container: str, host: str | None) -> bool:
+    container = container.strip()
+    if not container:
+        return False
+
+    endpoint = (host or "").strip() or "unix:///var/run/docker.sock"
+    path = f"/containers/{urllib.parse.quote(container, safe='')}/restart"
+
+    if endpoint.startswith("unix://"):
+        socket_path = endpoint[len("unix://") :] or "/var/run/docker.sock"
+        conn = _UnixSocketHTTPConnection(socket_path, timeout=8.0)
+        try:
+            conn.request("POST", path)
+            resp = conn.getresponse()
+            resp.read()
+            if 200 <= int(resp.status) < 300:
+                return True
+            print(
+                f"[watchdog] docker api restart failed: status={resp.status}",
+                file=sys.stderr,
+            )
+            return False
+        except Exception as exc:
+            print(f"[watchdog] docker api restart failed: {exc}", file=sys.stderr)
+            return False
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    base = endpoint if "://" in endpoint else f"http://{endpoint}"
+    url = f"{base.rstrip('/')}{path}"
+    req = urllib.request.Request(url, method="POST", data=b"")
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            status = int(getattr(resp, "status", 200))
+            resp.read()
+        if 200 <= status < 300:
+            return True
+        print(f"[watchdog] docker api restart failed: status={status}", file=sys.stderr)
+        return False
+    except urllib.error.HTTPError as exc:
+        print(f"[watchdog] docker api restart failed: status={exc.code}", file=sys.stderr)
+        return False
+    except Exception as exc:
+        print(f"[watchdog] docker api restart failed: {exc}", file=sys.stderr)
+        return False
 
 
 async def _restart_via_api() -> bool:
