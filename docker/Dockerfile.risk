@@ -21,6 +21,7 @@ COPY src/shared ./src/shared
 COPY src/orders ./src/orders
 COPY src/strategy ./src/strategy
 COPY src/account ./src/account
+RUN rm -rf ./src/server/routes
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example
