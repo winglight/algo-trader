@@ -5,13 +5,7 @@ from enum import Enum
 from typing import Any, ClassVar, Mapping, MutableMapping, Sequence, Optional
 
 from src.database import BaseModel
-
-
-class OrderSide(str, Enum):
-    """Supported order directions."""
-
-    BUY = "BUY"
-    SELL = "SELL"
+from src.common.orders import OrderSide
 
 
 class OrderType(str, Enum):

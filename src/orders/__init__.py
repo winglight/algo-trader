@@ -5,7 +5,8 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
-from .models import OrderQuery, OrderRecord, OrderSide, OrderSource, OrderStatus, OrderType
+from src.common.orders import OrderSide
+from .models import OrderQuery, OrderRecord, OrderSource, OrderStatus, OrderType
 
 __all__ = [
     "OrdersServiceSettings",

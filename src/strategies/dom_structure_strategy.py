@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Mapping, Sequence
 
 from src.market_data.dom_metrics import DOMAnalyticsProcessor
-from src.orders.models import OrderSide
+from src.common.orders import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.exit import ExitMode

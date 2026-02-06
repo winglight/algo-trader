@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, MutableMapp
 
 import httpx
 
-from src.orders.models import OrderSide, OrderSource, OrderType
+from src.common.orders import OrderSide
+from src.orders.models import OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
 from src.risk.engine import RiskDecision
 from src.risk.strategy_manager import (

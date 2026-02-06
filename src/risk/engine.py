@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping, Sequence
 
-from src.orders.models import OrderSide
+from src.common.orders import OrderSide
 from .config import RiskEngineSettings
 from .models import (
     AtrTrailingConfig,

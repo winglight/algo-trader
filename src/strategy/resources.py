@@ -88,7 +88,8 @@ from src.market_data.config import _coerce_supported_bar_timeframe
 from src.server.account import AccountServiceClient
 from src.server.risk import RiskServiceClient, RiskRuleCreatePayload, RiskRulePayload
 from src.server.pricing import PriceNormalizer
-from src.orders.models import OrderSide, OrderType
+from src.common.orders import OrderSide
+from src.orders.models import OrderType
 from src.risk.strategy_manager import (
     StopHandler,
     StrategyRiskConfig,
