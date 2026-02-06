@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable, Collection, FrozenSet, Mapping, Seq
 
 import httpx
 
-from src.server.market_data import (
+from src.common.market_data.api import (
     MarketDataServiceClient,
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,

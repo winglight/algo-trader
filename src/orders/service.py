@@ -32,7 +32,7 @@ from .models import (
     OrderType,
 )
 from .repository import OrderRepository
-from .trade_update import TradeUpdate
+from src.common.trade_update import TradeUpdate
 
 LOGGER = logging.getLogger(__name__)
 

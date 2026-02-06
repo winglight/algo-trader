@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, ClassVar, Dict, Mapping
 
 from src.dom import DomSymbolConfig
-from src.server.market_data import MarketDataServiceError, MarketDataServiceUnavailable
+from src.common.market_data.api import MarketDataServiceError, MarketDataServiceUnavailable
 from src.strategy.base import BaseStrategy, StrategyError
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier

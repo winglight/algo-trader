@@ -79,7 +79,7 @@ from src.common.market_data.bootstrap import (
     RetryPolicy,
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
-from src.server.market_data import (
+from src.common.market_data.api import (
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
     MarketDataServiceResponseError,

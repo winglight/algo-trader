@@ -34,7 +34,7 @@ from .market_data import (
     TickByTickMidPoint,
 )
 from .orders import FutureOrderRequest, OrderResult, StockOrderRequest
-from src.orders.trade_update import TradeUpdate
+from src.common.trade_update import TradeUpdate
 
 try:  # pragma: no cover - optional IB scanner types
     from ib_async import ScannerSubscription

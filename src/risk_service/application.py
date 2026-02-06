@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from src.server.market_data import MarketDataServiceUnavailable
+from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -35,7 +35,7 @@ from src.redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.server.discovery import RedisServiceDiscovery
+from src.common.discovery import RedisServiceDiscovery
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 from src.risk.config import load_risk_settings

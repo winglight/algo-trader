@@ -16,7 +16,7 @@ from .registry import StrategyScheduleModel
 from .schedule import StrategySchedule
 from .screener_repository import ScreenerResultRepository
 from .repository import StrategyRepository
-from src.server.market_data import MarketDataServiceClient
+from src.common.market_data.api import MarketDataServiceClient
 from src.redis_client.pubsub import PubSubChannel
 
 LOGGER = logging.getLogger(__name__)

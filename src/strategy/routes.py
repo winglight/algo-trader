@@ -38,7 +38,7 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
-from src.server.market_data import (
+from src.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )

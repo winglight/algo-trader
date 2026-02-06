@@ -75,7 +75,7 @@ from src.common.market_data.aggregation import (
     resolve_interval_spec,
 )
 from src.orders.models import OrderSide
-from src.server.market_data import MarketDataServiceClient
+from src.common.market_data.api import MarketDataServiceClient
 from src.strategy.exit import ExitMode
 from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
