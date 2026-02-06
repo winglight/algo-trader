@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import re
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterator, Mapping, MutableMapping
 
+from src.common.market_data.history import (
+    DEFAULT_HISTORY_BACKOFF_MULTIPLIER,
+    DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
+    DEFAULT_HISTORY_MAX_SPAN,
+    DEFAULT_HISTORY_RETRY_ATTEMPTS,
+    DEFAULT_HISTORY_RETRY_DELAY,
+    HistoryReplayConfig,
+)
 from src.data_layer import DataSourceError, DataSourceManagerProtocol, DataSubscriptionRequest
 from src.ib.contract_builder import QUARTERLY_CONTRACT_MONTHS, _third_friday
 
@@ -22,24 +29,6 @@ __all__ = [
     "iter_future_chunk_ranges",
     "load_history_with_backoff",
 ]
-
-
-DEFAULT_HISTORY_MAX_BARS_PER_REQUEST = 100_000
-DEFAULT_HISTORY_MAX_SPAN = timedelta(days=30)
-DEFAULT_HISTORY_RETRY_ATTEMPTS = 3
-DEFAULT_HISTORY_RETRY_DELAY = 2.0
-DEFAULT_HISTORY_BACKOFF_MULTIPLIER = 2.0
-
-
-@dataclass(frozen=True)
-class HistoryReplayConfig:
-    """Configuration for chunked historical replay requests."""
-
-    max_bars_per_request: int = DEFAULT_HISTORY_MAX_BARS_PER_REQUEST
-    max_span: timedelta = DEFAULT_HISTORY_MAX_SPAN
-    retry_attempts: int = DEFAULT_HISTORY_RETRY_ATTEMPTS
-    retry_delay: float = DEFAULT_HISTORY_RETRY_DELAY
-    backoff_multiplier: float = DEFAULT_HISTORY_BACKOFF_MULTIPLIER
 
 
 def iter_chunk_ranges(

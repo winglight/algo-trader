@@ -13,7 +13,7 @@ from .storage import HistoricalDataProvider, LocalDataIndexer
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
     from src.ib.client import IBAsyncClient
-    from src.ib.config import IBGatewaySettings
+    from src.common.ib_gateway import IBGatewaySettings
     from src.redis_client.pubsub import PubSubChannel
     from .config import MarketDataServiceSettings
     from .persistence import ParquetPersistenceWorker
@@ -44,4 +44,3 @@ class MarketDataApiResources:
         if not isinstance(self.base_path, Path):
             self.base_path = Path(self.base_path)
         self.base_path.mkdir(parents=True, exist_ok=True)
-

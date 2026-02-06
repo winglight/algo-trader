@@ -12,8 +12,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.config import load_project_env
+from src.common.ib_gateway import IBGatewaySettings
 from src.ib.client import IBAsyncClient
-from src.ib.config import IBGatewaySettings
 
 
 def parse_filters(values: list[str]) -> list[dict[str, Any]]:

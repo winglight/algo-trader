@@ -19,11 +19,11 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.common.ib_gateway import IBGatewaySettings
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
-from src.ib.config import IBGatewaySettings
 from src.redis_client.manager import RedisDependencyError
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings

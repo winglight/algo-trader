@@ -32,8 +32,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.env._env_shared import ROOT_DIR, load_env_file
+from src.common.ib_gateway import IBGatewaySettings, _parse_client_id_fallbacks
 from src.ib.client import IBAsyncClient
-from src.ib.config import IBGatewaySettings, _parse_client_id_fallbacks
 from src.ib.contract_builder import ContractDefaults, ContractParams, IBContractFactory
 from src.market_data.config import load_market_data_settings
 from src.market_data.history_chunks import (

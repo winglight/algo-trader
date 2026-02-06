@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ib_async import IB, Order
 from ib_async.objects import ExecutionFilter
 
-from .config import IBGatewaySettings
+from src.common.ib_gateway import IBGatewaySettings
 from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
 from .market_data import (
     DOMLevel,

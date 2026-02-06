@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.common.ib_gateway import IBGatewaySettings
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -22,7 +23,7 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
-from src.ib import IBAsyncClient, IBClientSupervisor, IBGatewaySettings
+from src.ib import IBAsyncClient, IBClientSupervisor
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.service_registry import (
     ServiceRegistrar,
