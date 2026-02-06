@@ -23,10 +23,10 @@ from src.common.service_config import (
 )
 from src.shared import ServiceConfigResolver
 from src.common.discovery import RedisServiceDiscovery, ServiceDiscoveryError
+from src.common.ib_gateway import IBGatewaySettings
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
-from src.ib.config import IBGatewaySettings
 from src.redis_client.manager import RedisDependencyError
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings

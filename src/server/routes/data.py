@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from src.ib.config import IBGatewaySettings
+from src.common.ib_gateway import IBGatewaySettings
 from src.server.market_data import (
     BackfillJobNotFound,
     BackfillManager,

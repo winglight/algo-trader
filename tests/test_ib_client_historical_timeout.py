@@ -1,7 +1,7 @@
 import pytest
 
 from src.ib.client import IBAsyncClient
-from src.ib.config import IBGatewaySettings
+from src.common.ib_gateway import IBGatewaySettings
 
 
 class _IBWithTimeout:
