@@ -60,7 +60,6 @@ for file in $FILES_TO_PROCESS; do
     sedi 's|localhost:8102|market-data-service:8102|g' "$file"
     sedi 's|localhost:8103|risk-service:8103|g' "$file"
     sedi 's|localhost:8104|strategy-service:8104|g' "$file"
-    sedi 's|localhost:8105|optimizer-service:8105|g' "$file"
     
     sedi 's|127.0.0.1:8000|backend:8000|g' "$file"
     sedi 's|127.0.0.1:8100|account-service:8100|g' "$file"
@@ -68,18 +67,17 @@ for file in $FILES_TO_PROCESS; do
     sedi 's|127.0.0.1:8102|market-data-service:8102|g' "$file"
     sedi 's|127.0.0.1:8103|risk-service:8103|g' "$file"
     sedi 's|127.0.0.1:8104|strategy-service:8104|g' "$file"
-    sedi 's|127.0.0.1:8105|optimizer-service:8105|g' "$file"
 
     # Infrastructure
     sedi 's|localhost:6379|redis:6379|g' "$file"
     sedi 's|localhost:3306|mariadb:3306|g' "$file"
-    sedi 's|localhost:4001|ib-gateway:4001|g' "$file"
-    sedi 's|localhost:4002|ib-gateway:4002|g' "$file"
+    sedi 's|localhost:4003|ib-gateway:4003|g' "$file"
+    sedi 's|localhost:4004|ib-gateway:4004|g' "$file"
     
     sedi 's|127.0.0.1:6379|redis:6379|g' "$file"
     sedi 's|127.0.0.1:3306|mariadb:3306|g' "$file"
-    sedi 's|127.0.0.1:4001|ib-gateway:4001|g' "$file"
-    sedi 's|127.0.0.1:4002|ib-gateway:4002|g' "$file"
+    sedi 's|127.0.0.1:4003|ib-gateway:4003|g' "$file"
+    sedi 's|127.0.0.1:4004|ib-gateway:4004|g' "$file"
 
     # IB Gateway Hostname (no port)
     sedi 's|IB_GATEWAY_HOST=localhost|IB_GATEWAY_HOST=ib-gateway|g' "$file"
@@ -99,7 +97,6 @@ for file in $FILES_TO_PROCESS; do
     sedi 's|^MARKET_DATA_SERVICE_REGISTRY_HOST=.*|MARKET_DATA_SERVICE_REGISTRY_HOST=market-data-service|g' "$file"
     sedi 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"
     sedi 's|^STRATEGY_SERVICE_REGISTRY_HOST=.*|STRATEGY_SERVICE_REGISTRY_HOST=strategy-service|g' "$file"
-    sedi 's|^OPTIMIZER_SERVICE_REGISTRY_HOST=.*|OPTIMIZER_SERVICE_REGISTRY_HOST=optimizer-service|g' "$file"
   fi
 done
 
