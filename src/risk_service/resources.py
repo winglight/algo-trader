@@ -10,7 +10,7 @@ from src.redis_client.manager import RedisClientManager
 from src.risk.engine import RiskEngine
 from src.risk.repository import RiskRuleRepository
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from src.server.discovery import ServiceDiscovery
+from src.common.discovery import ServiceDiscovery
 from src.shared import ServiceConfigResolver
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only

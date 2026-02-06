@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from src.server.market_data import (
+from src.common.market_data.api import (
     MarketDataAvailability,
     MarketDataKlineResponse,
     MarketDataServiceClient,

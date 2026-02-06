@@ -22,7 +22,7 @@ from src.common.service_config import (
     resolve_service_base_url,
 )
 from src.shared import ServiceConfigResolver
-from src.server.discovery import RedisServiceDiscovery, ServiceDiscoveryError
+from src.common.discovery import RedisServiceDiscovery, ServiceDiscoveryError
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor

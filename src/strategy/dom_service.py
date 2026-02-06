@@ -13,7 +13,7 @@ from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
 from src.redis_client.pubsub import PubSubChannel
-from src.server.market_data import MarketDataServiceUnavailable
+from src.common.market_data.api import MarketDataServiceUnavailable
 
 LOGGER = logging.getLogger(__name__)
 

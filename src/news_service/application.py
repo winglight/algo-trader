@@ -31,7 +31,7 @@ from src.redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from src.redis_client.settings import RedisSettings
-from src.server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
+from src.common.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 
 from .api import router
 from .background.news_llm_scheduler import NewsLlmScheduler

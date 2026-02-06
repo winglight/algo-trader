@@ -22,7 +22,7 @@ from src.ai.trend_probability.data.dataset_manager import (
 )
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 from src.ai.trend_probability.models.config import TrainingLoopConfig
-from src.server.market_data import (
+from src.common.market_data.api import (
     MarketDataAvailability,
     MarketDataBarPayload,
     MarketDataRangeResponse,

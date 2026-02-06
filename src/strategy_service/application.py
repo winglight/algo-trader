@@ -45,8 +45,8 @@ from src.redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.server.discovery import RedisServiceDiscovery
-from src.server.market_data import MarketDataServiceClient, MarketDataServiceUnavailable
+from src.common.discovery import RedisServiceDiscovery
+from src.common.market_data.api import MarketDataServiceClient, MarketDataServiceUnavailable
 from src.data_layer import reset_data_source_manager
 from src.strategy.resources import StrategyServiceResources, ProtectiveStopHandler
 from src.strategy.runner import StrategyRunner

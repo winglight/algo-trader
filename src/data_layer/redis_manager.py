@@ -22,7 +22,7 @@ from . import (
 )
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel, PubSubListener
-from src.server.market_data import (
+from src.common.market_data.api import (
     MarketDataBarPayload,
     MarketDataRangeResponse,
     MarketDataServiceClient,

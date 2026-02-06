@@ -16,7 +16,7 @@ sys.modules.setdefault("src.strategy_service.monitoring", _mon_mod)
 
 from src.strategy.resources import StrategyMarketDataCoordinator
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from src.server.market_data import MarketDataServiceUnavailable
+from src.common.market_data.api import MarketDataServiceUnavailable
 
 
 class _FakeClient:

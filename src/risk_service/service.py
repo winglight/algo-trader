@@ -27,7 +27,7 @@ from src.common.market_data.bootstrap import (
     SubscriptionReleaseResult,
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
-from src.server.market_data import MarketDataServiceUnavailable
+from src.common.market_data.api import MarketDataServiceUnavailable
 from src.orders.models import OrderSource
 from src.redis_client.manager import RedisClientManager
 from src.risk.engine import (
