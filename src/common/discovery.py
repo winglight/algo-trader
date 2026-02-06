@@ -340,6 +340,11 @@ class ServiceEndpointResolver:
         if self._current_url is None:
             self._current_url = self._default_url
 
+    async def resolve(self) -> str | None:
+        """Return the latest known URL, refreshing if required."""
+
+        return await self.refresh(force=False)
+
     async def refresh(self, *, force: bool = False) -> str | None:
         """Refresh the cached URL from discovery if needed."""
 
