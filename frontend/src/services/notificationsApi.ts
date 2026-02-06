@@ -1,4 +1,5 @@
 import type { NotificationItem } from '@features/dashboard/types';
+import { normalizeTimestampToUtc } from '../utils/timezone.js';
 import { resolveRequestUrl } from './config.js';
 
 export interface NotificationRecordPayload {
@@ -112,17 +113,24 @@ const coerceIdentifier = (value: unknown): string => {
 };
 
 const extractString = (value: unknown): string | null => {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
-    }
+  if (typeof value !== 'string') {
+    return null;
   }
-  return null;
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const lowered = trimmed.toLowerCase();
+  if (lowered === 'undefined' || lowered === 'null') {
+    return null;
+  }
+  return trimmed;
 };
 
 export const mapNotificationRecord = (payload: NotificationRecordPayload): NotificationItem => {
   const metadata = (payload.metadata ?? {}) as Record<string, unknown>;
+  const timestamp = normalizeTimestampToUtc(payload.created_at) ?? payload.created_at ?? new Date().toISOString();
+  const acknowledgedAt = payload.read_at ? normalizeTimestampToUtc(payload.read_at) ?? payload.read_at : null;
   const channel =
     extractString(metadata.channel) ??
     extractString(metadata.transport) ??
@@ -141,15 +149,28 @@ export const mapNotificationRecord = (payload: NotificationRecordPayload): Notif
     extractString(metadata.reason) ??
     extractString(metadata.detail) ??
     extractString((payload as Record<string, unknown>).error);
+  const message =
+    extractString(payload.message) ??
+    extractString(metadata.message) ??
+    extractString(metadata.summary) ??
+    extractString(metadata.detail) ??
+    extractString(metadata.reason) ??
+    '—';
+  const title =
+    extractString(payload.title) ??
+    extractString(payload.category) ??
+    extractString(metadata.title) ??
+    extractString(metadata.category) ??
+    '系统通知';
 
   return {
     id: coerceIdentifier(payload.id),
     severity: normalizeSeverity(payload.level),
-    title: payload.title ?? payload.category ?? '系统通知',
-    message: payload.message ?? '—',
-    timestamp: payload.created_at ?? new Date().toISOString(),
+    title,
+    message,
+    timestamp,
     read: Boolean(payload.read),
-    acknowledgedAt: payload.read_at ?? null,
+    acknowledgedAt,
     channel,
     status,
     event,
