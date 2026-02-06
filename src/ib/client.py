@@ -2200,14 +2200,6 @@ class IBAsyncClient:
                 )
                 reason = f"async_call_failure:{getattr(func, '__name__', 'async_call')}"
                 await self.reconnect(reason=reason)
-            except asyncio.TimeoutError as exc:
-                last_exc = exc
-                LOGGER.warning(
-                    "IB call failed due to timeout; reconnecting (attempt %s)",
-                    attempt + 1,
-                )
-                reason = f"async_call_timeout:{getattr(func, '__name__', 'async_call')}"
-                await self.reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
 
