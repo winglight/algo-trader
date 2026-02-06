@@ -9,12 +9,10 @@ from pathlib import Path
 from typing import Mapping, Tuple
 
 from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
-from scripts.env._env_shared import _parse_env_file
-from scripts.debug.pubsub_channels import (
-    resolve_account_channels,
-    resolve_market_data_channels,
-    resolve_orders_channels,
-)
+from src.common.env_shared import parse_env_file
+from src.account.config import resolve_account_channels
+from src.market_data.config import resolve_market_data_channels
+from src.orders.config import resolve_orders_channels
 
 __all__ = [
     "RiskServiceSettings",
@@ -147,7 +145,7 @@ def _stringify_env_value(value: object) -> str:
 @lru_cache()
 def _load_risk_env_defaults() -> Mapping[str, str]:
     if _RISK_ENV_PATH.exists():
-        return _parse_env_file(_RISK_ENV_PATH)
+        return parse_env_file(_RISK_ENV_PATH)
 
     defaults = RiskServiceSettings()
     baseline: dict[str, object] = {

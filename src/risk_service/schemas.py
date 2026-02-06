@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from src.orders.models import OrderSide
+from src.common.orders import OrderSide
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
 from src.risk.models import (
     AtrTrailingConfig,

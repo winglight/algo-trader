@@ -6,12 +6,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Mapping
 
-from scripts.env._env_shared import _parse_env_file
+from src.common.env_shared import parse_env_file
 
 __all__ = [
     "OrdersServiceSettings",
     "load_orders_settings",
     "load_orders_example_defaults",
+    "ORDERS_CHANNEL_ENV_VARS",
+    "resolve_orders_channels",
 ]
 
 
@@ -83,7 +85,7 @@ def _stringify_env_value(value: object) -> str:
 @lru_cache()
 def _load_orders_env_defaults() -> Mapping[str, str]:
     if _ORDERS_ENV_PATH.exists():
-        return _parse_env_file(_ORDERS_ENV_PATH)
+        return parse_env_file(_ORDERS_ENV_PATH)
 
     defaults = OrdersServiceSettings()
     baseline: dict[str, object] = {
@@ -276,3 +278,25 @@ def load_orders_settings(
             default=defaults.sync_timeout_seconds,
         ),
     )
+
+
+ORDERS_CHANNEL_ENV_VARS: tuple[str, ...] = (
+    "ORDERS_REDIS_CHANNEL_PREFIX",
+    "ORDERS_REDIS_STATUS_CHANNEL",
+    "ORDERS_REDIS_FILL_CHANNEL",
+)
+
+
+def resolve_orders_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    baseline = load_orders_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
+    if env:
+        merged_env.update(env)
+
+    settings = load_orders_settings(merged_env)
+    return {
+        "ORDERS_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
+        "ORDERS_REDIS_STATUS_CHANNEL": settings.redis_status_channel,
+        "ORDERS_REDIS_FILL_CHANNEL": settings.redis_fill_channel,
+    }

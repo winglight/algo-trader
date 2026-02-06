@@ -7,13 +7,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Tuple
 
+from src.common.env_shared import parse_env_file
 from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
-from scripts.env._env_shared import _parse_env_file
 
 __all__ = [
     "AccountServiceSettings",
     "load_account_settings",
     "load_account_example_defaults",
+    "ACCOUNT_CHANNEL_ENV_VARS",
+    "resolve_account_channels",
 ]
 
 
@@ -119,7 +121,7 @@ def load_account_example_defaults() -> dict[str, str]:
     root_dir = Path(__file__).resolve().parents[2]
     example_path = root_dir / "config" / "account_service.env.example"
     if example_path.exists():
-        return _parse_env_file(example_path)
+        return parse_env_file(example_path)
 
     defaults = AccountServiceSettings()
     baseline: dict[str, object] = {
@@ -445,6 +447,28 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         ib_connection_retry_delay=ib_connection_retry_delay,
         allow_degraded_mode=allow_degraded_mode,
     )
+
+
+ACCOUNT_CHANNEL_ENV_VARS: tuple[str, ...] = (
+    "ACCOUNT_REDIS_CHANNEL_PREFIX",
+    "ACCOUNT_REDIS_ACCOUNT_CHANNEL",
+    "ACCOUNT_REDIS_POSITIONS_CHANNEL",
+)
+
+
+def resolve_account_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    baseline = load_account_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
+    if env:
+        merged_env.update(env)
+
+    settings = load_account_settings(merged_env)
+    return {
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": settings.redis_account_channel,
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": settings.redis_positions_channel,
+    }
 
 
 def _parse_price_normalization_rules(

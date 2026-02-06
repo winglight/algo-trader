@@ -6,7 +6,7 @@ from statistics import mean
 from typing import Any, Deque, Mapping
 
 from src.common.market_data.aggregation import normalize_interval_token
-from src.orders.models import OrderSide
+from src.common.orders import OrderSide
 from src.strategies.templates import StrategySignal, StrategyTemplate
 
 

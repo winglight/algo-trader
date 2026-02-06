@@ -34,7 +34,6 @@ RUN python ./cleanup_source.py
 # Copy only required scripts
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
-COPY scripts/debug/pubsub_channels.py ./scripts/debug/pubsub_channels.py
 COPY scripts/env/generate_risk_env.py ./scripts/env/generate_risk_env.py
 
 # Runtime will generate config from /app/.env

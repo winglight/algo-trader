@@ -8,7 +8,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Deque, Iterable, Mapping, MutableMapping, Protocol, Sequence
 
-from src.orders.models import OrderSide, OrderSource
+from src.common.orders import OrderSide
+from src.orders.models import OrderSource
 from .config import RiskEngineSettings
 from .engine import (
     OrderEvaluationContext,
@@ -503,4 +504,3 @@ class RiskManager:
         if not math.isfinite(numeric) or numeric <= 0:
             return None
         return numeric
-

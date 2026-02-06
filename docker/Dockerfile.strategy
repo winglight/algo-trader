@@ -11,6 +11,7 @@ COPY src/strategy_service ./src/strategy_service
 COPY src/risk ./src/risk
 COPY src/market_data ./src/market_data
 COPY src/common ./src/common
+COPY src/dom ./src/dom
 COPY src/app_logging ./src/app_logging
 COPY src/data_layer ./src/data_layer
 COPY src/database ./src/database
@@ -33,7 +34,6 @@ RUN python ./cleanup_source.py
 # Copy only required scripts
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
-COPY scripts/debug/pubsub_channels.py ./scripts/debug/pubsub_channels.py
 COPY scripts/env/generate_strategy_env.py ./scripts/env/generate_strategy_env.py
 
 # Runtime will generate config from /app/.env

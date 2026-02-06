@@ -10,12 +10,12 @@ from enum import Enum
 
 from sqlalchemy.exc import IntegrityError
 
+from src.common.orders import OrderSide
 from src.database import BaseRepository
 from .models import (
     OrderFillRecord,
     OrderQuery,
     OrderRecord,
-    OrderSide,
     OrderSource,
     OrderStatus,
     TradeLogRecord,

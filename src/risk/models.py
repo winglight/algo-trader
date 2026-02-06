@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping, Sequence
 
-from src.orders.models import OrderSide
+from src.common.orders import OrderSide
 
 __all__ = [
     "PositionLimit",

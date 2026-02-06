@@ -22,11 +22,11 @@ from src.ib.exceptions import IBOrderError
 from src.ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
+from src.common.orders import OrderSide
 from .config import OrdersServiceSettings
 from .models import (
     OrderFillRecord,
     OrderRecord,
-    OrderSide,
     OrderSource,
     OrderStatus,
     OrderType,

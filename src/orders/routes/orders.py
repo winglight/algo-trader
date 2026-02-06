@@ -10,7 +10,8 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.orders.models import OrderQuery, OrderSide, OrderSource, OrderStatus, OrderType, OrderRecord
+from src.common.orders import OrderSide
+from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord
 from src.orders.repository import OrderRepository
 from src.orders.service import (
     BulkCancelResult,

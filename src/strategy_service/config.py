@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Tuple
 
-from scripts.env._env_shared import _parse_env_file
-from scripts.debug.pubsub_channels import resolve_account_channels
+from src.common.env_shared import parse_env_file
+from src.account.config import resolve_account_channels
 
 __all__ = [
     "ScreenerDefaults",
@@ -267,7 +267,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
     root_dir = Path(__file__).resolve().parents[2]
     example_path = root_dir / "config" / "strategy_service.env.example"
     if example_path.exists():
-        return _parse_env_file(example_path)
+        return parse_env_file(example_path)
 
     defaults = StrategyServiceSettings()
     baseline: dict[str, object] = {

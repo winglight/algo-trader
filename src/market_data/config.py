@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping
 
-from scripts.env._env_shared import _parse_env_file
+from src.common.env_shared import load_shared_env_values, parse_env_file
 
 __all__ = [
     "MarketDataApiSettings",
@@ -19,11 +19,21 @@ __all__ = [
     "load_market_data_api_settings",
     "load_market_data_settings",
     "load_market_data_example_defaults",
+    "MARKET_CHANNEL_ENV_VARS",
+    "resolve_market_data_channels",
 ]
 
 
 _MARKET_DATA_ENV_PATH = (
     Path(__file__).resolve().parents[2] / "config" / "market_data_service.env.example"
+)
+
+
+MARKET_CHANNEL_ENV_VARS: tuple[str, ...] = (
+    "MARKET_DATA_REDIS_CHANNEL_PREFIX",
+    "MARKET_DATA_REDIS_DOM_CHANNEL",
+    "MARKET_DATA_REDIS_TICKER_CHANNEL",
+    "MARKET_DATA_REDIS_BAR_CHANNEL",
 )
 
 
@@ -133,7 +143,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
 @lru_cache()
 def _load_market_data_env_defaults() -> Mapping[str, str]:
     if _MARKET_DATA_ENV_PATH.exists():
-        return _parse_env_file(_MARKET_DATA_ENV_PATH)
+        return parse_env_file(_MARKET_DATA_ENV_PATH)
 
     return {
         "MARKET_DATA_APP_NAME": "Market Data Service",
@@ -1642,3 +1652,24 @@ def load_market_data_api_settings(
     defaults = _market_data_api_defaults()
     resolved = _resolve_market_data_api_settings(env_map, defaults=defaults)
     return MarketDataApiSettings(**resolved)
+
+
+def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    baseline = load_market_data_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
+    if env:
+        merged_env.update(env)
+
+    shared_overrides = load_shared_env_values(MARKET_CHANNEL_ENV_VARS, prefer_env=False)
+    for key, value in shared_overrides.items():
+        if value:
+            merged_env[key] = value
+
+    settings = load_market_data_settings(merged_env)
+    return {
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
+        "MARKET_DATA_REDIS_DOM_CHANNEL": settings.redis_dom_channel,
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": settings.redis_ticker_channel,
+        "MARKET_DATA_REDIS_BAR_CHANNEL": settings.redis_bar_channel,
+    }
