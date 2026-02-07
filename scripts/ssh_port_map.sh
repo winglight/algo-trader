@@ -23,7 +23,7 @@ ensure_ssh() {
 }
 
 USER_HOST="ubuntu@147.135.37.200"
-PORTS=(4003 4004 8000 7800 3306 6379 5901)
+PORTS=(4003 4004 8000 5173 7800 3306 6379 5901)
 PIDFILE="${HOME}/.ssh/portmap_147.135.37.200.pid"
 
 kill_pids() {
