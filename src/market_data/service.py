@@ -40,11 +40,11 @@ from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from src.common.market_data.aggregation import floor_timestamp, normalize_interval_token
 from .persistence import ParquetPersistenceWorker
-from .history_chunks import (
-    is_index_future_symbol,
-    iter_future_chunk_ranges,
-    iter_chunk_ranges,
+from src.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_SPAN,
+    is_index_future_symbol,
+    iter_chunk_ranges,
+    iter_future_chunk_ranges,
 )
 
 LOGGER = logging.getLogger(__name__)

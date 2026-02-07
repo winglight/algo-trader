@@ -39,7 +39,7 @@ from src.data_layer import (
     is_unified_mode,
 )
 from src.common.market_data.history import HistoryReplayConfig
-from src.market_data.history_chunks import load_history_with_backoff
+from src.common.market_data.history_chunks import load_history_with_backoff
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
