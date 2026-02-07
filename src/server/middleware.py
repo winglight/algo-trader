@@ -195,9 +195,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.url.path in self._exempt_paths:
             return await call_next(request)
 
-        token = parse_authorization_header(request.headers.get("Authorization"))
+        auth_header = request.headers.get("Authorization")
+        token = parse_authorization_header(auth_header)
+        token_source = "header" if token else None
         if not token:
             token = request.cookies.get("access_token")
+            if token:
+                token_source = "cookie"
         if token:
             try:
                 payload = verify_token(token, self._secret)
@@ -229,4 +233,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
             auth_error = getattr(request.state, "auth_error", None)
             if auth_error:
                 response.headers.setdefault("X-Auth-Error", str(auth_error))
+            response.headers.setdefault("X-Auth-Header-Present", "true" if auth_header else "false")
+            response.headers.setdefault(
+                "X-Auth-Bearer-Present", "true" if parse_authorization_header(auth_header) else "false"
+            )
+            response.headers.setdefault("X-Auth-Token-Source", token_source or "none")
+            response.headers.setdefault("X-Auth-Server-Time", datetime.now(timezone.utc).isoformat())
         return response
