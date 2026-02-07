@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
+from pathlib import Path
 from typing import Mapping
 
-from src.common.env_shared import load_shared_env_values
-from src.account.config import load_account_example_defaults, load_account_settings
-from src.market_data.config import (
-    MARKET_CHANNEL_ENV_VARS,
-    load_market_data_example_defaults,
-    load_market_data_settings,
-)
-from src.orders.config import load_orders_example_defaults, load_orders_settings
+from src.common.env_shared import load_shared_env_values, parse_env_file
 
 __all__ = [
     "ACCOUNT_CHANNEL_ENV_VARS",
@@ -22,30 +17,97 @@ __all__ = [
 ]
 
 
+ROOT_DIR = Path(__file__).resolve().parents[2]
+_ACCOUNT_ENV_PATH = ROOT_DIR / "config" / "account_service.env.example"
+_MARKET_DATA_ENV_PATH = ROOT_DIR / "config" / "market_data_service.env.example"
+_ORDERS_ENV_PATH = ROOT_DIR / "config" / "orders_service.env.example"
+
+
 ACCOUNT_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "ACCOUNT_REDIS_CHANNEL_PREFIX",
     "ACCOUNT_REDIS_ACCOUNT_CHANNEL",
     "ACCOUNT_REDIS_POSITIONS_CHANNEL",
 )
 
+MARKET_CHANNEL_ENV_VARS: tuple[str, ...] = (
+    "MARKET_DATA_REDIS_CHANNEL_PREFIX",
+    "MARKET_DATA_REDIS_DOM_CHANNEL",
+    "MARKET_DATA_REDIS_TICKER_CHANNEL",
+    "MARKET_DATA_REDIS_BAR_CHANNEL",
+)
+
+ORDERS_CHANNEL_ENV_VARS: tuple[str, ...] = (
+    "ORDERS_REDIS_CHANNEL_PREFIX",
+    "ORDERS_REDIS_STATUS_CHANNEL",
+    "ORDERS_REDIS_FILL_CHANNEL",
+)
+
+
+@lru_cache()
+def _load_account_example_defaults() -> Mapping[str, str]:
+    if _ACCOUNT_ENV_PATH.exists():
+        return parse_env_file(_ACCOUNT_ENV_PATH)
+    return {
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": "",
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": "account.snapshots",
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": "account.positions",
+    }
+
+
+@lru_cache()
+def _load_market_data_example_defaults() -> Mapping[str, str]:
+    if _MARKET_DATA_ENV_PATH.exists():
+        return parse_env_file(_MARKET_DATA_ENV_PATH)
+    return {
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": "",
+        "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": "market.ticker",
+        "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
+    }
+
+
+@lru_cache()
+def _load_orders_example_defaults() -> Mapping[str, str]:
+    if _ORDERS_ENV_PATH.exists():
+        return parse_env_file(_ORDERS_ENV_PATH)
+    return {
+        "ORDERS_REDIS_CHANNEL_PREFIX": "",
+        "ORDERS_REDIS_STATUS_CHANNEL": "orders.status",
+        "ORDERS_REDIS_FILL_CHANNEL": "orders.fill",
+    }
+
+
+def _pick_channel_value(
+    env: Mapping[str, str], defaults: Mapping[str, str], key: str
+) -> str:
+    value = env.get(key)
+    if value is None or str(value).strip() == "":
+        return str(defaults.get(key, ""))
+    return str(value)
+
 
 def resolve_account_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    baseline = load_account_example_defaults()
+    baseline = _load_account_example_defaults()
     merged_env: dict[str, str] = dict(baseline)
     merged_env.update(os.environ)
     if env:
         merged_env.update(env)
 
-    settings = load_account_settings(merged_env)
     return {
-        "ACCOUNT_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
-        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": settings.redis_account_channel,
-        "ACCOUNT_REDIS_POSITIONS_CHANNEL": settings.redis_positions_channel,
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": _pick_channel_value(
+            merged_env, baseline, "ACCOUNT_REDIS_CHANNEL_PREFIX"
+        ),
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "ACCOUNT_REDIS_ACCOUNT_CHANNEL"
+        ),
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "ACCOUNT_REDIS_POSITIONS_CHANNEL"
+        ),
     }
 
 
 def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    baseline = load_market_data_example_defaults()
+    baseline = _load_market_data_example_defaults()
     merged_env: dict[str, str] = dict(baseline)
     merged_env.update(os.environ)
     if env:
@@ -56,25 +118,37 @@ def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[s
         if value:
             merged_env[key] = value
 
-    settings = load_market_data_settings(merged_env)
     return {
-        "MARKET_DATA_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
-        "MARKET_DATA_REDIS_DOM_CHANNEL": settings.redis_dom_channel,
-        "MARKET_DATA_REDIS_TICKER_CHANNEL": settings.redis_ticker_channel,
-        "MARKET_DATA_REDIS_BAR_CHANNEL": settings.redis_bar_channel,
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": _pick_channel_value(
+            merged_env, baseline, "MARKET_DATA_REDIS_CHANNEL_PREFIX"
+        ),
+        "MARKET_DATA_REDIS_DOM_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "MARKET_DATA_REDIS_DOM_CHANNEL"
+        ),
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "MARKET_DATA_REDIS_TICKER_CHANNEL"
+        ),
+        "MARKET_DATA_REDIS_BAR_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "MARKET_DATA_REDIS_BAR_CHANNEL"
+        ),
     }
 
 
 def resolve_orders_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    baseline = load_orders_example_defaults()
+    baseline = _load_orders_example_defaults()
     merged_env: dict[str, str] = dict(baseline)
     merged_env.update(os.environ)
     if env:
         merged_env.update(env)
 
-    settings = load_orders_settings(merged_env)
     return {
-        "ORDERS_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
-        "ORDERS_REDIS_STATUS_CHANNEL": settings.redis_status_channel,
-        "ORDERS_REDIS_FILL_CHANNEL": settings.redis_fill_channel,
+        "ORDERS_REDIS_CHANNEL_PREFIX": _pick_channel_value(
+            merged_env, baseline, "ORDERS_REDIS_CHANNEL_PREFIX"
+        ),
+        "ORDERS_REDIS_STATUS_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "ORDERS_REDIS_STATUS_CHANNEL"
+        ),
+        "ORDERS_REDIS_FILL_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "ORDERS_REDIS_FILL_CHANNEL"
+        ),
     }
