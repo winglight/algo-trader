@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Mapping, Tuple
 
 from src.common.env_shared import parse_env_file
-from src.account.config import resolve_account_channels
+from src.common.service_channels import resolve_account_channels
 
 __all__ = [
     "ScreenerDefaults",

@@ -6,6 +6,7 @@ import os
 from typing import Mapping
 
 from src.common.env_shared import load_shared_env_values
+from src.account.config import load_account_example_defaults, load_account_settings
 from src.market_data.config import (
     MARKET_CHANNEL_ENV_VARS,
     load_market_data_example_defaults,
@@ -14,9 +15,33 @@ from src.market_data.config import (
 from src.orders.config import load_orders_example_defaults, load_orders_settings
 
 __all__ = [
+    "ACCOUNT_CHANNEL_ENV_VARS",
+    "resolve_account_channels",
     "resolve_market_data_channels",
     "resolve_orders_channels",
 ]
+
+
+ACCOUNT_CHANNEL_ENV_VARS: tuple[str, ...] = (
+    "ACCOUNT_REDIS_CHANNEL_PREFIX",
+    "ACCOUNT_REDIS_ACCOUNT_CHANNEL",
+    "ACCOUNT_REDIS_POSITIONS_CHANNEL",
+)
+
+
+def resolve_account_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    baseline = load_account_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
+    if env:
+        merged_env.update(env)
+
+    settings = load_account_settings(merged_env)
+    return {
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": settings.redis_account_channel,
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": settings.redis_positions_channel,
+    }
 
 
 def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
