@@ -29,7 +29,8 @@ from src.market_data.config import (
     load_market_data_settings,
 )
 
-from src.market_data.config import MARKET_CHANNEL_ENV_VARS, resolve_market_data_channels
+from src.market_data.config import MARKET_CHANNEL_ENV_VARS
+from src.common.service_channels import resolve_market_data_channels
 
 
 TEMPLATE_PATH = ROOT_DIR / "config/market_data_service.env.example"

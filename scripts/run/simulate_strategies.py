@@ -35,7 +35,7 @@ from scripts.data.run_backfill import (
     parse_timestamp,
     run_backfill,
 )
-from src.market_data.history_chunks import (
+from src.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_BARS_PER_REQUEST,
     iter_chunk_ranges,
     iter_future_chunk_ranges,

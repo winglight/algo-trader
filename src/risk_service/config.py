@@ -10,9 +10,7 @@ from typing import Mapping, Tuple
 
 from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 from src.common.env_shared import parse_env_file
-from src.account.config import resolve_account_channels
-from src.market_data.config import resolve_market_data_channels
-from src.orders.config import resolve_orders_channels
+from src.common.service_channels import resolve_market_data_channels, resolve_orders_channels
 
 __all__ = [
     "RiskServiceSettings",
@@ -251,6 +249,28 @@ def _normalise_env(env: Mapping[str, object] | None) -> dict[str, str]:
     return normalised
 
 
+def _resolve_account_channels(env: Mapping[str, str]) -> dict[str, str]:
+    defaults = RiskServiceSettings()
+
+    def _pick(key: str, fallback: str) -> str:
+        value = env.get(key)
+        if value is None or str(value).strip() == "":
+            return fallback
+        return str(value)
+
+    return {
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": _pick(
+            "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
+        ),
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": _pick(
+            "ACCOUNT_REDIS_ACCOUNT_CHANNEL", defaults.account_snapshots_channel
+        ),
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": _pick(
+            "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.account_positions_channel
+        ),
+    }
+
+
 def _build_risk_env(env: Mapping[str, object] | None) -> dict[str, str]:
     baseline = load_risk_example_defaults()
     explicit_env = _normalise_env(env)
@@ -274,7 +294,7 @@ def _build_risk_env(env: Mapping[str, object] | None) -> dict[str, str]:
         "ORDERS_REDIS_FILL_CHANNEL"
     ]
 
-    account_channels = resolve_account_channels(helper_env)
+    account_channels = _resolve_account_channels(helper_env)
     merged.update(account_channels)
 
     merged.update(explicit_env)

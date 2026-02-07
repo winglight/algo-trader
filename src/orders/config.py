@@ -13,7 +13,6 @@ __all__ = [
     "load_orders_settings",
     "load_orders_example_defaults",
     "ORDERS_CHANNEL_ENV_VARS",
-    "resolve_orders_channels",
 ]
 
 
@@ -286,17 +285,3 @@ ORDERS_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "ORDERS_REDIS_FILL_CHANNEL",
 )
 
-
-def resolve_orders_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
-    baseline = load_orders_example_defaults()
-    merged_env: dict[str, str] = dict(baseline)
-    merged_env.update(os.environ)
-    if env:
-        merged_env.update(env)
-
-    settings = load_orders_settings(merged_env)
-    return {
-        "ORDERS_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
-        "ORDERS_REDIS_STATUS_CHANNEL": settings.redis_status_channel,
-        "ORDERS_REDIS_FILL_CHANNEL": settings.redis_fill_channel,
-    }

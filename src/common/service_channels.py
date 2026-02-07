@@ -1,0 +1,55 @@
+"""Shared helpers for resolving Redis channel configuration."""
+
+from __future__ import annotations
+
+import os
+from typing import Mapping
+
+from src.common.env_shared import load_shared_env_values
+from src.market_data.config import (
+    MARKET_CHANNEL_ENV_VARS,
+    load_market_data_example_defaults,
+    load_market_data_settings,
+)
+from src.orders.config import load_orders_example_defaults, load_orders_settings
+
+__all__ = [
+    "resolve_market_data_channels",
+    "resolve_orders_channels",
+]
+
+
+def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    baseline = load_market_data_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
+    if env:
+        merged_env.update(env)
+
+    shared_overrides = load_shared_env_values(MARKET_CHANNEL_ENV_VARS, prefer_env=False)
+    for key, value in shared_overrides.items():
+        if value:
+            merged_env[key] = value
+
+    settings = load_market_data_settings(merged_env)
+    return {
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
+        "MARKET_DATA_REDIS_DOM_CHANNEL": settings.redis_dom_channel,
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": settings.redis_ticker_channel,
+        "MARKET_DATA_REDIS_BAR_CHANNEL": settings.redis_bar_channel,
+    }
+
+
+def resolve_orders_channels(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    baseline = load_orders_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
+    if env:
+        merged_env.update(env)
+
+    settings = load_orders_settings(merged_env)
+    return {
+        "ORDERS_REDIS_CHANNEL_PREFIX": settings.redis_channel_prefix,
+        "ORDERS_REDIS_STATUS_CHANNEL": settings.redis_status_channel,
+        "ORDERS_REDIS_FILL_CHANNEL": settings.redis_fill_channel,
+    }
