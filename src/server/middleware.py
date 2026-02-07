@@ -211,20 +211,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 request.state.auth_error = "Invalid token"
             else:
                 username = payload.get("sub")
-                if isinstance(username, str):
-                    issued_at = payload.get("iat")
-                    expires_at = payload.get("exp")
-                    if isinstance(expires_at, int):
-                        request.state.user = AuthenticatedUser(
-                            username=username,
-                            roles=tuple(payload.get("roles", ()) or ()),
-                            issued_at=datetime.fromtimestamp(
-                                int(issued_at) if isinstance(issued_at, int) else 0,
-                                tz=timezone.utc,
-                            ),
-                            expires_at=datetime.fromtimestamp(expires_at, tz=timezone.utc),
-                        )
-                        request.state.auth_error = None
+                issued_at = payload.get("iat")
+                expires_at = payload.get("exp")
+                if not isinstance(username, str) or not username.strip():
+                    request.state.auth_error = "Token subject missing"
+                elif not isinstance(expires_at, int):
+                    request.state.auth_error = "Token expiration missing"
+                else:
+                    request.state.user = AuthenticatedUser(
+                        username=username,
+                        roles=tuple(payload.get("roles", ()) or ()),
+                        issued_at=datetime.fromtimestamp(
+                            int(issued_at) if isinstance(issued_at, int) else 0,
+                            tz=timezone.utc,
+                        ),
+                        expires_at=datetime.fromtimestamp(expires_at, tz=timezone.utc),
+                    )
+                    request.state.auth_error = None
         else:
             request.state.auth_error = "Not authenticated"
 
