@@ -101,14 +101,25 @@ def _default_content() -> str:
             "MARIADB_POOL_RECYCLE",
             "IB_GATEWAY_HOST",
             "IB_GATEWAY_PORT",
-            "IB_CLIENT_ID",
-            "IB_CLIENT_ID_FALLBACKS",
             "IB_CONNECT_TIMEOUT",
             "IB_READ_ONLY",
         ),
         keep_quotes=True,
         prefer_env=False,
     )
+    ib_client_id = os.environ.get("IB_CLIENT_ID")
+    if ib_client_id is None or ib_client_id == "":
+        root_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+        ib_client_id = root_env.get("IB_CLIENT_ID")
+    if ib_client_id is not None and ib_client_id != "":
+        shared_env["IB_CLIENT_ID"] = ib_client_id
+    ib_client_fallbacks = os.environ.get("IB_CLIENT_ID_FALLBACKS")
+    if ib_client_fallbacks is None or ib_client_fallbacks == "":
+        if "root_env" not in locals():
+            root_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+        ib_client_fallbacks = root_env.get("IB_CLIENT_ID_FALLBACKS")
+    if ib_client_fallbacks is not None and ib_client_fallbacks != "":
+        shared_env["IB_CLIENT_ID_FALLBACKS"] = ib_client_fallbacks
     mariadb_echo = env.get("MARIADB_ECHO")
     if mariadb_echo is None:
         mariadb_echo = template_defaults.get("MARIADB_ECHO", "false")

@@ -148,7 +148,6 @@ def _default_content() -> str:
             "REDIS_URL",
             "IB_GATEWAY_HOST",
             "IB_GATEWAY_PORT",
-            "IB_CLIENT_ID",
             "IB_CONNECT_TIMEOUT",
             "IB_READ_ONLY",
             "IB_ACCOUNT",
@@ -158,6 +157,12 @@ def _default_content() -> str:
         keep_quotes=True,
         prefer_env=False,
     )
+    ib_client_id = os.environ.get("IB_CLIENT_ID")
+    if ib_client_id is None or ib_client_id == "":
+        root_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+        ib_client_id = root_env.get("IB_CLIENT_ID")
+    if ib_client_id is not None and ib_client_id != "":
+        shared_env["IB_CLIENT_ID"] = ib_client_id
     apply_overrides(config, shared_env)
 
     apply_root_env_overrides(config)
