@@ -267,10 +267,6 @@ function ModelComparison() {
   const [streamConnected, setStreamConnected] = useState(false);
 
   useEffect(() => {
-    void loadCatalog();
-  }, []);
-
-  useEffect(() => {
     if (!models.length) {
       return;
     }
@@ -327,11 +323,6 @@ function ModelComparison() {
     return models.filter((model) => model.family === selectedFamily);
   }, [models, selectedFamily]);
 
-  const selectedModel = useMemo(
-    () => models.find((model) => model.modelKey === selectedModelKey) ?? null,
-    [models, selectedModelKey]
-  );
-
   const loadCatalog = useCallback(async () => {
     try {
       setCatalogStatus('loading');
@@ -357,6 +348,10 @@ function ModelComparison() {
       }
     }
   }, []);
+
+  useEffect(() => {
+    void loadCatalog();
+  }, [loadCatalog]);
 
   const openDrawer = useCallback(() => {
     if (!selectedModelKey) {

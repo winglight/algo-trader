@@ -15,7 +15,6 @@ RUN npm ci --include=dev
 
 COPY frontend/ .
 RUN if [ -n "$APP_VERSION" ]; then mkdir -p public && echo "{\"version\": \"$APP_VERSION\"}" > public/version.json; fi
-COPY packages/ui-kit/src /app/packages/ui-kit/src
 RUN npm run build
 
 # --- Runtime stage ---------------------------------------------------------

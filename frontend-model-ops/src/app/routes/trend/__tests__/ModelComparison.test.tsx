@@ -282,7 +282,7 @@ describe('ModelComparison', () => {
 
   test('shows retry state when monitor snapshot fails to load', async () => {
     let firstMonitorRequest = true;
-    mockGet.mockImplementation((path: string, options?: { query?: Record<string, string> }) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === 'model_catalog') {
         return Promise.resolve(catalogResponse);
       }

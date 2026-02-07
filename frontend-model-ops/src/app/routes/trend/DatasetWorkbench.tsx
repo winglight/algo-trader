@@ -103,6 +103,8 @@ interface CurrentModelResponse {
   currentModel: CurrentModelInfo;
 }
 
+type ModelCurrentResponse = CurrentModelResponse | ActivationOverview[];
+
 interface ActivationOverview {
   model_name?: string;
   version?: string;
@@ -210,7 +212,6 @@ interface CompatibilityEvaluation {
 }
 
 const TIMEFRAME_ORDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
-const TARGET_DATASET_SPLIT = 'train';
 const DEFAULT_FEATURE_MODES: FeatureMode[] = ['tabular', 'patch', 'lob', 'multimodal'];
 
 function composeDatasetName({
@@ -419,24 +420,6 @@ function statusClass(status: CompatibilityStatus) {
     default:
       return styles.statusPending;
   }
-}
-
-function timeframeToMinutes(interval: string) {
-  const match = interval.match(/^(\d+)([smhd])$/i);
-  if (!match) {
-    return null;
-  }
-  const value = Number.parseInt(match[1], 10);
-  const unit = match[2].toLowerCase();
-  const multiplier =
-    unit === 's'
-      ? 1 / 60
-      : unit === 'm'
-        ? 1
-        : unit === 'h'
-          ? 60
-          : 60 * 24;
-  return value * multiplier;
 }
 
 function compareTimeframe(datasetTimeframe: string, required: string) {
@@ -736,9 +719,7 @@ function DatasetWorkbench() {
     async function hydrate() {
       try {
         const [modelResponse, catalogResponse, datasetsResponse] = await Promise.all([
-          // Backend returns a list for models/current; we only use it optionally
-          // Keep type broad to avoid runtime issues when mapping fields.
-          modelOpsClient.get<any>('models/current'),
+          modelOpsClient.get<ModelCurrentResponse>('models/current'),
           modelOpsClient.get<ModelCatalogResponse>('model_catalog', {
             query: { supported: 'true' }
           }),
@@ -769,8 +750,7 @@ function DatasetWorkbench() {
           datasetFromDefinition(definition, converters)
         );
         setDatasets(normalised);
-        // 不再自动选中首条分片，保持用户选择自由
-        setDefaults(((datasetsResponse as any).defaults ?? null) as any);
+        setDefaults(datasetsResponse.defaults ?? null);
         setError(null);
       } catch (err) {
         console.warn('Failed to load dataset definitions', err);
@@ -966,7 +946,9 @@ function DatasetWorkbench() {
           datasetId,
           converterId: nextConverter
         });
-      } catch {}
+      } catch (error) {
+        console.warn('Failed to persist default converter', error);
+      }
       const updated: DatasetRow = {
         ...dataset,
         converterId: nextConverter
@@ -1008,7 +990,9 @@ function DatasetWorkbench() {
         datasetId,
         converterId
       });
-    } catch {}
+    } catch (error) {
+      console.warn('Failed to persist converter change', error);
+    }
     updateDataset(datasetId, (dataset) => {
       const updated: DatasetRow = {
         ...dataset,
@@ -1044,24 +1028,6 @@ function DatasetWorkbench() {
       startAt: '',
       endAt: ''
     }));
-    setCreateError(null);
-    setCreateDrawerOpen(true);
-  }
-
-  function handleEditSplit(dataset: DatasetRow) {
-    // Convert UTC to local YYYY-MM-DD for date input
-    const toLocalDate = (isoStr: string) => {
-      const d = new Date(isoStr);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    };
-
-    setCreateForm({
-      symbol: dataset.symbol,
-      intervals: [dataset.timeframe],
-      split: dataset.split ?? 'train',
-      startAt: dataset.startAt ? toLocalDate(dataset.startAt) : '',
-      endAt: dataset.endAt ? toLocalDate(dataset.endAt) : ''
-    });
     setCreateError(null);
     setCreateDrawerOpen(true);
   }
@@ -1106,7 +1072,12 @@ function DatasetWorkbench() {
     setError(null);
     setLoading(true);
     try {
-      const payloadBase: Record<string, any> = {
+      const payloadBase: {
+        symbol: string;
+        split: string;
+        start_at?: string;
+        end_at?: string;
+      } = {
         symbol: trimmedSymbol,
         split: createForm.split
       };

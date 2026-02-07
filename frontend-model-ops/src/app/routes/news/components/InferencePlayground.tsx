@@ -43,7 +43,7 @@ function InferencePlayground({ overview, onRefreshOverview }: InferencePlaygroun
   const [recentSignals, setRecentSignals] = useState<PredictionSignal[]>([]);
   const [signalsMessage, setSignalsMessage] = useState<string | null>(null);
 
-  const heatEntries = overview?.symbol_heat ?? [];
+  const heatEntries = useMemo(() => overview?.symbol_heat ?? [], [overview]);
   const headlineLeaders = overview?.top_headlines ?? [];
   const overviewSignals = overview?.recent_signals ?? [];
 
