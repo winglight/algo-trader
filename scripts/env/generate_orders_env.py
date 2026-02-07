@@ -23,17 +23,22 @@ from scripts.env._env_shared import (
     render_env_template,
     set_value_from_template,
 )
-from src.orders.config import OrdersServiceSettings
+from src.orders.config import OrdersServiceSettings, load_orders_settings
 
 
 TEMPLATE_PATH = ROOT_DIR / "config/orders_service.env.example"
 
 
 def _default_content() -> str:
+    orders_settings_env = _orders_settings_env()
+    orders_settings = (
+        load_orders_settings(orders_settings_env)
+        if orders_settings_env
+        else OrdersServiceSettings()
+    )
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config: dict[str, str] = dict(template_values)
 
-    orders_settings = OrdersServiceSettings()
     computed_values = {
         "ORDERS_APP_NAME": orders_settings.app_name,
         "ORDERS_APP_VERSION": orders_settings.version,
@@ -133,6 +138,18 @@ def _default_content() -> str:
         norm_db = _normalise_mariadb_url(mariadb_url)
         content = re.sub(r"^MARIADB_URL=.*$", f"MARIADB_URL={norm_db}", content, flags=re.MULTILINE)
     return content
+
+
+def _orders_settings_env() -> dict[str, str]:
+    root_env_values = load_env_file(ROOT_DIR / ".env")
+    resolved: dict[str, str] = dict(root_env_values)
+
+    for key, value in os.environ.items():
+        if value is None or value == "":
+            continue
+        resolved[key] = value
+
+    return resolved
 
 
 def generate_orders_env(path: Path, *, overwrite: bool = False) -> Path:
