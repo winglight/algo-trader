@@ -198,6 +198,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         auth_header = request.headers.get("Authorization")
         token = parse_authorization_header(auth_header)
         token_source = "header" if token else None
+        token_verified = False
+        user_present = False
+        auth_error_value: str | None = None
         if not token:
             token = request.cookies.get("access_token")
             if token:
@@ -206,17 +209,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
             try:
                 payload = verify_token(token, self._secret)
             except TokenExpiredError:
-                request.state.auth_error = "Token expired"
+                auth_error_value = "Token expired"
             except InvalidTokenError:  # pragma: no cover - defensive
-                request.state.auth_error = "Invalid token"
+                auth_error_value = "Invalid token"
             else:
+                token_verified = True
                 username = payload.get("sub")
                 issued_at = payload.get("iat")
                 expires_at = payload.get("exp")
                 if not isinstance(username, str) or not username.strip():
-                    request.state.auth_error = "Token subject missing"
+                    auth_error_value = "Token subject missing"
                 elif not isinstance(expires_at, int):
-                    request.state.auth_error = "Token expiration missing"
+                    auth_error_value = "Token expiration missing"
                 else:
                     request.state.user = AuthenticatedUser(
                         username=username,
@@ -227,19 +231,42 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         ),
                         expires_at=datetime.fromtimestamp(expires_at, tz=timezone.utc),
                     )
-                    request.state.auth_error = None
+                    user_present = True
+                    auth_error_value = None
         else:
-            request.state.auth_error = "Not authenticated"
+            auth_error_value = "Not authenticated"
+
+        request.state.auth_error = auth_error_value
 
         response = await call_next(request)
         if response.status_code == 401:
             auth_error = getattr(request.state, "auth_error", None)
-            if auth_error:
-                response.headers.setdefault("X-Auth-Error", str(auth_error))
+            user = getattr(request.state, "user", None)
+            user_is_valid = isinstance(user, AuthenticatedUser)
+            user_name = user.username if user_is_valid else None
+            user_name_header = None
+            if isinstance(user_name, str):
+                user_name_header = user_name if user_name.isascii() else "non-ascii"
+            user_expires_at = user.expires_at.isoformat() if user_is_valid else None
+            user_expired = user.is_expired if user_is_valid else None
+            user_class = (
+                f"{type(user).__module__}.{type(user).__name__}"
+                if user_is_valid
+                else "none"
+            )
+            response.headers.setdefault("X-Auth-Error", str(auth_error) if auth_error else "none")
             response.headers.setdefault("X-Auth-Header-Present", "true" if auth_header else "false")
             response.headers.setdefault(
                 "X-Auth-Bearer-Present", "true" if parse_authorization_header(auth_header) else "false"
             )
             response.headers.setdefault("X-Auth-Token-Source", token_source or "none")
+            response.headers.setdefault("X-Auth-Token-Verified", "true" if token_verified else "false")
+            response.headers.setdefault("X-Auth-User-Present", "true" if user_present else "false")
+            response.headers.setdefault("X-Auth-User-Expired", str(user_expired).lower() if user_is_valid else "none")
+            response.headers.setdefault("X-Auth-User-Expires-At", user_expires_at or "none")
+            response.headers.setdefault("X-Auth-User-Class", user_class)
+            if user_name_header:
+                response.headers.setdefault("X-Auth-User-Name", user_name_header)
+            response.headers.setdefault("X-Auth-Path", request.url.path)
             response.headers.setdefault("X-Auth-Server-Time", datetime.now(timezone.utc).isoformat())
         return response

@@ -54,4 +54,4 @@ ENV PYTHONPATH=/app/src \
 EXPOSE 8000
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["uvicorn", "server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
+CMD ["uvicorn", "src.server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
