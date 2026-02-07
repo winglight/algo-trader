@@ -1,7 +1,11 @@
 import { lazy } from 'react';
-import { useRoutes, RouteObject, Navigate } from 'react-router-dom';
+import { useRoutes, RouteObject, Navigate, Outlet, useLocation } from 'react-router-dom';
 import RouteError from '@components/layout/RouteError';
 import DashboardPage from '@pages/DashboardPage';
+import LoginPage from '@pages/LoginPage';
+import { useAppSelector } from '@store/hooks';
+import { isAnonymousAccessAllowed } from '@store/publicSession';
+import LoadingIndicator from '@components/layout/LoadingIndicator';
 
 const OrdersPage = lazy(() => import('@pages/OrdersPage'));
 const RiskRulesPage = lazy(() => import('@pages/RiskRulesPage'));
@@ -28,6 +32,24 @@ if (enableTestRoutes) {
     element: <StrategyDetailE2EPage />,
     errorElement: <RouteError />
   });
+}
+
+function RequireAuthLayout() {
+  const location = useLocation();
+  const authStatus = useAppSelector((state) => state.auth.status);
+  const authToken = useAppSelector((state) => state.auth.token);
+  const allowAnonymous = isAnonymousAccessAllowed();
+  const isAuthenticated = allowAnonymous || (authStatus === 'authenticated' && Boolean(authToken));
+
+  if (authStatus === 'loading') {
+    return <LoadingIndicator message="正在检查登录状态..." />;
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
+
+  return <Outlet />;
 }
 
 const baseRoutes: RouteObject[] = [
@@ -110,8 +132,15 @@ const baseRoutes: RouteObject[] = [
 ];
 
 const routes: RouteObject[] = [
-  ...baseRoutes,
-  ...testRoutes,
+  {
+    path: '/login',
+    element: <LoginPage />,
+    errorElement: <RouteError />
+  },
+  {
+    element: <RequireAuthLayout />,
+    children: [...baseRoutes, ...testRoutes]
+  },
   {
     path: '*',
     element: <RouteError status={404} />

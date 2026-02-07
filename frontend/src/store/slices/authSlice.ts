@@ -2,7 +2,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { SessionUser } from '@services/authApi';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { loadStoredSession, loginWithCredentials } from '@store/thunks/auth';
-import { createPublicSession } from '@store/publicSession';
+import { createPublicSession, isAnonymousAccessAllowed } from '@store/publicSession';
 
 type AuthStatus = 'idle' | 'loading' | 'authenticated' | 'unauthenticated';
 
@@ -13,24 +13,38 @@ interface AuthState {
   error?: string;
 }
 
-const createDefaultSession = () => {
+const allowAnonymous = isAnonymousAccessAllowed();
+
+const createAnonymousSession = (): { user: SessionUser; token: string } => {
   const session = createPublicSession();
   return { user: session.user, token: session.token };
 };
 
-const initialPublicSession = createDefaultSession();
+const createUnauthenticatedState = (): AuthState => ({
+  status: 'unauthenticated',
+  user: null,
+  token: null
+});
 
-const initialState: AuthState = {
-  status: 'authenticated',
-  user: initialPublicSession.user,
-  token: initialPublicSession.token
+const createDefaultState = (): AuthState => {
+  if (allowAnonymous) {
+    const session = createAnonymousSession();
+    return {
+      status: 'authenticated',
+      user: session.user,
+      token: session.token
+    };
+  }
+  return createUnauthenticatedState();
 };
 
-const resetToPublicSession = (state: AuthState) => {
-  const session = createDefaultSession();
-  state.status = 'authenticated';
-  state.user = session.user;
-  state.token = session.token;
+const initialState: AuthState = createDefaultState();
+
+const resetToDefaultState = (state: AuthState) => {
+  const nextState = createDefaultState();
+  state.status = nextState.status;
+  state.user = nextState.user;
+  state.token = nextState.token;
 };
 
 const authSlice = createSlice({
@@ -41,7 +55,7 @@ const authSlice = createSlice({
       state.token = action.payload;
     },
     logout(state) {
-      resetToPublicSession(state);
+      resetToDefaultState(state);
       state.error = undefined;
     }
   },
@@ -59,7 +73,7 @@ const authSlice = createSlice({
       })
       .addCase(loadStoredSession.rejected, (state, action) => {
         state.error = action.payload ?? action.error.message;
-        resetToPublicSession(state);
+        resetToDefaultState(state);
       })
       .addCase(loginWithCredentials.pending, (state) => {
         state.status = 'loading';
@@ -73,7 +87,7 @@ const authSlice = createSlice({
       })
       .addCase(loginWithCredentials.rejected, (state, action) => {
         state.error = action.payload ?? action.error.message;
-        resetToPublicSession(state);
+        resetToDefaultState(state);
       })
       .addCase(initializeDashboard.pending, (state) => {
         state.status = 'loading';
@@ -85,7 +99,7 @@ const authSlice = createSlice({
       })
       .addCase(initializeDashboard.rejected, (state, action) => {
         state.error = action.error.message;
-        resetToPublicSession(state);
+        resetToDefaultState(state);
       });
   }
 });
