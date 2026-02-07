@@ -8,12 +8,57 @@ import logging
 from typing import Iterable, List, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from src.common.market_data.history_chunks import is_index_future_symbol
+
 __all__ = ["TimeWindow", "StrategySchedule", "StrategyRuntimeConfig"]
 
 
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "UTC"
+NEW_YORK_TIMEZONE = "America/New_York"
+_NEW_YORK_TZINFO: ZoneInfo | None = None
+
+
+def _resolve_new_york_tzinfo() -> ZoneInfo:
+    global _NEW_YORK_TZINFO
+    if _NEW_YORK_TZINFO is not None:
+        return _NEW_YORK_TZINFO
+    try:
+        tzinfo = ZoneInfo(NEW_YORK_TIMEZONE)
+    except ZoneInfoNotFoundError:
+        LOGGER.warning(
+            "Unknown timezone '%s'; defaulting weekend checks to UTC", NEW_YORK_TIMEZONE
+        )
+        tzinfo = ZoneInfo(DEFAULT_TIMEZONE)
+    _NEW_YORK_TZINFO = tzinfo
+    return tzinfo
+
+
+def _to_timezone(moment: datetime, tzinfo: ZoneInfo) -> datetime:
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=tzinfo)
+    return moment.astimezone(tzinfo)
+
+
+def _is_cme_index_future_open(ny_moment: datetime) -> bool:
+    weekday = ny_moment.weekday()
+    current_time = ny_moment.time()
+    if weekday == 5:
+        return False
+    if weekday == 6:
+        return current_time >= time(18, 0)
+    if weekday == 4 and current_time >= time(17, 0):
+        return False
+    if weekday in {0, 1, 2, 3} and time(17, 0) <= current_time < time(18, 0):
+        return False
+    return True
+
+
+def _is_market_open_in_ny(ny_moment: datetime, symbol: str | None) -> bool:
+    if symbol and is_index_future_symbol(symbol):
+        return _is_cme_index_future_open(ny_moment)
+    return ny_moment.weekday() < 5
 
 
 def _coerce_time(value: time | str) -> time:
@@ -96,18 +141,23 @@ class StrategySchedule:
         self.windows.append(coerced)
         self.windows.sort(key=lambda item: item.start)
 
-    def is_active_at(self, moment: datetime) -> bool:
+    def is_active_at(self, moment: datetime, *, symbol: str | None = None) -> bool:
         """Return True if the strategy is allowed to run at *moment*."""
 
-        if self.skip_weekends and moment.weekday() >= 5:
-            return False
         tzinfo = self.get_tzinfo()
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=tzinfo)
-        else:
-            moment = moment.astimezone(tzinfo)
+        moment = _to_timezone(moment, tzinfo)
+        if self.skip_weekends:
+            ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
+            if not _is_market_open_in_ny(ny_moment, symbol):
+                return False
         current_time = moment.time()
         return any(window.contains(current_time) for window in self.windows)
+
+    def is_market_open(self, moment: datetime, *, symbol: str | None = None) -> bool:
+        tzinfo = self.get_tzinfo()
+        moment = _to_timezone(moment, tzinfo)
+        ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
+        return _is_market_open_in_ny(ny_moment, symbol)
 
     def describe(self) -> List[dict]:
         """Return a serializable description of the schedule."""
@@ -209,7 +259,7 @@ class StrategyRuntimeConfig:
             moment = moment.replace(tzinfo=tzinfo)
         else:
             moment = moment.astimezone(tzinfo)
-        return self.schedule.is_active_at(moment)
+        return self.schedule.is_active_at(moment, symbol=self.primary_symbol)
 
     def update_schedule(
         self,
