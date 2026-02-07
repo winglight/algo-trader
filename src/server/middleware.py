@@ -196,6 +196,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         token = parse_authorization_header(request.headers.get("Authorization"))
+        if not token:
+            token = request.cookies.get("access_token")
         if token:
             try:
                 payload = verify_token(token, self._secret)
