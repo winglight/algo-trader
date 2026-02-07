@@ -135,7 +135,6 @@ services=(
   market-data-service
   risk-service
   strategy-service
-  frontend
 )
 
 dockerfiles=(
@@ -145,7 +144,6 @@ dockerfiles=(
   docker/Dockerfile.market_data
   docker/Dockerfile.risk
   docker/Dockerfile.strategy
-  docker/Dockerfile.frontend
 )
 
 for i in "${!services[@]}"; do
@@ -154,28 +152,13 @@ for i in "${!services[@]}"; do
   image="ghcr.io/${USERNAME}/algo-trader/${svc}:${TAG}"
   image_latest="ghcr.io/${USERNAME}/algo-trader/${svc}:latest"
   ghcr_prune_tag_versions "$USERNAME" "algo-trader/${svc}" "$TAG" "$PRUNE_KEEP"
-  if [[ "$svc" == "frontend" ]]; then
-    api_base="${VITE_API_BASE_URL:-http://backend:8000}"
-    ws_url="${VITE_WS_URL:-ws://backend:8000/ws}"
-    docker buildx build \
-      --platform "$PLATFORMS" \
-      -f "$df" \
-      -t "$image" \
-      -t "$image_latest" \
-      --build-arg VITE_API_BASE_URL="$api_base" \
-      --build-arg VITE_WS_URL="$ws_url" \
-      --build-arg APP_VERSION="$TAG" \
-      --push \
-      .
-  else
-    docker buildx build \
-      --platform "$PLATFORMS" \
-      -f "$df" \
-      -t "$image" \
-      -t "$image_latest" \
-      --push \
-      .
-  fi
+  docker buildx build \
+    --platform "$PLATFORMS" \
+    -f "$df" \
+    -t "$image" \
+    -t "$image_latest" \
+    --push \
+    .
   ghcr_prune_tag_versions "$USERNAME" "algo-trader/${svc}" "$TAG" 1
 done
 
