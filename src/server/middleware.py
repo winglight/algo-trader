@@ -225,4 +225,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             request.state.auth_error = "Not authenticated"
 
         response = await call_next(request)
+        if response.status_code == 401:
+            auth_error = getattr(request.state, "auth_error", None)
+            if auth_error:
+                response.headers.setdefault("X-Auth-Error", str(auth_error))
         return response
