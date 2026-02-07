@@ -36,6 +36,26 @@ const resolveEnvValue = (keys: string[]): string | undefined => {
   return undefined;
 };
 
+const parseBoolean = (value: string | undefined): boolean | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) {
+    return true;
+  }
+  if (['0', 'false', 'no', 'off'].includes(normalized)) {
+    return false;
+  }
+  return undefined;
+};
+
+export const isAnonymousAccessAllowed = (): boolean => {
+  const configured = resolveEnvValue(['VITE_ALLOW_ANONYMOUS_ACCESS', 'ALLOW_ANONYMOUS_ACCESS']);
+  const parsed = parseBoolean(configured);
+  return parsed ?? false;
+};
+
 export const resolvePublicAccessToken = (): string => {
   return (
     resolveEnvValue(['VITE_PUBLIC_ACCESS_TOKEN', 'VITE_ACCESS_TOKEN', 'PUBLIC_ACCESS_TOKEN']) ??

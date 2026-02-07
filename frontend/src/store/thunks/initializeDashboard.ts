@@ -39,7 +39,7 @@ import { listStrategiesMapped } from '@services/strategyApi';
 import { setAccountServiceWarning, setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
-import { createPublicSessionUser } from '@store/publicSession';
+import { createPublicSessionUser, isAnonymousAccessAllowed } from '@store/publicSession';
 
 const fallbackTimeframes: TimeframeOption[] = [
   { value: '1m', label: '1m' },
@@ -190,8 +190,16 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     try {
       user = await fetchCurrentUser(token);
     } catch (error) {
-      console.warn('获取用户信息失败，将使用访客身份继续：', error);
-      user = createPublicSessionUser();
+      const allowAnonymous = isAnonymousAccessAllowed();
+      const existingUser = state.auth.user;
+      if (existingUser) {
+        user = existingUser;
+      } else if (allowAnonymous) {
+        console.warn('获取用户信息失败，将使用访客身份继续：', error);
+        user = createPublicSessionUser();
+      } else {
+        throw new Error('获取用户信息失败，请重新登录。');
+      }
     }
 
     const [summaryResult, positionsResult] = await Promise.all([
