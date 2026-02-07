@@ -3479,19 +3479,21 @@ class OrderExecutionService:
                             pass
                         self._market_cancel_sync_attempted.add(order_id)
                     if time.monotonic() >= identifier_deadline:
-                        reason = "Failed to auto-cancel: broker identifier unavailable"
-                        LOGGER.warning(
-                            "Unable to auto-cancel order %s; broker identifier unavailable",
-                            order_id,
-                            extra={"orders.id": order_id},
-                        )
                         try:
-                            merged = self._merge_notes(record.notes, reason)
-                            if merged != record.notes:
-                                await self._repository.update_fields(order_id, {"notes": merged})
+                            await self.cancel_order(
+                                order_id,
+                                reason="market_auto_timeout",
+                                wait_for_identifier=False,
+                            )
                         except Exception:
-                            LOGGER.exception("Failed to update notes for failed auto-cancel")
-                        self._market_cancel_exhausted.add(order_id)
+                            LOGGER.warning(
+                                "Failed to auto-cancel slow market order without broker identifier",
+                                exc_info=True,
+                                extra={"orders.id": order_id},
+                            )
+                            self._market_cancel_exhausted.add(order_id)
+                        else:
+                            self._market_cancel_exhausted.discard(order_id)
                         return
                     await asyncio.sleep(self._market_cancel_identifier_poll_interval)
                     continue
