@@ -878,7 +878,9 @@ class StrategyRiskManager:
             schedule_active = True
             if schedule is not None:
                 try:
-                    schedule_active = schedule.is_active_at(datetime.now(timezone.utc))
+                    schedule_active = schedule.is_active_at(
+                        datetime.now(timezone.utc), symbol=state.symbol
+                    )
                 except Exception:
                     schedule_active = True
 

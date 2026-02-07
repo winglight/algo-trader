@@ -1162,13 +1162,11 @@ async def _persist_registered_strategy(
             schedule = strategy.runtime_config.schedule
             code = "auto_start_failed"
             message = str(exc)
-            if (
-                not ignore_schedule
-                and schedule.skip_weekends
-                and moment.weekday() >= 5
-            ):
-                code = "auto_start_weekend_blocked"
-                message = "周末不能执行策略"
+            if not ignore_schedule and schedule.skip_weekends:
+                symbol = getattr(strategy.runtime_config, "primary_symbol", None)
+                if not schedule.is_market_open(moment, symbol=symbol):
+                    code = "auto_start_market_closed"
+                    message = "当前不在交易时段，策略稍后会自动启动"
             elif not ignore_schedule and "outside configured schedule" in message:
                 code = "auto_start_outside_schedule"
                 message = "当前不在策略允许的运行时间内，策略稍后会自动启动"
@@ -1665,9 +1663,11 @@ async def start_strategy(
         if not ignore_schedule:
             schedule = getattr(strategy.runtime_config, "schedule", None)
             moment = getattr(manager, "_clock", datetime.now)()
-            skip_weekends = bool(getattr(schedule, "skip_weekends", False))
-            if skip_weekends and moment.weekday() >= 5:
-                detail = "周末不能执行策略"
+            skip_weekends = bool(getattr(schedule, "skip_weekends", False)) if schedule else False
+            if skip_weekends and schedule is not None:
+                symbol = getattr(strategy.runtime_config, "primary_symbol", None)
+                if not schedule.is_market_open(moment, symbol=symbol):
+                    detail = "当前不在交易时段，请稍后再试"
             elif "outside configured schedule" in detail:
                 detail = "当前不在策略允许的运行时间内，请稍后再试"
         if not original_config.enabled:
