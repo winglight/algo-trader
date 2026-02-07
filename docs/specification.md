@@ -13,6 +13,9 @@
 - 前端代码统一位于 `frontend/` 目录，保持与后端完全分离的构建流程。
 - 项目根目录需预置 `logs/` 与 `data/` 目录（或在部署脚本中自动创建），所有服务共享相同结构以存放日志与业务数据。
 - 日志模块位于 `src/app_logging`，作为各服务复用的统一日志入口。
+- 通用模块位于 `src/common`，主程序位于 `src/server`，服务模块位于 `src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）。
+- 通用集成模块：`src/app_logging`、`src/config`、`src/data_layer`、`src/database`、`src/queue_manager`、`src/redis_client`、`src/parquet_io`、`src/ib`。
+- 依赖规则：主程序与各服务仅依赖通用模块；主程序与服务之间、服务之间禁止直接代码依赖。
 
 ## 3. 配置与环境变量
 - 所有敏感配置与部署参数通过 `.env` 文件注入；版本库内仅提交 `.env.example` 作为示例，开发者需基于示例复制生成实际的 `.env`。

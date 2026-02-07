@@ -8,6 +8,14 @@
 - 日志目录：`logs`
 - 环境变量文件：`.env`
 
+## 代码目录与依赖约定
+
+- 通用模块：`src/common`（跨服务共享的配置、协议、工具与基础实现）
+- 主程序：`src/server`（API 网关、聚合与 WebSocket 推送）
+- 服务目录：`src/<service>`（如 `src/market_data`、`src/orders`、`src/risk_service`、`src/strategy_service`）
+- 通用集成模块：`src/app_logging`、`src/config`、`src/data_layer`、`src/database`、`src/queue_manager`、`src/redis_client`、`src/parquet_io`、`src/ib`
+- 依赖规则：主程序与各服务仅依赖通用模块；主程序与服务之间、服务之间禁止直接代码依赖
+
 ## 后端服务与端口
 
 - `api`：`8000`
