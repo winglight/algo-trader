@@ -374,16 +374,18 @@ class RiskService:
             return f"bar_{cleaned}"
         return cleaned
 
-    def _exit_cooldown_key(self, rule_id: str, symbol: str) -> str:
+    def _exit_cooldown_key(self, symbol: str, account: str | None) -> str:
         normalized_symbol = (symbol or "").strip().upper() or symbol
-        strategy_token = rule_id.split(":", 1)[0] if ":" in rule_id else rule_id
-        return f"strategy.exit.cooldown:{strategy_token}:{normalized_symbol}"
+        normalized_account = (account or "").strip().upper() or "default"
+        return f"strategy.exit.cooldown:{normalized_account}:{normalized_symbol}"
 
-    async def _acquire_exit_cooldown(self, *, rule_id: str, symbol: str) -> tuple[bool, str]:
+    async def _acquire_exit_cooldown(
+        self, *, rule_id: str, symbol: str, account: str | None
+    ) -> tuple[bool, str]:
         cooldown = self._exit_cooldown_seconds
         if cooldown <= 0:
             return True, "disabled"
-        key = self._exit_cooldown_key(rule_id, symbol)
+        key = self._exit_cooldown_key(symbol, account)
         now = datetime.now(timezone.utc)
         if self._redis_manager is not None:
             try:
@@ -908,6 +910,20 @@ class RiskService:
         async with self._lock:
             return self._tracker.snapshot()
 
+    async def record_external_events(self, events: Sequence[RiskEvent]) -> None:
+        if not events:
+            return
+        metrics_snapshot: RiskPerformanceSnapshot | None = None
+        async with self._lock:
+            self._tracker.observe(events)
+            if self._publisher is not None and self.settings.publish_metrics:
+                metrics_snapshot = self._tracker.snapshot()
+        if self._publisher is not None and self.settings.publish_metrics and metrics_snapshot is not None:
+            await self._publisher.publish(
+                self.settings.metrics_channel,
+                self._serialize_snapshot(metrics_snapshot),
+            )
+
     async def _handle_events(self, events: Sequence[RiskEvent]) -> None:
         if not events:
             await self._dispatch_order_actions(events)
@@ -987,6 +1003,7 @@ class RiskService:
             return
 
         dedupe_keys: set[tuple[str, RiskActionType]] = set()
+        close_symbols: set[str] = set()
 
         for event in events:
             for action in event.actions:
@@ -995,6 +1012,18 @@ class RiskService:
                     RiskActionType.REDUCE_POSITION,
                 }:
                     continue
+                if action.action is RiskActionType.CLOSE_POSITION:
+                    symbol_key = (action.symbol or "").strip().upper()
+                    if symbol_key in close_symbols:
+                        LOGGER.info(
+                            "Skipping duplicate risk close for symbol | rule_id=%s symbol=%s event_id=%s",
+                            event.rule_id,
+                            action.symbol,
+                            event.id,
+                        )
+                        continue
+                    if symbol_key:
+                        close_symbols.add(symbol_key)
                 if event.rule_id:
                     dedupe_key = (event.rule_id, action.action)
                     if dedupe_key in dedupe_keys:
@@ -1199,6 +1228,7 @@ class RiskService:
                 allowed, dedup_source = await self._acquire_exit_cooldown(
                     rule_id=pending.event.rule_id,
                     symbol=symbol,
+                    account=position.account if position is not None else None,
                 )
                 if not allowed:
                     LOGGER.warning(

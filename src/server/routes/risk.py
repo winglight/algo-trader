@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from src.server.risk import (
+    GlobalRiskHaltDiagnosticsResponse,
     GlobalRiskHaltClearResponse,
     GlobalRiskSettingsPayload,
     GlobalRiskSettingsResponse,
@@ -340,6 +341,27 @@ async def clear_global_halt(
     client = _get_risk_client(request)
     try:
         return await client.clear_global_halt()
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/global-halt/diagnostics",
+    response_model=GlobalRiskHaltDiagnosticsResponse,
+    summary="Fetch global halt diagnostics",
+)
+async def get_global_halt_diagnostics(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> GlobalRiskHaltDiagnosticsResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.get_global_halt_diagnostics()
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -1052,6 +1052,15 @@ class StrategyMarketDataCoordinator:
         return str(value).strip()
 
     @staticmethod
+    def _extract_owner_prefix(value: str) -> str:
+        token = value.strip()
+        if not token:
+            return ""
+        if "::" in token:
+            token = token.split("::", 1)[0].strip()
+        return token
+
+    @staticmethod
     def _resolve_strategy_source(
         strategy_id: str | None, metadata: Mapping[str, Any] | None, fallback: str
     ) -> str:
@@ -1079,7 +1088,11 @@ class StrategyMarketDataCoordinator:
             source = getattr(entry, "source", None)
         owner_value = self._normalise_owner_value(owner)
         source_value = self._normalise_owner_value(source)
-        return owner_value == self._owner_id or source_value == self._owner_id
+        if owner_value == self._owner_id or source_value == self._owner_id:
+            return True
+        owner_prefix = self._extract_owner_prefix(owner_value)
+        source_prefix = self._extract_owner_prefix(source_value)
+        return owner_prefix == self._owner_id or source_prefix == self._owner_id
 
     @staticmethod
     def _clone_subscriber_entry(entry: Any) -> dict[str, Any]:

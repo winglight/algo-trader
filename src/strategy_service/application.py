@@ -1043,6 +1043,52 @@ def create_app(
             await _seed_market_data_subscriptions()
             return True
 
+        async def _bootstrap_strategies() -> None:
+            if repository is None:
+                return
+            try:
+                await resources.seed_brr_strategy_if_missing()
+            except Exception:
+                LOGGER.debug("BRR strategy seeding skipped due to error", exc_info=True)
+            try:
+                loaded = await resources.load_persisted_strategies()
+            except Exception as exc:
+                LOGGER.exception("Failed to load persisted strategies: %s", exc)
+                loaded = []
+            for strategy_id in loaded:
+                if repository is None:
+                    continue
+                record = await repository.get_record(strategy_id)
+                if record is None:
+                    continue
+                config = record.to_config()
+                runner.register_config(strategy_id, config.model_dump())
+                if screener_service is not None:
+                    screener_service.register_strategy(
+                        record.id, config.screener_schedule
+                    )
+            if loaded:
+                try:
+                    actions = resources.manager.synchronize()
+                except StrategyRegistrationError:
+                    LOGGER.exception("Failed to synchronize strategies on startup")
+                else:
+                    if runner is not None and actions:
+                        for strategy_name, action in actions.items():
+                            try:
+                                if action == "started":
+                                    await runner.start_strategy(
+                                        strategy_name, ignore_schedule=True
+                                    )
+                                elif action == "stopped":
+                                    await runner.stop_strategy(strategy_name)
+                            except Exception:
+                                LOGGER.exception(
+                                    "Failed to %s strategy '%s' after synchronization",
+                                    action,
+                                    strategy_name,
+                                )
+
         if market_data_helper is not None:
             market_data_helper.set_base_url_resolver(
                 market_data_endpoint.resolve if market_data_endpoint else None
@@ -1132,48 +1178,10 @@ def create_app(
             resources.manager.set_shared_dependencies(**resources.shared_dependencies)
 
         if repository is not None:
-            try:
-                await resources.seed_brr_strategy_if_missing()
-            except Exception:  # pragma: no cover - defensive seeding
-                LOGGER.debug("BRR strategy seeding skipped due to error", exc_info=True)
-            try:
-                loaded = await resources.load_persisted_strategies()
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.exception("Failed to load persisted strategies: %s", exc)
-                loaded = []
-            for strategy_id in loaded:
-                if repository is None:
-                    continue
-                record = await repository.get_record(strategy_id)
-                if record is None:
-                    continue
-                config = record.to_config()
-                runner.register_config(strategy_id, config.model_dump())
-                if screener_service is not None:
-                    screener_service.register_strategy(
-                        record.id, config.screener_schedule
-                    )
-            if loaded:
-                try:
-                    actions = resources.manager.synchronize()
-                except StrategyRegistrationError:
-                    LOGGER.exception("Failed to synchronize strategies on startup")
-                else:
-                    if runner is not None and actions:
-                        for strategy_name, action in actions.items():
-                            try:
-                                if action == "started":
-                                    await runner.start_strategy(
-                                        strategy_name, ignore_schedule=True
-                                    )
-                                elif action == "stopped":
-                                    await runner.stop_strategy(strategy_name)
-                            except Exception:  # pragma: no cover - defensive logging
-                                LOGGER.exception(
-                                    "Failed to %s strategy '%s' after synchronization",
-                                    action,
-                                    strategy_name,
-                                )
+            task = asyncio.create_task(
+                _bootstrap_strategies(), name="strategy-bootstrap"
+            )
+            background_tasks.append(task)
 
         app.state.strategy_manager = resources.manager
         app.state.strategy_registry = resources.registry
