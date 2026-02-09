@@ -21,6 +21,7 @@ _KEY_LOSS_STREAK_DAYS = "risk:global:loss_streak:days"
 _KEY_HALT_DAILY = "risk:global:halt:daily_active"
 _KEY_HALT_UNTIL = "risk:global:halt:until"
 _KEY_DAY_DATE = "risk:global:day:date"
+_KEY_HALT_NOTIFY = "risk:global:halt:notify"
 
 
 @dataclass(slots=True)
@@ -146,7 +147,12 @@ class GlobalRiskCache:
     async def get_halt_until(self) -> str | None:
         client = await self._client()
         raw = await client.get(_KEY_HALT_UNTIL)
-        return str(raw).strip() if raw else None
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        text = str(raw).strip()
+        return text or None
 
     async def set_day_date(self, date_key: str) -> None:
         client = await self._client()
@@ -155,7 +161,26 @@ class GlobalRiskCache:
     async def get_day_date(self) -> str | None:
         client = await self._client()
         raw = await client.get(_KEY_DAY_DATE)
-        return str(raw).strip() if raw else None
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        text = str(raw).strip()
+        return text or None
+
+    async def set_halt_notification(self, scope: str, token: str) -> None:
+        client = await self._client()
+        await client.set(f"{_KEY_HALT_NOTIFY}:{scope}", token)
+
+    async def get_halt_notification(self, scope: str) -> str | None:
+        client = await self._client()
+        raw = await client.get(f"{_KEY_HALT_NOTIFY}:{scope}")
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        text = str(raw).strip()
+        return text or None
 
 
 class GlobalRiskRuntime:
@@ -523,6 +548,13 @@ class GlobalRiskRuntime:
 
     async def _publish_global_halt_notification(self, scope: str, until_iso: str | None = None) -> None:
         try:
+            token = until_iso
+            if not token:
+                token = datetime.now(self._tz).strftime("%Y-%m-%d")
+            previous = await self._cache.get_halt_notification(scope)
+            if previous == token:
+                return
+            await self._cache.set_halt_notification(scope, token)
             created_at = datetime.now(timezone.utc).isoformat()
             message = "Global trading halted"
             if until_iso:
