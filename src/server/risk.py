@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .pricing import PriceNormalizer
 
 __all__ = [
+    "GlobalRiskHaltDiagnosticsResponse",
     "GlobalRiskSettingsPayload",
     "GlobalRiskSettingsResponse",
     "GlobalRiskStatusResponse",
@@ -306,6 +307,47 @@ class GlobalRiskHaltClearResponse(BaseModel):
     cleared: bool
 
 
+class GlobalRiskHaltThresholds(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    max_drawdown_ratio: float
+    max_loss_streak_trades: int
+    consecutive_loss_days_threshold: int
+    daily_max_loss: float | None = None
+    single_trade_max_loss: float | None = None
+
+
+class GlobalRiskHaltMetrics(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    drawdown_ratio: float
+    daily_pnl: float | None = None
+    loss_streak_trades: int
+    loss_streak_days: int
+
+
+class GlobalRiskHaltTriggers(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    drawdown: bool
+    loss_streak_trades: bool
+    daily_max_loss: bool | None = None
+    loss_streak_days: bool
+
+
+class GlobalRiskHaltDiagnosticsResponse(BaseModel):
+    """Diagnostics payload for global halt evaluation."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    daily_halt: bool
+    halt_until: str | None = None
+    timestamp: str
+    thresholds: GlobalRiskHaltThresholds
+    metrics: GlobalRiskHaltMetrics
+    triggers: GlobalRiskHaltTriggers
+
+
 class RiskServiceError(RuntimeError):
     """Base exception for risk service proxy failures."""
 
@@ -457,6 +499,10 @@ class RiskServiceClient:
     async def clear_global_halt(self) -> GlobalRiskHaltClearResponse:
         payload = await self._request("POST", "/risk/global-halt/clear")
         return GlobalRiskHaltClearResponse.model_validate(payload or {"cleared": False})
+
+    async def get_global_halt_diagnostics(self) -> GlobalRiskHaltDiagnosticsResponse:
+        payload = await self._request("GET", "/risk/global-halt/diagnostics")
+        return GlobalRiskHaltDiagnosticsResponse.model_validate(payload or {})
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

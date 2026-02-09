@@ -147,17 +147,23 @@ class StrategySchedule:
         tzinfo = self.get_tzinfo()
         moment = _to_timezone(moment, tzinfo)
         if self.skip_weekends:
-            ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
-            if not _is_market_open_in_ny(ny_moment, symbol):
-                return False
+            if symbol and is_index_future_symbol(symbol):
+                ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
+                if not _is_market_open_in_ny(ny_moment, symbol):
+                    return False
+            else:
+                if moment.weekday() >= 5:
+                    return False
         current_time = moment.time()
         return any(window.contains(current_time) for window in self.windows)
 
     def is_market_open(self, moment: datetime, *, symbol: str | None = None) -> bool:
         tzinfo = self.get_tzinfo()
         moment = _to_timezone(moment, tzinfo)
-        ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
-        return _is_market_open_in_ny(ny_moment, symbol)
+        if symbol and is_index_future_symbol(symbol):
+            ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
+            return _is_market_open_in_ny(ny_moment, symbol)
+        return moment.weekday() < 5
 
     def describe(self) -> List[dict]:
         """Return a serializable description of the schedule."""

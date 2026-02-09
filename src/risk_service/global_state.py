@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from typing import Mapping, Any
+from typing import Mapping, Any, Callable, Awaitable, Sequence
 
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient
+from src.risk.models import RiskEvent, RiskEventLevel
 from .config import RiskServiceSettings
 
 
@@ -129,6 +130,10 @@ class GlobalRiskCache:
     async def is_daily_halt(self) -> bool:
         client = await self._client()
         raw = await client.get(_KEY_HALT_DAILY)
+        if raw is None:
+            return False
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
         return str(raw).strip() == "1"
 
     async def set_halt_until(self, until_iso: str | None) -> None:
@@ -160,11 +165,13 @@ class GlobalRiskRuntime:
         redis_manager: RedisClientManager,
         pubsub: PubSubChannel,
         orders_client: OrderServiceClient | None,
+        event_sink: Callable[[Sequence[RiskEvent]], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._cache = GlobalRiskCache(redis_manager)
         self._pubsub = pubsub
         self._orders_client = orders_client
+        self._event_sink = event_sink
         self._tz = ZoneInfo(settings.market_timezone or "UTC")
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown = asyncio.Event()
@@ -192,6 +199,46 @@ class GlobalRiskRuntime:
 
     async def wait_stopped(self) -> None:
         await self._shutdown.wait()
+
+    async def describe_halt_status(self) -> dict[str, Any]:
+        settings = await self._cache.load_settings()
+        if settings is None:
+            settings = GlobalRiskSettings(0.05, 3, 2, 1)
+        drawdown_ratio = await self._cache.get_drawdown_ratio()
+        loss_streak_trades = await self._cache.get_loss_streak_trades()
+        loss_streak_days = await self._cache.get_loss_streak_days()
+        daily_pnl = await self._calculate_daily_pnl()
+        daily_max_loss = settings.daily_max_loss
+        drawdown_triggered = drawdown_ratio >= settings.max_drawdown_ratio
+        loss_trades_triggered = loss_streak_trades >= settings.max_loss_streak_trades
+        daily_loss_triggered = (
+            daily_max_loss is not None and daily_pnl < -abs(daily_max_loss)
+        )
+        loss_days_triggered = loss_streak_days >= settings.consecutive_loss_days_threshold
+        return {
+            "daily_halt": await self._cache.is_daily_halt(),
+            "halt_until": await self._cache.get_halt_until(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "thresholds": {
+                "max_drawdown_ratio": settings.max_drawdown_ratio,
+                "max_loss_streak_trades": settings.max_loss_streak_trades,
+                "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
+                "daily_max_loss": settings.daily_max_loss,
+                "single_trade_max_loss": settings.single_trade_max_loss,
+            },
+            "metrics": {
+                "drawdown_ratio": drawdown_ratio,
+                "daily_pnl": daily_pnl,
+                "loss_streak_trades": loss_streak_trades,
+                "loss_streak_days": loss_streak_days,
+            },
+            "triggers": {
+                "drawdown": drawdown_triggered,
+                "loss_streak_trades": loss_trades_triggered,
+                "daily_max_loss": daily_loss_triggered,
+                "loss_streak_days": loss_days_triggered,
+            },
+        }
 
     async def _consume_account_snapshots(self, channel: str) -> None:
         try:
@@ -384,8 +431,9 @@ class GlobalRiskRuntime:
             if daily_pnl < -abs(settings.daily_max_loss):
                 should_halt = True
 
+        was_halted = await self._cache.is_daily_halt()
         await self._cache.set_daily_halt(should_halt)
-        if should_halt:
+        if should_halt and not was_halted:
             await self._publish_global_halt_notification("daily")
 
     async def _calculate_daily_pnl(self) -> float:
@@ -459,8 +507,10 @@ class GlobalRiskRuntime:
         await self._cache.set_loss_streak_days(days)
         if days >= settings.consecutive_loss_days_threshold:
             until = self._compute_halt_until(settings.halt_duration_days)
+            previous_until = await self._cache.get_halt_until()
             await self._cache.set_halt_until(until)
-            await self._publish_global_halt_notification("global", until)
+            if previous_until != until:
+                await self._publish_global_halt_notification("global", until)
 
     def _compute_halt_until(self, duration_days: int) -> str:
         now = datetime.now(self._tz)
@@ -472,17 +522,34 @@ class GlobalRiskRuntime:
         return until_midnight.astimezone(datetime.utcnow().tzinfo or ZoneInfo("UTC")).isoformat()
 
     async def _publish_global_halt_notification(self, scope: str, until_iso: str | None = None) -> None:
-        # risk notifications can be published via Redis channel; reuse alerts channel if needed
         try:
+            created_at = datetime.now(timezone.utc).isoformat()
+            message = "Global trading halted"
+            if until_iso:
+                message = f"{message} until {until_iso}"
+            event = RiskEvent(
+                rule_id=f"global_halt:{scope or 'global'}",
+                symbol=scope or "GLOBAL",
+                message=message,
+                level=RiskEventLevel.CRITICAL,
+                created_at=datetime.now(timezone.utc),
+                metrics={"event": "GLOBAL_TRADING_HALTED", "scope": scope, "until": until_iso},
+                actions=(),
+            )
             await self._pubsub.publish(
-                "risk.alert",
+                self._settings.alerts_channel,
                 {
-                    "event": "GLOBAL_TRADING_HALTED",
-                    "scope": scope,
-                    "until": until_iso,
-                    "created_at": datetime.utcnow().isoformat(),
+                    "id": event.id,
+                    "rule_id": event.rule_id,
+                    "symbol": event.symbol,
+                    "message": event.message,
+                    "level": event.level.value,
+                    "created_at": event.created_at.isoformat(),
+                    "metrics": dict(event.metrics or {}),
+                    "actions": [],
                 },
             )
+            if self._event_sink is not None:
+                await self._event_sink([event])
         except Exception:
             pass
-

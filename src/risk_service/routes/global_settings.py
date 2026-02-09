@@ -71,3 +71,40 @@ async def clear_global_halt(request: Request) -> dict[str, Any]:
     await cache.set_daily_halt(False)
     return {"cleared": True}
 
+
+@router.get("/risk/global-halt/diagnostics", summary="Get global halt diagnostics")
+async def get_global_halt_diagnostics(request: Request) -> dict[str, Any]:
+    runtime = getattr(request.app.state, "global_runtime", None)
+    if runtime is not None:
+        return await runtime.describe_halt_status()
+    cache = _get_cache(request)
+    settings = await cache.load_settings()
+    if settings is None:
+        settings = GlobalRiskSettings(0.05, 3, 2, 1)
+    drawdown_ratio = await cache.get_drawdown_ratio()
+    loss_streak_trades = await cache.get_loss_streak_trades()
+    loss_streak_days = await cache.get_loss_streak_days()
+    return {
+        "daily_halt": await cache.is_daily_halt(),
+        "halt_until": await cache.get_halt_until(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "thresholds": {
+            "max_drawdown_ratio": settings.max_drawdown_ratio,
+            "max_loss_streak_trades": settings.max_loss_streak_trades,
+            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
+            "daily_max_loss": settings.daily_max_loss,
+            "single_trade_max_loss": settings.single_trade_max_loss,
+        },
+        "metrics": {
+            "drawdown_ratio": drawdown_ratio,
+            "daily_pnl": None,
+            "loss_streak_trades": loss_streak_trades,
+            "loss_streak_days": loss_streak_days,
+        },
+        "triggers": {
+            "drawdown": drawdown_ratio >= settings.max_drawdown_ratio,
+            "loss_streak_trades": loss_streak_trades >= settings.max_loss_streak_trades,
+            "daily_max_loss": None,
+            "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold,
+        },
+    }

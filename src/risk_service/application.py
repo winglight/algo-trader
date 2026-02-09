@@ -697,6 +697,7 @@ def create_app(
                 resources.redis_manager,
                 pubsub_channel,
                 orders_http_client,
+                event_sink=risk_service.record_external_events,
             )
             resources.global_runtime = global_runtime  # type: ignore[attr-defined]
             app.state.global_runtime = global_runtime

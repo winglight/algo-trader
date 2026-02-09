@@ -1022,6 +1022,11 @@ def create_app(
                 if hub is None or client is None:
                     return
                 try:
+                    try:
+                        await asyncio.wait_for(strategy_push_stop.wait(), timeout=60.0)
+                        return
+                    except asyncio.TimeoutError:
+                        pass
                     while True:
                         try:
                             listing = await client.list_strategies()

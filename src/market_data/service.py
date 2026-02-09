@@ -1700,6 +1700,7 @@ class MarketDataService:
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._passive_marks: dict[str, datetime] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
+        self._dom_unsupported: set[str] = set()
         self._price_normalizer = PriceNormalizer(
             rules=self.settings.price_normalization_rules
         )
@@ -1828,6 +1829,8 @@ class MarketDataService:
 
         owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
+        if subscription_id in self._dom_unsupported:
+            config.enable_dom = False
 
         handles_to_stop: list[tuple[_SubscriptionHandle, str]] = []
         replaced_subscription_id: str | None = None
@@ -2351,6 +2354,7 @@ class MarketDataService:
 
     async def _disable_dom_capability(self, subscription_id: str) -> None:
         async with self._subscriptions_lock:
+            self._dom_unsupported.add(subscription_id)
             handle = self._subscriptions.get(subscription_id)
             if handle is not None:
                 handle.config.enable_dom = False
@@ -3723,10 +3727,6 @@ class MarketDataService:
                     self._latest_dom[snapshot_config.subscription_id] = dict(
                         placeholder
                     )
-                # If there is an active subscription, treat this error as transient
-                # and do not disable DOM capability globally.
-                if is_active:
-                    return placeholder
                 snapshot_config.enable_dom = False
                 await self._disable_dom_capability(snapshot_config.subscription_id)
                 await self._store_passive_config(snapshot_config)
