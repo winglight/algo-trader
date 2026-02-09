@@ -949,6 +949,7 @@ class StrategyMarketDataCoordinator:
         total: int = 0
         stream_counts: Counter[str] = field(default_factory=Counter)
         active_streams: FrozenSet[str] = field(default_factory=frozenset)
+        disabled_streams: set[str] = field(default_factory=set)
         channels: dict[str, str] = field(default_factory=dict)
         subscribers: dict[str, "StrategyMarketDataCoordinator._SubscriberInfo"] = field(
             default_factory=dict
@@ -2073,13 +2074,18 @@ class StrategyMarketDataCoordinator:
                 expected_streams: FrozenSet[str] = entry["streams"]
                 actual_streams = actual.get(key, frozenset())
                 missing_streams = expected_streams - actual_streams
+                state = self._subscription_counts.get(key)
+                suppressed_missing = missing_streams
+                if state is not None and state.disabled_streams:
+                    suppressed_missing = missing_streams - set(state.disabled_streams)
                 for sid, strategy_streams in entry["strategies"]:
                     reconcile_updates.append(
-                        (sid, set(missing_streams & set(strategy_streams)))
+                        (sid, set(suppressed_missing & set(strategy_streams)))
                     )
-                state = self._subscription_counts.get(key)
                 if state is not None:
                     state.active_streams = actual_streams
+                    if state.disabled_streams and actual_streams:
+                        state.disabled_streams.difference_update(actual_streams)
                     owned = owned_stream_subscribers.get(key, {})
                     state.dom_subscribers = list(owned.get("dom", []))
                     state.ticker_subscribers = list(owned.get("ticker", []))
@@ -2088,9 +2094,9 @@ class StrategyMarketDataCoordinator:
                     if not actual_streams:
                         state.subscription_id = entry["subscription_id"]
                 if (
-                    missing_streams
+                    suppressed_missing
                     and entry["subscription_id"]
-                    and {"dom", "bar"} & set(missing_streams)
+                    and {"dom", "bar"} & set(suppressed_missing)
                 ):
                     refresh_requests.append(
                         (
@@ -2522,6 +2528,7 @@ class StrategyMarketDataCoordinator:
         previous_total = state.total
         previous_counts = dict(state.stream_counts)
         previous_active = state.active_streams
+        previous_disabled = set(state.disabled_streams)
         previous_channels = dict(state.channels)
         previous_subscription_id = state.subscription_id
         previous_subscribers = dict(state.subscribers)
@@ -2586,6 +2593,7 @@ class StrategyMarketDataCoordinator:
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.disabled_streams = set(previous_disabled)
             state.channels.clear()
             state.channels.update(previous_channels)
             if previous_total == 0:
@@ -2623,6 +2631,7 @@ class StrategyMarketDataCoordinator:
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.disabled_streams = set(previous_disabled)
             state.channels.clear()
             state.channels.update(previous_channels)
             if previous_total == 0:
@@ -2660,6 +2669,7 @@ class StrategyMarketDataCoordinator:
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.disabled_streams = set(previous_disabled)
             state.channels.clear()
             state.channels.update(previous_channels)
             if previous_total == 0:
@@ -2730,6 +2740,7 @@ class StrategyMarketDataCoordinator:
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)
             state.active_streams = previous_active
+            state.disabled_streams = set(previous_disabled)
             state.channels.clear()
             state.channels.update(previous_channels)
             if previous_total == 0:
@@ -2770,6 +2781,10 @@ class StrategyMarketDataCoordinator:
 
         normalised_enabled = _normalise_streams(result.enabled_streams)
         state.active_streams = normalised_enabled or desired_streams
+        if normalised_enabled and normalised_enabled != desired_streams:
+            state.disabled_streams = set(desired_streams - normalised_enabled)
+        else:
+            state.disabled_streams.clear()
         state.subscription_id = result.subscription_id
         state.subscribers = dict(subscribers_snapshot)
         state.symbol_state = result.symbol_state
