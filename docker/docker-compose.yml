@@ -28,6 +28,7 @@ services:
       - "8100:8100"
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
@@ -46,6 +47,7 @@ services:
       - "8101:8101"
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
@@ -64,6 +66,7 @@ services:
       - "8102:8102"
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
@@ -82,6 +85,7 @@ services:
       - "8103:8103"
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
@@ -100,6 +104,7 @@ services:
       - "8104:8104"
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
     command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
