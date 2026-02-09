@@ -14,9 +14,6 @@ services:
 
     command: ["./scripts/run/backend.sh", "--no-reload", "api"]
     restart: unless-stopped
-    environment:
-      AI_MODEL_OPS_SERVICE_URL: http://ai-model-ops:8000
-      AI_MODEL_OPS_SERVICE_TIMEOUT: 5.0
     networks:
       default:
         ipv4_address: 172.21.0.10
@@ -192,94 +189,6 @@ services:
         condition: service_started
       strategy-service:
         condition: service_started
-
-  # AI Model Ops service
-  ai-model-ops:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.ai-model-ops
-    container_name: algo-trader-ai-model-ops
-    ports:
-      - "8106:8000"
-    environment:
-      AI_MODEL_OPS_SCHEDULER: celery
-      AI_MODEL_OPS_BROKER_URL: redis://redis:6379/0
-      AI_MODEL_OPS_RESULT_BACKEND: redis://redis:6379/1
-    volumes:
-      - ../artifacts:/app/artifacts
-      - ../logs:/app/logs
-      - ../config/ai_model_ops.yml:/app/config/ai_model_ops.yml:ro
-    depends_on:
-      redis:
-        condition: service_started
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.16
-
-  # AI Model Ops Celery worker
-  ai-model-ops-worker:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.ai-model-ops
-    container_name: algo-trader-ai-model-ops-worker
-    command:
-      [
-        "celery",
-        "-A",
-        "ai_model_ops.scheduler.celery_app:app",
-        "worker",
-        "--loglevel",
-        "info",
-        "-Q",
-        "ai_model_ops.train,ai_model_ops.optimize",
-        "--concurrency",
-        "4",
-      ]
-    environment:
-      AI_MODEL_OPS_SCHEDULER: celery
-      AI_MODEL_OPS_BROKER_URL: redis://redis:6379/0
-      AI_MODEL_OPS_RESULT_BACKEND: redis://redis:6379/1
-    volumes:
-      - ../artifacts:/app/artifacts
-      - ../logs:/app/logs
-      - ../config/ai_model_ops.yml:/app/config/ai_model_ops.yml:ro
-    depends_on:
-      redis:
-        condition: service_started
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.17
-
-  # Redis broker for Celery
-  redis:
-    image: redis:7-alpine
-    container_name: algo-trader-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
-    restart: unless-stopped
-    networks:
-      default:
-        ipv4_address: 172.21.0.18
-
-  # Frontend service
-  frontend:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.frontend
-    container_name: algo-trader-frontend
-    ports:
-      - "5173:80"
-    environment:
-      VITE_API_BASE_URL: http://backend:8000
-      VITE_WS_URL: ws://backend:8000/ws
-    depends_on:
-      backend:
-        condition: service_started
-    restart: unless-stopped
 
 networks:
   default:
