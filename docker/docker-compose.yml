@@ -12,7 +12,7 @@ services:
       - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
-
+      - ../.env:/app/.env:ro
     command: ["./scripts/run/backend.sh", "--no-reload", "api"]
     restart: unless-stopped
     networks:
