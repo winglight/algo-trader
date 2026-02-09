@@ -9,6 +9,7 @@ services:
       - "8000:8000"
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
 
