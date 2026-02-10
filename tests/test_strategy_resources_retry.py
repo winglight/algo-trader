@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import threading
 import types
 import pytest
 
@@ -116,3 +117,70 @@ async def test_refresh_subscription_falls_back_to_requested_streams_when_counts_
     assert refreshed is True
     assert capture.last_request is not None
     assert capture.last_request.enable_bars is True
+
+
+def test_ensure_targets_lock_is_shared_across_event_loops():
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    coord = StrategyMarketDataCoordinator(
+        bootstrapper,
+        owner_id="test-owner",
+        throttles={"bar": 1.0},
+    )
+
+    hold_lock = threading.Event()
+    entered_critical = threading.Event()
+    call_count = {"value": 0}
+
+    async def _fake_ensure_target_locked(strategy_id, demand, metadata):
+        call_count["value"] += 1
+        if call_count["value"] == 1:
+            entered_critical.set()
+            while not hold_lock.is_set():
+                await asyncio.sleep(0.01)
+        return StrategyMarketDataCoordinator.EnsureOutcome(success=True)
+
+    coord._ensure_target_locked = _fake_ensure_target_locked  # type: ignore[method-assign]
+
+    demand = StrategySubscriptionDemand(
+        symbol="MNQ",
+        timeframe="bar_1m",
+        streams=frozenset({"bar"}),
+        channels={"bar": "market.bar-MNQ-1m"},
+    )
+
+    first_result: dict[str, object] = {}
+    second_result: dict[str, object] = {}
+
+    def _run_first() -> None:
+        try:
+            first_result["value"] = asyncio.run(
+                coord.ensure_targets("s-first", [demand], lock_timeout=1.0)
+            )
+        except Exception as exc:  # pragma: no cover - regression guard
+            first_result["error"] = exc
+
+    def _run_second() -> None:
+        try:
+            second_result["value"] = asyncio.run(
+                coord.ensure_targets("s-second", [demand], lock_timeout=0.05)
+            )
+        except Exception as exc:  # pragma: no cover - regression guard
+            second_result["error"] = exc
+
+    first_thread = threading.Thread(target=_run_first, daemon=True)
+    first_thread.start()
+    assert entered_critical.wait(timeout=1.0), "first ensure_targets did not reach critical section"
+
+    second_thread = threading.Thread(target=_run_second, daemon=True)
+    second_thread.start()
+    second_thread.join(timeout=2.0)
+    assert not second_thread.is_alive(), "second ensure_targets call did not finish in time"
+
+    hold_lock.set()
+    first_thread.join(timeout=2.0)
+    assert not first_thread.is_alive(), "first ensure_targets call did not finish in time"
+
+    assert "error" not in first_result
+    assert first_result.get("value") is True
+    assert "error" not in second_result
+    assert second_result.get("value") is False

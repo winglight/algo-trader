@@ -46,9 +46,14 @@ Environment overrides:
   SERVICE_WATCHDOG_ENABLED    Enable service /healthz watchdog (default: 1)
   SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED
                               Run strategy stream probe inside service watchdog (default: 1)
+  SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL
+                              Strategy stream probe interval in seconds (default: 300)
   SERVICE_WATCHDOG_STARTUP_MAX_WAIT
                               Max seconds to wait for startup readiness before
                               enabling failure counting (default: 300)
+  SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION
+                              Require this many seconds of continuous unhealthy
+                              state before restart is allowed (default: 600)
   BACKEND_EXIT_RESTART_ENABLED
                               Restart a service process when it exits (default: 1)
   BACKEND_EXIT_RESTART_BASE_DELAY
@@ -59,6 +64,10 @@ Environment overrides:
                               Reset restart backoff after this many stable seconds (default: 90)
   BACKEND_EXIT_RESTART_ON_TERM
                               Also restart on intentional TERM/INT exits (130/143); default: 0
+  BACKEND_EXIT_RESTART_MANAGED_BY_WATCHDOG
+                              When watchdog stack is enabled, let service watchdog own
+                              restarts and disable monitor-based auto-restart for
+                              service processes (default: 1)
   SERVICE_WATCHDOG_SERVICES   Override health/restart targets:
                               name|health_url|restart_command;...
 
@@ -1537,7 +1546,9 @@ start_service_watchdog() {
   local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"
   local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-600}"
   local min_uptime_before_restart="${SERVICE_WATCHDOG_MIN_UPTIME_BEFORE_RESTART:-600}"
+  local min_unhealthy_duration="${SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION:-600}"
   local strategy_stream_enabled="${SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED:-1}"
+  local strategy_stream_interval="${SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL:-300}"
   local strategy_stream_dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
   local strategy_stream_bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
   local strategy_stream_max_failures="${WATCHDOG_MAX_FAILURES:-3}"
@@ -1546,7 +1557,7 @@ start_service_watchdog() {
 
   mkdir -p "${project_root}/logs"
 
-  info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures}, min_uptime=${min_uptime_before_restart}s)..."
+  info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures}, min_uptime=${min_uptime_before_restart}s, min_unhealthy=${min_unhealthy_duration}s)..."
 
   BACKEND_PYTHON="$PYTHON_BIN" "$PYTHON_BIN" tools/service_watchdog.py \
     --services "$targets" \
@@ -1558,7 +1569,9 @@ start_service_watchdog() {
     --restart-timeout "$restart_timeout" \
     --restart-cooldown "$restart_cooldown" \
     --min-uptime-before-restart "$min_uptime_before_restart" \
+    --min-unhealthy-duration "$min_unhealthy_duration" \
     --strategy-stream-enabled "$strategy_stream_enabled" \
+    --strategy-stream-interval "$strategy_stream_interval" \
     --strategy-stream-dom-threshold "$strategy_stream_dom_threshold" \
     --strategy-stream-bar-threshold "$strategy_stream_bar_threshold" \
     --strategy-stream-max-failures "$strategy_stream_max_failures" >>"$log_file" 2>&1 &
@@ -1592,8 +1605,7 @@ start_watchdog() {
       start_service_watchdog
       case "$(printf '%s' "$strategy_standalone" | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on)
-          info "Strategy watchdog standalone mode enabled by STRATEGY_WATCHDOG_STANDALONE=${strategy_standalone}"
-          start_strategy_watchdog
+          warn "STRATEGY_WATCHDOG_STANDALONE=${strategy_standalone} is ignored; strategy stream probing is merged into service watchdog"
           ;;
         *)
           info "Strategy stream checks are merged into service watchdog; skip standalone strategy watchdog"
@@ -1647,6 +1659,34 @@ monitor_services() {
   local status=0
   local auto_restart_enabled="${BACKEND_EXIT_RESTART_ENABLED:-1}"
   local restart_on_term="${BACKEND_EXIT_RESTART_ON_TERM:-0}"
+  local restart_managed_by_watchdog="${BACKEND_EXIT_RESTART_MANAGED_BY_WATCHDOG:-1}"
+  local disable_service_auto_restart=0
+  local backend_watchdog_enabled="${BACKEND_WATCHDOG_ENABLED:-1}"
+  local service_watchdog_enabled="${SERVICE_WATCHDOG_ENABLED:-1}"
+
+  case "$(printf '%s' "$restart_managed_by_watchdog" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on)
+      case "$(printf '%s' "$backend_watchdog_enabled" | tr '[:upper:]' '[:lower:]')" in
+        0|false|no|off)
+          ;;
+        *)
+          case "$(printf '%s' "$service_watchdog_enabled" | tr '[:upper:]' '[:lower:]')" in
+            0|false|no|off)
+              ;;
+            *)
+              if [ "$start_watchdog_enabled" -eq 1 ]; then
+                disable_service_auto_restart=1
+                info "Service watchdog owns restarts; monitor auto-restart for services is disabled"
+              fi
+              ;;
+          esac
+          ;;
+      esac
+      ;;
+    *)
+      ;;
+  esac
+
   while true; do
     sleep 1
     sync_pids_from_pid_file
@@ -1682,7 +1722,11 @@ monitor_services() {
             ;;
           *)
             if is_service_key "$key"; then
-              should_restart=1
+              if [ "$disable_service_auto_restart" -eq 1 ]; then
+                should_restart=0
+              else
+                should_restart=1
+              fi
             fi
             ;;
         esac

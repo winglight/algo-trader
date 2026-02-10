@@ -203,6 +203,29 @@ def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> No
  
 
 
+class _CrossLoopAsyncLock:
+    """Loop-agnostic async lock backed by a thread lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    async def acquire(self) -> None:
+        while True:
+            if self._lock.acquire(blocking=False):
+                return
+            await asyncio.sleep(0.001)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    async def __aenter__(self) -> "_CrossLoopAsyncLock":
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.release()
+
+
 class _EmptyPerformanceRepository:
     """Fallback repository used when no database is configured."""
 
@@ -989,11 +1012,7 @@ class StrategyMarketDataCoordinator:
         self._subscription_counts: dict[
             tuple[str, str | None], StrategyMarketDataCoordinator._SubscriptionState
         ] = {}
-        self._lock = asyncio.Lock()
-        try:
-            self._lock_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._lock_loop = None
+        self._lock = _CrossLoopAsyncLock()
         self._metrics = metrics or SubscriptionHealthMetrics()
         self._strategy_health: dict[str, StrategyMarketDataCoordinator._StrategyHealth] = {}
         self._last_retry_at: datetime | None = None
@@ -1189,9 +1208,6 @@ class StrategyMarketDataCoordinator:
         if loop is None or loop.is_closed():
             return
         self._event_loop = loop
-        if getattr(self, "_lock_loop", None) is not loop:
-            self._lock = asyncio.Lock()
-            self._lock_loop = loop
 
     async def _invoke_state_change_callback(self) -> None:
         callback = self._on_state_change
@@ -6191,7 +6207,7 @@ class StrategyServiceResources:
 
         async def _on_started(strategy: BaseStrategy) -> None:
             if getattr(strategy, "strategy_type", None) == "screener":
-                await coordinator.release(strategy.name, lock_timeout=10.0)
+                await coordinator.release(strategy.name)
                 return
             demands = self.derive_subscription_targets(strategy)
             if not demands:
@@ -6202,21 +6218,19 @@ class StrategyServiceResources:
                         strategy.name,
                         fallback,
                         metadata=metadata,
-                        lock_timeout=20.0,
                     )
                     return
-                await coordinator.release(strategy.name, lock_timeout=10.0)
+                await coordinator.release(strategy.name)
                 return
             metadata = self._strategy_metadata_payload(strategy.name)
             await coordinator.ensure_targets(
                 strategy.name,
                 demands,
                 metadata=metadata,
-                lock_timeout=20.0,
             )
 
         async def _on_stopped(strategy: BaseStrategy) -> None:
-            await coordinator.release(strategy.name, lock_timeout=10.0)
+            await coordinator.release(strategy.name)
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._market_data_handlers_attached = True
@@ -6541,7 +6555,6 @@ class StrategyServiceResources:
                 coordinator.sync(
                     desired,
                     metadata_provider=self._strategy_metadata_payload,
-                    lock_timeout=20.0,
                 ),
                 target_loop,
             )
@@ -6549,7 +6562,6 @@ class StrategyServiceResources:
         return await coordinator.sync(
             desired,
             metadata_provider=self._strategy_metadata_payload,
-            lock_timeout=20.0,
         )
 
     def subscription_health_metrics(self) -> Mapping[str, int]:

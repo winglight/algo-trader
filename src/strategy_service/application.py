@@ -973,45 +973,9 @@ def create_app(
             if resources.order_executor is not None:
                 resources.order_executor._risk_evaluator = None
 
-        async def _background_seed_retry(timeout_value: float) -> None:
-            backoff = 5.0
-            max_backoff = 60.0
-            while True:
-                await asyncio.sleep(backoff)
-                try:
-                    success = await asyncio.wait_for(
-                        resources.seed_market_data_subscriptions(),
-                        timeout=timeout_value,
-                    )
-                    if success:
-                        LOGGER.info("Successfully seeded strategy market data subscriptions in background")
-                        break
-                except Exception:
-                    pass
-                backoff = min(max_backoff, backoff * 1.5)
-
         async def _seed_market_data_subscriptions() -> bool:
-            timeout = getattr(settings, "market_data_rest_timeout", None)
             try:
-                timeout_value = float(timeout) if timeout is not None else 5.0
-            except (TypeError, ValueError):
-                timeout_value = 5.0
-            timeout_value = max(2.0, min(timeout_value, 10.0))
-            try:
-                return await asyncio.wait_for(
-                    resources.seed_market_data_subscriptions(),
-                    timeout=timeout_value,
-                )
-            except asyncio.TimeoutError:
-                LOGGER.warning(
-                    "Timed out seeding strategy market data subscriptions; will retry in background",
-                    extra={
-                        "event": "strategy.market_data.subscription_seed_timeout",
-                        "timeout_seconds": timeout_value,
-                    },
-                )
-                asyncio.create_task(_background_seed_retry(timeout_value))
-                return False
+                return await resources.seed_market_data_subscriptions()
             except Exception:
                 LOGGER.exception(
                     "Failed to seed strategy market data subscriptions after helper initialised"

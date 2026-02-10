@@ -116,6 +116,7 @@ class ServiceTarget:
 @dataclass
 class ServiceState:
     failures: int = 0
+    first_failure_at: datetime | None = None
     last_checked_at: datetime | None = None
     last_error: str | None = None
     last_status_code: int | None = None
@@ -132,6 +133,7 @@ class ServiceState:
     def from_payload(cls, payload: Mapping[str, Any]) -> "ServiceState":
         return cls(
             failures=max(0, int(payload.get("failures") or 0)),
+            first_failure_at=_parse_timestamp(payload.get("first_failure_at")),
             last_checked_at=_parse_timestamp(payload.get("last_checked_at")),
             last_error=(str(payload.get("last_error")) if payload.get("last_error") else None),
             last_status_code=(
@@ -160,6 +162,7 @@ class ServiceState:
     def to_payload(self) -> dict[str, Any]:
         return {
             "failures": self.failures,
+            "first_failure_at": self.first_failure_at.isoformat() if self.first_failure_at else None,
             "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
             "last_error": self.last_error,
             "last_status_code": self.last_status_code,
@@ -201,6 +204,7 @@ def _restore_states(
         if reset_failures:
             # Do not inherit cooldown windows across watchdog process restarts.
             state.last_restart_at = None
+            state.first_failure_at = None
             # Healthy history should be from current watchdog lifecycle.
             state.seen_healthy = False
             state.first_healthy_at = None
@@ -209,6 +213,7 @@ def _restore_states(
         if reset_failures and state.failures > 0:
             # Failures are only meaningful for one watchdog process lifetime.
             state.failures = 0
+            state.first_failure_at = None
             state.last_checked_at = None
             state.last_error = None
             state.last_status_code = None
@@ -263,15 +268,19 @@ def _load_strategy_stream_watchdog() -> Any | None:
     if _strategy_stream_watchdog_import_error is not None:
         return None
 
+    module_path = Path(__file__).with_name("strategy_watchdog.py")
+    project_root = str(module_path.parent.parent.resolve())
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+
     try:
         _strategy_stream_watchdog_module = importlib.import_module("tools.strategy_watchdog")
         return _strategy_stream_watchdog_module
     except Exception as exc:
         import_error = exc
 
-    module_path = Path(__file__).with_name("strategy_watchdog.py")
     try:
-        spec = importlib.util.spec_from_file_location("strategy_watchdog", module_path)
+        spec = importlib.util.spec_from_file_location("tools.strategy_watchdog", module_path)
         if spec is None or spec.loader is None:
             raise ImportError(f"unable to load spec from {module_path}")
         module = importlib.util.module_from_spec(spec)
@@ -549,6 +558,7 @@ async def _run_once(
     restart_cooldown: float,
     post_restart_grace: float,
     min_uptime_before_restart: float,
+    min_unhealthy_duration: float = 0.0,
 ) -> None:
     checks = [asyncio.create_task(_check_health(target, timeout)) for target in targets]
     results = await asyncio.gather(*checks, return_exceptions=True)
@@ -589,6 +599,7 @@ async def _run_once(
                     else f"{target.name} recovered after {state.failures} failures"
                 )
             state.failures = 0
+            state.first_failure_at = None
             state.last_error = None
             continue
 
@@ -610,8 +621,11 @@ async def _run_once(
                     "until first healthy signal"
                 )
             state.failures = 0
+            state.first_failure_at = None
             continue
 
+        if state.first_failure_at is None:
+            state.first_failure_at = now
         state.failures += 1
         state.last_error = result.error
         _log(
@@ -621,6 +635,16 @@ async def _run_once(
 
         if state.failures < max_failures:
             continue
+
+        if min_unhealthy_duration > 0 and state.first_failure_at is not None:
+            unhealthy_elapsed = (now - state.first_failure_at).total_seconds()
+            if unhealthy_elapsed < min_unhealthy_duration:
+                remaining = min_unhealthy_duration - unhealthy_elapsed
+                _log(
+                    f"{target.name} restart gated by unhealthy-duration window "
+                    f"({remaining:.1f}s remaining)"
+                )
+                continue
 
         if restart_attempted:
             _log(
@@ -683,9 +707,14 @@ async def _run_once(
                     f"{target.name} restarted by {restart_detail}"
                 )
                 state.failures = 0
+                state.first_failure_at = None
                 state.last_error = None
                 state.last_restart_ok = True
                 state.last_restart_error = None
+                state.seen_healthy = True
+                state.first_healthy_at = _utc_now()
+                state.prehealthy_failures = 0
+                state.prehealthy_next_check_at = None
             else:
                 detail = (
                     f"post-restart health failed status={check_after_restart.status_code} "
@@ -829,6 +858,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--min-unhealthy-duration",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION", "0")),
+        help=(
+            "Require continuous unhealthy duration before restart is allowed "
+            "(default: 0, disabled)."
+        ),
+    )
+    parser.add_argument(
         "--strategy-stream-enabled",
         type=str,
         default=os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED", "1"),
@@ -852,6 +890,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=int(os.getenv("WATCHDOG_MAX_FAILURES", "3")),
         help="Resync probe failure window for strategy stream probe.",
     )
+    parser.add_argument(
+        "--strategy-stream-interval",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL", "300")),
+        help="Run strategy stream probe at this interval in seconds (default: 300).",
+    )
     args = parser.parse_args(argv)
 
     targets = _parse_services(args.services)
@@ -865,10 +909,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     restart_cooldown = max(0.0, float(args.restart_cooldown))
     post_restart_grace = max(0.0, float(args.post_restart_grace))
     min_uptime_before_restart = max(0.0, float(args.min_uptime_before_restart))
+    min_unhealthy_duration = max(0.0, float(args.min_unhealthy_duration))
     strategy_stream_enabled = _env_truthy(str(args.strategy_stream_enabled))
     strategy_stream_dom_threshold = max(1.0, float(args.strategy_stream_dom_threshold))
     strategy_stream_bar_threshold = max(1.0, float(args.strategy_stream_bar_threshold))
     strategy_stream_max_failures = max(1, int(args.strategy_stream_max_failures))
+    strategy_stream_interval = max(1.0, float(args.strategy_stream_interval))
     interval = float(args.interval)
     startup_delay = max(0.0, float(args.startup_delay))
     startup_max_wait = max(0.0, float(args.startup_max_wait))
@@ -887,10 +933,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "strategy stream probe enabled "
             f"(dom_threshold={strategy_stream_dom_threshold:.1f}s, "
             f"bar_threshold={strategy_stream_bar_threshold:.1f}s, "
-            f"max_failures={strategy_stream_max_failures})"
+            f"max_failures={strategy_stream_max_failures}, "
+            f"interval={strategy_stream_interval:.1f}s)"
         )
 
     async def _loop() -> None:
+        next_strategy_stream_probe_at: float = 0.0
         if startup_delay > 0:
             _log(f"startup delay {startup_delay:.1f}s")
             await asyncio.sleep(startup_delay)
@@ -919,13 +967,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 restart_cooldown=restart_cooldown,
                 post_restart_grace=post_restart_grace,
                 min_uptime_before_restart=min_uptime_before_restart,
+                min_unhealthy_duration=min_unhealthy_duration,
             )
-            await _run_strategy_stream_probe(
-                enabled=strategy_stream_enabled,
-                dom_threshold=strategy_stream_dom_threshold,
-                bar_threshold=strategy_stream_bar_threshold,
-                max_failures=strategy_stream_max_failures,
-            )
+            if strategy_stream_enabled:
+                now_monotonic = time.monotonic()
+                should_run_probe = (
+                    interval <= 0
+                    or next_strategy_stream_probe_at <= 0.0
+                    or now_monotonic >= next_strategy_stream_probe_at
+                )
+                if should_run_probe:
+                    await _run_strategy_stream_probe(
+                        enabled=strategy_stream_enabled,
+                        dom_threshold=strategy_stream_dom_threshold,
+                        bar_threshold=strategy_stream_bar_threshold,
+                        max_failures=strategy_stream_max_failures,
+                    )
+                    next_strategy_stream_probe_at = now_monotonic + strategy_stream_interval
             _save_state(
                 {
                     "updated_at": _utc_now().isoformat(),
@@ -941,10 +999,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "restart_cooldown": restart_cooldown,
                         "post_restart_grace": post_restart_grace,
                         "min_uptime_before_restart": min_uptime_before_restart,
+                        "min_unhealthy_duration": min_unhealthy_duration,
                         "strategy_stream_enabled": strategy_stream_enabled,
                         "strategy_stream_dom_threshold": strategy_stream_dom_threshold,
                         "strategy_stream_bar_threshold": strategy_stream_bar_threshold,
                         "strategy_stream_max_failures": strategy_stream_max_failures,
+                        "strategy_stream_interval": strategy_stream_interval,
                     },
                 }
             )

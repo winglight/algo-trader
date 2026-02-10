@@ -55,6 +55,8 @@ async def test_stream_supervisor_triggers_listener_recovery():
     await supervisor._check_once()
 
     runner.recover_strategy_streams.assert_awaited_once()
+    state = supervisor._states[strategy.name]
+    assert state.attempts == 0
 
 
 @pytest.mark.asyncio
@@ -164,11 +166,29 @@ async def test_stream_supervisor_reensure_subscription_forces_release_then_ensur
     coordinator.release_strategy_subscription.assert_awaited_once_with(
         strategy.name,
         resources.derive_subscription_targets.return_value[0],
-        lock_timeout=10.0,
     )
     coordinator.ensure.assert_awaited_once_with(
         strategy.name,
         resources.derive_subscription_targets.return_value[0],
         metadata={"strategy": strategy.name},
-        lock_timeout=20.0,
     )
+
+
+@pytest.mark.asyncio
+async def test_stream_supervisor_skip_restart_when_market_data_unavailable() -> None:
+    strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
+    telemetry = MagicMock()
+    coordinator = MagicMock()
+    coordinator.market_data_ready = AsyncMock(return_value=(False, "market_data_down"))
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+
+    runner = MagicMock()
+    supervisor = StrategyStreamSupervisor(resources, runner)
+    state = RecoveryState(attempts=4, first_failure_at=datetime.now(timezone.utc) - timedelta(hours=1))
+
+    requested = await supervisor._request_restart(strategy, state)
+
+    assert requested is False
+    assert state.restart_request_failed_at is not None

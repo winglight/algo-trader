@@ -1727,11 +1727,50 @@ def create_app(
                 exc_info=True,
             )
 
+    auto_restart_enabled_raw = os.getenv("STRATEGY_CLIENT_AUTO_RESTART_ENABLED", "0")
+    strategy_client_auto_restart_enabled = auto_restart_enabled_raw.strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    try:
+        strategy_client_auto_restart_min_failures = max(
+            1, int(os.getenv("STRATEGY_CLIENT_AUTO_RESTART_MIN_FAILURES", "6"))
+        )
+    except (TypeError, ValueError):
+        strategy_client_auto_restart_min_failures = 6
+    try:
+        strategy_client_auto_restart_min_unavailable_seconds = max(
+            0.0,
+            float(
+                os.getenv(
+                    "STRATEGY_CLIENT_AUTO_RESTART_MIN_UNAVAILABLE_SECONDS",
+                    "180",
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        strategy_client_auto_restart_min_unavailable_seconds = 180.0
+    try:
+        strategy_client_auto_restart_success_cooldown = max(
+            5.0,
+            float(
+                os.getenv(
+                    "STRATEGY_CLIENT_AUTO_RESTART_SUCCESS_COOLDOWN_SECONDS",
+                    "300",
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        strategy_client_auto_restart_success_cooldown = 300.0
+
     strategy_restart_state = getattr(app.state, "strategy_restart_state", None)
     if not isinstance(strategy_restart_state, dict):
         strategy_restart_state = {
             "next_attempt_after": 0.0,
             "failure_count": 0,
+            "first_failure_at": 0.0,
             "in_flight": False,
         }
         app.state.strategy_restart_state = strategy_restart_state
@@ -1739,6 +1778,8 @@ def create_app(
     async def _handle_strategy_unavailable(
         method: str, path: str, exc: Exception
     ) -> None:
+        if not strategy_client_auto_restart_enabled:
+            return
         controller = getattr(app.state, "service_controller", None)
         if controller is None:
             return
@@ -1749,11 +1790,47 @@ def create_app(
         next_attempt_after = float(state.get("next_attempt_after", 0.0) or 0.0)
         if state.get("in_flight") or now < next_attempt_after:
             return
+        failure_count = int(state.get("failure_count", 0) or 0) + 1
+        state["failure_count"] = failure_count
+        first_failure_at = float(state.get("first_failure_at", 0.0) or 0.0)
+        if first_failure_at <= 0.0:
+            first_failure_at = now
+            state["first_failure_at"] = first_failure_at
+        unavailable_seconds = max(0.0, now - first_failure_at)
+        if (
+            failure_count < strategy_client_auto_restart_min_failures
+            or unavailable_seconds < strategy_client_auto_restart_min_unavailable_seconds
+        ):
+            gate_delay = min(
+                30.0,
+                max(
+                    5.0,
+                    strategy_client_auto_restart_min_unavailable_seconds
+                    / max(1, strategy_client_auto_restart_min_failures),
+                ),
+            )
+            state["next_attempt_after"] = now + gate_delay
+            LOGGER.warning(
+                "strategy.client.restart_deferred method=%s path=%s error=%s "
+                "failures=%d/%d unavailable_for=%.1fs/%.1fs retry_in=%.1fs",
+                method,
+                path,
+                type(exc).__name__,
+                failure_count,
+                strategy_client_auto_restart_min_failures,
+                unavailable_seconds,
+                strategy_client_auto_restart_min_unavailable_seconds,
+                gate_delay,
+            )
+            return
         state["in_flight"] = True
         try:
             await controller.restart_service("strategy")
             state["failure_count"] = 0
-            state["next_attempt_after"] = now + 30.0
+            state["first_failure_at"] = 0.0
+            state["next_attempt_after"] = (
+                now + strategy_client_auto_restart_success_cooldown
+            )
             restart_reason = (
                 f"strategy client unavailable: {type(exc).__name__}"
             )
@@ -1770,8 +1847,6 @@ def create_app(
                 type(exc).__name__,
             )
         except RestartError as restart_exc:
-            failure_count = int(state.get("failure_count", 0) or 0) + 1
-            state["failure_count"] = failure_count
             backoff_delay = min(300.0, 5.0 * (2 ** max(0, failure_count - 1)))
             state["next_attempt_after"] = now + backoff_delay
             restart_reason = (
@@ -1798,8 +1873,6 @@ def create_app(
             except Exception:
                 pass
         except Exception:
-            failure_count = int(state.get("failure_count", 0) or 0) + 1
-            state["failure_count"] = failure_count
             backoff_delay = min(300.0, 5.0 * (2 ** max(0, failure_count - 1)))
             state["next_attempt_after"] = now + backoff_delay
             restart_reason = (
