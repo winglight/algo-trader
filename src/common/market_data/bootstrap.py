@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Collection, FrozenSet, Mapping, Sequence, TypeVar
 
@@ -35,6 +36,27 @@ class _SubscriptionKey:
 
 
 _T = TypeVar("_T")
+
+
+class _CrossLoopAsyncLock:
+    """Async context manager backed by a thread lock.
+
+    ``asyncio.Lock`` instances are bound to the loop where they were created.
+    Strategy runtime flows may invoke the bootstrapper from different loops,
+    so we use a loop-agnostic lock and poll cooperatively.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    async def __aenter__(self) -> "_CrossLoopAsyncLock":
+        while True:
+            if self._lock.acquire(blocking=False):
+                return self
+            await asyncio.sleep(0.001)
+
+    async def __aexit__(self, *_: object) -> None:
+        self._lock.release()
 
 
 _STREAM_FRIENDLY_NAMES: Mapping[str, str] = {
@@ -558,7 +580,7 @@ class MarketDataSubscriptionBootstrapper:
                 with contextlib.suppress(AttributeError):
                     client.set_base_url_resolver(base_url_resolver)
         self._owns_client = client is None
-        self._lock = asyncio.Lock()
+        self._lock = _CrossLoopAsyncLock()
         self._subscriptions: dict[_SubscriptionKey, _SubscriptionRecord] = {}
         self._retry_policy = retry_policy or RetryPolicy()
 

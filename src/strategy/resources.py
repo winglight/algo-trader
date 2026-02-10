@@ -3318,6 +3318,9 @@ class StrategyServiceResources:
     _strategies_by_symbol: dict[str, set[StrategyIdentifier]] = field(
         default_factory=dict, init=False, repr=False
     )
+    _risk_mapping_missing_logged: set[StrategyIdentifier] = field(
+        default_factory=set, init=False, repr=False
+    )
     _market_data_snapshot_lock: threading.Lock = field(init=False, repr=False)
     _latest_market_data_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
@@ -3723,6 +3726,7 @@ class StrategyServiceResources:
         if manager is None:
             self._risk_symbol_index.clear()
             self._strategies_by_symbol.clear()
+            self._risk_mapping_missing_logged.clear()
             return
         try:
             configs = getattr(manager, "_configs", {})
@@ -3730,33 +3734,37 @@ class StrategyServiceResources:
             configs = {}
         symbol_index: dict[StrategyIdentifier, str] = {}
         reverse: dict[str, set[StrategyIdentifier]] = {}
+        previous_missing = set(self._risk_mapping_missing_logged)
+        current_missing: set[StrategyIdentifier] = set()
         for strategy_id in configs.keys():
             config = self._strategy_configs_by_id.get(strategy_id)
             symbol = self._resolve_strategy_symbol(config)
             if not symbol:
+                current_missing.add(strategy_id)
                 try:
                     params = dict(getattr(config, "parameters", {}) or {})
                 except Exception:
                     params = {}
                 primary_symbol = getattr(config, "primary_symbol", None)
                 title = getattr(config, "title", None)
-                LOGGER.warning(
-                    "Missing symbol mapping for strategy",
-                    extra={
-                        "event": "strategy.risk.mapping_missing",
-                        "payload": {
-                            "strategy_id": str(strategy_id),
-                            "strategy_title": title,
-                            "missing_subscriber_config_key": {
-                                "primary_symbol": str(primary_symbol) if primary_symbol is not None else None,
-                                "param.symbol": str(params.get("symbol")) if params.get("symbol") is not None else None,
-                                "param.primary_symbol": str(params.get("primary_symbol")) if params.get("primary_symbol") is not None else None,
-                                "param.ticker": str(params.get("ticker")) if params.get("ticker") is not None else None,
+                if strategy_id not in previous_missing:
+                    LOGGER.warning(
+                        "Missing symbol mapping for strategy",
+                        extra={
+                            "event": "strategy.risk.mapping_missing",
+                            "payload": {
+                                "strategy_id": str(strategy_id),
+                                "strategy_title": title,
+                                "missing_subscriber_config_key": {
+                                    "primary_symbol": str(primary_symbol) if primary_symbol is not None else None,
+                                    "param.symbol": str(params.get("symbol")) if params.get("symbol") is not None else None,
+                                    "param.primary_symbol": str(params.get("primary_symbol")) if params.get("primary_symbol") is not None else None,
+                                    "param.ticker": str(params.get("ticker")) if params.get("ticker") is not None else None,
+                                },
+                                "available_param_keys": sorted(list(params.keys())),
                             },
-                            "available_param_keys": sorted(list(params.keys())),
                         },
-                    },
-                )
+                    )
                 continue
             symbol_index[strategy_id] = symbol
             reverse.setdefault(symbol, set()).add(strategy_id)
@@ -3788,6 +3796,7 @@ class StrategyServiceResources:
                 reverse.setdefault(runtime_root, set()).add(identifier)
         self._risk_symbol_index = symbol_index
         self._strategies_by_symbol = reverse
+        self._risk_mapping_missing_logged = current_missing
         self._synchronise_snapshot_aliases()
 
     def _strategies_for_symbol(self, symbol: str | None) -> set[StrategyIdentifier]:
