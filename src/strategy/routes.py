@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from datetime import date, datetime, timezone
+import heapq
 import inspect
 import json
 import logging
@@ -64,7 +65,7 @@ __all__ = ["router", "include_routes"]
 
 LOGGER = logging.getLogger(__name__)
 
-_DEFAULT_RISK_LOG_PAGE_SIZE = 20
+_DEFAULT_RISK_LOG_PAGE_SIZE = 10
 _MAX_RISK_LOG_PAGE_SIZE = 100
 _RISK_EVENT_NAMES = {
     "strategy.order.blocked",
@@ -3294,24 +3295,29 @@ async def get_strategy_risk_logs(
     reader = LogReader(log_path)
 
     def _collect() -> tuple[int, list[StrategyRiskLogEntry]]:
-        entries = list(reader._load_entries())  # noqa: SLF001 - controlled synchronous read
-        normalised: list[tuple[datetime | None, int, StrategyRiskLogEntry]] = []
-        for entry in entries:
-            processed = _normalise_risk_entry(entry, identifiers)
-            if processed is not None:
-                normalised.append(processed)
-
-        normalised.sort(
-            key=lambda item: (
-                item[0] or datetime.min.replace(tzinfo=timezone.utc),
-                item[1],
-            ),
-            reverse=True,
-        )
-
-        total = len(normalised)
         offset = (page - 1) * effective_page_size
-        paginated = [model for _, _, model in normalised[offset : offset + effective_page_size]]
+        fetch_limit = max(offset + effective_page_size, 1)
+        floor_dt = datetime.min.replace(tzinfo=timezone.utc)
+        top_entries: list[tuple[tuple[datetime, int], StrategyRiskLogEntry]] = []
+        total = 0
+
+        for entry in reader.iter_entries():
+            processed = _normalise_risk_entry(entry, identifiers)
+            if processed is None:
+                continue
+            total += 1
+            timestamp_dt, sequence, model = processed
+            sort_key = (timestamp_dt or floor_dt, sequence)
+            if len(top_entries) < fetch_limit:
+                heapq.heappush(top_entries, (sort_key, model))
+            elif sort_key > top_entries[0][0]:
+                heapq.heapreplace(top_entries, (sort_key, model))
+
+        if not top_entries:
+            return total, []
+
+        top_entries.sort(key=lambda item: item[0], reverse=True)
+        paginated = [model for _, model in top_entries[offset : offset + effective_page_size]]
         return total, paginated
 
     total, paginated = await asyncio.to_thread(_collect)

@@ -2719,7 +2719,7 @@ async def get_strategy_risk_logs(
     request: Request,
     page: int = Query(1, ge=1, description="Page of results to return"),
     page_size: int = Query(
-        50,
+        10,
         ge=1,
         le=500,
         description="Number of entries to include in a single page",
@@ -2758,7 +2758,10 @@ async def get_strategy_risk_logs(
         raise _handle_response_error(exc) from exc
     except AttributeError as exc:
         base_url = getattr(client, "_base_url", None)
-        timeout_val = getattr(client, "_timeout", None)
+        timeout_val = (
+            getattr(client, "_long_request_timeout", None)
+            or getattr(client, "_timeout", None)
+        )
         if isinstance(base_url, str) and base_url.strip():
             import httpx
             params = {"page": page, "page_size": page_size}

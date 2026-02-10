@@ -463,19 +463,21 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             candles = list(self.get_candles(interval_used))
         metrics = self._liquidity_tool.evaluate(candles)
         expected_bias = "LONG" if side.upper() == "BUY" else "SHORT"
+        is_buy = side.upper() == "BUY"
         zone = metrics.entry_zone or {"low": 0.0, "high": 0.0}
         zone_low = float(zone.get("low", 0.0) or 0.0)
         zone_high = float(zone.get("high", 0.0) or 0.0)
         zone_valid = zone_high > zone_low
         entry_zone_ok = zone_valid and zone_low <= reference_price <= zone_high
+        details = dict(metrics.details or {})
+        long_trap = details.get("long_false_breakout_trap", {})
+        short_trap = details.get("short_false_breakout_trap", {})
+        trap_payload = long_trap if is_buy else short_trap
+        trap_detected = bool(trap_payload.get("active"))
         bias_ok = metrics.trade_bias == expected_bias
         confidence_ok = metrics.confidence >= self.liquidity_min_confidence
-        invalidate = float(metrics.invalidate_level or 0.0)
-        invalidate_ok = (
-            reference_price > invalidate if side.upper() == "BUY" else reference_price < invalidate
-        )
         enabled = bool(self.enable_liquidity_filter)
-        passed = (not enabled) or (bias_ok and confidence_ok and entry_zone_ok and invalidate_ok)
+        passed = (not enabled) or (not trap_detected)
         self._telemetry_log(
             "Liquidity filter evaluated before ORB entry",
             level="INFO",
@@ -487,20 +489,22 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 "side": side.upper(),
                 "enabled": enabled,
                 "passed": passed,
+                "filter_mode": "anti_fake_breakout_only",
                 "liquidity_interval": interval_used,
                 "trade_bias": metrics.trade_bias,
                 "entry_zone": {"low": zone_low, "high": zone_high},
-                "invalidate_level": invalidate,
+                "invalidate_level": float(metrics.invalidate_level or 0.0),
                 "confidence": float(metrics.confidence),
                 "checks": {
-                    "bias_match": bias_ok,
-                    "confidence_ok": confidence_ok,
-                    "entry_zone_ok": entry_zone_ok,
-                    "invalidate_ok": invalidate_ok,
+                    "trap_blocked": trap_detected,
+                    "bias_match_advisory": bias_ok,
+                    "confidence_ok_advisory": confidence_ok,
+                    "entry_zone_ok_advisory": entry_zone_ok,
                 },
+                "active_trap": trap_payload if trap_detected else None,
                 "reference_price": float(reference_price),
                 "min_confidence": float(self.liquidity_min_confidence),
-                "liquidity_details": dict(metrics.details or {}),
+                "liquidity_details": details,
             },
             deduplicate=False,
             timestamp=timestamp,

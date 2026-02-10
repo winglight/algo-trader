@@ -107,6 +107,8 @@ class LiquidityStrategyTool:
 
     _RTH_START = dtime(hour=10, minute=0)
     _RTH_END = dtime(hour=11, minute=30)
+    _TRAP_MIN_BODY_ATR = 0.7
+    _TRAP_MIN_RECLAIM_DISTANCE = 0.7
 
     def __init__(self, config: LiquidityFilterConfig | None = None) -> None:
         self._config = (config or LiquidityFilterConfig()).normalized()
@@ -155,6 +157,20 @@ class LiquidityStrategyTool:
         swing_highs, swing_lows = self._extract_swings(window, self._config.swing_window)
         eqh_price, eqh_touches = self._find_liquidity_pool(swing_highs, tolerance)
         eql_price, eql_touches = self._find_liquidity_pool(swing_lows, tolerance)
+        long_trap = self._find_false_breakout_trap(
+            bars=window,
+            direction=BIAS_LONG,
+            eq_price=eqh_price,
+            atr=atr,
+            min_penetration=min_penetration,
+        )
+        short_trap = self._find_false_breakout_trap(
+            bars=window,
+            direction=BIAS_SHORT,
+            eq_price=eql_price,
+            atr=atr,
+            min_penetration=min_penetration,
+        )
 
         short_candidate = self._build_candidate(
             bars=window,
@@ -187,14 +203,19 @@ class LiquidityStrategyTool:
                     "eql": eql_price,
                     "eql_touches": eql_touches,
                     "interval": self._config.interval,
+                    "long_false_breakout_trap": long_trap,
+                    "short_false_breakout_trap": short_trap,
                 },
             )
+        chosen_details = dict(chosen["details"] or {})
+        chosen_details["long_false_breakout_trap"] = long_trap
+        chosen_details["short_false_breakout_trap"] = short_trap
         return LiquidityFilterMetrics(
             trade_bias=chosen["trade_bias"],
             entry_zone=chosen["entry_zone"],
             invalidate_level=chosen["invalidate_level"],
             confidence=chosen["confidence"],
-            details=chosen["details"],
+            details=chosen_details,
         )
 
     def _normalize_candles(
@@ -459,6 +480,84 @@ class LiquidityStrategyTool:
                     ),
                 }
         return None
+
+    def _empty_trap_payload(self, *, direction: str, eq_price: float | None) -> Dict[str, Any]:
+        return {
+            "direction": direction,
+            "detected": False,
+            "active": False,
+            "eq_price": float(eq_price) if eq_price is not None else None,
+            "break_index": None,
+            "reclaim_index": None,
+            "reclaim_bars": None,
+            "age_bars": None,
+            "body_atr": None,
+            "reclaim_distance": None,
+        }
+
+    def _find_false_breakout_trap(
+        self,
+        *,
+        bars: Sequence[Mapping[str, Any]],
+        direction: str,
+        eq_price: float | None,
+        atr: float,
+        min_penetration: float,
+    ) -> Dict[str, Any]:
+        empty = self._empty_trap_payload(direction=direction, eq_price=eq_price)
+        if eq_price is None:
+            return empty
+        if len(bars) < 2:
+            return empty
+        last_index = len(bars) - 1
+        max_reclaim = min(2, max(1, self._config.max_reclaim_bars))
+        penetration_floor = max(min_penetration, self._config.tick_size, 1e-9)
+
+        for break_index in range(last_index - 1, -1, -1):
+            break_bar = bars[break_index]
+            if direction == BIAS_LONG:
+                broke = float(break_bar["high"]) >= (eq_price + min_penetration)
+            else:
+                broke = float(break_bar["low"]) <= (eq_price - min_penetration)
+            if not broke:
+                continue
+
+            reclaim_deadline = min(last_index, break_index + max_reclaim)
+            for reclaim_index in range(break_index + 1, reclaim_deadline + 1):
+                reclaim_bar = bars[reclaim_index]
+                open_price = float(reclaim_bar["open"])
+                close_price = float(reclaim_bar["close"])
+                if direction == BIAS_LONG:
+                    reclaimed = close_price < eq_price and close_price < open_price
+                    reclaim_distance = (eq_price - close_price) / penetration_floor
+                else:
+                    reclaimed = close_price > eq_price and close_price > open_price
+                    reclaim_distance = (close_price - eq_price) / penetration_floor
+                if not reclaimed:
+                    continue
+
+                body = abs(close_price - open_price)
+                body_atr = body / max(atr, 1e-9)
+                obvious = (
+                    body_atr >= self._TRAP_MIN_BODY_ATR
+                    and reclaim_distance >= self._TRAP_MIN_RECLAIM_DISTANCE
+                )
+                if not obvious:
+                    continue
+                age_bars = max(0, last_index - reclaim_index)
+                return {
+                    "direction": direction,
+                    "detected": True,
+                    "active": age_bars <= max_reclaim,
+                    "eq_price": float(eq_price),
+                    "break_index": break_index,
+                    "reclaim_index": reclaim_index,
+                    "reclaim_bars": (reclaim_index - break_index),
+                    "age_bars": age_bars,
+                    "body_atr": body_atr,
+                    "reclaim_distance": reclaim_distance,
+                }
+        return empty
 
     def _score_confidence(
         self,

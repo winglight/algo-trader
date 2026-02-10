@@ -1266,6 +1266,7 @@ class StrategyServiceClient:
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/risk-logs",
             params=params or None,
+            timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
