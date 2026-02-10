@@ -243,6 +243,7 @@ class _StrategyState:
     active_tier_index: int | None = None
     tier_exit_targets: dict[int, float] = field(default_factory=dict)
     tier_exit_scheduled: set[int] = field(default_factory=set)
+    loss_threshold_unset_warned: bool = False
 
     def cancel_stop(self) -> None:
         task = self.stop_task
@@ -885,6 +886,7 @@ class StrategyRiskManager:
                     schedule_active = True
 
             if state.suspended:
+                state.loss_threshold_unset_warned = False
                 if (
                     not schedule_active
                     and handler is not None
@@ -914,6 +916,7 @@ class StrategyRiskManager:
             triggers.extend(tier_triggers)
 
             if abs(state.net_position) < 1e-9:
+                state.loss_threshold_unset_warned = False
                 state.position_stop_requested = False
                 state.schedule_stop_requested = False
                 state.loss_duration = 0.0
@@ -937,6 +940,7 @@ class StrategyRiskManager:
 
             max_loss = config.max_unrealized_loss
             if max_loss is not None:
+                state.loss_threshold_unset_warned = False
                 unrealized_loss = min(state.unrealized_pnl, 0.0)
                 if unrealized_loss <= -abs(max_loss) - 1e-9:
                     try:
@@ -968,21 +972,23 @@ class StrategyRiskManager:
                 else:
                     self._reset_loss_state(state)
             else:
-                try:
-                    _LOGGER.warning(
-                        "Protective loss stop disabled: threshold unset",
-                        extra={
-                            "event": "strategy.risk.loss_threshold_unset",
-                            "payload": {
-                                "strategy_id": key,
-                                "symbol": symbol,
-                                "net_position": state.net_position,
-                                "unrealized_pnl": state.unrealized_pnl,
+                if abs(state.net_position) >= 1e-9 and not state.loss_threshold_unset_warned:
+                    try:
+                        _LOGGER.warning(
+                            "Protective loss stop disabled: threshold unset",
+                            extra={
+                                "event": "strategy.risk.loss_threshold_unset",
+                                "payload": {
+                                    "strategy_id": key,
+                                    "symbol": symbol,
+                                    "net_position": state.net_position,
+                                    "unrealized_pnl": state.unrealized_pnl,
+                                },
                             },
-                        },
-                    )
-                except Exception:
-                    pass
+                        )
+                    except Exception:
+                        pass
+                    state.loss_threshold_unset_warned = True
                 state.cancel_stop()
                 state.loss_stop_requested = False
                 state.loss_breach_started_at = None
