@@ -8,11 +8,7 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ../data:/app/data
-      - ../config:/app/config
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
-      - ../.env:/app/.env:ro
+      - ../:/app
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       APP_MANAGED_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock"
@@ -31,10 +27,7 @@ services:
     ports:
       - "8100:8100"
     volumes:
-      - ../data:/app/data
-      - ../config:/app/config
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
+      - ../:/app
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
     restart: unless-stopped
     networks:
@@ -50,10 +43,7 @@ services:
     ports:
       - "8101:8101"
     volumes:
-      - ../data:/app/data
-      - ../config:/app/config
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
+      - ../:/app
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
     restart: unless-stopped
     networks:
@@ -69,10 +59,7 @@ services:
     ports:
       - "8102:8102"
     volumes:
-      - ../data:/app/data
-      - ../config:/app/config
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
+      - ../:/app
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     restart: unless-stopped
     networks:
@@ -88,10 +75,7 @@ services:
     ports:
       - "8103:8103"
     volumes:
-      - ../data:/app/data
-      - ../config:/app/config
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
+      - ../:/app
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     restart: unless-stopped
     networks:
@@ -107,10 +91,7 @@ services:
     ports:
       - "8104:8104"
     volumes:
-      - ../data:/app/data
-      - ../config:/app/config
-      - ../logs:/app/logs
-      - ../src/strategies:/app/src/strategies
+      - ../:/app
     environment:
       API_SERVICE_URL: http://backend:8000
     command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
