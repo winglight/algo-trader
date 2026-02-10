@@ -1594,11 +1594,21 @@ class StrategyMarketDataCoordinator:
                     desired_streams = frozenset(
                         s for s in requested_streams if state.stream_counts.get(s, 0) > 0
                     )
+                    if not desired_streams:
+                        desired_streams = frozenset(state.active_streams) or frozenset(
+                            requested_streams
+                        )
                     channels = {
                         stream: state.channels.get(stream)
                         for stream in desired_streams
                         if state.channels.get(stream)
                     }
+                    if not channels and demand.channels:
+                        channels = {
+                            stream: demand.channels.get(stream)
+                            for stream in desired_streams
+                            if demand.channels.get(stream)
+                        }
                     refresh_targets.append(
                         (key, state.subscription_id, desired_streams, channels)
                     )

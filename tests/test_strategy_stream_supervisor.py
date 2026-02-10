@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.strategy.resources import StrategySubscriptionDemand
-from strategy_service.stream_supervisor import StrategyStreamSupervisor
+from strategy_service import stream_supervisor as stream_supervisor_module
+from strategy_service.stream_supervisor import RecoveryState, StrategyStreamSupervisor
 
 
 @pytest.mark.asyncio
@@ -54,3 +55,120 @@ async def test_stream_supervisor_triggers_listener_recovery():
     await supervisor._check_once()
 
     runner.recover_strategy_streams.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stream_supervisor_restart_request_failure_falls_back_to_listener_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(timezone.utc)
+    stale_time = (now - timedelta(seconds=600)).isoformat()
+
+    strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
+
+    telemetry = MagicMock()
+    telemetry.snapshot_all.return_value = {
+        "TestStrategy": {
+            "summary": {"data_label": "Candle", "runtime_seconds": 900},
+            "data_push": {"last_data_timestamp": stale_time},
+        }
+    }
+
+    coordinator = MagicMock()
+    coordinator.snapshot_state = AsyncMock(return_value={})
+
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+    resources.manager.iter_strategies.return_value = [strategy]
+    resources.derive_subscription_targets.return_value = (
+        StrategySubscriptionDemand(
+            symbol="ES",
+            timeframe="bar_1m",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+    )
+
+    runner = MagicMock()
+    runner.recover_strategy_streams = AsyncMock(return_value=True)
+
+    supervisor = StrategyStreamSupervisor(
+        resources,
+        runner,
+        interval_seconds=1.0,
+        inactivity_threshold_seconds=60.0,
+        recovery_max_attempts=3,
+    )
+
+    class _FailingRestartClient:
+        def __init__(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            pass
+
+        async def __aenter__(self) -> "_FailingRestartClient":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> bool:  # noqa: ANN001, ANN201
+            return False
+
+        async def post(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            raise RuntimeError("connect failed")
+
+    monkeypatch.setattr(stream_supervisor_module.httpx, "AsyncClient", _FailingRestartClient)
+    supervisor._states[strategy.name] = RecoveryState(
+        attempts=3,
+        first_failure_at=now - timedelta(seconds=900),
+    )
+
+    await supervisor._check_once()
+
+    state = supervisor._states[strategy.name]
+    runner.recover_strategy_streams.assert_awaited_once()
+    assert state.restart_requested_at is None
+    assert state.restart_request_failed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_stream_supervisor_reensure_subscription_forces_release_then_ensure() -> None:
+    strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
+    telemetry = MagicMock()
+    coordinator = MagicMock()
+    coordinator.release_strategy_subscription = AsyncMock(return_value=True)
+    outcome = SimpleNamespace(success=True)
+    coordinator.ensure = AsyncMock(return_value=outcome)
+
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+    resources._strategy_metadata_payload.return_value = {}
+    resources.derive_subscription_targets.return_value = (
+        StrategySubscriptionDemand(
+            symbol="ES",
+            timeframe="bar_1m",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+    )
+
+    runner = MagicMock()
+    supervisor = StrategyStreamSupervisor(resources, runner)
+
+    ok, reason = await supervisor._perform_action(
+        strategy,
+        {"bar"},
+        "reensure_subscription",
+    )
+
+    assert ok is True
+    assert reason is None
+    coordinator.release_strategy_subscription.assert_awaited_once_with(
+        strategy.name,
+        resources.derive_subscription_targets.return_value[0],
+        lock_timeout=10.0,
+    )
+    coordinator.ensure.assert_awaited_once_with(
+        strategy.name,
+        resources.derive_subscription_targets.return_value[0],
+        metadata={"strategy": strategy.name},
+        lock_timeout=20.0,
+    )
