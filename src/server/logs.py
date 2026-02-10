@@ -144,11 +144,10 @@ class LogReader:
     def path(self) -> Path:
         return self._path
 
-    def _load_entries(self) -> tuple[LogEntry, ...]:
+    def iter_entries(self) -> Iterable[LogEntry]:
         if not self._path.exists():
-            return tuple()
+            return
 
-        entries: list[LogEntry] = []
         with self._path.open("r", encoding="utf-8", errors="ignore") as handle:
             for index, raw_line in enumerate(handle):
                 line = raw_line.strip()
@@ -156,8 +155,10 @@ class LogReader:
                     continue
                 entry = self._parse_line(line, index)
                 if entry is not None and not self._should_skip(entry):
-                    entries.append(entry)
-        return tuple(entries)
+                    yield entry
+
+    def _load_entries(self) -> tuple[LogEntry, ...]:
+        return tuple(self.iter_entries())
 
     @staticmethod
     def _should_skip(entry: LogEntry) -> bool:
