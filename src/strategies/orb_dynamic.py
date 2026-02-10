@@ -17,6 +17,7 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
 from .candle import CandleSubscriptionStrategy
+from .liquidity_tool import LiquidityFilterConfig, LiquidityFilterMetrics, LiquidityStrategyTool
 from .templates import StrategyTemplate
 from src.strategy.exit import ExitMode
 
@@ -105,6 +106,54 @@ INPUT_PARAMETER_METADATA = [
         "float",
         "Risk Percentage (%)",
         {"min": 0.1, "max": 5.0, "step": 0.1},
+    ),
+    ("enable_liquidity_filter", "bool", "Enable Liquidity Filter", {}),
+    ("liquidity_interval", "string", "Liquidity Interval", {}),
+    ("liquidity_lookback_bars", "int", "Liquidity Lookback Bars", {"min": 40, "max": 400}),
+    ("liquidity_atr_period", "int", "Liquidity ATR Period", {"min": 5, "max": 60}),
+    ("liquidity_swing_window", "int", "Liquidity Swing Window", {"min": 1, "max": 8}),
+    (
+        "liquidity_eq_tolerance_ticks",
+        "float",
+        "EQ Tolerance (ticks)",
+        {"min": 0.5, "max": 12.0, "step": 0.5},
+    ),
+    (
+        "liquidity_min_penetration_ticks",
+        "float",
+        "Min Sweep Penetration (ticks)",
+        {"min": 0.5, "max": 12.0, "step": 0.5},
+    ),
+    ("liquidity_max_reclaim_bars", "int", "Max Reclaim Bars", {"min": 1, "max": 8}),
+    (
+        "liquidity_displacement_atr_multiplier",
+        "float",
+        "Displacement ATR Multiplier",
+        {"min": 0.2, "max": 3.0, "step": 0.1},
+    ),
+    (
+        "liquidity_structure_lookback",
+        "int",
+        "Displacement Structure Lookback",
+        {"min": 2, "max": 30},
+    ),
+    (
+        "liquidity_tick_size",
+        "float",
+        "Liquidity Tick Size",
+        {"min": 0.0001, "max": 10.0, "step": 0.0001},
+    ),
+    (
+        "liquidity_invalidate_buffer_ticks",
+        "float",
+        "Invalidate Buffer (ticks)",
+        {"min": 0.0, "max": 8.0, "step": 0.5},
+    ),
+    (
+        "liquidity_min_confidence",
+        "float",
+        "Liquidity Min Confidence",
+        {"min": 0.0, "max": 1.0, "step": 0.05},
     ),
 ]
 
@@ -544,6 +593,19 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     enable_trend_filter: bool = False
     fixed_risk: float = 200.0
     risk_pct: float = 1.0
+    enable_liquidity_filter: bool = False
+    liquidity_interval: str = "1m"
+    liquidity_lookback_bars: int = 120
+    liquidity_atr_period: int = 14
+    liquidity_swing_window: int = 2
+    liquidity_eq_tolerance_ticks: float = 3.0
+    liquidity_min_penetration_ticks: float = 3.0
+    liquidity_max_reclaim_bars: int = 2
+    liquidity_displacement_atr_multiplier: float = 1.0
+    liquidity_structure_lookback: int = 8
+    liquidity_tick_size: float = 0.25
+    liquidity_invalidate_buffer_ticks: float = 1.0
+    liquidity_min_confidence: float = 0.45
     dispatch_history_candles: bool = True
 
     _session_tz: ZoneInfo = field(init=False, repr=False)
@@ -559,6 +621,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     )
     _last_ordered_stage: str | None = field(default=None, init=False, repr=False)
     _last_ordered_at: datetime | None = field(default=None, init=False, repr=False)
+    _liquidity_tool: LiquidityStrategyTool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -575,6 +638,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._base_interval_minutes = _interval_to_minutes(self.interval)
         self._configure_session()
         self._initialise_stage_cache()
+        self._configure_liquidity_filter()
         self._register_parameters()
 
     async def on_start(self) -> None:
@@ -812,6 +876,8 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ):
             self._configure_session()
             self._current_session = None
+        if any(key.startswith("liquidity_") for key in applied) or "enable_liquidity_filter" in applied:
+            self._configure_liquidity_filter()
         self._register_parameters()
         return applied
 
@@ -909,6 +975,103 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return close_price > ema
         else:
             return close_price < ema
+
+    def _configure_liquidity_filter(self) -> None:
+        self.enable_liquidity_filter = bool(self.enable_liquidity_filter)
+        self.liquidity_interval = (self.liquidity_interval or "1m").strip() or "1m"
+        self.liquidity_lookback_bars = max(40, int(self.liquidity_lookback_bars))
+        self.liquidity_atr_period = max(2, int(self.liquidity_atr_period))
+        self.liquidity_swing_window = max(1, int(self.liquidity_swing_window))
+        self.liquidity_eq_tolerance_ticks = max(0.5, float(self.liquidity_eq_tolerance_ticks))
+        self.liquidity_min_penetration_ticks = max(0.5, float(self.liquidity_min_penetration_ticks))
+        self.liquidity_max_reclaim_bars = max(1, int(self.liquidity_max_reclaim_bars))
+        self.liquidity_displacement_atr_multiplier = max(
+            0.1, float(self.liquidity_displacement_atr_multiplier)
+        )
+        self.liquidity_structure_lookback = max(2, int(self.liquidity_structure_lookback))
+        self.liquidity_tick_size = max(1e-6, float(self.liquidity_tick_size))
+        self.liquidity_invalidate_buffer_ticks = max(
+            0.0, float(self.liquidity_invalidate_buffer_ticks)
+        )
+        self.liquidity_min_confidence = max(0.0, min(1.0, float(self.liquidity_min_confidence)))
+        config = LiquidityFilterConfig(
+            interval=self.liquidity_interval,
+            lookback_bars=self.liquidity_lookback_bars,
+            atr_period=self.liquidity_atr_period,
+            swing_window=self.liquidity_swing_window,
+            eq_tolerance_ticks=self.liquidity_eq_tolerance_ticks,
+            min_penetration_ticks=self.liquidity_min_penetration_ticks,
+            max_reclaim_bars=self.liquidity_max_reclaim_bars,
+            displacement_atr_multiplier=self.liquidity_displacement_atr_multiplier,
+            structure_lookback=self.liquidity_structure_lookback,
+            tick_size=self.liquidity_tick_size,
+            invalidate_buffer_ticks=self.liquidity_invalidate_buffer_ticks,
+        )
+        if hasattr(self, "_liquidity_tool"):
+            self._liquidity_tool.update_config(config)
+        else:
+            self._liquidity_tool = LiquidityStrategyTool(config)
+
+    def _evaluate_liquidity_gate(
+        self,
+        *,
+        side: str,
+        reference_price: float,
+        timestamp: datetime,
+        reason: str,
+        stage_name: str,
+    ) -> tuple[bool, LiquidityFilterMetrics]:
+        interval_used = self.liquidity_interval
+        candles = list(self.get_candles(interval_used))
+        if not candles and interval_used != self.interval:
+            interval_used = self.interval
+            candles = list(self.get_candles(interval_used))
+        metrics = self._liquidity_tool.evaluate(candles)
+        expected_bias = "LONG" if side.upper() == "BUY" else "SHORT"
+        zone = metrics.entry_zone or {"low": 0.0, "high": 0.0}
+        zone_low = float(zone.get("low", 0.0) or 0.0)
+        zone_high = float(zone.get("high", 0.0) or 0.0)
+        zone_valid = zone_high > zone_low
+        entry_zone_ok = zone_valid and zone_low <= reference_price <= zone_high
+        bias_ok = metrics.trade_bias == expected_bias
+        confidence_ok = metrics.confidence >= self.liquidity_min_confidence
+        invalidate = float(metrics.invalidate_level or 0.0)
+        invalidate_ok = (
+            reference_price > invalidate if side.upper() == "BUY" else reference_price < invalidate
+        )
+        enabled = bool(self.enable_liquidity_filter)
+        passed = (not enabled) or (bias_ok and confidence_ok and entry_zone_ok and invalidate_ok)
+        self._telemetry_log(
+            "Liquidity filter evaluated before Dynamic ORB dispatch",
+            level="INFO",
+            tone="neutral" if passed else "warning",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "stage": stage_name,
+                "strategy_reason": reason,
+                "side": side.upper(),
+                "enabled": enabled,
+                "passed": passed,
+                "liquidity_interval": interval_used,
+                "trade_bias": metrics.trade_bias,
+                "entry_zone": {"low": zone_low, "high": zone_high},
+                "invalidate_level": invalidate,
+                "confidence": float(metrics.confidence),
+                "checks": {
+                    "bias_match": bias_ok,
+                    "confidence_ok": confidence_ok,
+                    "entry_zone_ok": entry_zone_ok,
+                    "invalidate_ok": invalidate_ok,
+                },
+                "reference_price": float(reference_price),
+                "min_confidence": float(self.liquidity_min_confidence),
+                "liquidity_details": dict(metrics.details or {}),
+            },
+            deduplicate=False,
+            timestamp=timestamp,
+        )
+        return passed, metrics
 
     # ------------------------------------------------------------------
     async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
@@ -1113,6 +1276,15 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             ):
                 if self._stage_ready_for_order(stage, close_time):
                     side = "BUY" if status_code == "breakout_up" else "SELL"
+                    liquidity_ok, liquidity_metrics = self._evaluate_liquidity_gate(
+                        side=side,
+                        reference_price=float(close_price),
+                        timestamp=close_time,
+                        reason=f"dynamic_orb_{status_code}",
+                        stage_name=stage.name,
+                    )
+                    if not liquidity_ok:
+                        return
                     quantity = max(1, int(self.default_quantity))
                     order_payload: Dict[str, Any] = {
                         "side": side,
@@ -1131,6 +1303,10 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             "cause_code": cause_code,
                             "timestamp": close_time.isoformat(),
                             "quantity": float(quantity),
+                            "liquidity_trade_bias": liquidity_metrics.trade_bias,
+                            "liquidity_confidence": float(liquidity_metrics.confidence),
+                            "liquidity_entry_zone": dict(liquidity_metrics.entry_zone),
+                            "liquidity_invalidate_level": float(liquidity_metrics.invalidate_level),
                         },
                     }
                     exit_mode = getattr(getattr(self, "exit_config", None), "mode", ExitMode.NONE)

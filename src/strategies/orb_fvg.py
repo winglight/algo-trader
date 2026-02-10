@@ -14,6 +14,7 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
     from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
 
 from .candle import CandleSubscriptionStrategy
+from .liquidity_tool import LiquidityFilterConfig, LiquidityFilterMetrics, LiquidityStrategyTool
 from .templates import StrategyTemplate
 from src.strategy.exit import ExitMode
 from src.data_layer import DataSubscriptionRequest
@@ -62,6 +63,19 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     signal_frequency_seconds: float = 0.0
     fvg_tolerance_points: float = 50.0
     dispatch_history_candles: bool = True
+    enable_liquidity_filter: bool = False
+    liquidity_interval: str = "1m"
+    liquidity_lookback_bars: int = 120
+    liquidity_atr_period: int = 14
+    liquidity_swing_window: int = 2
+    liquidity_eq_tolerance_ticks: float = 3.0
+    liquidity_min_penetration_ticks: float = 3.0
+    liquidity_max_reclaim_bars: int = 2
+    liquidity_displacement_atr_multiplier: float = 1.0
+    liquidity_structure_lookback: int = 8
+    liquidity_tick_size: float = 0.25
+    liquidity_invalidate_buffer_ticks: float = 1.0
+    liquidity_min_confidence: float = 0.45
 
     _recent_candles: Deque[Dict[str, float]] = field(
         default_factory=lambda: deque(maxlen=6), init=False, repr=False
@@ -76,6 +90,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
     _range_confirmed: bool = field(default=False, init=False, repr=False)
     _last_signal_time: float = field(default=0.0, init=False, repr=False)
     _trade_window_notified: bool = field(default=False, init=False, repr=False)
+    _liquidity_tool: LiquidityStrategyTool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -90,6 +105,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         self.risk_threshold_points = max(0.0, float(self.risk_threshold_points))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.fvg_tolerance_points = max(0.0, float(self.fvg_tolerance_points))
+        self._configure_liquidity_filter()
         self._session_tz = self._load_timezone(self.session_timezone)
         self._session_open_clock = self._parse_session_open(self.session_open_time)
         self.summary_points = [
@@ -283,8 +299,213 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 "max": 3600.0,
                 "label": "Signal Cooldown (s)",
             },
+            "enable_liquidity_filter": {
+                "type": "bool",
+                "default": self.enable_liquidity_filter,
+                "label": "Enable Liquidity Filter",
+            },
+            "liquidity_interval": {
+                "type": "str",
+                "default": self.liquidity_interval,
+                "label": "Liquidity Interval",
+            },
+            "liquidity_lookback_bars": {
+                "type": "int",
+                "default": self.liquidity_lookback_bars,
+                "min": 40,
+                "max": 400,
+                "label": "Liquidity Lookback Bars",
+            },
+            "liquidity_atr_period": {
+                "type": "int",
+                "default": self.liquidity_atr_period,
+                "min": 5,
+                "max": 60,
+                "label": "Liquidity ATR Period",
+            },
+            "liquidity_swing_window": {
+                "type": "int",
+                "default": self.liquidity_swing_window,
+                "min": 1,
+                "max": 8,
+                "label": "Liquidity Swing Window",
+            },
+            "liquidity_eq_tolerance_ticks": {
+                "type": "float",
+                "default": self.liquidity_eq_tolerance_ticks,
+                "min": 0.5,
+                "max": 12.0,
+                "step": 0.5,
+                "label": "EQ Tolerance (ticks)",
+            },
+            "liquidity_min_penetration_ticks": {
+                "type": "float",
+                "default": self.liquidity_min_penetration_ticks,
+                "min": 0.5,
+                "max": 12.0,
+                "step": 0.5,
+                "label": "Min Sweep Penetration (ticks)",
+            },
+            "liquidity_max_reclaim_bars": {
+                "type": "int",
+                "default": self.liquidity_max_reclaim_bars,
+                "min": 1,
+                "max": 8,
+                "label": "Max Reclaim Bars",
+            },
+            "liquidity_displacement_atr_multiplier": {
+                "type": "float",
+                "default": self.liquidity_displacement_atr_multiplier,
+                "min": 0.2,
+                "max": 3.0,
+                "step": 0.1,
+                "label": "Displacement ATR Multiplier",
+            },
+            "liquidity_structure_lookback": {
+                "type": "int",
+                "default": self.liquidity_structure_lookback,
+                "min": 2,
+                "max": 30,
+                "label": "Displacement Structure Lookback",
+            },
+            "liquidity_tick_size": {
+                "type": "float",
+                "default": self.liquidity_tick_size,
+                "min": 0.0001,
+                "max": 10.0,
+                "step": 0.0001,
+                "label": "Liquidity Tick Size",
+            },
+            "liquidity_invalidate_buffer_ticks": {
+                "type": "float",
+                "default": self.liquidity_invalidate_buffer_ticks,
+                "min": 0.0,
+                "max": 8.0,
+                "step": 0.5,
+                "label": "Invalidate Buffer (ticks)",
+            },
+            "liquidity_min_confidence": {
+                "type": "float",
+                "default": self.liquidity_min_confidence,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+                "label": "Liquidity Min Confidence",
+            },
         }
         self.set_parameter_definitions(definitions)
+
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        applied = super().apply_parameter_updates(updates)
+        if not applied:
+            return applied
+        if "interval" in applied:
+            self.intervals = [self.interval]
+        if "session_timezone" in applied:
+            self._session_tz = self._load_timezone(self.session_timezone)
+            self._current_session = None
+        if "session_open_time" in applied:
+            self._session_open_clock = self._parse_session_open(self.session_open_time)
+            self._current_session = None
+        if any(key.startswith("liquidity_") for key in applied) or "enable_liquidity_filter" in applied:
+            self._configure_liquidity_filter()
+        self._register_parameters()
+        return applied
+
+    def _configure_liquidity_filter(self) -> None:
+        self.enable_liquidity_filter = bool(self.enable_liquidity_filter)
+        self.liquidity_interval = (self.liquidity_interval or "1m").strip() or "1m"
+        self.liquidity_lookback_bars = max(40, int(self.liquidity_lookback_bars))
+        self.liquidity_atr_period = max(2, int(self.liquidity_atr_period))
+        self.liquidity_swing_window = max(1, int(self.liquidity_swing_window))
+        self.liquidity_eq_tolerance_ticks = max(0.5, float(self.liquidity_eq_tolerance_ticks))
+        self.liquidity_min_penetration_ticks = max(0.5, float(self.liquidity_min_penetration_ticks))
+        self.liquidity_max_reclaim_bars = max(1, int(self.liquidity_max_reclaim_bars))
+        self.liquidity_displacement_atr_multiplier = max(
+            0.1, float(self.liquidity_displacement_atr_multiplier)
+        )
+        self.liquidity_structure_lookback = max(2, int(self.liquidity_structure_lookback))
+        self.liquidity_tick_size = max(1e-6, float(self.liquidity_tick_size))
+        self.liquidity_invalidate_buffer_ticks = max(
+            0.0, float(self.liquidity_invalidate_buffer_ticks)
+        )
+        self.liquidity_min_confidence = max(0.0, min(1.0, float(self.liquidity_min_confidence)))
+        config = LiquidityFilterConfig(
+            interval=self.liquidity_interval,
+            lookback_bars=self.liquidity_lookback_bars,
+            atr_period=self.liquidity_atr_period,
+            swing_window=self.liquidity_swing_window,
+            eq_tolerance_ticks=self.liquidity_eq_tolerance_ticks,
+            min_penetration_ticks=self.liquidity_min_penetration_ticks,
+            max_reclaim_bars=self.liquidity_max_reclaim_bars,
+            displacement_atr_multiplier=self.liquidity_displacement_atr_multiplier,
+            structure_lookback=self.liquidity_structure_lookback,
+            tick_size=self.liquidity_tick_size,
+            invalidate_buffer_ticks=self.liquidity_invalidate_buffer_ticks,
+        )
+        if hasattr(self, "_liquidity_tool"):
+            self._liquidity_tool.update_config(config)
+        else:
+            self._liquidity_tool = LiquidityStrategyTool(config)
+
+    def _evaluate_liquidity_gate(
+        self,
+        *,
+        side: str,
+        reference_price: float,
+        timestamp: datetime,
+        reason: str,
+    ) -> tuple[bool, LiquidityFilterMetrics]:
+        interval_used = self.liquidity_interval
+        candles = list(self.get_candles(interval_used))
+        if not candles and interval_used != self.interval:
+            interval_used = self.interval
+            candles = list(self.get_candles(interval_used))
+        metrics = self._liquidity_tool.evaluate(candles)
+        expected_bias = "LONG" if side.upper() == "BUY" else "SHORT"
+        zone = metrics.entry_zone or {"low": 0.0, "high": 0.0}
+        zone_low = float(zone.get("low", 0.0) or 0.0)
+        zone_high = float(zone.get("high", 0.0) or 0.0)
+        zone_valid = zone_high > zone_low
+        entry_zone_ok = zone_valid and zone_low <= reference_price <= zone_high
+        bias_ok = metrics.trade_bias == expected_bias
+        confidence_ok = metrics.confidence >= self.liquidity_min_confidence
+        invalidate = float(metrics.invalidate_level or 0.0)
+        invalidate_ok = (
+            reference_price > invalidate if side.upper() == "BUY" else reference_price < invalidate
+        )
+        enabled = bool(self.enable_liquidity_filter)
+        passed = (not enabled) or (bias_ok and confidence_ok and entry_zone_ok and invalidate_ok)
+        self._telemetry_log(
+            "Liquidity filter evaluated before ORB entry",
+            level="INFO",
+            tone="neutral" if passed else "warning",
+            phase=self._PHASE_SIGNALS,
+            details={
+                "symbol": getattr(self, "symbol", "") or "",
+                "strategy_reason": reason,
+                "side": side.upper(),
+                "enabled": enabled,
+                "passed": passed,
+                "liquidity_interval": interval_used,
+                "trade_bias": metrics.trade_bias,
+                "entry_zone": {"low": zone_low, "high": zone_high},
+                "invalidate_level": invalidate,
+                "confidence": float(metrics.confidence),
+                "checks": {
+                    "bias_match": bias_ok,
+                    "confidence_ok": confidence_ok,
+                    "entry_zone_ok": entry_zone_ok,
+                    "invalidate_ok": invalidate_ok,
+                },
+                "reference_price": float(reference_price),
+                "min_confidence": float(self.liquidity_min_confidence),
+                "liquidity_details": dict(metrics.details or {}),
+            },
+            deduplicate=False,
+            timestamp=timestamp,
+        )
+        return passed, metrics
 
     # ------------------------------------------------------------------
     def _load_timezone(self, name: str) -> ZoneInfo:
@@ -471,6 +692,14 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         ):
             if self._is_bullish_fvg(last_three):
                 entry_price = max(close_price, self._range_high)
+                liquidity_ok, _ = self._evaluate_liquidity_gate(
+                    side="BUY",
+                    reference_price=entry_price,
+                    timestamp=parsed,
+                    reason="orb_fvg_bullish_breakout",
+                )
+                if not liquidity_ok:
+                    return
                 result = self._handle_entry(
                     side="BUY",
                     candles=last_three,
@@ -573,6 +802,14 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         ):
             if self._is_bearish_fvg(last_three):
                 entry_price = min(close_price, self._range_low)
+                liquidity_ok, _ = self._evaluate_liquidity_gate(
+                    side="SELL",
+                    reference_price=entry_price,
+                    timestamp=parsed,
+                    reason="orb_fvg_bearish_breakout",
+                )
+                if not liquidity_ok:
+                    return
                 result = self._handle_entry(
                     side="SELL",
                     candles=last_three,
