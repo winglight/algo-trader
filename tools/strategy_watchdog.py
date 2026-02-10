@@ -6,6 +6,7 @@ import http.client as http_client
 import json
 import os
 import random
+import re
 import socket
 import subprocess
 import sys
@@ -109,6 +110,7 @@ class StrategyStreamState:
     name: str
     last_dom_at: datetime | None = None
     last_bar_at: datetime | None = None
+    bar_interval_seconds: float | None = None
 
     def inactivity_seconds(self, kind: str) -> float | None:
         now = _utc_now()
@@ -121,6 +123,84 @@ class StrategyStreamState:
         if ts is None:
             return None
         return max(0.0, (now - ts).total_seconds())
+
+
+_INTERVAL_PATTERN = re.compile(r"^\s*(\d+)\s*([smhdwMySMHDWY])\s*$")
+
+
+def _interval_to_seconds(value: Any) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.startswith("bar_"):
+        text = text[4:]
+    match = _INTERVAL_PATTERN.match(text)
+    if match is None:
+        return None
+    amount = int(match.group(1))
+    if amount <= 0:
+        return None
+    unit = match.group(2)
+    seconds_map = {
+        "s": 1.0,
+        "S": 1.0,
+        "m": 60.0,
+        "h": 3600.0,
+        "H": 3600.0,
+        "d": 86400.0,
+        "D": 86400.0,
+        "w": 604800.0,
+        "W": 604800.0,
+        "M": 2592000.0,
+        "y": 31536000.0,
+        "Y": 31536000.0,
+    }
+    scale = seconds_map.get(unit)
+    if scale is None:
+        return None
+    return amount * scale
+
+
+def _extract_strategy_interval_seconds(entry: Mapping[str, Any]) -> float | None:
+    direct_candidates = (
+        entry.get("interval"),
+        entry.get("timeframe"),
+        entry.get("bar_interval"),
+        entry.get("candle_interval"),
+    )
+    for candidate in direct_candidates:
+        seconds = _interval_to_seconds(candidate)
+        if seconds is not None:
+            return seconds
+
+    config = entry.get("config")
+    if isinstance(config, Mapping):
+        config_candidates = (
+            config.get("interval"),
+            config.get("timeframe"),
+            config.get("bar_interval"),
+            config.get("candle_interval"),
+        )
+        for candidate in config_candidates:
+            seconds = _interval_to_seconds(candidate)
+            if seconds is not None:
+                return seconds
+    return None
+
+
+def _effective_bar_threshold_seconds(
+    *,
+    baseline: float,
+    interval_seconds: float | None,
+) -> float:
+    if interval_seconds is None:
+        return baseline
+    interval = max(1.0, float(interval_seconds))
+    buffer = min(300.0, max(30.0, interval * 0.5))
+    derived = interval * 2.0 + buffer
+    return max(baseline, derived)
 
 
 async def _fetch_json(url: str, *, timeout: float = 5.0) -> Any:
@@ -221,7 +301,11 @@ def _extract_stream_timestamps(
 
 
 async def _fetch_runtime_state(
-    strategy_id: str, name: str, base: str
+    strategy_id: str,
+    name: str,
+    base: str,
+    *,
+    bar_interval_seconds: float | None = None,
 ) -> StrategyStreamState | None:
     url = f"{base}/strategies/{strategy_id}/runtime"
     payload = await _fetch_json(url)
@@ -234,6 +318,7 @@ async def _fetch_runtime_state(
         name=name,
         last_dom_at=last_dom_at,
         last_bar_at=last_bar_at,
+        bar_interval_seconds=bar_interval_seconds,
     )
 
 
@@ -254,8 +339,16 @@ async def _collect_strategy_states() -> list[StrategyStreamState]:
         name = str(entry.get("name") or entry.get("title") or "").strip()
         if strategy_id is None or not name:
             continue
+        interval_seconds = _extract_strategy_interval_seconds(entry)
         tasks.append(
-            asyncio.ensure_future(_fetch_runtime_state(str(strategy_id), name, base))
+            asyncio.ensure_future(
+                _fetch_runtime_state(
+                    str(strategy_id),
+                    name,
+                    base,
+                    bar_interval_seconds=interval_seconds,
+                )
+            )
         )
     if not tasks:
         return []
@@ -463,28 +556,47 @@ async def run_once(
     restart_mode: str,
     restart_command: str | None,
     max_failures: int,
+    restart_cooldown: float,
+    post_restart_grace: float,
 ) -> int:
+    resolved_restart_mode = _resolve_restart_mode(restart_mode)
+    now = _utc_now()
+    watchdog_state = _load_state()
+    grace_until = _parse_timestamp(watchdog_state.get("restart_grace_until"))
+    if grace_until is not None and now < grace_until:
+        remaining = (grace_until - now).total_seconds()
+        print(f"[watchdog] restart grace active; skip checks for {remaining:.1f}s")
+        return 0
+
     states = await _collect_strategy_states()
     if not states:
         print("[watchdog] no strategy runtime states found")
+        if watchdog_state.get("failures"):
+            watchdog_state["failures"] = 0
+            watchdog_state["last_failure_at"] = None
+            watchdog_state["next_resync_at"] = None
+            _save_state(watchdog_state)
         return 0
     stalled_dom: list[StrategyStreamState] = []
     stalled_bar: list[StrategyStreamState] = []
-    for state in states:
-        dom_inactive = state.inactivity_seconds("dom")
-        bar_inactive = state.inactivity_seconds("bar")
+    for stream_state in states:
+        dom_inactive = stream_state.inactivity_seconds("dom")
+        bar_inactive = stream_state.inactivity_seconds("bar")
         if dom_inactive is not None and dom_inactive >= dom_threshold:
-            stalled_dom.append(state)
-        if bar_inactive is not None and bar_inactive >= bar_threshold:
-            stalled_bar.append(state)
+            stalled_dom.append(stream_state)
+        effective_bar_threshold = _effective_bar_threshold_seconds(
+            baseline=bar_threshold,
+            interval_seconds=stream_state.bar_interval_seconds,
+        )
+        if bar_inactive is not None and bar_inactive >= effective_bar_threshold:
+            stalled_bar.append(stream_state)
     if not stalled_dom and not stalled_bar:
         print("[watchdog] all strategy streams are healthy")
-        state = _load_state()
-        if state.get("failures"):
-            state["failures"] = 0
-            state["last_failure_at"] = None
-            state["next_resync_at"] = None
-            _save_state(state)
+        if watchdog_state.get("failures"):
+            watchdog_state["failures"] = 0
+            watchdog_state["last_failure_at"] = None
+            watchdog_state["next_resync_at"] = None
+            _save_state(watchdog_state)
         return 0
 
     if stalled_dom:
@@ -494,13 +606,11 @@ async def run_once(
         names = ", ".join(s.name for s in stalled_bar)
         print(f"[watchdog] stalled bar streams detected for: {names}")
 
-    now = _utc_now()
-    state = _load_state()
-    failures = int(state.get("failures") or 0) + 1
-    state["failures"] = failures
-    state["last_failure_at"] = now.isoformat()
+    failures = int(watchdog_state.get("failures") or 0) + 1
+    watchdog_state["failures"] = failures
+    watchdog_state["last_failure_at"] = now.isoformat()
 
-    next_resync_raw = _parse_timestamp(state.get("next_resync_at"))
+    next_resync_raw = _parse_timestamp(watchdog_state.get("next_resync_at"))
     if next_resync_raw is not None and now < next_resync_raw:
         remaining = (next_resync_raw - now).total_seconds()
         print(f"[watchdog] resync skipped; next retry in {remaining:.1f}s")
@@ -520,22 +630,40 @@ async def run_once(
             kinds=kinds,
         )
         backoff = min(300.0, 30.0 * (2 ** max(0, failures - 1)))
-        state["next_resync_at"] = (now + timedelta(seconds=backoff)).isoformat()
+        watchdog_state["next_resync_at"] = (now + timedelta(seconds=backoff)).isoformat()
 
     restarted = False
-    if failures >= max_failures:
+    if failures >= max_failures and resolved_restart_mode != "disabled":
+        last_restart_at = _parse_timestamp(watchdog_state.get("last_restart_at"))
+        if last_restart_at is not None and restart_cooldown > 0:
+            elapsed = (now - last_restart_at).total_seconds()
+            if elapsed < restart_cooldown:
+                remaining = restart_cooldown - elapsed
+                print(
+                    f"[watchdog] restart skipped due to cooldown "
+                    f"({remaining:.1f}s remaining)"
+                )
+                _save_state(watchdog_state)
+                return 1
         restarted = await _restart_strategy_service(
-            mode=_resolve_restart_mode(restart_mode),
+            mode=resolved_restart_mode,
             restart_command=restart_command,
         )
         status = "ok" if restarted else "failed"
-        print(f"[watchdog] restart strategy service via {restart_mode}: {status}")
+        print(f"[watchdog] restart strategy service via {resolved_restart_mode}: {status}")
         if restarted:
-            state["failures"] = 0
-            state["last_restart_at"] = _utc_now().isoformat()
-            state["next_resync_at"] = None
+            watchdog_state["failures"] = 0
+            restart_at = _utc_now()
+            watchdog_state["last_restart_at"] = restart_at.isoformat()
+            if post_restart_grace > 0:
+                watchdog_state["restart_grace_until"] = (
+                    restart_at + timedelta(seconds=post_restart_grace)
+                ).isoformat()
+            else:
+                watchdog_state["restart_grace_until"] = None
+            watchdog_state["next_resync_at"] = None
 
-    _save_state(state)
+    _save_state(watchdog_state)
     return 1
 
 
@@ -572,6 +700,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Number of consecutive failures before restart (default: 3)",
     )
     parser.add_argument(
+        "--restart-cooldown",
+        type=float,
+        default=float(os.getenv("WATCHDOG_RESTART_COOLDOWN", "600")),
+        help="Minimum seconds between successful restart requests (default: 600)",
+    )
+    parser.add_argument(
+        "--post-restart-grace",
+        type=float,
+        default=float(os.getenv("WATCHDOG_POST_RESTART_GRACE", "180")),
+        help="Grace period after restart where stale checks are skipped (default: 180)",
+    )
+    parser.add_argument(
         "--interval",
         type=float,
         default=0.0,
@@ -599,6 +739,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     restart_mode=str(args.restart_mode),
                     restart_command=args.restart_command,
                     max_failures=int(args.max_failures),
+                    restart_cooldown=max(0.0, float(args.restart_cooldown)),
+                    post_restart_grace=max(0.0, float(args.post_restart_grace)),
                 )
             except Exception as exc:
                 print(f"[watchdog] unexpected error: {exc}", file=sys.stderr)
