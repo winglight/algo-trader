@@ -257,6 +257,7 @@ class OrderExecutionService:
         self._exec_match_cache: OrderedDict[str, int] = OrderedDict()
         self._exec_match_capacity = 512
         self._contextual_match_window = timedelta(minutes=20)
+        self._contextual_match_window_cap = timedelta(hours=2)
         self._redis_manager = redis_manager  # type: ignore[assignment]
         self._unmatched_retry_tasks: dict[str, asyncio.Task] = {}
         self._unmatched_retry_delay = 5.0
@@ -286,6 +287,84 @@ class OrderExecutionService:
         self._max_unmatched_update_window = (
             timedelta(seconds=max_age_seconds) if max_age_seconds > 0 else None
         )
+
+    @staticmethod
+    def _is_terminal_order_status(status: OrderStatus | None) -> bool:
+        return status in {
+            OrderStatus.REJECTED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.FILLED,
+            OrderStatus.INACTIVE,
+        }
+
+    def _order_has_trade_activity(self, order: OrderRecord) -> bool:
+        if self._is_terminal_order_status(order.status):
+            return True
+        if order.executed_at is not None:
+            return True
+        for field_name in (
+            "filled_quantity",
+            "remaining_quantity",
+            "commission",
+            "pnl",
+            "realized_pnl",
+            "unrealized_pnl",
+        ):
+            value = self._safe_float(getattr(order, field_name, None))
+            if value is not None and abs(value) > 1e-9:
+                return True
+        return False
+
+    async def _can_reassign_ib_order_id(
+        self,
+        *,
+        existing: OrderRecord,
+        target: OrderRecord,
+        identifier: str,
+    ) -> bool:
+        if existing.id is None or target.id is None:
+            return False
+
+        existing_identifier = self._normalise_identifier(existing.ib_order_id)
+        if existing_identifier is None or existing_identifier != identifier:
+            return False
+
+        existing_symbol = self._normalize_symbol_for_match(existing.symbol)
+        target_symbol = self._normalize_symbol_for_match(target.symbol)
+        if existing_symbol and target_symbol and existing_symbol != target_symbol:
+            return False
+
+        existing_account = self._normalize_account(existing.account)
+        target_account = self._normalize_account(target.account)
+        if existing_account and target_account and existing_account != target_account:
+            return False
+
+        if existing.side is not None and target.side is not None and existing.side != target.side:
+            return False
+
+        if self._order_has_trade_activity(existing):
+            return False
+
+        try:
+            fills = await self._repository.list_fills_for_order(existing.id)
+        except Exception:
+            fills = []
+        if fills:
+            return False
+
+        existing_time = self._ensure_aware_datetime(
+            existing.order_timestamp or existing.created_at
+        )
+        target_time = self._ensure_aware_datetime(
+            target.order_timestamp or target.created_at
+        )
+        if existing_time is not None and target_time is not None:
+            delta_seconds = abs((existing_time - target_time).total_seconds())
+            if delta_seconds > 300:
+                return False
+
+        return True
 
     async def _monitor_zombie_orders(self) -> None:
         """Periodically check for stuck orders that lack broker identifiers."""
@@ -994,7 +1073,9 @@ class OrderExecutionService:
         client = await self._ensure_ib_client()
         updates: list[TradeUpdate] = []
 
-        missing_metrics = await self._repository.list_orders_missing_trade_metrics()
+        missing_metrics = await self._repository.list_orders_missing_trade_metrics(
+            lookback_hours=24.0
+        )
         buffer = lookback if lookback is not None else timedelta(minutes=5)
         if buffer <= timedelta(0):
             buffer = timedelta(minutes=5)
@@ -1439,13 +1520,6 @@ class OrderExecutionService:
                     )
                 else:
                     snapshot = existing_order
-                    terminal_statuses = {
-                        OrderStatus.REJECTED,
-                        OrderStatus.CANCELLED,
-                        OrderStatus.API_CANCELLED,
-                        OrderStatus.FILLED,
-                        OrderStatus.INACTIVE,
-                    }
                     should_migrate_metrics = False
                     reset_fields: dict[str, Any] = {"ib_order_id": None}
                     if should_migrate_metrics:
@@ -1458,15 +1532,12 @@ class OrderExecutionService:
                                 "unrealized_pnl": None,
                             }
                         )
-                    allow_reassign = True
-                    try:
-                        update_symbol_hint = self._normalize_symbol_for_match(order.symbol)
-                    except Exception:
-                        update_symbol_hint = None
-                    existing_symbol = self._normalize_symbol_for_match(getattr(existing_order, "symbol", None))
-                    if update_symbol_hint and existing_symbol and update_symbol_hint != existing_symbol:
-                        allow_reassign = False
-                    if allow_reassign:
+                    can_reassign = await self._can_reassign_ib_order_id(
+                        existing=existing_order,
+                        target=order,
+                        identifier=ib_order_id,
+                    )
+                    if can_reassign:
                         try:
                             await self._repository.update_fields(
                                 existing_order.id,
@@ -1506,6 +1577,18 @@ class OrderExecutionService:
                                     updates.pop(metric, None)
                             reassigned_snapshot = snapshot
                             updates["ib_order_id"] = ib_order_id
+                    else:
+                        LOGGER.warning(
+                            "Skipped ib_order_id reassignment during submit reconciliation (ib_order_id=%s from=%s to=%s)",
+                            ib_order_id,
+                            existing_order.id,
+                            order.id,
+                            extra={
+                                "orders.ib_order_id": ib_order_id,
+                                "orders.reassigned_from": existing_order.id,
+                                "orders.reassigned_to": order.id,
+                            },
+                        )
         if not ib_order_id and not ib_perm_id:
             LOGGER.warning(
                 "Submission missing broker identifiers (order_id=%s command_id=%s)",
@@ -1795,51 +1878,70 @@ class OrderExecutionService:
                 if update_client and record_client != update_client:
                     candidate = await self._repository.get_by_client_order_id(update_client)
                     if candidate is not None and candidate.id != record.id:
-                        if record.id is not None:
-                            try:
-                                await self._repository.update_fields(
-                                    record.id,
-                                    {"ib_order_id": None},
-                                )
-                            except Exception:  # pragma: no cover - defensive logging
-                                LOGGER.exception(
-                                    "Failed to release conflicting ib_order_id %s from order %s during locate",
-                                    identifier,
-                                    record.id,
-                                    extra={
-                                        "orders.ib_order_id": identifier,
-                                        "orders.existing_order_id": record.id,
-                                    },
-                                )
-                            else:
-                                LOGGER.info(
-                                    "Released conflicting ib_order_id %s from order %s while locating order update",
-                                    identifier,
-                                    record.id,
-                                    extra={
-                                        "orders.ib_order_id": identifier,
-                                        "orders.released_from": record.id,
-                                    },
-                                )
-                        if candidate.id is not None and self._normalise_identifier(candidate.ib_order_id) != identifier:
-                            try:
-                                await self._repository.update_fields(
-                                    candidate.id,
-                                    {"ib_order_id": identifier},
-                                )
-                            except Exception:  # pragma: no cover - defensive logging
-                                LOGGER.exception(
-                                    "Failed assigning ib_order_id %s to order %s during locate",
-                                    identifier,
-                                    candidate.id,
-                                    extra={
-                                        "orders.ib_order_id": identifier,
-                                        "orders.reassigned_to": candidate.id,
-                                    },
-                                )
-                            else:
-                                candidate = await self._repository.get_by_id(candidate.id) or candidate
-                        record = candidate
+                        can_reassign = await self._can_reassign_ib_order_id(
+                            existing=record,
+                            target=candidate,
+                            identifier=identifier,
+                        )
+                        if not can_reassign:
+                            LOGGER.warning(
+                                "Skipped ib_order_id reassignment during locate (ib_order_id=%s from=%s to=%s)",
+                                identifier,
+                                record.id,
+                                candidate.id,
+                                extra={
+                                    "orders.ib_order_id": identifier,
+                                    "orders.reassigned_from": record.id,
+                                    "orders.reassigned_to": candidate.id,
+                                },
+                            )
+                            record = None
+                        else:
+                            if record.id is not None:
+                                try:
+                                    await self._repository.update_fields(
+                                        record.id,
+                                        {"ib_order_id": None},
+                                    )
+                                except Exception:  # pragma: no cover - defensive logging
+                                    LOGGER.exception(
+                                        "Failed to release conflicting ib_order_id %s from order %s during locate",
+                                        identifier,
+                                        record.id,
+                                        extra={
+                                            "orders.ib_order_id": identifier,
+                                            "orders.existing_order_id": record.id,
+                                        },
+                                    )
+                                else:
+                                    LOGGER.info(
+                                        "Released conflicting ib_order_id %s from order %s while locating order update",
+                                        identifier,
+                                        record.id,
+                                        extra={
+                                            "orders.ib_order_id": identifier,
+                                            "orders.released_from": record.id,
+                                        },
+                                    )
+                            if candidate.id is not None and self._normalise_identifier(candidate.ib_order_id) != identifier:
+                                try:
+                                    await self._repository.update_fields(
+                                        candidate.id,
+                                        {"ib_order_id": identifier},
+                                    )
+                                except Exception:  # pragma: no cover - defensive logging
+                                    LOGGER.exception(
+                                        "Failed assigning ib_order_id %s to order %s during locate",
+                                        identifier,
+                                        candidate.id,
+                                        extra={
+                                            "orders.ib_order_id": identifier,
+                                            "orders.reassigned_to": candidate.id,
+                                        },
+                                    )
+                                else:
+                                    candidate = await self._repository.get_by_id(candidate.id) or candidate
+                            record = candidate
             if record is not None:
                 context = self._extract_trade_match_context(update)
                 symbol_candidates = (
@@ -1872,53 +1974,73 @@ class OrderExecutionService:
                             )
                             record = None
                         else:
-                            if record.id is not None:
-                                try:
-                                    await self._repository.update_fields(
-                                        record.id,
-                                        {"ib_order_id": None},
-                                    )
-                                except Exception:  # pragma: no cover - defensive logging
-                                    LOGGER.exception(
-                                        "Failed to release conflicting ib_order_id %s from order %s during symbol mismatch",
-                                        identifier,
-                                        record.id,
-                                        extra={
-                                            "orders.ib_order_id": identifier,
-                                            "orders.existing_order_id": record.id,
-                                        },
-                                    )
-                            if alternate.id is not None and self._normalise_identifier(alternate.ib_order_id) != identifier:
-                                try:
-                                    await self._repository.update_fields(
-                                        alternate.id,
-                                        {"ib_order_id": identifier},
-                                    )
-                                except Exception:  # pragma: no cover - defensive logging
-                                    LOGGER.exception(
-                                        "Failed assigning ib_order_id %s to order %s during symbol mismatch",
-                                        identifier,
-                                        alternate.id,
-                                        extra={
-                                            "orders.ib_order_id": identifier,
-                                            "orders.reassigned_to": alternate.id,
-                                        },
-                                    )
-                                else:
-                                    alternate = await self._repository.get_by_id(alternate.id) or alternate
-                            LOGGER.warning(
-                                "Reassigned ib_order_id %s after symbol mismatch (from=%s to=%s symbols=%s)",
-                                identifier,
-                                record.id,
-                                alternate.id,
-                                ",".join(symbol_candidates) if symbol_candidates else None,
-                                extra={
-                                    "orders.ib_order_id": identifier,
-                                    "orders.reassigned_from": record.id,
-                                    "orders.reassigned_to": alternate.id,
-                                },
+                            can_reassign = await self._can_reassign_ib_order_id(
+                                existing=record,
+                                target=alternate,
+                                identifier=identifier,
                             )
-                            record = alternate
+                            if not can_reassign:
+                                LOGGER.warning(
+                                    "Skipped ib_order_id reassignment after symbol mismatch (ib_order_id=%s from=%s to=%s symbols=%s)",
+                                    identifier,
+                                    record.id,
+                                    alternate.id,
+                                    ",".join(symbol_candidates) if symbol_candidates else None,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.reassigned_from": record.id,
+                                        "orders.reassigned_to": alternate.id,
+                                    },
+                                )
+                                record = None
+                            else:
+                                if record.id is not None:
+                                    try:
+                                        await self._repository.update_fields(
+                                            record.id,
+                                            {"ib_order_id": None},
+                                        )
+                                    except Exception:  # pragma: no cover - defensive logging
+                                        LOGGER.exception(
+                                            "Failed to release conflicting ib_order_id %s from order %s during symbol mismatch",
+                                            identifier,
+                                            record.id,
+                                            extra={
+                                                "orders.ib_order_id": identifier,
+                                                "orders.existing_order_id": record.id,
+                                            },
+                                        )
+                                if alternate.id is not None and self._normalise_identifier(alternate.ib_order_id) != identifier:
+                                    try:
+                                        await self._repository.update_fields(
+                                            alternate.id,
+                                            {"ib_order_id": identifier},
+                                        )
+                                    except Exception:  # pragma: no cover - defensive logging
+                                        LOGGER.exception(
+                                            "Failed assigning ib_order_id %s to order %s during symbol mismatch",
+                                            identifier,
+                                            alternate.id,
+                                            extra={
+                                                "orders.ib_order_id": identifier,
+                                                "orders.reassigned_to": alternate.id,
+                                            },
+                                        )
+                                    else:
+                                        alternate = await self._repository.get_by_id(alternate.id) or alternate
+                                LOGGER.warning(
+                                    "Reassigned ib_order_id %s after symbol mismatch (from=%s to=%s symbols=%s)",
+                                    identifier,
+                                    record.id,
+                                    alternate.id,
+                                    ",".join(symbol_candidates) if symbol_candidates else None,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.reassigned_from": record.id,
+                                        "orders.reassigned_to": alternate.id,
+                                    },
+                                )
+                                record = alternate
                     else:
                         record = None
         if record is None and perm_identifier:
@@ -2043,14 +2165,17 @@ class OrderExecutionService:
             or getattr(update, "pnl", None) is not None
         )
         if (metrics_only or has_metrics) and symbol_filters:
-            fallback_window = max(self._contextual_match_window, timedelta(hours=6))
+            fallback_window = min(
+                max(self._contextual_match_window, timedelta(minutes=30)),
+                self._contextual_match_window_cap,
+            )
             for symbol_filter in symbol_filters:
                 candidates = await self._repository.find_commission_backfill_candidates(
                     symbols=symbol_filter,
                     account=account,
                     event_time=context.event_time,
                     window=fallback_window,
-                    limit=200,
+                    limit=50,
                 )
                 fallback = self._select_commission_backfill_candidate(candidates, context)
                 if fallback is not None:
@@ -2280,24 +2405,18 @@ class OrderExecutionService:
                 and existing.order_id is not None
                 and existing.order_id != order.id
             ):
-                previous_id = existing.order_id
-                previous, reassigned = await self._repository.move_fill_to_order(
+                LOGGER.warning(
+                    "Skipped cross-order fill reassignment for exec_id=%s (existing_order=%s incoming_order=%s)",
                     fill.exec_id,
+                    existing.order_id,
                     order.id,
-                )
-                if previous_id is not None:
-                    await self._refresh_order_metrics(previous_id)
-                target_fill = reassigned or existing
-                stored_timestamp = self._ensure_aware_datetime(target_fill.fill_time)
-                LOGGER.info(
-                    "orders.fill.reassigned",
                     extra={
-                        "orders.previous_order_id": previous_id,
+                        "orders.previous_order_id": existing.order_id,
                         "orders.new_order_id": order.id,
                         "orders.exec_id": fill.exec_id,
                     },
                 )
-                return True, stored_timestamp, fill_tracked
+                return False, stored_timestamp, fill_tracked
 
             updates: dict[str, Any] = {}
             if fill.quantity is not None and existing.quantity is None:
@@ -2417,24 +2536,18 @@ class OrderExecutionService:
                 and stored.order_id is not None
                 and stored.order_id != order.id
             ):
-                previous_id = stored.order_id
-                previous, reassigned = await self._repository.move_fill_to_order(
+                LOGGER.warning(
+                    "Skipped cross-order fill reassignment after duplicate insert for exec_id=%s (existing_order=%s incoming_order=%s)",
                     record.exec_id,
+                    stored.order_id,
                     order.id,
-                )
-                if previous_id is not None:
-                    await self._refresh_order_metrics(previous_id)
-                stored = reassigned or stored
-                stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
-                LOGGER.info(
-                    "orders.fill.reassigned",
                     extra={
-                        "orders.previous_order_id": previous_id,
+                        "orders.previous_order_id": stored.order_id,
                         "orders.new_order_id": order.id,
                         "orders.exec_id": record.exec_id,
                     },
                 )
-                return True, stored_timestamp, fill_tracked
+                return False, stored_timestamp, fill_tracked
             LOGGER.debug(
                 "orders.fill.duplicate",
                 extra={
@@ -2464,7 +2577,7 @@ class OrderExecutionService:
                 "orders.fill.realized": fill.realized_pnl,
             },
         )
-        if created:
+        if created and self._settings.enable_child_fill_orders:
             try:
                 await self._spawn_child_order_from_fill(order, stored, had_prior_fill=parent_had_prior_fill)
             except Exception:
@@ -2966,22 +3079,23 @@ class OrderExecutionService:
         base = self._contextual_match_window
         if base <= timedelta(0):
             base = timedelta(minutes=15)
+        base = min(base, self._contextual_match_window_cap)
         default_windows: list[timedelta] = [
             base,
+            max(base, timedelta(minutes=30)),
+            max(base, timedelta(hours=1)),
             max(base, timedelta(hours=2)),
-            max(base, timedelta(hours=6)),
-            max(base, timedelta(days=1)),
-            max(base, timedelta(days=2)),
         ]
 
         if context.event_time is None:
-            # Without a precise reference time widen the search aggressively.
-            default_windows.insert(0, max(base, timedelta(hours=6)))
+            # Without a precise reference time we still cap the search window.
+            default_windows.insert(0, max(base, timedelta(hours=2)))
 
         windows: list[timedelta] = []
         for candidate in default_windows:
             if candidate <= timedelta(0):
                 continue
+            candidate = min(candidate, self._contextual_match_window_cap)
             if candidate not in windows:
                 windows.append(candidate)
         return tuple(windows)
@@ -3913,21 +4027,12 @@ class OrderExecutionService:
             if existing_order is None or existing_order.id == order.id:
                 updates["ib_order_id"] = incoming_ib
             else:
-                allow_reassign = True
-                try:
-                    context = self._extract_trade_match_context(update)
-                except Exception:
-                    context = None
-                update_symbol = (
-                    self._normalize_symbol_for_match(getattr(context, "symbol", None)) if context is not None else None
+                can_reassign = await self._can_reassign_ib_order_id(
+                    existing=existing_order,
+                    target=order,
+                    identifier=incoming_ib,
                 )
-                existing_symbol = self._normalize_symbol_for_match(getattr(existing_order, "symbol", None))
-                current_symbol = self._normalize_symbol_for_match(getattr(order, "symbol", None))
-                if update_symbol and existing_symbol and update_symbol != existing_symbol:
-                    allow_reassign = False
-                elif update_symbol and current_symbol and update_symbol != current_symbol:
-                    allow_reassign = False
-                if allow_reassign and existing_order.id is not None:
+                if can_reassign and existing_order.id is not None:
                     try:
                         await self._repository.update_fields(existing_order.id, {"ib_order_id": None})
                     except Exception:
@@ -3954,6 +4059,18 @@ class OrderExecutionService:
                             },
                         )
                         updates["ib_order_id"] = incoming_ib
+                else:
+                    LOGGER.warning(
+                        "Skipped ib_order_id reassignment during update (ib_order_id=%s from=%s to=%s)",
+                        incoming_ib,
+                        existing_order.id,
+                        order.id,
+                        extra={
+                            "orders.ib_order_id": incoming_ib,
+                            "orders.reassigned_from": existing_order.id,
+                            "orders.reassigned_to": order.id,
+                        },
+                    )
 
         order_pk = order.id
         last_marker = self._last_trade_event.get(order_pk) if order_pk is not None else None

@@ -402,6 +402,7 @@ class OrderQuery:
     created_from: datetime | None = None
     created_to: datetime | None = None
     include_deleted: bool = False
+    include_child_orders: bool = False
     limit: int = 100
     offset: int = 0
 
