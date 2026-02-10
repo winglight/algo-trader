@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Iterable, Mapping
 from urllib import request as urllib_request
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -211,6 +211,38 @@ def _normalize_optional_str(value: str | None) -> str | None:
         return None
     text = value.strip()
     return text or None
+
+
+def _is_local_health_url(url: str | None) -> bool:
+    if not url:
+        return True
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return True
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+def _looks_like_local_backend_restart_command(command: tuple[str, ...] | None) -> bool:
+    if not command:
+        return False
+    tokens: list[str]
+    if len(command) == 1:
+        try:
+            tokens = shlex.split(command[0])
+        except Exception:
+            tokens = [command[0]]
+    else:
+        tokens = list(command)
+    if not tokens:
+        return False
+    head = tokens[0].strip().replace("\\", "/").lower()
+    if not (head.endswith("scripts/run/backend.sh") or head.endswith("/backend.sh") or head == "backend.sh"):
+        return False
+    return any(str(token).strip().lower() == "restart" for token in tokens[1:])
 
 
 def normalize_restart_mode(value: str | None) -> str | None:
@@ -461,6 +493,15 @@ class ServiceController:
         if not context.available or context.mode is None:
             reason = context.reason or f"Service '{name}' cannot be restarted"
             raise RestartError(reason)
+        if (
+            context.mode == "command"
+            and _looks_like_local_backend_restart_command(context.command)
+            and not _is_local_health_url(service.health_url)
+        ):
+            raise RestartError(
+                "检测到本地进程重启命令用于远程服务地址，当前部署模式可能不匹配；"
+                "请使用 restart_mode=docker 并配置 docker_container/docker_host"
+            )
 
         try:
             return await self._runner(service, context)

@@ -99,6 +99,7 @@ class RecoveryState:
     first_failure_at: datetime | None = None
     last_failure_reason: str | None = None
     restart_requested_at: datetime | None = None
+    restart_request_failed_at: datetime | None = None
 
 
 class StrategyStreamSupervisor:
@@ -330,9 +331,10 @@ class StrategyStreamSupervisor:
             return
 
         if self._should_restart(state, now):
-            await self._request_restart(strategy, state)
-            self._update_telemetry_metrics(strategy, state, stream_data)
-            return
+            restart_requested = await self._request_restart(strategy, state)
+            if restart_requested:
+                self._update_telemetry_metrics(strategy, state, stream_data)
+                return
 
         action = self._select_action(state)
         success, reason = await self._perform_action(strategy, stale_streams, action)
@@ -398,9 +400,21 @@ class StrategyStreamSupervisor:
             metadata.setdefault("strategy", strategy.name)
             success = True
             for demand in demands:
+                # Drop and rebuild this strategy's target so recovery performs a real re-subscribe.
+                try:
+                    await coordinator.release_strategy_subscription(
+                        strategy.name,
+                        demand,
+                        lock_timeout=10.0,
+                    )
+                except Exception:
+                    success = False
                 try:
                     outcome = await coordinator.ensure(
-                        strategy.name, demand, metadata=metadata
+                        strategy.name,
+                        demand,
+                        metadata=metadata,
+                        lock_timeout=20.0,
                     )
                 except Exception:
                     success = False
@@ -422,11 +436,15 @@ class StrategyStreamSupervisor:
             return elapsed >= restart_after
         return True
 
-    async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> None:
+    async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> bool:
         now = datetime.now(timezone.utc)
         if state.restart_requested_at is not None:
             if (now - state.restart_requested_at).total_seconds() < 300:
-                return
+                return True
+        if state.restart_request_failed_at is not None:
+            retry_after = max(self._interval, 30.0)
+            if (now - state.restart_request_failed_at).total_seconds() < retry_after:
+                return False
         url = self._restart_url or os.getenv("API_SERVICE_URL") or _DEFAULT_API_BASE_URL
         target = f"{url.rstrip('/')}/services/strategy/restart"
         payload = {"reason": "stream_recovery_failed", "strategy": strategy.name}
@@ -437,10 +455,28 @@ class StrategyStreamSupervisor:
                     LOGGER.warning(
                         "Restart request failed for strategy service: %s", response.text
                     )
+                    state.restart_request_failed_at = now
+                    self._log_recovery_event(
+                        strategy,
+                        "restart_request_failed",
+                        set(),
+                        f"http_status_{response.status_code}",
+                    )
+                    return False
         except Exception:
             LOGGER.exception("Failed to request strategy service restart")
+            state.restart_request_failed_at = now
+            self._log_recovery_event(
+                strategy,
+                "restart_request_failed",
+                set(),
+                "request_error",
+            )
+            return False
         state.restart_requested_at = now
+        state.restart_request_failed_at = None
         self._log_recovery_event(strategy, "restart_requested", set(), None)
+        return True
 
     def _log_recovery_event(
         self,

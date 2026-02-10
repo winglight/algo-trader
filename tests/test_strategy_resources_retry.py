@@ -14,7 +14,7 @@ _mon_mod = types.ModuleType("src.strategy_service.monitoring")
 setattr(_mon_mod, "StrategyServiceMonitor", type("StrategyServiceMonitor", (), {}))
 sys.modules.setdefault("src.strategy_service.monitoring", _mon_mod)
 
-from src.strategy.resources import StrategyMarketDataCoordinator
+from src.strategy.resources import StrategyMarketDataCoordinator, StrategySubscriptionDemand
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.common.market_data.api import MarketDataServiceUnavailable
 
@@ -35,6 +35,15 @@ class _FakeClient:
             self._list_fail_remaining -= 1
             raise MarketDataServiceUnavailable("transient", retryable=True)
         return []
+
+
+class _CaptureRefreshClient:
+    def __init__(self) -> None:
+        self.last_request = None
+
+    async def start_subscription(self, request):
+        self.last_request = request
+        return None
 
 
 @pytest.mark.asyncio
@@ -72,3 +81,38 @@ async def test_reconcile_once_retries_list_and_completes():
     coord._reconciliation_client = fake
 
     await coord._reconcile_once()
+
+
+@pytest.mark.asyncio
+async def test_refresh_subscription_falls_back_to_requested_streams_when_counts_missing():
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    coord = StrategyMarketDataCoordinator(
+        bootstrapper,
+        owner_id="test-owner",
+        throttles={"bar": 1.0},
+    )
+    capture = _CaptureRefreshClient()
+    coord._reconciliation_client = capture
+
+    strategy_id = "s-1"
+    demand = StrategySubscriptionDemand(
+        symbol="MNQ",
+        timeframe="bar_1m",
+        streams=frozenset({"bar"}),
+        channels={"bar": "market.bar-MNQ-1m"},
+    )
+    key = ("MNQ", "bar_1m")
+    coord._strategy_targets[strategy_id] = {key: demand}
+    coord._subscription_counts[key] = StrategyMarketDataCoordinator._SubscriptionState(
+        total=1,
+        stream_counts={},
+        active_streams=frozenset(),
+        channels={},
+        subscription_id="sub-1",
+    )
+
+    refreshed = await coord.refresh_subscription(strategy_id)
+
+    assert refreshed is True
+    assert capture.last_request is not None
+    assert capture.last_request.enable_bars is True
