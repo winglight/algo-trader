@@ -2068,6 +2068,11 @@ class OrdersEventBridge:
                 pass
 
         await self._performance.update_on_fill(owner_identifier, fill_event)
+        await self._publish_metrics_update(
+            owner_identifier,
+            symbol=str(symbol) if symbol else None,
+            strategy_name=strategy_name,
+        )
         feedback_repository = self._feedback_repository
         if feedback_repository is not None:
             try:
@@ -2165,6 +2170,54 @@ class OrdersEventBridge:
                         "Failed to record execution for strategy %s",
                     identifier_label,
                     )
+
+    async def _publish_metrics_update(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        symbol: str | None = None,
+        strategy_name: str | None = None,
+    ) -> None:
+        try:
+            latest_metrics = await self._performance.get_realtime_metrics(strategy_id)
+        except Exception:
+            LOGGER.debug(
+                "Failed to collect realtime metrics for strategy %s",
+                strategy_id,
+                exc_info=True,
+            )
+            return
+
+        metrics_payload = (
+            dict(latest_metrics) if isinstance(latest_metrics, Mapping) else {}
+        )
+        updated_at = datetime.now(timezone.utc).isoformat()
+        payload: dict[str, Any] = {
+            "event": "strategy.metric",
+            "id": strategy_id,
+            "strategy_id": strategy_id,
+            "period": "day",
+            "metrics": metrics_payload,
+            "summary": metrics_payload,
+            "performance": {
+                "period": "day",
+                "summary": metrics_payload,
+            },
+            "updated_at": updated_at,
+        }
+        if symbol:
+            payload["symbol"] = symbol
+        if strategy_name:
+            payload["name"] = strategy_name
+
+        try:
+            await self._pubsub.publish(self._channel("strategy.metric"), payload)
+        except Exception:
+            LOGGER.debug(
+                "Failed to publish strategy metrics update for strategy %s",
+                strategy_id,
+                exc_info=True,
+            )
 
     async def _record_news_trade_execution_status(
         self,

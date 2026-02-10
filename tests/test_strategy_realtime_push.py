@@ -1,0 +1,127 @@
+import asyncio
+
+from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
+from src.strategy.orders_client import OrdersEventBridge
+import src.risk.strategy_manager as strategy_manager_module
+
+
+def test_loss_threshold_unset_warning_logged_once_per_position_cycle(monkeypatch) -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id=4, max_unrealized_loss=None)
+    )
+
+    captured: list[dict[str, object]] = []
+
+    def _capture_warning(message: str, *args: object, **kwargs: object) -> None:
+        captured.append(
+            {
+                "message": message,
+                "extra": kwargs.get("extra"),
+            }
+        )
+
+    monkeypatch.setattr(strategy_manager_module._LOGGER, "warning", _capture_warning)
+
+    async def _run() -> None:
+        await manager.record_execution(
+            4,
+            symbol="MES",
+            net_position=-2.0,
+            unrealized_pnl=58.76,
+        )
+        await manager.record_execution(
+            4,
+            symbol="MES",
+            net_position=-2.0,
+            unrealized_pnl=58.76,
+        )
+        await manager.record_execution(
+            4,
+            symbol="MES",
+            net_position=0.0,
+            unrealized_pnl=0.0,
+        )
+        await manager.record_execution(
+            4,
+            symbol="MES",
+            net_position=-1.0,
+            unrealized_pnl=12.5,
+        )
+
+    asyncio.run(_run())
+
+    events = [
+        item
+        for item in captured
+        if isinstance(item.get("extra"), dict)
+        and item["extra"].get("event") == "strategy.risk.loss_threshold_unset"
+    ]
+    assert len(events) == 2
+
+
+class _FakePubSub:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, message: dict[str, object]) -> int:
+        self.published.append((channel, message))
+        return 1
+
+    async def listen(self, channel: str):  # pragma: no cover - not used in this test
+        raise AssertionError(f"Unexpected listen call: {channel}")
+
+
+class _FakePerformanceService:
+    def __init__(self) -> None:
+        self.updated: list[object] = []
+
+    async def update_on_fill(self, strategy_id: int | str, fill: object) -> None:
+        self.updated.append((strategy_id, fill))
+
+    async def get_realtime_metrics(self, strategy_id: int | str) -> dict[str, object]:
+        return {"daily_pnl": 128.5, "daily_trades": 3}
+
+
+def test_orders_fill_publishes_strategy_metric_update() -> None:
+    pubsub = _FakePubSub()
+    performance = _FakePerformanceService()
+    bridge = OrdersEventBridge(
+        pubsub=pubsub,  # type: ignore[arg-type]
+        performance_service=performance,  # type: ignore[arg-type]
+        status_channel="orders.status",
+        fill_channel="orders.fill",
+    )
+
+    bridge._orders_by_id["ord-1"] = {
+        "strategy_record_id": 13,
+        "strategy_id": 13,
+        "strategy_name": "test-strategy",
+        "symbol": "MES",
+        "side": "BUY",
+    }
+
+    async def _run() -> None:
+        await bridge._handle_fill(
+            {
+                "id": "ord-1",
+                "fill_delta": 1,
+                "fill_price": 5012.25,
+                "status": "filled",
+                "timestamp": "2026-02-10T06:30:53+00:00",
+            }
+        )
+
+    asyncio.run(_run())
+
+    assert len(performance.updated) == 1
+    metric_events = [
+        message
+        for channel, message in pubsub.published
+        if channel == "strategy.metric"
+    ]
+    assert len(metric_events) == 1
+    payload = metric_events[0]
+    assert payload.get("strategy_id") == 13
+    assert payload.get("period") == "day"
+    assert payload.get("metrics") == {"daily_pnl": 128.5, "daily_trades": 3}
