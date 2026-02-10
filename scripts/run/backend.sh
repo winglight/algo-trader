@@ -1532,10 +1532,11 @@ start_service_watchdog() {
   local delay="${SERVICE_WATCHDOG_STARTUP_DELAY:-20}"
   local startup_max_wait="${SERVICE_WATCHDOG_STARTUP_MAX_WAIT:-300}"
   local interval="${SERVICE_WATCHDOG_INTERVAL:-20}"
-  local timeout="${SERVICE_WATCHDOG_TIMEOUT:-3}"
-  local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-3}"
+  local timeout="${SERVICE_WATCHDOG_TIMEOUT:-5}"
+  local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-6}"
   local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"
-  local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-180}"
+  local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-600}"
+  local min_uptime_before_restart="${SERVICE_WATCHDOG_MIN_UPTIME_BEFORE_RESTART:-600}"
   local strategy_stream_enabled="${SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED:-1}"
   local strategy_stream_dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
   local strategy_stream_bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
@@ -1545,7 +1546,7 @@ start_service_watchdog() {
 
   mkdir -p "${project_root}/logs"
 
-  info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures})..."
+  info "Starting service watchdog (delay=${delay}s, interval=${interval}s, max_failures=${max_failures}, min_uptime=${min_uptime_before_restart}s)..."
 
   BACKEND_PYTHON="$PYTHON_BIN" "$PYTHON_BIN" tools/service_watchdog.py \
     --services "$targets" \
@@ -1556,6 +1557,7 @@ start_service_watchdog() {
     --max-failures "$max_failures" \
     --restart-timeout "$restart_timeout" \
     --restart-cooldown "$restart_cooldown" \
+    --min-uptime-before-restart "$min_uptime_before_restart" \
     --strategy-stream-enabled "$strategy_stream_enabled" \
     --strategy-stream-dom-threshold "$strategy_stream_dom_threshold" \
     --strategy-stream-bar-threshold "$strategy_stream_bar_threshold" \

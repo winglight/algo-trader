@@ -196,17 +196,18 @@ def test_run_once_skips_restart_until_service_seen_healthy(monkeypatch) -> None:
     monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
 
     asyncio.run(
-        service_watchdog._run_once(
-            targets=[target],
-            states=states,
-            timeout=1.0,
-            check_interval=5.0,
-            max_failures=3,
-            restart_timeout=1.0,
-            restart_cooldown=30.0,
-            post_restart_grace=0.0,
+            service_watchdog._run_once(
+                targets=[target],
+                states=states,
+                timeout=1.0,
+                check_interval=5.0,
+                max_failures=3,
+                restart_timeout=1.0,
+                restart_cooldown=30.0,
+                post_restart_grace=0.0,
+                min_uptime_before_restart=0.0,
+            )
         )
-    )
 
     state = states["api"]
     assert state.seen_healthy is False
@@ -256,6 +257,7 @@ def test_run_once_restarts_after_service_seen_healthy(monkeypatch) -> None:
                 restart_timeout=1.0,
                 restart_cooldown=0.0,
                 post_restart_grace=0.0,
+                min_uptime_before_restart=0.0,
             )
         )
 
@@ -290,3 +292,118 @@ def test_strategy_stream_probe_runs_without_restart(monkeypatch) -> None:
     assert calls["dom_threshold"] == 120.0
     assert calls["bar_threshold"] == 180.0
     assert calls["max_failures"] == 5
+
+
+def test_run_once_defers_restart_during_min_uptime(monkeypatch) -> None:
+    target = service_watchdog.ServiceTarget(
+        name="strategy",
+        health_url="http://127.0.0.1:8104/healthz",
+        restart_command="echo restart",
+    )
+    state = service_watchdog.ServiceState(
+        seen_healthy=True,
+        first_healthy_at=service_watchdog._utc_now(),
+        failures=2,
+    )
+    states = {"strategy": state}
+    restart_calls = {"count": 0}
+
+    async def _fake_check(
+        _: service_watchdog.ServiceTarget, timeout: float
+    ) -> service_watchdog.HealthResult:
+        return service_watchdog.HealthResult(
+            healthy=False,
+            status_code=503,
+            error="status=503",
+            latency_ms=1.0,
+        )
+
+    def _fake_restart(
+        _: service_watchdog.ServiceTarget, *, timeout: float
+    ) -> tuple[bool, str | None]:
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
+    monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+
+    asyncio.run(
+        service_watchdog._run_once(
+            targets=[target],
+            states=states,
+            timeout=1.0,
+            check_interval=5.0,
+            max_failures=3,
+            restart_timeout=1.0,
+            restart_cooldown=0.0,
+            post_restart_grace=0.0,
+            min_uptime_before_restart=600.0,
+        )
+    )
+
+    assert restart_calls["count"] == 0
+    assert states["strategy"].failures == 3
+
+
+def test_run_once_restarts_only_one_service_per_cycle(monkeypatch) -> None:
+    targets = [
+        service_watchdog.ServiceTarget(
+            name="api",
+            health_url="http://127.0.0.1:8000/healthz",
+            restart_command="echo restart-api",
+        ),
+        service_watchdog.ServiceTarget(
+            name="strategy",
+            health_url="http://127.0.0.1:8104/healthz",
+            restart_command="echo restart-strategy",
+        ),
+    ]
+    now = service_watchdog._utc_now()
+    states = {
+        "api": service_watchdog.ServiceState(
+            seen_healthy=True,
+            first_healthy_at=now,
+            failures=2,
+        ),
+        "strategy": service_watchdog.ServiceState(
+            seen_healthy=True,
+            first_healthy_at=now,
+            failures=2,
+        ),
+    }
+    restart_calls = {"count": 0}
+
+    async def _fake_check(
+        _: service_watchdog.ServiceTarget, timeout: float
+    ) -> service_watchdog.HealthResult:
+        return service_watchdog.HealthResult(
+            healthy=False,
+            status_code=503,
+            error="status=503",
+            latency_ms=1.0,
+        )
+
+    def _fake_restart(
+        _: service_watchdog.ServiceTarget, *, timeout: float
+    ) -> tuple[bool, str | None]:
+        restart_calls["count"] += 1
+        return True, None
+
+    monkeypatch.setattr(service_watchdog, "_check_health", _fake_check)
+    monkeypatch.setattr(service_watchdog, "_restart_service", _fake_restart)
+
+    asyncio.run(
+        service_watchdog._run_once(
+            targets=targets,
+            states=states,
+            timeout=1.0,
+            check_interval=5.0,
+            max_failures=3,
+            restart_timeout=1.0,
+            restart_cooldown=0.0,
+            post_restart_grace=0.0,
+            min_uptime_before_restart=0.0,
+        )
+    )
+
+    assert restart_calls["count"] == 1

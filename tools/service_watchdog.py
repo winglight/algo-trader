@@ -3,11 +3,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import http.client as http_client
+import importlib
+import importlib.util
 import json
 import os
 import shlex
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,6 +30,10 @@ DEFAULT_SERVICES = (
     "risk|http://127.0.0.1:8103/healthz|./scripts/run/backend.sh restart risk;"
     "strategy|http://127.0.0.1:8104/healthz|./scripts/run/backend.sh restart strategy"
 )
+
+_strategy_stream_watchdog_module: Any | None = None
+_strategy_stream_watchdog_import_error: str | None = None
+_strategy_stream_watchdog_import_reported = False
 
 
 def _utc_now() -> datetime:
@@ -117,6 +124,7 @@ class ServiceState:
     last_restart_ok: bool | None = None
     last_restart_error: str | None = None
     seen_healthy: bool = False
+    first_healthy_at: datetime | None = None
     prehealthy_failures: int = 0
     prehealthy_next_check_at: datetime | None = None
 
@@ -144,6 +152,7 @@ class ServiceState:
                 else None
             ),
             seen_healthy=bool(payload.get("seen_healthy") is True),
+            first_healthy_at=_parse_timestamp(payload.get("first_healthy_at")),
             prehealthy_failures=max(0, int(payload.get("prehealthy_failures") or 0)),
             prehealthy_next_check_at=_parse_timestamp(payload.get("prehealthy_next_check_at")),
         )
@@ -159,6 +168,7 @@ class ServiceState:
             "last_restart_ok": self.last_restart_ok,
             "last_restart_error": self.last_restart_error,
             "seen_healthy": self.seen_healthy,
+            "first_healthy_at": self.first_healthy_at.isoformat() if self.first_healthy_at else None,
             "prehealthy_failures": self.prehealthy_failures,
             "prehealthy_next_check_at": (
                 self.prehealthy_next_check_at.isoformat() if self.prehealthy_next_check_at else None
@@ -193,6 +203,7 @@ def _restore_states(
             state.last_restart_at = None
             # Healthy history should be from current watchdog lifecycle.
             state.seen_healthy = False
+            state.first_healthy_at = None
             state.prehealthy_failures = 0
             state.prehealthy_next_check_at = None
         if reset_failures and state.failures > 0:
@@ -213,12 +224,20 @@ async def _run_strategy_stream_probe(
     bar_threshold: float,
     max_failures: int,
 ) -> None:
+    global _strategy_stream_watchdog_import_reported
     if not enabled:
         return
-    try:
-        from tools import strategy_watchdog as strategy_stream_watchdog
-    except Exception as exc:
-        _log(f"strategy stream probe disabled: failed to import strategy_watchdog ({exc})")
+    strategy_stream_watchdog = _load_strategy_stream_watchdog()
+    if strategy_stream_watchdog is None:
+        if (
+            not _strategy_stream_watchdog_import_reported
+            and _strategy_stream_watchdog_import_error is not None
+        ):
+            _log(
+                "strategy stream probe disabled: failed to import strategy_watchdog "
+                f"({_strategy_stream_watchdog_import_error})"
+            )
+            _strategy_stream_watchdog_import_reported = True
         return
 
     try:
@@ -233,6 +252,38 @@ async def _run_strategy_stream_probe(
         )
     except Exception as exc:
         _log(f"strategy stream probe failed: {exc}")
+
+
+def _load_strategy_stream_watchdog() -> Any | None:
+    global _strategy_stream_watchdog_module
+    global _strategy_stream_watchdog_import_error
+
+    if _strategy_stream_watchdog_module is not None:
+        return _strategy_stream_watchdog_module
+    if _strategy_stream_watchdog_import_error is not None:
+        return None
+
+    try:
+        _strategy_stream_watchdog_module = importlib.import_module("tools.strategy_watchdog")
+        return _strategy_stream_watchdog_module
+    except Exception as exc:
+        import_error = exc
+
+    module_path = Path(__file__).with_name("strategy_watchdog.py")
+    try:
+        spec = importlib.util.spec_from_file_location("strategy_watchdog", module_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"unable to load spec from {module_path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault(spec.name, module)
+        spec.loader.exec_module(module)
+        _strategy_stream_watchdog_module = module
+        return module
+    except Exception as fallback_exc:
+        _strategy_stream_watchdog_import_error = (
+            f"{import_error}; fallback={fallback_exc}"
+        )
+        return None
 
 
 def _normalize_restart_mode(value: str | None) -> str | None:
@@ -497,10 +548,12 @@ async def _run_once(
     restart_timeout: float,
     restart_cooldown: float,
     post_restart_grace: float,
+    min_uptime_before_restart: float,
 ) -> None:
     checks = [asyncio.create_task(_check_health(target, timeout)) for target in targets]
     results = await asyncio.gather(*checks, return_exceptions=True)
     now = _utc_now()
+    restart_attempted = False
 
     for target, raw_result in zip(targets, results):
         state = states.setdefault(target.name, ServiceState())
@@ -524,6 +577,7 @@ async def _run_once(
                     f"{target.name} reported healthy for the first time in this watchdog session; "
                     "enabling restart checks"
                 )
+                state.first_healthy_at = now
             state.seen_healthy = True
             state.prehealthy_failures = 0
             state.prehealthy_next_check_at = None
@@ -568,6 +622,23 @@ async def _run_once(
         if state.failures < max_failures:
             continue
 
+        if restart_attempted:
+            _log(
+                f"{target.name} restart deferred because another service restart was already "
+                "triggered in this cycle"
+            )
+            continue
+
+        if state.first_healthy_at is not None and min_uptime_before_restart > 0:
+            uptime = (now - state.first_healthy_at).total_seconds()
+            if uptime < min_uptime_before_restart:
+                remaining = min_uptime_before_restart - uptime
+                _log(
+                    f"{target.name} restart gated by minimum uptime "
+                    f"({remaining:.1f}s remaining before restart is allowed)"
+                )
+                continue
+
         if state.last_restart_at is not None:
             elapsed = (now - state.last_restart_at).total_seconds()
             if elapsed < restart_cooldown:
@@ -592,6 +663,7 @@ async def _run_once(
         ok, reason = await asyncio.to_thread(
             _restart_service, target, timeout=restart_timeout
         )
+        restart_attempted = True
         state.last_restart_at = _utc_now()
         state.restart_count += 1
 
@@ -748,6 +820,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Seconds to wait before health validation after restart.",
     )
     parser.add_argument(
+        "--min-uptime-before-restart",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_MIN_UPTIME_BEFORE_RESTART", "300")),
+        help=(
+            "Require this many seconds of continuous uptime after first healthy signal "
+            "before allowing restart actions."
+        ),
+    )
+    parser.add_argument(
         "--strategy-stream-enabled",
         type=str,
         default=os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED", "1"),
@@ -783,6 +864,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     restart_timeout = max(1.0, float(args.restart_timeout))
     restart_cooldown = max(0.0, float(args.restart_cooldown))
     post_restart_grace = max(0.0, float(args.post_restart_grace))
+    min_uptime_before_restart = max(0.0, float(args.min_uptime_before_restart))
     strategy_stream_enabled = _env_truthy(str(args.strategy_stream_enabled))
     strategy_stream_dom_threshold = max(1.0, float(args.strategy_stream_dom_threshold))
     strategy_stream_bar_threshold = max(1.0, float(args.strategy_stream_bar_threshold))
@@ -836,6 +918,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 restart_timeout=restart_timeout,
                 restart_cooldown=restart_cooldown,
                 post_restart_grace=post_restart_grace,
+                min_uptime_before_restart=min_uptime_before_restart,
             )
             await _run_strategy_stream_probe(
                 enabled=strategy_stream_enabled,
@@ -857,6 +940,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "restart_timeout": restart_timeout,
                         "restart_cooldown": restart_cooldown,
                         "post_restart_grace": post_restart_grace,
+                        "min_uptime_before_restart": min_uptime_before_restart,
                         "strategy_stream_enabled": strategy_stream_enabled,
                         "strategy_stream_dom_threshold": strategy_stream_dom_threshold,
                         "strategy_stream_bar_threshold": strategy_stream_bar_threshold,
