@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from .registry import StrategyScheduleModel
 from .schedule import StrategySchedule
 from .screener_repository import ScreenerResultRepository
+from .watchlist_repository import WatchlistRepository
 from .repository import StrategyRepository
 from src.common.market_data.api import MarketDataServiceClient
 from src.redis_client.pubsub import PubSubChannel
@@ -356,6 +357,7 @@ class ScreenerService:
         *,
         strategy_repository: StrategyRepository,
         screener_repository: ScreenerResultRepository,
+        watchlist_repository: WatchlistRepository | None = None,
         market_data_client: MarketDataServiceClient | None = None,
         pubsub_channel: PubSubChannel | None = None,
         metadata_cache_path: str | None = None,
@@ -365,6 +367,7 @@ class ScreenerService:
     ) -> None:
         self._strategy_repository = strategy_repository
         self._screener_repository = screener_repository
+        self._watchlist_repository = watchlist_repository
         self._market_data_client = market_data_client
         self._pubsub_channel = pubsub_channel
         self._metadata_cache_path = metadata_cache_path
@@ -503,6 +506,30 @@ class ScreenerService:
             screener_schedule=schedule_payload,
             symbols=symbols,
         )
+
+        if self._watchlist_repository is not None:
+            try:
+                watchlist_symbols: list[str] = []
+                for index, entry in enumerate(symbols):
+                    raw_symbol = entry.get("symbol")
+                    if raw_symbol is None:
+                        continue
+                    symbol_text = str(raw_symbol).strip().upper()
+                    if not symbol_text:
+                        continue
+                    watchlist_symbols.append(symbol_text)
+                await self._watchlist_repository.replace_screener_group_symbols(
+                    strategy_ref_id=record.id,
+                    strategy_name=record.title,
+                    symbols=watchlist_symbols,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to sync screener symbols into watchlist | strategy_id=%s run_id=%s",
+                    record.id,
+                    run_id,
+                )
+
         summary = ScreenerRunSummary(
             run_id=run_id,
             strategy_id=record.id,

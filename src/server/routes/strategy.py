@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.server.security import AuthenticatedUser, get_current_user
@@ -816,6 +817,92 @@ class StrategyRiskLogsResponse(BaseModel):
     )
 
 
+class WatchlistGroupCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=191)
+
+
+class WatchlistGroupUpdateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=191)
+
+
+class WatchlistGroupsReorderRequest(BaseModel):
+    group_ids: list[int] = Field(default_factory=list)
+
+
+class WatchlistItemCreateRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=64)
+
+
+class WatchlistItemUpdateRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=64)
+
+
+class WatchlistItemMoveRequest(BaseModel):
+    item_id: int = Field(..., ge=1)
+    target_group_id: int = Field(..., ge=1)
+    target_index: int = Field(0, ge=0)
+
+
+class ScreenerAiConfigRequest(BaseModel):
+    url: str = Field(default="")
+    token: str = Field(default="")
+    model: str = Field(default="gpt-4")
+    timeout_seconds: int = Field(default=120, ge=1, le=600)
+    is_new_session: bool = Field(default=True)
+
+
+class ScreenerAiConfigUpdateRequest(BaseModel):
+    config: ScreenerAiConfigRequest
+
+
+class ScreenerAiGenerateRequest(BaseModel):
+    user_input: str = Field(..., min_length=1)
+    images: list[str] = Field(default_factory=list)
+    current_profile: dict[str, Any] | None = Field(default=None)
+
+
+async def _watchlist_fallback_request(
+    client: StrategyServiceClient,
+    *,
+    method: str,
+    path: str,
+    body: Mapping[str, Any] | None = None,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    base_url = getattr(client, "_base_url", None)
+    timeout_val = getattr(client, "_timeout", None)
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy client unavailable",
+        )
+    import httpx
+
+    request_kwargs: dict[str, Any] = {}
+    if body is not None:
+        request_kwargs["json"] = dict(body)
+    async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or timeout) as hc:
+        response = await hc.request(method.upper(), path, **request_kwargs)
+        if response.status_code >= 400:
+            detail = None
+            try:
+                payload = response.json()
+                if isinstance(payload, Mapping):
+                    detail_candidate = payload.get("detail")
+                    if isinstance(detail_candidate, str):
+                        detail = detail_candidate
+            except Exception:
+                detail = None
+            raise HTTPException(status_code=response.status_code, detail=detail)
+        payload = response.json()
+    if not isinstance(payload, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned invalid watchlist payload",
+        )
+    return dict(payload)
+
+
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
     client = getattr(request.app.state, "strategy_client", None)
     if client is None :
@@ -1156,6 +1243,437 @@ async def get_screener_metadata(
     if not isinstance(payload, Mapping):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Strategy service returned invalid metadata")
     return dict(payload)
+
+
+@router.get(
+    "/screener/ai/config",
+    summary="Fetch screener AI configuration",
+)
+async def get_screener_ai_config(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.get_screener_ai_config()
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        payload = await _watchlist_fallback_request(
+            client, method="GET", path="/strategies/screener/ai/config"
+        )
+    if not isinstance(payload, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned invalid screener AI config payload",
+        )
+    return dict(payload)
+
+
+@router.put(
+    "/screener/ai/config",
+    summary="Update screener AI configuration",
+)
+async def update_screener_ai_config(
+    payload: ScreenerAiConfigUpdateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.update_screener_ai_config(body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="PUT",
+            path="/strategies/screener/ai/config",
+            body=body,
+        )
+    return dict(result)
+
+
+@router.get(
+    "/screener/ai/logs",
+    summary="List recent screener AI logs",
+)
+async def list_screener_ai_logs(
+    request: Request,
+    limit: int = Query(10, ge=1, le=50),
+    day: str | None = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.list_screener_ai_logs(limit=limit, day=day)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        query = f"?limit={int(limit)}"
+        if day:
+            query += f"&day={day}"
+        payload = await _watchlist_fallback_request(
+            client, method="GET", path=f"/strategies/screener/ai/logs{query}"
+        )
+    if not isinstance(payload, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned invalid screener AI logs payload",
+        )
+    return dict(payload)
+
+
+@router.post(
+    "/screener/ai/generate",
+    summary="Generate screener filters with AI",
+    response_class=StreamingResponse,
+)
+async def generate_screener_ai(
+    payload: ScreenerAiGenerateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        stream = await client.stream_screener_ai_generate(body)
+        return StreamingResponse(stream, media_type="application/x-ndjson")
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Strategy client unavailable",
+            )
+        import httpx
+
+        http_client = httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 10.0)
+        stream_ctx = http_client.stream(
+            "POST",
+            "/strategies/screener/ai/generate",
+            json=body,
+        )
+        response = await stream_ctx.__aenter__()
+        if response.status_code >= 400:
+            detail = None
+            try:
+                payload_obj = response.json()
+                if isinstance(payload_obj, Mapping):
+                    detail_candidate = payload_obj.get("detail")
+                    if isinstance(detail_candidate, str):
+                        detail = detail_candidate
+            except Exception:
+                detail = None
+            await stream_ctx.__aexit__(None, None, None)
+            await http_client.aclose()
+            raise HTTPException(status_code=response.status_code, detail=detail)
+
+        async def _iterator():
+            try:
+                async for chunk in response.aiter_raw():
+                    if chunk:
+                        yield chunk
+            finally:
+                await stream_ctx.__aexit__(None, None, None)
+                await http_client.aclose()
+
+        return StreamingResponse(_iterator(), media_type="application/x-ndjson")
+
+
+@router.get(
+    "/watchlist",
+    summary="List watchlist groups and symbols",
+)
+async def list_watchlist(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.list_watchlist()
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        payload = await _watchlist_fallback_request(
+            client, method="GET", path="/strategies/watchlist"
+        )
+    if not isinstance(payload, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned invalid watchlist payload",
+        )
+    return dict(payload)
+
+
+@router.post(
+    "/watchlist/groups",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a manual watchlist group",
+)
+async def create_watchlist_group(
+    payload: WatchlistGroupCreateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.create_watchlist_group(body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="POST",
+            path="/strategies/watchlist/groups",
+            body=body,
+        )
+    return dict(result)
+
+
+@router.patch(
+    "/watchlist/groups/{group_id:int}",
+    summary="Update a manual watchlist group",
+)
+async def update_watchlist_group(
+    group_id: int,
+    payload: WatchlistGroupUpdateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.update_watchlist_group(group_id, body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="PATCH",
+            path=f"/strategies/watchlist/groups/{int(group_id)}",
+            body=body,
+        )
+    return dict(result)
+
+
+@router.delete(
+    "/watchlist/groups/{group_id:int}",
+    summary="Delete a manual watchlist group",
+)
+async def delete_watchlist_group(
+    group_id: int,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        result = await client.delete_watchlist_group(group_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="DELETE",
+            path=f"/strategies/watchlist/groups/{int(group_id)}",
+        )
+    return dict(result)
+
+
+@router.post(
+    "/watchlist/groups/reorder",
+    summary="Reorder watchlist groups",
+)
+async def reorder_watchlist_groups(
+    payload: WatchlistGroupsReorderRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.reorder_watchlist_groups(body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="POST",
+            path="/strategies/watchlist/groups/reorder",
+            body=body,
+        )
+    return dict(result)
+
+
+@router.post(
+    "/watchlist/groups/{group_id:int}/items",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a symbol to a manual watchlist group",
+)
+async def create_watchlist_item(
+    group_id: int,
+    payload: WatchlistItemCreateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.create_watchlist_item(group_id, body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="POST",
+            path=f"/strategies/watchlist/groups/{int(group_id)}/items",
+            body=body,
+        )
+    return dict(result)
+
+
+@router.patch(
+    "/watchlist/items/{item_id:int}",
+    summary="Update a symbol in a manual watchlist group",
+)
+async def update_watchlist_item(
+    item_id: int,
+    payload: WatchlistItemUpdateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.update_watchlist_item(item_id, body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="PATCH",
+            path=f"/strategies/watchlist/items/{int(item_id)}",
+            body=body,
+        )
+    return dict(result)
+
+
+@router.delete(
+    "/watchlist/items/{item_id:int}",
+    summary="Delete a symbol from a manual watchlist group",
+)
+async def delete_watchlist_item(
+    item_id: int,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        result = await client.delete_watchlist_item(item_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="DELETE",
+            path=f"/strategies/watchlist/items/{int(item_id)}",
+        )
+    return dict(result)
+
+
+@router.post(
+    "/watchlist/items/move",
+    summary="Move a watchlist symbol to another position or group",
+)
+async def move_watchlist_item(
+    payload: WatchlistItemMoveRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.move_watchlist_item(body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="POST",
+            path="/strategies/watchlist/items/move",
+            body=body,
+        )
+    return dict(result)
 
 
 @router.get(

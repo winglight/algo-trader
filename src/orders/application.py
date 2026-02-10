@@ -225,6 +225,7 @@ def _build_registration_metadata(settings: OrdersServiceSettings) -> dict[str, s
         channels={
             "status": settings.redis_status_channel,
             "fills": settings.redis_fill_channel,
+            "sync": settings.redis_sync_channel,
         },
     )
     config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)

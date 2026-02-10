@@ -36,6 +36,14 @@ from src.strategy.repository import (
 )
 from src.strategy.screener_repository import ScreenerResultRepository
 from src.strategy.screener_service import ScreenerService
+from src.strategy.watchlist_repository import WatchlistRepository
+from src.strategy.screener_ai import (
+    ScreenerAiConfigStore,
+    ScreenerAiGenerationService,
+    ScreenerAiLogStore,
+    resolve_screener_ai_config_path,
+    resolve_screener_ai_log_path,
+)
 from src.strategy.types import normalize_strategy_identifier
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.pubsub import PubSubChannel
@@ -500,10 +508,16 @@ def create_app(
         screener_repository: ScreenerResultRepository | None = getattr(
             resources, "screener_repository", None
         )
+        watchlist_repository: WatchlistRepository | None = getattr(
+            resources, "watchlist_repository", None
+        )
         news_trade_execution_repository: NewsTradeExecutionRepository | None = getattr(
             resources, "news_trade_execution_repository", None
         )
         screener_service: ScreenerService | None = None
+        screener_ai_config_store: ScreenerAiConfigStore | None = None
+        screener_ai_log_store: ScreenerAiLogStore | None = None
+        screener_ai_service: ScreenerAiGenerationService | None = None
         redis_client = None
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
@@ -538,6 +552,9 @@ def create_app(
                 resources.repository = repository
                 if screener_repository is None:
                     screener_repository = ScreenerResultRepository(session_factory)
+                if watchlist_repository is None:
+                    watchlist_repository = WatchlistRepository(session_factory)
+                    resources.watchlist_repository = watchlist_repository
                 if risk_repository is None:
                     risk_repository = StrategyRiskSettingsRepository(session_factory)
                     resources.risk_repository = risk_repository
@@ -559,6 +576,9 @@ def create_app(
             resources.risk_repository = risk_repository
         if repository is not None and screener_repository is None:
             screener_repository = ScreenerResultRepository(repository.session_factory)
+        if repository is not None and watchlist_repository is None:
+            watchlist_repository = WatchlistRepository(repository.session_factory)
+            resources.watchlist_repository = watchlist_repository
         if repository is not None and news_trade_execution_repository is None:
             news_trade_execution_repository = NewsTradeExecutionRepository(
                 repository.session_factory
@@ -700,6 +720,7 @@ def create_app(
             screener_service = ScreenerService(
                 strategy_repository=repository,
                 screener_repository=screener_repository,
+                watchlist_repository=watchlist_repository,
                 market_data_client=market_data_client,
                 pubsub_channel=resources.pubsub_channel,
                 metadata_cache_path=settings.screener_metadata_cache_path,
@@ -715,6 +736,29 @@ def create_app(
             app.state.screener_service = screener_service
             app.state.screener_repository = screener_repository
             await screener_service.start()
+
+        try:
+            screener_ai_config_store = ScreenerAiConfigStore(
+                resolve_screener_ai_config_path()
+            )
+            screener_ai_log_store = ScreenerAiLogStore(resolve_screener_ai_log_path())
+            if screener_service is not None:
+                screener_ai_service = ScreenerAiGenerationService(
+                    config_store=screener_ai_config_store,
+                    log_store=screener_ai_log_store,
+                    metadata_provider=screener_service.get_metadata,
+                )
+        except Exception:
+            LOGGER.exception("Failed to initialize Screener AI services")
+
+        if screener_ai_config_store is not None:
+            app.state.screener_ai_config_store = screener_ai_config_store
+        if screener_ai_log_store is not None:
+            app.state.screener_ai_log_store = screener_ai_log_store
+        if screener_ai_service is not None:
+            app.state.screener_ai_service = screener_ai_service
+        if watchlist_repository is not None:
+            app.state.watchlist_repository = watchlist_repository
 
         # Account channels for positions and account data
         account_channels = {

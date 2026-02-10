@@ -1,0 +1,731 @@
+"""Screener AI configuration, streaming generation, and request logging."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
+from threading import Lock
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from uuid import uuid4
+
+import httpx
+
+LOGGER = logging.getLogger(__name__)
+_LOG_HANDLER_LOCK = Lock()
+_CONFIG_DEFAULT_PATH = "data/screener_ai_config.json"
+_LOGGER_NAME = "strategy.screener_ai_requests"
+
+
+@dataclass(slots=True, frozen=True)
+class ScreenerAiConfig:
+    """Connection settings used for Screener AI requests."""
+
+    url: str = ""
+    token: str = ""
+    model: str = "gpt-4"
+    timeout_seconds: int = 120
+    is_new_session: bool = True
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "token": self.token,
+            "model": self.model,
+            "timeout_seconds": int(max(self.timeout_seconds, 1)),
+            "is_new_session": bool(self.is_new_session),
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any] | None) -> "ScreenerAiConfig":
+        if not isinstance(payload, Mapping):
+            return cls()
+        url = str(payload.get("url") or "").strip()
+        token = str(payload.get("token") or "").strip()
+        model = str(payload.get("model") or "gpt-4").strip() or "gpt-4"
+        timeout_value = payload.get("timeout_seconds", payload.get("timeoutSeconds", 120))
+        try:
+            timeout_seconds = int(timeout_value)
+        except (TypeError, ValueError):
+            timeout_seconds = 120
+        timeout_seconds = max(timeout_seconds, 1)
+        is_new_session_raw = payload.get("is_new_session", payload.get("isNewSession", True))
+        if isinstance(is_new_session_raw, bool):
+            is_new_session = is_new_session_raw
+        elif isinstance(is_new_session_raw, str):
+            is_new_session = is_new_session_raw.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            is_new_session = bool(is_new_session_raw)
+        return cls(
+            url=url,
+            token=token,
+            model=model,
+            timeout_seconds=timeout_seconds,
+            is_new_session=is_new_session,
+        )
+
+
+class ScreenerAiConfigStore:
+    """File-backed storage for Screener AI configuration."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._config = ScreenerAiConfig()
+        self._updated_at: str | None = None
+        self._load()
+
+    @property
+    def updated_at(self) -> str | None:
+        return self._updated_at
+
+    def get_config(self) -> ScreenerAiConfig:
+        return self._config
+
+    def save_config(self, config: ScreenerAiConfig) -> tuple[ScreenerAiConfig, str]:
+        self._config = config
+        self._updated_at = datetime.now(UTC).isoformat()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"config": config.to_payload(), "updatedAt": self._updated_at}
+        self._path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return self._config, self._updated_at
+
+    def _load(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            LOGGER.warning("Failed to load screener AI config from %s", self._path)
+            return
+        if not isinstance(payload, Mapping):
+            return
+        config_payload = payload.get("config", payload)
+        try:
+            self._config = ScreenerAiConfig.from_payload(
+                config_payload if isinstance(config_payload, Mapping) else None
+            )
+        except Exception:
+            LOGGER.warning("Invalid screener AI config payload at %s", self._path)
+            self._config = ScreenerAiConfig()
+        updated_at = payload.get("updatedAt")
+        if isinstance(updated_at, str) and updated_at.strip():
+            self._updated_at = updated_at.strip()
+        elif self._updated_at is None:
+            try:
+                self._updated_at = datetime.fromtimestamp(
+                    self._path.stat().st_mtime, tz=UTC
+                ).isoformat()
+            except OSError:
+                self._updated_at = None
+
+
+@dataclass(slots=True, frozen=True)
+class ScreenerAiLogEntry:
+    id: str
+    timestamp: datetime
+    status: str
+    duration_ms: float | None
+    request_payload: Any
+    response_payload: Any
+    error: str | None
+    model: str | None
+
+
+class ScreenerAiLogStore:
+    """Writes and reads Screener AI request logs."""
+
+    def __init__(
+        self,
+        log_path: Path,
+        *,
+        rotation: str = "midnight",
+        retention_days: int = 7,
+    ) -> None:
+        self._log_path = log_path
+        self._rotation = rotation
+        self._retention_days = retention_days
+        self._logger = self._ensure_logger()
+
+    @property
+    def path(self) -> Path:
+        return self._log_path
+
+    def log_request(
+        self,
+        *,
+        request_payload: Any,
+        response_payload: Any,
+        error: str | None,
+        duration_ms: float | None,
+        model: str | None,
+    ) -> None:
+        entry = {
+            "id": str(uuid4()),
+            "timestamp": datetime.now(UTC).isoformat(),
+            "status": "failed" if error else "success",
+            "duration_ms": duration_ms,
+            "request_payload": redact_payload(request_payload),
+            "response_payload": redact_payload(response_payload),
+            "error": error,
+            "model": model,
+        }
+        self._logger.info(json.dumps(entry, ensure_ascii=False))
+
+    def fetch_recent(self, *, limit: int = 10, day: date | None = None) -> list[ScreenerAiLogEntry]:
+        entries = self._load_entries()
+        local_day = day
+        if local_day is not None:
+            entries = [
+                entry
+                for entry in entries
+                if entry.timestamp.astimezone().date() == local_day
+            ]
+        return entries[: max(limit, 1)]
+
+    def _ensure_logger(self) -> logging.Logger:
+        logger = logging.getLogger(_LOGGER_NAME)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        self._log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with _LOG_HANDLER_LOCK:
+            if not self._has_handler(logger):
+                handler = TimedRotatingFileHandler(
+                    self._log_path,
+                    when=self._rotation,
+                    backupCount=self._retention_days,
+                    encoding="utf-8",
+                )
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                logger.addHandler(handler)
+        return logger
+
+    def _has_handler(self, logger: logging.Logger) -> bool:
+        for handler in logger.handlers:
+            filename = getattr(handler, "baseFilename", None)
+            if filename and Path(str(filename)) == self._log_path:
+                return True
+        return False
+
+    def _load_entries(self) -> list[ScreenerAiLogEntry]:
+        entries: list[ScreenerAiLogEntry] = []
+        for path in _iter_log_files(self._log_path):
+            entries.extend(_read_entries_from_file(path))
+        entries.sort(key=lambda entry: entry.timestamp, reverse=True)
+        return entries
+
+
+class ScreenerAiGenerationService:
+    """Streams Screener conditions generated from natural language and images."""
+
+    def __init__(
+        self,
+        *,
+        config_store: ScreenerAiConfigStore,
+        log_store: ScreenerAiLogStore,
+        metadata_provider: Callable[[], Awaitable[Mapping[str, Any]]],
+    ) -> None:
+        self._config_store = config_store
+        self._log_store = log_store
+        self._metadata_provider = metadata_provider
+
+    async def stream_generate(
+        self,
+        *,
+        user_input: str,
+        images: Sequence[str],
+        current_profile: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        config = self._config_store.get_config()
+        if not config.url:
+            raise ValueError("Screener AI URL is not configured")
+
+        metadata_payload = await self._metadata_provider()
+        filter_definitions = _extract_filter_definitions(metadata_payload)
+        ib_guide_text = _build_ib_filter_guide(filter_definitions)
+        prompt = _build_prompt(
+            user_input=user_input,
+            current_profile=current_profile,
+            ib_filter_guide=ib_guide_text,
+            image_count=len(images),
+        )
+        request_payload = _build_chat_request_payload(
+            prompt=prompt,
+            images=images,
+            model=config.model,
+            is_new_session=config.is_new_session,
+        )
+
+        response_text_chunks: list[str] = []
+        error_message: str | None = None
+        response_payload: dict[str, Any] | None = None
+        start_time = time.perf_counter()
+
+        try:
+            async for delta in _stream_chat_completion(
+                url=config.url,
+                token=config.token,
+                timeout_seconds=config.timeout_seconds,
+                request_payload=request_payload,
+            ):
+                if delta:
+                    response_text_chunks.append(delta)
+                    yield {"type": "delta", "content": delta}
+
+            raw_text = "".join(response_text_chunks).strip()
+            parsed_json = _extract_json_payload(raw_text)
+            conditions = _normalize_conditions(parsed_json, filter_definitions)
+            response_payload = {
+                "raw_text": raw_text,
+                "conditions": conditions,
+            }
+            yield {"type": "result", "raw_text": raw_text, "conditions": conditions}
+        except Exception as exc:
+            error_message = str(exc)
+            yield {"type": "error", "message": error_message}
+        finally:
+            duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+            self._log_store.log_request(
+                request_payload=request_payload,
+                response_payload=response_payload,
+                error=error_message,
+                duration_ms=duration_ms,
+                model=config.model or None,
+            )
+
+
+def _build_chat_request_payload(
+    *,
+    prompt: str,
+    images: Sequence[str],
+    model: str,
+    is_new_session: bool,
+) -> dict[str, Any]:
+    messages: list[dict[str, Any]] = []
+    for image_data in images:
+        encoded = str(image_data).strip()
+        if not encoded:
+            continue
+        messages.append(
+            {
+                "role": "user",
+                "content": "用户上传了辅助图片，请结合图片和文字生成筛选条件。",
+                "image_data": encoded,
+            }
+        )
+    if not messages and images:
+        fallback = str(images[0]).strip()
+        if fallback:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "用户上传了辅助图片，请结合图片和文字生成筛选条件。",
+                    "image_data": fallback,
+                }
+            )
+    messages.append({"role": "user", "content": prompt})
+    return {
+        "messages": messages,
+        "model": model or "gpt-4",
+        "stream": True,
+        "is_new_session": bool(is_new_session),
+    }
+
+
+async def _stream_chat_completion(
+    *,
+    url: str,
+    token: str,
+    timeout_seconds: int,
+    request_payload: Mapping[str, Any],
+) -> AsyncIterator[str]:
+    headers = {
+        "Accept": "application/x-ndjson",
+        "Content-Type": "application/json",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    timeout = httpx.Timeout(
+        connect=10.0,
+        read=max(float(timeout_seconds), 1.0),
+        write=10.0,
+        pool=10.0,
+    )
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async with client.stream(
+            "POST",
+            url,
+            headers=headers,
+            json=dict(request_payload),
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                text = (line or "").strip()
+                if not text:
+                    continue
+                if text.startswith("data:"):
+                    text = text[5:].strip()
+                    if not text:
+                        continue
+                    if text == "[DONE]":
+                        break
+                event = _safe_parse_json(text)
+                if not isinstance(event, Mapping):
+                    continue
+                error_text = event.get("error")
+                if isinstance(error_text, str) and error_text.strip():
+                    raise RuntimeError(error_text.strip())
+                delta = _extract_delta_text(event)
+                if delta:
+                    yield delta
+
+
+def _extract_delta_text(event: Mapping[str, Any]) -> str:
+    direct = event.get("content")
+    if isinstance(direct, str):
+        return direct
+    choices = event.get("choices")
+    if isinstance(choices, Sequence) and choices:
+        first = choices[0]
+        if isinstance(first, Mapping):
+            delta = first.get("delta")
+            if isinstance(delta, Mapping):
+                text = delta.get("content")
+                if isinstance(text, str):
+                    return text
+            message = first.get("message")
+            if isinstance(message, Mapping):
+                text = message.get("content")
+                if isinstance(text, str):
+                    return text
+    return ""
+
+
+def _extract_filter_definitions(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
+    candidates = metadata.get("filterDefinitions")
+    if not isinstance(candidates, Sequence):
+        raw = metadata.get("metadata")
+        if isinstance(raw, Mapping):
+            candidates = raw.get("filterDefinitions")
+    if not isinstance(candidates, Sequence):
+        return []
+    results: list[dict[str, Any]] = []
+    for entry in candidates:
+        if isinstance(entry, Mapping):
+            results.append(dict(entry))
+    return results
+
+
+def _build_ib_filter_guide(filter_definitions: Sequence[Mapping[str, Any]]) -> str:
+    if not filter_definitions:
+        return "未获取到筛选字段元数据。"
+    lines: list[str] = []
+    for definition in filter_definitions:
+        name = str(definition.get("name") or "").strip()
+        if not name:
+            continue
+        label = str(definition.get("label") or name).strip()
+        description = str(definition.get("description") or "").strip()
+        type_name = str(definition.get("type") or "number").strip()
+        group = str(definition.get("group") or "").strip()
+        min_value = definition.get("min")
+        max_value = definition.get("max")
+        step = definition.get("step")
+        details: list[str] = [f"label={label}", f"type={type_name}"]
+        if description:
+            details.append(f"description={description}")
+        if group:
+            details.append(f"group={group}")
+        if min_value is not None:
+            details.append(f"min={min_value}")
+        if max_value is not None:
+            details.append(f"max={max_value}")
+        if step is not None:
+            details.append(f"step={step}")
+        lines.append(f"- {name}: {'; '.join(details)}")
+    return "\n".join(lines) if lines else "未获取到筛选字段元数据。"
+
+
+def _build_prompt(
+    *,
+    user_input: str,
+    current_profile: Mapping[str, Any] | None,
+    ib_filter_guide: str,
+    image_count: int,
+) -> str:
+    profile_payload = json.dumps(current_profile or {}, ensure_ascii=False, indent=2)
+    return (
+        "你是 IB Screener 条件转换助手。\n"
+        "任务：把用户自然语言（可结合图片信息）转换成可直接用于策略配置的筛选条件 JSON。\n"
+        "严格要求：\n"
+        "1. 只能使用给定的 IB 筛选字段名称（field）。\n"
+        "2. 返回内容必须是 JSON 对象，不要返回 Markdown，不要解释说明。\n"
+        "3. JSON 必须匹配以下结构：\n"
+        "{\n"
+        '  "instrument": "STK",\n'
+        '  "location_code": "STK.US.MAJOR",\n'
+        '  "scan_code": "TOP_PERC_GAIN",\n'
+        '  "number_of_rows": 25,\n'
+        '  "filters": [\n'
+        '    {"field": "priceAbove", "value": 10}\n'
+        "  ]\n"
+        "}\n"
+        "4. 如果用户没有给出某项，可基于语义给出合理默认值。\n"
+        "5. filters 中每个 field 必须来自下方 IB 字段清单。\n\n"
+        f"IB 字段清单：\n{ib_filter_guide}\n\n"
+        f"当前已配置（可参考）：\n{profile_payload}\n\n"
+        f"用户输入文本：\n{user_input.strip()}\n\n"
+        f"用户图片数量：{image_count}\n"
+    )
+
+
+def _extract_json_payload(raw_text: str) -> Mapping[str, Any]:
+    if not raw_text.strip():
+        return {}
+    candidates: list[str] = [raw_text.strip()]
+    fenced = re.findall(r"```json\s*(\{.*?\})\s*```", raw_text, flags=re.DOTALL | re.IGNORECASE)
+    candidates.extend(fenced)
+    object_match = re.search(r"\{[\s\S]*\}", raw_text)
+    if object_match:
+        candidates.append(object_match.group(0))
+    for candidate in candidates:
+        parsed = _safe_parse_json(candidate)
+        if isinstance(parsed, Mapping):
+            return dict(parsed)
+    return {}
+
+
+def _normalize_conditions(
+    payload: Mapping[str, Any],
+    filter_definitions: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    canonical_name_map: dict[str, str] = {}
+    for definition in filter_definitions:
+        raw_name = definition.get("name")
+        if not isinstance(raw_name, str):
+            continue
+        key = raw_name.strip().lower()
+        if not key:
+            continue
+        canonical_name_map[key] = raw_name.strip()
+        raw_label = definition.get("label")
+        if isinstance(raw_label, str) and raw_label.strip():
+            canonical_name_map[raw_label.strip().lower()] = raw_name.strip()
+
+    conditions: dict[str, Any] = {
+        "instrument": _string_or_none(payload.get("instrument")),
+        "location_code": _string_or_none(
+            payload.get("location_code", payload.get("locationCode"))
+        ),
+        "scan_code": _string_or_none(payload.get("scan_code", payload.get("scanCode"))),
+        "number_of_rows": _coerce_int_or_none(
+            payload.get("number_of_rows", payload.get("numberOfRows"))
+        ),
+        "filters": [],
+    }
+
+    raw_filters = payload.get("filters")
+    candidate_filters: list[tuple[str, Any]] = []
+    if isinstance(raw_filters, Mapping):
+        for key, value in raw_filters.items():
+            candidate_filters.append((str(key), value))
+    elif isinstance(raw_filters, Sequence):
+        for entry in raw_filters:
+            if isinstance(entry, Mapping):
+                field_name = entry.get("field", entry.get("name"))
+                if field_name is None:
+                    continue
+                candidate_filters.append((str(field_name), entry.get("value")))
+
+    normalized_filters: list[dict[str, Any]] = []
+    for field_name, value in candidate_filters:
+        lookup = field_name.strip().lower()
+        canonical = canonical_name_map.get(lookup)
+        if not canonical:
+            continue
+        normalized_filters.append({"field": canonical, "value": value})
+    conditions["filters"] = normalized_filters
+    return conditions
+
+
+def resolve_screener_ai_config_path(path_value: str | None = None) -> Path:
+    raw_path = path_value or os.environ.get("STRATEGY_SCREENER_AI_CONFIG_PATH") or _CONFIG_DEFAULT_PATH
+    path = Path(raw_path)
+    if not path.is_absolute():
+        root = Path(__file__).resolve().parents[2]
+        path = root / path
+    return path
+
+
+def resolve_screener_ai_log_path(path_value: str | None = None) -> Path:
+    raw_path = path_value or os.environ.get("STRATEGY_SCREENER_AI_LOG_PATH")
+    if raw_path:
+        path = Path(raw_path)
+    else:
+        base_dir = os.environ.get("LOG_DIRECTORY") or os.environ.get("LOG_DIR") or "logs"
+        path = Path(base_dir) / "screener_ai_requests.log"
+    if not path.is_absolute():
+        root = Path(__file__).resolve().parents[2]
+        path = root / path
+    return path
+
+
+def redact_payload(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return _redact_mapping(value)
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    return value
+
+
+def _redact_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
+    redacted: dict[str, Any] = {}
+    for key, item in value.items():
+        lowered = key.strip().lower()
+        if lowered in {
+            "token",
+            "authorization",
+            "api_key",
+            "apikey",
+            "access_token",
+            "refresh_token",
+            "secret",
+            "password",
+        }:
+            redacted[key] = "***"
+            continue
+        if lowered in {"image_data", "images"}:
+            redacted[key] = _summarise_image_payload(item)
+            continue
+        redacted[key] = _redact_value(item)
+    return redacted
+
+
+def _redact_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return _redact_mapping(value)
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    return value
+
+
+def _summarise_image_payload(value: Any) -> Any:
+    if isinstance(value, str):
+        return {"type": "image_data", "size": len(value)}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return {"type": "image_list", "count": len(value)}
+    return value
+
+
+def _iter_log_files(log_path: Path) -> list[Path]:
+    if not log_path.parent.exists():
+        return []
+    candidates = [path for path in log_path.parent.glob(f"{log_path.name}*") if path.is_file()]
+    return sorted(candidates, key=lambda path: path.stat().st_mtime, reverse=True)
+
+
+def _read_entries_from_file(path: Path) -> list[ScreenerAiLogEntry]:
+    entries: list[ScreenerAiLogEntry] = []
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return entries
+    for line in content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        entry = _parse_log_line(line)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def _parse_log_line(line: str) -> ScreenerAiLogEntry | None:
+    parsed = _safe_parse_json(line)
+    if not isinstance(parsed, Mapping):
+        return None
+    timestamp = _parse_timestamp(parsed.get("timestamp"))
+    if timestamp is None:
+        return None
+    return ScreenerAiLogEntry(
+        id=str(parsed.get("id") or uuid4()),
+        timestamp=timestamp,
+        status=str(parsed.get("status") or "unknown"),
+        duration_ms=_coerce_float_or_none(parsed.get("duration_ms")),
+        request_payload=parsed.get("request_payload"),
+        response_payload=parsed.get("response_payload"),
+        error=_string_or_none(parsed.get("error")),
+        model=_string_or_none(parsed.get("model")),
+    )
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _safe_parse_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _coerce_int_or_none(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+__all__ = [
+    "ScreenerAiConfig",
+    "ScreenerAiConfigStore",
+    "ScreenerAiGenerationService",
+    "ScreenerAiLogEntry",
+    "ScreenerAiLogStore",
+    "resolve_screener_ai_config_path",
+    "resolve_screener_ai_log_path",
+]
