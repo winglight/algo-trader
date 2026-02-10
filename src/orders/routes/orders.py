@@ -164,6 +164,10 @@ async def list_orders(
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(50, ge=1, le=500, description="Number of orders per page"),
     include_deleted: bool = Query(False, description="Include soft-deleted orders"),
+    include_child_orders: bool = Query(
+        False,
+        description="Include child fill records linked through parent_order_id",
+    ),
 ) -> dict[str, Any]:
     repository = _get_repository(request)
     statuses = _combine_status_filters(request, list(status))
@@ -178,6 +182,7 @@ async def list_orders(
         created_from=start,
         created_to=end,
         include_deleted=include_deleted,
+        include_child_orders=include_child_orders,
         limit=page_size,
         offset=(page - 1) * page_size,
     )
@@ -321,9 +326,9 @@ async def sync_orders(request: Request) -> dict[str, Any]:
     request_id = getattr(request.state, "request_id", None)
     try:
         job_id, started = await service.start_manual_sync_with_broker(
-            lookback=timedelta(days=2),
-            match_window=timedelta(days=2),
-            include_stale=True,
+            lookback=timedelta(minutes=30),
+            match_window=timedelta(minutes=20),
+            include_stale=False,
             trigger="api",
             request_id=request_id,
         )

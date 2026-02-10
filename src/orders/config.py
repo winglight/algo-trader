@@ -43,6 +43,7 @@ class OrdersServiceSettings:
     default_time_in_force: str = "DAY"
     enable_status_events: bool = True
     enable_fill_events: bool = True
+    enable_child_fill_orders: bool = False
     service_registry_enabled: bool = True
     service_registry_name: str = "orders"
     service_registry_scheme: str = "http"
@@ -107,6 +108,7 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_DEFAULT_TIF": defaults.default_time_in_force,
         "ORDERS_ENABLE_STATUS_EVENTS": defaults.enable_status_events,
         "ORDERS_ENABLE_FILL_EVENTS": defaults.enable_fill_events,
+        "ORDERS_ENABLE_CHILD_FILL_ORDERS": defaults.enable_child_fill_orders,
         "ORDERS_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "ORDERS_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "ORDERS_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
@@ -211,6 +213,10 @@ def load_orders_settings(
         enable_fill_events=_coerce_bool(
             env_map.get("ORDERS_ENABLE_FILL_EVENTS"),
             default=defaults.enable_fill_events,
+        ),
+        enable_child_fill_orders=_coerce_bool(
+            env_map.get("ORDERS_ENABLE_CHILD_FILL_ORDERS"),
+            default=defaults.enable_child_fill_orders,
         ),
         service_registry_enabled=_coerce_bool(
             env_map.get("ORDERS_SERVICE_REGISTRY_ENABLED"),

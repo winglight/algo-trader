@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from src.common.trade_update import TradeUpdate
+from src.orders.config import OrdersServiceSettings
+from src.orders.models import OrderFillRecord, OrderRecord
+from src.orders.service import OrderExecutionService
+
+
+class _FillRepository:
+    def __init__(self, fill: OrderFillRecord) -> None:
+        self._fill = fill
+
+    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
+        if exec_id == self._fill.exec_id:
+            return self._fill
+        return None
+
+    async def move_fill_to_order(self, exec_id: str, new_order_id: int):  # pragma: no cover - guard
+        raise AssertionError("move_fill_to_order should not be called")
+
+
+class _EmptyRepository:
+    pass
+
+
+@pytest.mark.asyncio
+async def test_record_order_fill_does_not_move_existing_exec_between_orders() -> None:
+    existing_fill = OrderFillRecord(
+        order_id=101,
+        exec_id="exec-1",
+        fill_time=datetime.now(timezone.utc),
+        quantity=1.0,
+        price=100.0,
+    )
+    service = OrderExecutionService(
+        repository=_FillRepository(existing_fill),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(id=202, symbol="MNQ")
+    update = TradeUpdate(
+        ib_order_id="200",
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "exec-1",
+                    "time": "20260210 12:00:00",
+                    "shares": 1,
+                    "price": 100.0,
+                    "symbol": "MNQ",
+                }
+            }
+        },
+    )
+
+    changed, _, tracked = await service._record_order_fill(order, update)
+
+    assert changed is False
+    assert tracked is True
+
+
+def test_contextual_match_window_is_capped_to_hours() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._contextual_match_window = timedelta(days=2)  # type: ignore[attr-defined]
+    context = service._extract_trade_match_context(
+        TradeUpdate(
+            ib_order_id=None,
+            message={"contract": {"symbol": "MNQ"}},
+            event_time=datetime.now(timezone.utc),
+        )
+    )
+    assert context is not None
+
+    windows = service._contextual_match_windows(context)
+
+    assert windows
+    assert max(windows) <= timedelta(hours=2)

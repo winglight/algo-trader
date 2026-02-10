@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +37,9 @@ async def test_sync_orders_accepts_background_job():
     assert response["status"] == "running"
     assert isinstance(response["received_at"], str)
     assert service.last_kwargs is not None
+    assert service.last_kwargs["lookback"] == timedelta(minutes=30)
+    assert service.last_kwargs["match_window"] == timedelta(minutes=20)
+    assert service.last_kwargs["include_stale"] is False
     assert service.last_kwargs["trigger"] == "api"
     assert service.last_kwargs["request_id"] == "req-1"
 

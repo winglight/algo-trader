@@ -320,7 +320,10 @@ class OrderRepository(BaseRepository):
         return [OrderRecord.from_row(row) for row in rows]
 
     async def list_orders_missing_trade_metrics(
-        self, *, tolerance: float = 1e-9
+        self,
+        *,
+        tolerance: float = 1e-9,
+        lookback_hours: float = 24.0,
     ) -> List[OrderRecord]:
         available = await self._get_available_columns()
         if "filled_quantity" not in available:
@@ -352,8 +355,34 @@ class OrderRepository(BaseRepository):
         conditions.append("(" + " OR ".join([quantity_positive, filled_status, remaining_exhausted, executed_present]) + ")")
         if "is_deleted" in available:
             conditions.append("is_deleted = 0")
+        identifier_clauses: List[str] = []
+        for identifier_column in ("ib_order_id", "ib_perm_id", "client_order_id"):
+            if identifier_column in available:
+                identifier_clauses.append(
+                    f"({identifier_column} IS NOT NULL AND {identifier_column} <> '')"
+                )
+        if identifier_clauses:
+            conditions.append("(" + " OR ".join(identifier_clauses) + ")")
+        if "parent_order_id" in available:
+            conditions.append(
+                "(parent_order_id IS NULL OR parent_order_id = '')"
+            )
         if metric_clauses:
             conditions.append("(" + " OR ".join(metric_clauses) + ")")
+        if lookback_hours > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=float(lookback_hours))
+            cutoff_fmt = self._format_datetime(cutoff)
+            if "executed_at" in available and "created_at" in available:
+                conditions.append(
+                    "((executed_at IS NOT NULL AND executed_at >= ?) OR ((executed_at IS NULL OR executed_at = '') AND created_at >= ?))"
+                )
+                params.extend([cutoff_fmt, cutoff_fmt])
+            elif "executed_at" in available:
+                conditions.append("(executed_at IS NOT NULL AND executed_at >= ?)")
+                params.append(cutoff_fmt)
+            elif "created_at" in available:
+                conditions.append("created_at >= ?")
+                params.append(cutoff_fmt)
 
 
         where_sql = " AND ".join(conditions)
@@ -535,6 +564,8 @@ class OrderRepository(BaseRepository):
 
         if not query.include_deleted and "is_deleted" in available:
             conditions.append("is_deleted = 0")
+        if not query.include_child_orders and "parent_order_id" in available:
+            conditions.append("(parent_order_id IS NULL OR parent_order_id = '')")
         if query.symbol and "symbol" in available:
             conditions.append("symbol = ?")
             params.append(query.symbol)
