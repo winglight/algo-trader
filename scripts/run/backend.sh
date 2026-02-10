@@ -38,9 +38,14 @@ Environment overrides:
   BACKEND_<SERVICE>_ENV       Override env file for a specific service
   BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
   BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
-  BACKEND_WATCHDOG_ENABLED    Enable both watchdogs (default: 1)
-  STRATEGY_WATCHDOG_ENABLED   Enable strategy stream watchdog (default: 1)
+  BACKEND_WATCHDOG_ENABLED    Enable watchdog stack (default: 1)
+  STRATEGY_WATCHDOG_ENABLED   Enable standalone strategy watchdog (default: 1)
+  STRATEGY_WATCHDOG_STANDALONE
+                              When service watchdog is enabled, also start standalone
+                              strategy watchdog process (default: 0)
   SERVICE_WATCHDOG_ENABLED    Enable service /healthz watchdog (default: 1)
+  SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED
+                              Run strategy stream probe inside service watchdog (default: 1)
   SERVICE_WATCHDOG_STARTUP_MAX_WAIT
                               Max seconds to wait for startup readiness before
                               enabling failure counting (default: 300)
@@ -1488,6 +1493,8 @@ start_strategy_watchdog() {
   local interval="${WATCHDOG_INTERVAL:-60}"
   local dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
   local bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
+  local restart_cooldown="${WATCHDOG_RESTART_COOLDOWN:-600}"
+  local post_restart_grace="${WATCHDOG_POST_RESTART_GRACE:-180}"
   local log_file="${project_root}/logs/strategy_watchdog.log"
 
   mkdir -p "${project_root}/logs"
@@ -1499,6 +1506,8 @@ start_strategy_watchdog() {
     --bar-threshold "$bar_threshold" \
     --restart-mode "${WATCHDOG_RESTART_MODE:-auto}" \
     --max-failures "${WATCHDOG_MAX_FAILURES:-3}" \
+    --restart-cooldown "$restart_cooldown" \
+    --post-restart-grace "$post_restart_grace" \
     --interval "$interval" \
     --startup-delay "$delay" >>"$log_file" 2>&1 &
 
@@ -1527,6 +1536,10 @@ start_service_watchdog() {
   local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-3}"
   local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"
   local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-180}"
+  local strategy_stream_enabled="${SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED:-1}"
+  local strategy_stream_dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
+  local strategy_stream_bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
+  local strategy_stream_max_failures="${WATCHDOG_MAX_FAILURES:-3}"
   local targets="${SERVICE_WATCHDOG_SERVICES:-$(build_service_watchdog_targets)}"
   local log_file="${project_root}/logs/service_watchdog.log"
 
@@ -1542,7 +1555,11 @@ start_service_watchdog() {
     --timeout "$timeout" \
     --max-failures "$max_failures" \
     --restart-timeout "$restart_timeout" \
-    --restart-cooldown "$restart_cooldown" >>"$log_file" 2>&1 &
+    --restart-cooldown "$restart_cooldown" \
+    --strategy-stream-enabled "$strategy_stream_enabled" \
+    --strategy-stream-dom-threshold "$strategy_stream_dom_threshold" \
+    --strategy-stream-bar-threshold "$strategy_stream_bar_threshold" \
+    --strategy-stream-max-failures "$strategy_stream_max_failures" >>"$log_file" 2>&1 &
 
   local pid=$!
   if kill -0 "$pid" >/dev/null 2>&1; then
@@ -1562,8 +1579,26 @@ start_watchdog() {
       ;;
   esac
 
-  start_strategy_watchdog
-  start_service_watchdog
+  local service_enabled="${SERVICE_WATCHDOG_ENABLED:-1}"
+  local strategy_standalone="${STRATEGY_WATCHDOG_STANDALONE:-0}"
+
+  case "$(printf '%s' "$service_enabled" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      start_strategy_watchdog
+      ;;
+    *)
+      start_service_watchdog
+      case "$(printf '%s' "$strategy_standalone" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on)
+          info "Strategy watchdog standalone mode enabled by STRATEGY_WATCHDOG_STANDALONE=${strategy_standalone}"
+          start_strategy_watchdog
+          ;;
+        *)
+          info "Strategy stream checks are merged into service watchdog; skip standalone strategy watchdog"
+          ;;
+      esac
+      ;;
+  esac
 }
 
 sync_pids_from_pid_file() {

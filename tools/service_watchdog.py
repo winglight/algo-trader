@@ -33,6 +33,11 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _env_truthy(value: str | None) -> bool:
+    text = (value or "").strip().lower()
+    return text in {"1", "true", "yes", "on"}
+
+
 def _parse_timestamp(value: Any) -> datetime | None:
     if value is None:
         return None
@@ -199,6 +204,35 @@ def _restore_states(
             reset_count += 1
         states[name] = state
     return states, reset_count
+
+
+async def _run_strategy_stream_probe(
+    *,
+    enabled: bool,
+    dom_threshold: float,
+    bar_threshold: float,
+    max_failures: int,
+) -> None:
+    if not enabled:
+        return
+    try:
+        from tools import strategy_watchdog as strategy_stream_watchdog
+    except Exception as exc:
+        _log(f"strategy stream probe disabled: failed to import strategy_watchdog ({exc})")
+        return
+
+    try:
+        await strategy_stream_watchdog.run_once(
+            dom_threshold=max(1.0, float(dom_threshold)),
+            bar_threshold=max(1.0, float(bar_threshold)),
+            restart_mode="disabled",
+            restart_command=None,
+            max_failures=max(1, int(max_failures)),
+            restart_cooldown=0.0,
+            post_restart_grace=0.0,
+        )
+    except Exception as exc:
+        _log(f"strategy stream probe failed: {exc}")
 
 
 def _normalize_restart_mode(value: str | None) -> str | None:
@@ -713,6 +747,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=float(os.getenv("SERVICE_WATCHDOG_POST_RESTART_GRACE", "8")),
         help="Seconds to wait before health validation after restart.",
     )
+    parser.add_argument(
+        "--strategy-stream-enabled",
+        type=str,
+        default=os.getenv("SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED", "1"),
+        help="Run strategy stream resync probe in-process (default: 1).",
+    )
+    parser.add_argument(
+        "--strategy-stream-dom-threshold",
+        type=float,
+        default=float(os.getenv("WATCHDOG_DOM_THRESHOLD", "120")),
+        help="DOM inactivity threshold for strategy stream probe.",
+    )
+    parser.add_argument(
+        "--strategy-stream-bar-threshold",
+        type=float,
+        default=float(os.getenv("WATCHDOG_BAR_THRESHOLD", "120")),
+        help="Bar inactivity threshold for strategy stream probe.",
+    )
+    parser.add_argument(
+        "--strategy-stream-max-failures",
+        type=int,
+        default=int(os.getenv("WATCHDOG_MAX_FAILURES", "3")),
+        help="Resync probe failure window for strategy stream probe.",
+    )
     args = parser.parse_args(argv)
 
     targets = _parse_services(args.services)
@@ -725,6 +783,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     restart_timeout = max(1.0, float(args.restart_timeout))
     restart_cooldown = max(0.0, float(args.restart_cooldown))
     post_restart_grace = max(0.0, float(args.post_restart_grace))
+    strategy_stream_enabled = _env_truthy(str(args.strategy_stream_enabled))
+    strategy_stream_dom_threshold = max(1.0, float(args.strategy_stream_dom_threshold))
+    strategy_stream_bar_threshold = max(1.0, float(args.strategy_stream_bar_threshold))
+    strategy_stream_max_failures = max(1, int(args.strategy_stream_max_failures))
     interval = float(args.interval)
     startup_delay = max(0.0, float(args.startup_delay))
     startup_max_wait = max(0.0, float(args.startup_max_wait))
@@ -738,6 +800,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "watching targets: "
         + ", ".join(f"{target.name}={target.health_url}" for target in targets)
     )
+    if strategy_stream_enabled:
+        _log(
+            "strategy stream probe enabled "
+            f"(dom_threshold={strategy_stream_dom_threshold:.1f}s, "
+            f"bar_threshold={strategy_stream_bar_threshold:.1f}s, "
+            f"max_failures={strategy_stream_max_failures})"
+        )
 
     async def _loop() -> None:
         if startup_delay > 0:
@@ -768,6 +837,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 restart_cooldown=restart_cooldown,
                 post_restart_grace=post_restart_grace,
             )
+            await _run_strategy_stream_probe(
+                enabled=strategy_stream_enabled,
+                dom_threshold=strategy_stream_dom_threshold,
+                bar_threshold=strategy_stream_bar_threshold,
+                max_failures=strategy_stream_max_failures,
+            )
             _save_state(
                 {
                     "updated_at": _utc_now().isoformat(),
@@ -782,6 +857,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "restart_timeout": restart_timeout,
                         "restart_cooldown": restart_cooldown,
                         "post_restart_grace": post_restart_grace,
+                        "strategy_stream_enabled": strategy_stream_enabled,
+                        "strategy_stream_dom_threshold": strategy_stream_dom_threshold,
+                        "strategy_stream_bar_threshold": strategy_stream_bar_threshold,
+                        "strategy_stream_max_failures": strategy_stream_max_failures,
                     },
                 }
             )
