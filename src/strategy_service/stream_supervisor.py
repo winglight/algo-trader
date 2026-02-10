@@ -17,6 +17,7 @@ from src.strategy.resources import StrategyServiceResources, StrategySubscriptio
 from src.strategy.runner import StrategyRunner
 
 LOGGER = logging.getLogger(__name__)
+_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 3.0
 
 _DEFAULT_API_BASE_URL = "http://localhost:8000"
 
@@ -413,6 +414,7 @@ class StrategyStreamSupervisor:
                     await coordinator.release_strategy_subscription(
                         strategy.name,
                         demand,
+                        lock_timeout=_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
                     )
                 except Exception:
                     success = False
@@ -421,6 +423,7 @@ class StrategyStreamSupervisor:
                         strategy.name,
                         demand,
                         metadata=metadata,
+                        lock_timeout=_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
                     )
                 except Exception:
                     success = False

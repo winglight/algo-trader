@@ -17,7 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
-from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.common.market_data.bootstrap import (
+    MarketDataSubscriptionBootstrapper,
+    RetryPolicy,
+)
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -81,6 +84,29 @@ _MARKET_DATA_OWNER_ID = "strategy-service"
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 _ORDER_EXECUTOR_RETRY_INTERVAL = 5.0
 _ORDER_EXECUTOR_MAX_ATTEMPTS = 12
+_MARKET_DATA_DOM_REFRESH_LOCK_TIMEOUT = 3.0
+_MARKET_DATA_SEED_TIMEOUT = 10.0
+_MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 5.0
+
+
+def _resolve_market_data_subscription_timeout(value: Any) -> float:
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError):
+        timeout = _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP
+    if timeout <= 0:
+        timeout = _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP
+    return min(timeout, _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP)
+
+
+def _build_market_data_subscription_retry_policy() -> RetryPolicy:
+    # Outer loops already perform retries; keep each bootstrap call fast.
+    return RetryPolicy(
+        max_attempts=1,
+        initial_delay=0.0,
+        backoff_multiplier=1.0,
+        max_delay=0.0,
+    )
 
 
 def _pubsub_kwargs(settings: StrategyServiceSettings) -> dict[str, float]:
@@ -184,7 +210,7 @@ async def _refresh_dom_strategies(
             await resources.refresh_dom_stream(
                 strategy,
                 reason=reason,
-                lock_timeout=20.0,
+                lock_timeout=_MARKET_DATA_DOM_REFRESH_LOCK_TIMEOUT,
             )
         except Exception:
             LOGGER.exception(
@@ -1039,10 +1065,13 @@ def create_app(
                 return False
             market_data_helper = MarketDataSubscriptionBootstrapper(
                 candidate_url,
-                timeout=settings.market_data_rest_timeout,
+                timeout=_resolve_market_data_subscription_timeout(
+                    settings.market_data_rest_timeout
+                ),
                 base_url_resolver=(
                     market_data_endpoint.resolve if market_data_endpoint else None
                 ),
+                retry_policy=_build_market_data_subscription_retry_policy(),
             )
             resources.market_data_bootstrapper = market_data_helper
             helper_created = True
@@ -1506,7 +1535,22 @@ def create_app(
                     LOGGER.exception("DOM stream monitor encountered an unexpected error")
 
         try:
-            seeded = await _seed_market_data_subscriptions()
+            seeded = await asyncio.wait_for(
+                _seed_market_data_subscriptions(),
+                timeout=_MARKET_DATA_SEED_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            resources.subscription_metrics.record_failure()
+            LOGGER.warning(
+                "Timed out seeding strategy market data subscriptions after %.1fs; continuing in background",
+                _MARKET_DATA_SEED_TIMEOUT,
+                extra={
+                    "event": "strategy.market_data.subscription_failure",
+                    "stage": "seed",
+                    "reason": "timeout",
+                },
+            )
+            seeded = False
         except MarketDataServiceUnavailable as exc:
             resources.subscription_metrics.record_failure()
             LOGGER.warning(

@@ -166,11 +166,13 @@ async def test_stream_supervisor_reensure_subscription_forces_release_then_ensur
     coordinator.release_strategy_subscription.assert_awaited_once_with(
         strategy.name,
         resources.derive_subscription_targets.return_value[0],
+        lock_timeout=3.0,
     )
     coordinator.ensure.assert_awaited_once_with(
         strategy.name,
         resources.derive_subscription_targets.return_value[0],
         metadata={"strategy": strategy.name},
+        lock_timeout=3.0,
     )
 
 
