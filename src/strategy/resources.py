@@ -119,6 +119,7 @@ __all__ = [
 LOGGER = logging.getLogger(__name__)
 
 _MARKET_DATA_OWNER_ID = "strategy-service"
+_MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 5.0
 
 _FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
 
@@ -190,6 +191,26 @@ _INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
     "RTY": {"exchange": "CME", "multiplier": "50", "tradingClass": "RTY"},
     "M2K": {"exchange": "CME", "multiplier": "5", "tradingClass": "M2K"},
 }
+
+
+def _resolve_market_data_subscription_timeout(value: Any) -> float:
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError):
+        timeout = _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP
+    if timeout <= 0:
+        timeout = _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP
+    return min(timeout, _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP)
+
+
+def _build_market_data_subscription_retry_policy() -> RetryPolicy:
+    # Strategy service already retries in background; keep per-attempt latency short.
+    return RetryPolicy(
+        max_attempts=1,
+        initial_delay=0.0,
+        backoff_multiplier=1.0,
+        max_delay=0.0,
+    )
 
 
 def _handle_threadsafe_result(future: _ThreadFuture[Any], *, context: str) -> None:
@@ -5080,11 +5101,12 @@ class StrategyServiceResources:
                 self.set_market_data_dependencies(bootstrapper=bootstrapper)
             return
 
-        effective_timeout = timeout if timeout is not None else 20.0
+        effective_timeout = _resolve_market_data_subscription_timeout(timeout)
         bootstrapper = MarketDataSubscriptionBootstrapper(
             base_url,
             timeout=effective_timeout,
             base_url_resolver=endpoint_resolver,
+            retry_policy=_build_market_data_subscription_retry_policy(),
         )
         self.set_market_data_dependencies(bootstrapper=bootstrapper)
 
