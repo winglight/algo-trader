@@ -580,7 +580,10 @@ async def sync_orders(
         raise _handle_response_error(exc) from exc
 
     return {
-        "updated": [record.model_dump() for record in result.updated],
+        "accepted": bool(result.accepted),
+        "job_id": result.job_id,
+        "started": bool(result.started),
+        "status": result.status,
         "received_at": result.received_at.isoformat(),
     }
 

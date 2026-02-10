@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import inspect
 import json
 import logging
@@ -12,10 +12,10 @@ from importlib import import_module
 from pathlib import Path
 import time
 from types import ModuleType
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, AsyncIterator, Iterable, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
@@ -32,6 +32,18 @@ from .screener_repository import (
     ScreenerResultRecord,
     ScreenerResultRepository,
     ScreenerResultSymbolRecord,
+)
+from .watchlist_repository import (
+    WatchlistGroupRecord,
+    WatchlistItemRecord,
+    WatchlistRepository,
+)
+from .screener_ai import (
+    ScreenerAiConfig,
+    ScreenerAiConfigStore,
+    ScreenerAiGenerationService,
+    ScreenerAiLogEntry,
+    ScreenerAiLogStore,
 )
 from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
@@ -309,6 +321,191 @@ router = APIRouter(prefix="/strategies", tags=["strategies"])
 async def get_screener_metadata(request: Request) -> dict[str, Any]:
     service = _get_screener_service(request, required=True)
     return await service.get_metadata()
+
+
+class WatchlistGroupCreatePayload(BaseModel):
+    name: str = Field(..., description="Watchlist group name")
+
+
+class WatchlistGroupUpdatePayload(BaseModel):
+    name: str = Field(..., description="Updated watchlist group name")
+
+
+class WatchlistGroupsReorderPayload(BaseModel):
+    group_ids: list[int] = Field(default_factory=list, description="Ordered watchlist group identifiers")
+
+
+class WatchlistItemCreatePayload(BaseModel):
+    symbol: str = Field(..., description="Ticker symbol to add into the group")
+
+
+class WatchlistItemUpdatePayload(BaseModel):
+    symbol: str = Field(..., description="Updated ticker symbol")
+
+
+class WatchlistItemMovePayload(BaseModel):
+    item_id: int = Field(..., description="Watchlist item identifier")
+    target_group_id: int = Field(..., description="Target watchlist group identifier")
+    target_index: int = Field(0, description="Zero-based target position in the group")
+
+
+class ScreenerAiConfigPayload(BaseModel):
+    url: str = Field(default="", description="Screener AI API URL")
+    token: str = Field(default="", description="Screener AI API token")
+    model: str = Field(default="gpt-4", description="Model name")
+    timeout_seconds: int = Field(
+        default=120, ge=1, le=600, description="AI request timeout in seconds"
+    )
+    is_new_session: bool = Field(
+        default=True,
+        description="Whether each request starts a new upstream chat session",
+    )
+
+
+class ScreenerAiConfigUpdatePayload(BaseModel):
+    config: ScreenerAiConfigPayload
+
+
+class ScreenerAiGeneratePayload(BaseModel):
+    user_input: str = Field(..., description="Natural language input from user")
+    images: list[str] = Field(
+        default_factory=list,
+        description="Uploaded image data URIs to assist AI conversion",
+    )
+    current_profile: dict[str, Any] | None = Field(
+        default=None,
+        description="Current screener profile for contextual conversion",
+    )
+
+
+def _serialize_watchlist_item(record: WatchlistItemRecord) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "group_ref_id": record.group_ref_id,
+        "symbol": record.symbol,
+        "sort_order": record.sort_order,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
+    }
+
+
+def _serialize_watchlist_group(record: WatchlistGroupRecord) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "name": record.name,
+        "group_type": record.group_type,
+        "strategy_ref_id": record.strategy_ref_id,
+        "sort_order": record.sort_order,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
+        "items": [_serialize_watchlist_item(item) for item in record.items],
+    }
+
+
+def _serialize_screener_ai_config(config: ScreenerAiConfig) -> dict[str, Any]:
+    return {
+        "url": config.url,
+        "token": config.token,
+        "model": config.model,
+        "timeout_seconds": int(config.timeout_seconds),
+        "is_new_session": bool(config.is_new_session),
+    }
+
+
+def _serialize_screener_ai_log(entry: ScreenerAiLogEntry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "timestamp": entry.timestamp.isoformat(),
+        "status": entry.status,
+        "duration_ms": entry.duration_ms,
+        "request_payload": entry.request_payload,
+        "response_payload": entry.response_payload,
+        "error": entry.error,
+        "model": entry.model,
+    }
+
+
+async def _watchlist_snapshot_payload(
+    repository: WatchlistRepository,
+) -> dict[str, Any]:
+    groups = await repository.list_groups()
+    return {"groups": [_serialize_watchlist_group(group) for group in groups]}
+
+
+@router.get("/screener/ai/config", summary="Fetch Screener AI configuration")
+async def get_screener_ai_config(request: Request) -> dict[str, Any]:
+    store = _get_screener_ai_config_store(request, required=True)
+    config = store.get_config()
+    return {
+        "config": _serialize_screener_ai_config(config),
+        "updated_at": store.updated_at,
+    }
+
+
+@router.put("/screener/ai/config", summary="Update Screener AI configuration")
+async def update_screener_ai_config(
+    payload: ScreenerAiConfigUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    store = _get_screener_ai_config_store(request, required=True)
+    config = ScreenerAiConfig(
+        url=payload.config.url.strip(),
+        token=payload.config.token.strip(),
+        model=payload.config.model.strip() or "gpt-4",
+        timeout_seconds=max(int(payload.config.timeout_seconds), 1),
+        is_new_session=bool(payload.config.is_new_session),
+    )
+    saved, updated_at = store.save_config(config)
+    return {"config": _serialize_screener_ai_config(saved), "updated_at": updated_at}
+
+
+@router.get("/screener/ai/logs", summary="List recent Screener AI request logs")
+async def list_screener_ai_logs(
+    request: Request,
+    limit: int = Query(10, ge=1, le=50),
+    day: date | None = Query(
+        None, description="Optional local date filter in YYYY-MM-DD format"
+    ),
+) -> dict[str, Any]:
+    store = _get_screener_ai_log_store(request, required=True)
+    selected_day = day or datetime.now().astimezone().date()
+    entries = store.fetch_recent(limit=limit, day=selected_day)
+    return {
+        "items": [_serialize_screener_ai_log(entry) for entry in entries],
+        "total": len(entries),
+        "day": selected_day.isoformat(),
+    }
+
+
+@router.post(
+    "/screener/ai/generate",
+    summary="Generate Screener filters from natural language with AI",
+    response_class=StreamingResponse,
+)
+async def generate_screener_ai_conditions(
+    payload: ScreenerAiGeneratePayload,
+    request: Request,
+) -> StreamingResponse:
+    service = _get_screener_ai_service(request, required=True)
+    config_store = _get_screener_ai_config_store(request, required=True)
+    user_input = payload.user_input.strip()
+    if not user_input:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "User input is required")
+    if not config_store.get_config().url:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Screener AI URL is not configured"
+        )
+
+    async def _iterator() -> AsyncIterator[bytes]:
+        async for event in service.stream_generate(
+            user_input=user_input,
+            images=payload.images,
+            current_profile=payload.current_profile,
+        ):
+            line = json.dumps(event, ensure_ascii=False)
+            yield f"{line}\n".encode("utf-8")
+
+    return StreamingResponse(_iterator(), media_type="application/x-ndjson")
 
 
 class StrategyCreatePayload(BaseModel):
@@ -847,6 +1044,50 @@ def _get_screener_repository(request: Request) -> ScreenerResultRepository | Non
     return getattr(request.app.state, "screener_repository", None)
 
 
+def _get_watchlist_repository(
+    request: Request, *, required: bool = False
+) -> WatchlistRepository | None:
+    repository = getattr(request.app.state, "watchlist_repository", None)
+    if repository is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Watchlist repository unavailable"
+        )
+    return repository
+
+
+def _get_screener_ai_config_store(
+    request: Request, *, required: bool = False
+) -> ScreenerAiConfigStore | None:
+    store = getattr(request.app.state, "screener_ai_config_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI config store unavailable"
+        )
+    return store
+
+
+def _get_screener_ai_log_store(
+    request: Request, *, required: bool = False
+) -> ScreenerAiLogStore | None:
+    store = getattr(request.app.state, "screener_ai_log_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI log store unavailable"
+        )
+    return store
+
+
+def _get_screener_ai_service(
+    request: Request, *, required: bool = False
+) -> ScreenerAiGenerationService | None:
+    service = getattr(request.app.state, "screener_ai_service", None)
+    if service is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI service unavailable"
+        )
+    return service
+
+
 def _get_feedback_repository(request: Request) -> StrategyFeedbackRepository | None:
     resources = getattr(request.app.state, "strategy_resources", None)
     if resources is not None:
@@ -1315,6 +1556,157 @@ async def list_strategies(request: Request) -> dict[str, Any]:
         strategies.append(_serialize_strategy_record(record, registry))
 
     return {"strategies": strategies}
+
+
+@router.get("/watchlist", summary="List watchlist groups and symbols")
+async def list_watchlist(request: Request) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.post(
+    "/watchlist/groups",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a manual watchlist group",
+)
+async def create_watchlist_group(
+    payload: WatchlistGroupCreatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        await repository.create_group(name=payload.name, group_type="manual")
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.patch(
+    "/watchlist/groups/{group_id:int}",
+    summary="Update a manual watchlist group",
+)
+async def update_watchlist_group(
+    group_id: int,
+    payload: WatchlistGroupUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        updated = await repository.update_group_name(group_id, name=payload.name)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist group not found")
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.delete(
+    "/watchlist/groups/{group_id:int}",
+    summary="Delete a manual watchlist group",
+)
+async def delete_watchlist_group(group_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        deleted = await repository.delete_group(group_id)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist group not found")
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.post(
+    "/watchlist/groups/reorder",
+    summary="Reorder watchlist groups",
+)
+async def reorder_watchlist_groups(
+    payload: WatchlistGroupsReorderPayload,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    groups = await repository.reorder_groups(list(payload.group_ids))
+    return {"groups": [_serialize_watchlist_group(group) for group in groups]}
+
+
+@router.post(
+    "/watchlist/groups/{group_id:int}/items",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a symbol into a manual watchlist group",
+)
+async def create_watchlist_item(
+    group_id: int,
+    payload: WatchlistItemCreatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        await repository.create_item(group_id, symbol=payload.symbol)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.patch(
+    "/watchlist/items/{item_id:int}",
+    summary="Update a symbol in a manual watchlist group",
+)
+async def update_watchlist_item(
+    item_id: int,
+    payload: WatchlistItemUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        updated = await repository.update_item_symbol(item_id, symbol=payload.symbol)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist item not found")
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.delete(
+    "/watchlist/items/{item_id:int}",
+    summary="Delete a symbol from a manual watchlist group",
+)
+async def delete_watchlist_item(item_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        deleted = await repository.delete_item(item_id)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Watchlist item not found")
+    return await _watchlist_snapshot_payload(repository)
+
+
+@router.post(
+    "/watchlist/items/move",
+    summary="Move a watchlist symbol to another position or group",
+)
+async def move_watchlist_item(
+    payload: WatchlistItemMovePayload,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_watchlist_repository(request, required=True)
+    assert repository is not None
+    try:
+        groups = await repository.move_item(
+            item_id=payload.item_id,
+            target_group_id=payload.target_group_id,
+            target_index=payload.target_index,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    return {"groups": [_serialize_watchlist_group(group) for group in groups]}
 
 
 @router.get("/{strategy_id:int}", summary="Fetch complete strategy detail")

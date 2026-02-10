@@ -50,6 +50,7 @@ def _default_content() -> str:
         "ORDERS_REDIS_CHANNEL_PREFIX": orders_settings.redis_channel_prefix,
         "ORDERS_REDIS_STATUS_CHANNEL": orders_settings.redis_status_channel,
         "ORDERS_REDIS_FILL_CHANNEL": orders_settings.redis_fill_channel,
+        "ORDERS_REDIS_SYNC_CHANNEL": orders_settings.redis_sync_channel,
         "ORDERS_DEFAULT_STOCK_EXCHANGE": orders_settings.default_stock_exchange,
         "ORDERS_DEFAULT_STOCK_CURRENCY": orders_settings.default_stock_currency,
         "ORDERS_DEFAULT_FUTURE_EXCHANGE": orders_settings.default_future_exchange,

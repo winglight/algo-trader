@@ -40,6 +40,7 @@ ORDERS_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "ORDERS_REDIS_CHANNEL_PREFIX",
     "ORDERS_REDIS_STATUS_CHANNEL",
     "ORDERS_REDIS_FILL_CHANNEL",
+    "ORDERS_REDIS_SYNC_CHANNEL",
 )
 
 
@@ -74,6 +75,7 @@ def _load_orders_example_defaults() -> Mapping[str, str]:
         "ORDERS_REDIS_CHANNEL_PREFIX": "",
         "ORDERS_REDIS_STATUS_CHANNEL": "orders.status",
         "ORDERS_REDIS_FILL_CHANNEL": "orders.fill",
+        "ORDERS_REDIS_SYNC_CHANNEL": "orders.sync",
     }
 
 
@@ -150,5 +152,8 @@ def resolve_orders_channels(env: Mapping[str, str] | None = None) -> dict[str, s
         ),
         "ORDERS_REDIS_FILL_CHANNEL": _pick_channel_value(
             merged_env, baseline, "ORDERS_REDIS_FILL_CHANNEL"
+        ),
+        "ORDERS_REDIS_SYNC_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "ORDERS_REDIS_SYNC_CHANNEL"
         ),
     }

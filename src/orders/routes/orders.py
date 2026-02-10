@@ -4,7 +4,6 @@
 from typing import Any, List
 
 from datetime import datetime, timezone, timedelta
-import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -319,31 +318,27 @@ async def cancel_all_orders(
 @router.post("/orders/sync", summary="Synchronize order status with IB")
 async def sync_orders(request: Request) -> dict[str, Any]:
     service = _get_service(request)
-    settings = getattr(request.app.state, "settings", None)
-    timeout_seconds = getattr(settings, "sync_timeout_seconds", None)
-    if timeout_seconds is None:
-        timeout_seconds = 30.0
-    else:
-        try:
-            timeout_seconds = float(timeout_seconds)
-        except (TypeError, ValueError):
-            timeout_seconds = 30.0
+    request_id = getattr(request.state, "request_id", None)
     try:
-        updated = await asyncio.wait_for(
-            service.sync_with_broker(
-                lookback=timedelta(days=2),
-                match_window=timedelta(days=2),
-                include_stale=True,
-            ),
-            timeout=timeout_seconds,
+        job_id, started = await service.start_manual_sync_with_broker(
+            lookback=timedelta(days=2),
+            match_window=timedelta(days=2),
+            include_stale=True,
+            trigger="api",
+            request_id=request_id,
         )
-    except asyncio.TimeoutError:
-        LOGGER.warning("orders.sync.timeout")
-        updated = []
     except Exception as exc:
-        LOGGER.exception("orders.sync.failed", exc_info=exc)
-        updated = []
+        LOGGER.exception("orders.sync.enqueue_failed", exc_info=exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to schedule orders synchronisation",
+        ) from exc
+
+    sync_state = "running" if started else "already_running"
     return {
-        "updated": [record.as_dict() for record in updated],
+        "accepted": True,
+        "job_id": job_id,
+        "started": started,
+        "status": sync_state,
         "received_at": datetime.now(timezone.utc).isoformat(),
     }

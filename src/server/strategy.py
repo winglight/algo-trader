@@ -7,7 +7,7 @@ import asyncio
 import inspect
 import random
 from datetime import datetime, time
-from typing import Any, Mapping
+from typing import Any, AsyncIterator, Mapping
 from contextlib import suppress
 import time as time_module
 
@@ -592,6 +592,61 @@ class StrategyServiceClient:
             )
         return dict(payload)
 
+    async def get_screener_ai_config(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/screener/ai/config",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def update_screener_ai_config(
+        self, body: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PUT",
+            "/strategies/screener/ai/config",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def list_screener_ai_logs(
+        self, *, limit: int = 10, day: str | None = None
+    ) -> Mapping[str, Any]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if day:
+            params["day"] = day
+        payload = await self._request(
+            "GET",
+            "/strategies/screener/ai/logs",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def stream_screener_ai_generate(
+        self, body: Mapping[str, Any]
+    ) -> AsyncIterator[bytes]:
+        return await self._stream_request(
+            "POST",
+            "/strategies/screener/ai/generate",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+
     async def run_screener(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
         payload = await self._request(
             "POST",
@@ -624,6 +679,126 @@ class StrategyServiceClient:
         payload = await self._request(
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/screener/results/{quote(str(run_id), safe='')}",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def list_watchlist(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/watchlist",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def create_watchlist_group(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            "/strategies/watchlist/groups",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def update_watchlist_group(
+        self, group_id: int, body: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PATCH",
+            f"/strategies/watchlist/groups/{int(group_id)}",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def delete_watchlist_group(self, group_id: int) -> Mapping[str, Any]:
+        payload = await self._request(
+            "DELETE",
+            f"/strategies/watchlist/groups/{int(group_id)}",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def reorder_watchlist_groups(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            "/strategies/watchlist/groups/reorder",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def create_watchlist_item(
+        self, group_id: int, body: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            f"/strategies/watchlist/groups/{int(group_id)}/items",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def update_watchlist_item(
+        self, item_id: int, body: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PATCH",
+            f"/strategies/watchlist/items/{int(item_id)}",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def delete_watchlist_item(self, item_id: int) -> Mapping[str, Any]:
+        payload = await self._request(
+            "DELETE",
+            f"/strategies/watchlist/items/{int(item_id)}",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def move_watchlist_item(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            "/strategies/watchlist/items/move",
+            json=dict(body),
             timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):
@@ -1240,6 +1415,67 @@ class StrategyServiceClient:
                 # Defensive: never break client init due to logging
                 pass
         return self._client
+
+    async def _stream_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+        timeout: float | httpx.Timeout | None = None,
+    ) -> AsyncIterator[bytes]:
+        await self._maybe_refresh_base_url()
+        if not self._base_url:
+            raise StrategyServiceUnavailable(
+                "Strategy service base URL is not configured"
+            )
+        now = time_module.monotonic()
+        if now < self._unavailable_until:
+            retry_after = max(0.0, self._unavailable_until - now)
+            raise StrategyServiceUnavailable(
+                "Strategy service temporarily unavailable "
+                f"(retry_after={retry_after:.1f}s)"
+            )
+        client = await self._ensure_client()
+        request_kwargs: dict[str, Any] = {}
+        if params is not None:
+            request_kwargs["params"] = params
+        if json is not None:
+            request_kwargs["json"] = json
+        if timeout is not None:
+            request_kwargs["timeout"] = timeout
+        stream_ctx = client.stream(method, path, **request_kwargs)
+        try:
+            response = await stream_ctx.__aenter__()
+        except httpx.RequestError as exc:
+            self._unavailable_until = time_module.monotonic() + self._unavailable_backoff
+            self._unavailable_backoff = min(
+                self._unavailable_max_backoff,
+                max(self._unavailable_base_backoff, self._unavailable_backoff * 2.0),
+            )
+            raise StrategyServiceUnavailable(
+                "Strategy service request failed "
+                f"(method={method} path={path} base_url={self._base_url}): {exc}"
+            ) from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            await stream_ctx.__aexit__(None, None, None)
+            raise StrategyServiceResponseError(response.status_code, detail)
+
+        self._unavailable_until = 0.0
+        self._unavailable_backoff = self._unavailable_base_backoff
+
+        async def iterator() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_raw():
+                    if chunk:
+                        yield chunk
+            finally:
+                await stream_ctx.__aexit__(None, None, None)
+
+        return iterator()
 
     async def _request(
         self,

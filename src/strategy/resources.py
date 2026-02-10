@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from src.strategy_service.news_trade_execution_repository import (
         NewsTradeExecutionRepository,
     )
+    from src.strategy.watchlist_repository import WatchlistRepository
 
 
 __all__ = [
@@ -3247,6 +3248,7 @@ class StrategyServiceResources:
     runner_factory: Callable[[StrategyManager], StrategyRunner] | None = None
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
     repository: StrategyRepository | None = None
+    watchlist_repository: "WatchlistRepository | None" = None
     risk_repository: StrategyRiskSettingsRepository | None = None
     feedback_repository: StrategyFeedbackRepository | None = None
     news_trade_execution_repository: NewsTradeExecutionRepository | None = None

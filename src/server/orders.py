@@ -80,9 +80,21 @@ class OrderSyncResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    updated: list[OrderRecordPayload] = Field(
-        default_factory=list,
-        description="Orders updated during the synchronisation run",
+    accepted: bool = Field(
+        default=True,
+        description="Whether the manual synchronisation request was accepted",
+    )
+    job_id: str = Field(
+        ...,
+        description="Identifier of the background synchronisation job",
+    )
+    started: bool = Field(
+        default=True,
+        description="Whether a new background job was started",
+    )
+    status: str = Field(
+        default="running",
+        description="Current state of the background synchronisation request",
     )
     received_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
