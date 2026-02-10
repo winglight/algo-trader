@@ -340,11 +340,19 @@ class StrategyStreamSupervisor:
         success, reason = await self._perform_action(strategy, stale_streams, action)
         state.last_action = action
         state.last_action_at = now
-        if not success:
+        if success:
+            # Count only consecutive failed recovery actions; successful recovery
+            # attempts should not push the strategy toward forced restart.
+            state.attempts = 0
+            state.last_failure_reason = None
+        else:
             state.last_failure_reason = reason
-        state.attempts += 1
+            state.attempts += 1
         base_backoff = max(10.0, self._interval)
-        backoff = min(300.0, base_backoff * (2 ** max(0, state.attempts - 1)))
+        if success:
+            backoff = base_backoff
+        else:
+            backoff = min(300.0, base_backoff * (2 ** max(0, state.attempts - 1)))
         state.next_retry_at = monotonic_now + backoff
         state.next_retry_at_time = now + timedelta(seconds=backoff)
         self._update_telemetry_metrics(strategy, state, stream_data)
@@ -405,7 +413,6 @@ class StrategyStreamSupervisor:
                     await coordinator.release_strategy_subscription(
                         strategy.name,
                         demand,
-                        lock_timeout=10.0,
                     )
                 except Exception:
                     success = False
@@ -414,7 +421,6 @@ class StrategyStreamSupervisor:
                         strategy.name,
                         demand,
                         metadata=metadata,
-                        lock_timeout=20.0,
                     )
                 except Exception:
                     success = False
@@ -438,6 +444,22 @@ class StrategyStreamSupervisor:
 
     async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> bool:
         now = datetime.now(timezone.utc)
+        coordinator = self._resources.subscription_coordinator
+        if coordinator is not None:
+            try:
+                ready, reason = await coordinator.market_data_ready(strategy.name)
+            except Exception:
+                ready = True
+                reason = None
+            if not ready:
+                state.restart_request_failed_at = now
+                self._log_recovery_event(
+                    strategy,
+                    "restart_skipped",
+                    set(),
+                    reason or "market_data_unavailable",
+                )
+                return False
         if state.restart_requested_at is not None:
             if (now - state.restart_requested_at).total_seconds() < 300:
                 return True

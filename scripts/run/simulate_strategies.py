@@ -17,7 +17,13 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, os.getcwd())
 
+try:
+    from dotenv import load_dotenv
+except Exception:  # pragma: no cover - optional dependency
+    load_dotenv = None  # type: ignore[assignment]
+
 from src.common.pricing_defaults import resolve_index_future_point_value
+from src.database import DatabaseSettings, create_async_engine, create_session_factory
 
 # Setup logging
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -84,6 +90,7 @@ from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
 from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.market_data.storage import HistoricalDataProvider, DataUnavailableError
+from src.strategy.repository import StrategyRepository
 
 _DEFAULT_TIMEOUT = 20.0
 _DEFAULT_CONNECT_TIMEOUT = 10.0
@@ -1859,6 +1866,182 @@ def _parse_params(params_list: List[str] | None) -> Dict[str, Any]:
     return params
 
 
+def _resolve_strategy_database_dsn(candidate: str | None) -> str | None:
+    if candidate and candidate.strip():
+        return candidate.strip()
+    for key in ("STRATEGY_DATABASE_URL", "MARIADB_URL", "DATABASE_URL"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def _normalise_symbol(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    token = value.strip().upper()
+    return token or None
+
+
+async def _load_persisted_strategy_parameters(
+    *,
+    strategy_type: str,
+    symbol: str | None,
+    dsn: str | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    resolved_dsn = _resolve_strategy_database_dsn(dsn)
+    if not resolved_dsn:
+        logger.info(
+            "Strategy DB parameter auto-load skipped: no DSN provided (set --strategy-db-dsn or MARIADB_URL)."
+        )
+        return {}, None
+
+    engine = None
+    try:
+        settings = DatabaseSettings(dsn=resolved_dsn)
+        engine = create_async_engine(settings)
+        repository = StrategyRepository(create_session_factory(engine))
+        records = await repository.list()
+    except Exception as exc:
+        logger.warning("Strategy DB parameter auto-load failed: %s", exc)
+        if engine is not None:
+            try:
+                await engine.dispose()
+            except Exception:
+                pass
+        return {}, None
+
+    try:
+        target_type = (strategy_type or "").strip()
+        if not target_type:
+            return {}, None
+        symbol_token = _normalise_symbol(symbol)
+        candidates = [
+            record
+            for record in records
+            if (record.strategy_type or "").strip() == target_type
+        ]
+        if not candidates:
+            logger.info("No persisted strategy config found for strategy_type=%s", target_type)
+            return {}, None
+
+        def _candidate_score(record: Any) -> tuple[int, int, float, int]:
+            rec_symbol = _normalise_symbol(
+                record.primary_symbol
+                or (record.parameters or {}).get("symbol")
+                or (record.parameters or {}).get("primary_symbol")
+            )
+            if symbol_token and rec_symbol == symbol_token:
+                symbol_score = 2
+            elif rec_symbol is None:
+                symbol_score = 1
+            else:
+                symbol_score = 0
+            enabled_score = 1 if bool(getattr(record, "enabled", False)) else 0
+            updated_at = getattr(record, "updated_at", None)
+            if isinstance(updated_at, datetime):
+                updated_score = updated_at.timestamp()
+            else:
+                updated_score = 0.0
+            record_id = int(getattr(record, "id", 0) or 0)
+            return enabled_score, symbol_score, updated_score, record_id
+
+        selected = max(candidates, key=_candidate_score)
+        persisted = dict(getattr(selected, "parameters", {}) or {})
+        metadata = {
+            "id": int(getattr(selected, "id", 0) or 0),
+            "title": str(getattr(selected, "title", "") or ""),
+            "strategy_type": str(getattr(selected, "strategy_type", "") or ""),
+            "enabled": bool(getattr(selected, "enabled", False)),
+            "primary_symbol": _normalise_symbol(getattr(selected, "primary_symbol", None)),
+            "updated_at": (
+                selected.updated_at.isoformat()
+                if isinstance(getattr(selected, "updated_at", None), datetime)
+                else None
+            ),
+            "parameter_count": len(persisted),
+        }
+        logger.info(
+            "Loaded persisted strategy config id=%s title=%s strategy_type=%s symbol=%s parameters=%s",
+            metadata["id"],
+            metadata["title"],
+            metadata["strategy_type"],
+            metadata["primary_symbol"],
+            metadata["parameter_count"],
+        )
+        return persisted, metadata
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+
+def _partition_strategy_parameters(
+    strategy: Any, params: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    if not params:
+        return {}, []
+    describe = getattr(strategy, "get_parameter_definitions", None)
+    if not callable(describe):
+        return {}, list(params.keys())
+    definitions = describe() or {}
+    if not isinstance(definitions, Mapping):
+        return {}, list(params.keys())
+    supported: dict[str, Any] = {}
+    ignored: list[str] = []
+    for key, value in params.items():
+        if key in definitions:
+            supported[key] = value
+        else:
+            ignored.append(key)
+    return supported, ignored
+
+
+def _apply_strategy_parameters(
+    strategy: Any, params: Mapping[str, Any], *, source: str
+) -> dict[str, Any]:
+    supported, ignored = _partition_strategy_parameters(strategy, params)
+    if ignored:
+        logger.info(
+            "Ignored %s parameter keys for %s: %s",
+            source,
+            getattr(strategy, "name", type(strategy).__name__),
+            ",".join(sorted(ignored)),
+        )
+    if not supported:
+        return {}
+    apply_updates = getattr(strategy, "apply_parameter_updates", None)
+    if not callable(apply_updates):
+        return {}
+    try:
+        applied = apply_updates(supported)
+        if isinstance(applied, Mapping):
+            return dict(applied)
+        return {}
+    except Exception as exc:
+        logger.warning(
+            "Batch apply for %s parameters failed (%s), retrying key-by-key.",
+            source,
+            exc,
+        )
+        applied: dict[str, Any] = {}
+        for key, value in supported.items():
+            try:
+                result = apply_updates({key: value})
+                if isinstance(result, Mapping):
+                    applied.update(dict(result))
+            except Exception as key_exc:
+                logger.warning(
+                    "Skipping %s parameter '%s' for %s: %s",
+                    source,
+                    key,
+                    getattr(strategy, "name", type(strategy).__name__),
+                    key_exc,
+                )
+        return applied
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Simulate strategies with market data checks.")
     parser.add_argument("--symbol", required=True, help="Instrument symbol (e.g. ES).")
@@ -1974,7 +2157,20 @@ def main() -> None:
         action="append",
         help="Strategy parameter in key=value format (e.g., stop_loss_atr_multiple=2.0). Can be used multiple times.",
     )
+    parser.add_argument(
+        "--load-db-params",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Auto-load persisted strategy parameters from database (default: true).",
+    )
+    parser.add_argument(
+        "--strategy-db-dsn",
+        default=None,
+        help="Database DSN for strategy config loading (overrides env).",
+    )
     args = parser.parse_args()
+    if callable(load_dotenv):
+        load_dotenv()
 
     start = parse_timestamp(args.start)
     end = parse_timestamp(args.end)
@@ -2004,6 +2200,14 @@ def main() -> None:
                 # Filter valid params for this strategy class
                 sig = inspect.signature(strategy_cls)
                 valid_params = {k: v for k, v in params.items() if k in sig.parameters}
+                if args.load_db_params:
+                    logger.info(
+                        "Replay applies persisted DB parameters first, then CLI --param overrides."
+                    )
+                else:
+                    logger.info(
+                        "Replay DB parameter auto-load disabled; using strategy defaults + CLI --param only."
+                    )
                 local_intervals = list(intervals)
                 preferred_interval = valid_params.get("interval") or getattr(strategy_cls, "interval", None)
                 if preferred_interval:
@@ -2016,13 +2220,19 @@ def main() -> None:
                             *[item for item in local_intervals if item != normalized_interval],
                         ]
                 await _ensure_market_data(args, local_intervals, warmup_start, end)
+                db_metadata: dict[str, Any] | None = None
+                db_params_applied: dict[str, Any] = {}
+                cli_params_applied: dict[str, Any] = {}
                 
                 if args.strategy == "orb_fvg":
+                    orb_kwargs = dict(valid_params)
+                    orb_kwargs.pop("symbol", None)
+                    orb_kwargs.pop("interval", None)
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        session_open_time="09:30",
-                        opening_range_minutes=15,
                         symbol=args.symbol,
+                        interval=local_intervals[0],
+                        **orb_kwargs,
                     )
                 elif args.strategy == "brr":
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
@@ -2042,18 +2252,26 @@ def main() -> None:
                         strategy.intervals = [strategy._entry_interval, strategy._trend_interval]
                         strategy._refresh_interval_state()
                 elif args.strategy == "momentum":
+                    momentum_kwargs = dict(valid_params)
+                    momentum_kwargs.pop("symbol", None)
+                    momentum_kwargs.pop("interval", None)
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        interval=local_intervals[0]
+                        interval=local_intervals[0],
+                        symbol=args.symbol,
+                        **momentum_kwargs,
                     )
-                    setattr(strategy, "symbol", args.symbol)
                     setattr(strategy, "_history_replay_in_progress", True)
                 elif args.strategy == "mean_reversion":
+                    mean_reversion_kwargs = dict(valid_params)
+                    mean_reversion_kwargs.pop("symbol", None)
+                    mean_reversion_kwargs.pop("interval", None)
                     strategy = strategy_cls(
                         name=f"replay_{args.strategy}",
-                        interval=local_intervals[0]
+                        interval=local_intervals[0],
+                        symbol=args.symbol,
+                        **mean_reversion_kwargs,
                     )
-                    setattr(strategy, "symbol", args.symbol)
                     setattr(strategy, "_history_replay_in_progress", True)
                 elif args.strategy == "dynamic_orb_breakout":
                     # Set defaults but allow override from params
@@ -2081,6 +2299,29 @@ def main() -> None:
                     strategy = strategy_cls(name=f"replay_{args.strategy}")
                     setattr(strategy, "symbol", args.symbol)
                     setattr(strategy, "_history_replay_in_progress", True)
+
+                runtime_strategy_type = (
+                    getattr(strategy, "strategy_type", None)
+                    or getattr(strategy_cls, "strategy_type", None)
+                    or args.strategy
+                )
+                if args.load_db_params:
+                    persisted_params, db_metadata = await _load_persisted_strategy_parameters(
+                        strategy_type=str(runtime_strategy_type),
+                        symbol=args.symbol,
+                        dsn=args.strategy_db_dsn,
+                    )
+                    if persisted_params:
+                        db_params_applied = _apply_strategy_parameters(
+                            strategy, persisted_params, source="database"
+                        )
+                if hasattr(strategy, "symbol") and args.symbol:
+                    setattr(strategy, "symbol", args.symbol)
+                if params:
+                    cli_params_applied = _apply_strategy_parameters(
+                        strategy, params, source="cli --param"
+                    )
+
                 setattr(strategy, "forbid_pyramiding", bool(args.forbid_pyramiding))
                 if args.max_position is not None:
                     setattr(strategy, "max_position", float(args.max_position))
@@ -2206,6 +2447,10 @@ def main() -> None:
                             "atr_period": args.atr_period,
                             "atr_mult": args.atr_mult,
                             "report_id": report_id,
+                            "load_db_params": bool(args.load_db_params),
+                            "db_strategy_config": db_metadata,
+                            "db_params_applied_count": len(db_params_applied),
+                            "cli_params_applied_count": len(cli_params_applied),
                         },
                         "summary": {k: v for k, v in summary.items() if k != "equity_curve"},
                         "equity_curve": summary.get("equity_curve", []),
