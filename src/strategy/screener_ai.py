@@ -13,6 +13,7 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from threading import Lock
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -340,6 +341,38 @@ def _build_chat_request_payload(
     }
 
 
+def _resolve_upstream_chat_url(raw_url: str) -> str:
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    parsed = urlsplit(text)
+    path = parsed.path.strip()
+    if not path or path == "/":
+        path = "/chat"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
+def _build_status_error_message(error: httpx.HTTPStatusError) -> str:
+    response = error.response
+    detail = ""
+    try:
+        payload = response.json()
+        if isinstance(payload, Mapping):
+            detail = str(payload.get("detail") or payload.get("error") or "").strip()
+    except Exception:
+        detail = ""
+    if not detail:
+        try:
+            detail = response.text.strip()
+        except Exception:
+            detail = ""
+    status = response.status_code
+    target = str(response.request.url)
+    if detail:
+        return f"AI upstream request failed ({status}) at {target}: {detail}"
+    return f"AI upstream request failed ({status}) at {target}"
+
+
 async def _stream_chat_completion(
     *,
     url: str,
@@ -351,6 +384,9 @@ async def _stream_chat_completion(
         "Accept": "application/x-ndjson",
         "Content-Type": "application/json",
     }
+    target_url = _resolve_upstream_chat_url(url)
+    if not target_url:
+        raise RuntimeError("Screener AI URL is not configured")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     timeout = httpx.Timeout(
@@ -360,32 +396,35 @@ async def _stream_chat_completion(
         pool=10.0,
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream(
-            "POST",
-            url,
-            headers=headers,
-            json=dict(request_payload),
-        ) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                text = (line or "").strip()
-                if not text:
-                    continue
-                if text.startswith("data:"):
-                    text = text[5:].strip()
+        try:
+            async with client.stream(
+                "POST",
+                target_url,
+                headers=headers,
+                json=dict(request_payload),
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    text = (line or "").strip()
                     if not text:
                         continue
-                    if text == "[DONE]":
-                        break
-                event = _safe_parse_json(text)
-                if not isinstance(event, Mapping):
-                    continue
-                error_text = event.get("error")
-                if isinstance(error_text, str) and error_text.strip():
-                    raise RuntimeError(error_text.strip())
-                delta = _extract_delta_text(event)
-                if delta:
-                    yield delta
+                    if text.startswith("data:"):
+                        text = text[5:].strip()
+                        if not text:
+                            continue
+                        if text == "[DONE]":
+                            break
+                    event = _safe_parse_json(text)
+                    if not isinstance(event, Mapping):
+                        continue
+                    error_text = event.get("error")
+                    if isinstance(error_text, str) and error_text.strip():
+                        raise RuntimeError(error_text.strip())
+                    delta = _extract_delta_text(event)
+                    if delta:
+                        yield delta
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(_build_status_error_message(exc)) from exc
 
 
 def _extract_delta_text(event: Mapping[str, Any]) -> str:
