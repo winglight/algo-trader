@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
+from urllib.parse import urlparse, urlunparse
 
 try:  # pragma: no cover - optional dependency
     import redis.asyncio as redis_asyncio  # type: ignore[attr-defined]
@@ -46,6 +47,42 @@ def resolve_service_registry_host(
     if host.strip() in _LOCALHOST_VALUES:
         return docker_service_name
     return host
+
+
+def resolve_service_base_url(
+    base_url: str | None,
+    docker_service_name: str | None,
+    default_port: int | None = None,
+) -> str | None:
+    if not base_url or not docker_service_name:
+        return base_url
+    text = base_url.strip()
+    if not text:
+        return None
+    normalized = text
+    if "://" not in normalized:
+        normalized = f"http://{normalized}"
+    parsed = urlparse(normalized)
+    hostname = parsed.hostname
+    if not hostname:
+        return base_url
+    if not _is_docker_runtime() or hostname not in _LOCALHOST_VALUES:
+        return base_url
+    port = parsed.port
+    if port is None and default_port is not None:
+        port = int(default_port)
+    netloc = docker_service_name
+    if parsed.username or parsed.password:
+        userinfo = ""
+        if parsed.username:
+            userinfo = parsed.username
+        if parsed.password:
+            userinfo = f"{userinfo}:{parsed.password}" if userinfo else f":{parsed.password}"
+        netloc = f"{userinfo}@{netloc}"
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    updated = parsed._replace(netloc=netloc)
+    return urlunparse(updated)
 
 
 class RegistryResolutionError(RuntimeError):
