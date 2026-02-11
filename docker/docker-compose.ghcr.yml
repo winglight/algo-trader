@@ -29,6 +29,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
+    environment:
+      ACCOUNT_SERVICE_REGISTRY_RESTART_MODE: docker
+      ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-account
+      ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     restart: unless-stopped
     networks:
       default:
@@ -45,6 +49,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
+    environment:
+      ORDERS_SERVICE_REGISTRY_RESTART_MODE: docker
+      ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-orders
+      ORDERS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     restart: unless-stopped
     networks:
       default:
@@ -61,6 +69,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
+    environment:
+      MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE: docker
+      MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-market-data
+      MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     restart: unless-stopped
     networks:
       default:
@@ -77,6 +89,10 @@ services:
       - ../src/strategies:/app/src/strategies
       - ../config:/app/config
       - ../.env:/app/.env:ro
+    environment:
+      RISK_SERVICE_REGISTRY_RESTART_MODE: docker
+      RISK_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-risk
+      RISK_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     restart: unless-stopped
     networks:
       default:
@@ -95,6 +111,9 @@ services:
       - ../.env:/app/.env:ro
     environment:
       API_SERVICE_URL: http://backend:8000
+      STRATEGY_SERVICE_REGISTRY_RESTART_MODE: docker
+      STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy
+      STRATEGY_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     restart: unless-stopped
     depends_on:
       orders-service:

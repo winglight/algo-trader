@@ -28,6 +28,10 @@ services:
       - "8100:8100"
     volumes:
       - ../:/app
+    environment:
+      ACCOUNT_SERVICE_REGISTRY_RESTART_MODE: docker
+      ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-account
+      ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./scripts/run/backend.sh", "--no-reload", "account"]
     restart: unless-stopped
     networks:
@@ -44,6 +48,10 @@ services:
       - "8101:8101"
     volumes:
       - ../:/app
+    environment:
+      ORDERS_SERVICE_REGISTRY_RESTART_MODE: docker
+      ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-orders
+      ORDERS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./scripts/run/backend.sh", "--no-reload", "orders"]
     restart: unless-stopped
     networks:
@@ -60,6 +68,10 @@ services:
       - "8102:8102"
     volumes:
       - ../:/app
+    environment:
+      MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE: docker
+      MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-market-data
+      MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     restart: unless-stopped
     networks:
@@ -76,6 +88,10 @@ services:
       - "8103:8103"
     volumes:
       - ../:/app
+    environment:
+      RISK_SERVICE_REGISTRY_RESTART_MODE: docker
+      RISK_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-risk
+      RISK_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./scripts/run/backend.sh", "--no-reload", "risk"]
     restart: unless-stopped
     networks:
@@ -94,6 +110,9 @@ services:
       - ../:/app
     environment:
       API_SERVICE_URL: http://backend:8000
+      STRATEGY_SERVICE_REGISTRY_RESTART_MODE: docker
+      STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy
+      STRATEGY_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./scripts/run/backend.sh", "--no-reload", "strategy"]
     restart: unless-stopped
     depends_on:
