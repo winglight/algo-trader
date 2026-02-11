@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
@@ -77,6 +77,14 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.file_path = "src/strategies/buy_the_dip.py"
         self._register_parameters()
 
+    def _bootstrap_history_target(self) -> int:
+        indicator_need = max(
+            int(self.ma_slow_period),
+            int(self.cvd_window),
+            int(self.rsi_period) * 2,
+        ) + 20
+        return max(60, min(int(self.history_limit), indicator_need))
+
     async def on_start(self) -> None:
         """Initialize strategy and perform active history backfill."""
         await super().on_start()
@@ -98,7 +106,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             candles = self.get_candles(self.interval)
             current_count = len(candles)
 
-        required_history = self.history_limit
+        required_history = self._bootstrap_history_target()
         if current_count < required_history:
             self._telemetry_set_phase_status(
                 self._PHASE_SIGNALS,
@@ -117,17 +125,17 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             
             # Calculate time range
-            delta = self._interval_delta
+            delta = timedelta(minutes=1)
             now = datetime.now(timezone.utc)
             missing = required_history - current_count
-            start_time = _floor_timestamp(now - (delta * missing), delta)
+            start_time = _floor_timestamp(now - (self._interval_delta * missing), delta)
             
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval=self.interval,
+                interval="1m",
                 options={
-                    "interval": self.interval,
+                    "interval": "1m",
                     "start": start_time,
                     "end": now,
                 },
@@ -143,29 +151,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     ),
                     timeout=60.0,
                 )
-
-                # Fallback to IB if empty or insufficient
-                if not records or len(records) < required_history:
-                    self.logger.info(
-                        "Primary backfill insufficient, trying IB fallback",
-                        extra={
-                            "symbol": self.symbol,
-                            "have": len(records) if records else 0,
-                            "need": required_history
-                        }
-                    )
-                    ib_records = await asyncio.wait_for(
-                        self._load_history_records(
-                            request=request,
-                            start=start_time,
-                            end=now,
-                            interval=delta,
-                            force_ib=True,
-                        ),
-                        timeout=90.0,
-                    )
-                    if not records or (ib_records and len(ib_records) > len(records)):
-                        records = ib_records
                 
                 ingested_count = 0
                 if records:
@@ -364,10 +349,6 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             status_details={"symbol": self.symbol},
             timestamp=ts if isinstance(ts, datetime) else None,
         )
-
-        # 1. First, check for exits on the incoming candle (intraday high/low check)
-        # This ensures we respect SL/TP even if the bar hasn't closed yet or is just a partial update
-        self._maybe_execute_base_exit(candle)
 
         bar_end_dt = self._extract_candle_end(candle)
         bar_end = bar_end_dt.isoformat() if isinstance(bar_end_dt, datetime) else None

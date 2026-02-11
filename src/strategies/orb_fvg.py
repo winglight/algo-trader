@@ -116,6 +116,17 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         self.file_path = "src/strategies/orb_fvg.py"
         self._register_parameters()
 
+    def _bootstrap_history_target(self) -> int:
+        interval_minutes = max(1, int(self._interval_delta.total_seconds() // 60))
+        opening_range_bars = max(3, (int(self.opening_range_minutes) // interval_minutes) + 20)
+        liquidity_need = (
+            int(self.liquidity_lookback_bars)
+            if bool(self.enable_liquidity_filter)
+            else 0
+        )
+        indicator_need = max(opening_range_bars, liquidity_need, 120)
+        return max(80, min(int(self.history_limit), indicator_need))
+
     async def on_start(self) -> None:
         """Initialize strategy and perform active history backfill."""
         await super().on_start()
@@ -128,7 +139,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             candles = self.get_candles(self.interval)
             current_count = len(candles)
 
-        required_history = self.history_limit
+        required_history = self._bootstrap_history_target()
         if current_count < required_history:
             self.logger.info(
                 "Active backfill requested",
@@ -140,17 +151,17 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
             )
             
             # Calculate time range
-            delta = self._interval_delta
+            delta = timedelta(minutes=1)
             now = datetime.now(timezone.utc)
             missing = required_history - current_count
-            start_time = _floor_timestamp(now - (delta * missing), delta)
+            start_time = _floor_timestamp(now - (self._interval_delta * missing), delta)
             
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval=self.interval,
+                interval="1m",
                 options={
-                    "interval": self.interval,
+                    "interval": "1m",
                     "start": start_time,
                     "end": now,
                 },
@@ -170,32 +181,6 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 except asyncio.TimeoutError:
                     self.logger.warning("Backfill timed out")
                     records = []
-
-                # Fallback to IB if empty or insufficient
-                if not records or len(records) < missing:
-                    self.logger.info(
-                        "Primary backfill insufficient, trying IB fallback",
-                        extra={
-                            "symbol": self.symbol,
-                            "have": len(records) if records else 0,
-                            "need": missing
-                        }
-                    )
-                    try:
-                        ib_records = await asyncio.wait_for(
-                            self._load_history_records(
-                                request=request,
-                                start=start_time,
-                                end=now,
-                                interval=delta,
-                                force_ib=True,
-                            ),
-                            timeout=90.0,
-                        )
-                        if not records or (ib_records and len(ib_records) > len(records)):
-                            records = ib_records
-                    except asyncio.TimeoutError:
-                        self.logger.warning("IB Backfill timed out")
                 
                 ingested_count = 0
                 if records:

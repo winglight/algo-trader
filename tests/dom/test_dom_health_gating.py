@@ -31,3 +31,12 @@ async def test_health_check_skips_refresh_on_recent_filtered():
     await s._verify_dom_stream_health()
     assert facade.refresh_calls == 0
 
+
+@pytest.mark.asyncio
+async def test_recover_streams_does_not_raise_on_dom_path():
+    s = DOMSubscriptionStrategy(name="Dom1")
+    s.symbol = "ES"
+    s.active = True
+    s.enabled = True
+    s._restart_dom_listener_task = lambda: True
+    await s.recover_streams({"dom"}, reason="unit-test")

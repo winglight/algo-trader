@@ -233,6 +233,14 @@ class OrderRepository(BaseRepository):
             return True
         return "exec_id" in message and ("duplicate" in message or "unique" in message)
 
+    @staticmethod
+    def _is_duplicate_perm_id_error(exc: IntegrityError) -> bool:
+        origin = getattr(exc, "orig", None) or exc
+        message = str(origin).lower()
+        if "uq_orders_ib_perm_id" in message:
+            return True
+        return "ib_perm_id" in message and ("duplicate" in message or "unique" in message)
+
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
         fields = dict(fields)
         perm_value = None
@@ -270,6 +278,7 @@ class OrderRepository(BaseRepository):
         # Execute update and fetch in a single retry block to share the session connection
         delays = self._retry_policy.delays() or [0.0]
         attempt = 0
+        perm_conflict_cleared = False
         while True:
             try:
                 async with self.session_factory() as session:
@@ -282,6 +291,17 @@ class OrderRepository(BaseRepository):
                     if not rows:
                         return None
                     return OrderRecord.from_row(rows[0])
+            except IntegrityError as exc:
+                if perm_value and not perm_conflict_cleared and self._is_duplicate_perm_id_error(exc):
+                    perm_conflict_cleared = True
+                    await self._release_conflicting_perm_id(order_id, perm_value)
+                    continue
+                delay = delays[min(attempt, len(delays) - 1)]
+                attempt += 1
+                if attempt >= len(delays):
+                    raise
+                if delay:
+                    await asyncio.sleep(delay)
             except Exception:
                 delay = delays[min(attempt, len(delays) - 1)]
                 attempt += 1

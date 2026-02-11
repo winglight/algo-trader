@@ -414,7 +414,7 @@ get_port_pids() {
     while IFS= read -r pid; do
       [ -z "$pid" ] && continue
       port_pids+=("$pid")
-    done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
+    done < <(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | sort -u || true)
   elif command -v ss >/dev/null 2>&1; then
     while IFS= read -r pid; do
       [ -z "$pid" ] && continue
@@ -760,7 +760,7 @@ stop_services_by_port() {
     while IFS= read -r pid; do
       [ -z "$pid" ] && continue
       port_pids+=("$pid")
-    done < <(lsof -ti :"$port" 2>/dev/null || true)
+    done < <(get_port_pids "$port")
 
     if [ "${#port_pids[@]}" -eq 0 ]; then
       continue
@@ -1003,22 +1003,10 @@ stop_single_service() {
   fi
 
   if [ -n "$port" ]; then
-    if command -v lsof >/dev/null 2>&1; then
-      while IFS= read -r pid; do
-        [ -z "$pid" ] && continue
-        pids_to_stop+=("$pid")
-      done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
-    elif command -v ss >/dev/null 2>&1; then
-      while IFS= read -r line; do
-        case "$line" in
-          *":${port} "*)
-            if [[ "$line" =~ pid=([0-9]+) ]]; then
-              pids_to_stop+=("${BASH_REMATCH[1]}")
-            fi
-            ;;
-        esac
-      done < <(ss -ltnp 2>/dev/null || true)
-    fi
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      pids_to_stop+=("$pid")
+    done < <(get_port_pids "$port")
   fi
 
   local service_log=""
@@ -1192,23 +1180,10 @@ service_status() {
 
   local port_checked=0
   if [ "${#running_pids[@]}" -eq 0 ] && [ -n "$port" ]; then
-    if command -v lsof >/dev/null 2>&1; then
-      port_checked=1
-      while IFS= read -r pid; do
-        add_pid "$pid"
-      done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
-    elif command -v ss >/dev/null 2>&1; then
-      port_checked=1
-      while IFS= read -r line; do
-        case "$line" in
-          *":${port} "*)
-            if [[ "$line" =~ pid=([0-9]+) ]]; then
-              add_pid "${BASH_REMATCH[1]}"
-            fi
-            ;;
-        esac
-      done < <(ss -ltnp 2>/dev/null || true)
-    fi
+    port_checked=1
+    while IFS= read -r pid; do
+      add_pid "$pid"
+    done < <(get_port_pids "$port")
   fi
 
   if [ "${#running_pids[@]}" -gt 0 ]; then

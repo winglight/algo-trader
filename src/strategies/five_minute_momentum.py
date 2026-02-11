@@ -95,8 +95,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
 
     def __post_init__(self) -> None:
+        # Five-minute momentum always consumes 1m source bars and aggregates locally.
+        # Persisted interval values can drift via UI updates; force the runtime source interval.
+        self.interval = "1m"
         self.intervals = ["1m", "5m", "1h"]
         super().__post_init__()
+        self.interval = "1m"
+        self.intervals = ["1m", "5m", "1h"]
         
         exit_config = getattr(self, "exit_config", None)
         if exit_config is None:
@@ -132,7 +137,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def _setup_state(self) -> None:
         symbol = (self.symbol or "").upper()
-        token = normalize_interval_token(self.interval) or "1m"
+        token = "1m"
         unit = token[-1]
         try:
             value = int(token[:-1])
@@ -178,6 +183,18 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "default": symbol_default,
                 "label": "Symbol",
                 "allow_null": True,
+            },
+            "interval": {
+                "type": "str",
+                "default": "1m",
+                "readonly": True,
+                "label": "Source Interval",
+            },
+            "intervals": {
+                "type": "list",
+                "default": ["1m", "5m", "1h"],
+                "readonly": True,
+                "label": "Subscribed Intervals",
             },
             "default_quantity": {
                 "type": "int",
@@ -375,7 +392,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         applied = super().apply_parameter_updates(updates)
-        if "interval" in applied or "symbol" in applied:
+        if "interval" in updates or "intervals" in updates:
+            self.interval = "1m"
+            self.intervals = ["1m", "5m", "1h"]
+            self._refresh_interval_state()
+            applied["interval"] = self.interval
+            applied["intervals"] = list(self.intervals)
+        if "interval" in applied or "intervals" in applied or "symbol" in applied:
             self._setup_state()
         if any(key.startswith("liquidity_") for key in applied) or "enable_liquidity_filter" in applied:
             self._configure_liquidity_filter()
@@ -601,9 +624,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
-        # Check base exit first (High/Low check on 1m bars)
-        self._maybe_execute_base_exit(candle)
-
         self.logger.debug("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
@@ -677,6 +697,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             await self._process_hourly(hour)
 
     def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
+        interval = normalize_interval_token(candle.get("interval")) or normalize_interval_token(
+            candle.get("timeframe")
+        )
+        # Evaluate exits only on closed 5m candles so ATR/SL/TP stay aligned
+        # with the strategy signal timeframe.
+        if interval != "5m":
+            return
         was_dispatched = getattr(self, "_base_exit_dispatched", False)
         super()._maybe_execute_base_exit(candle)
         now_dispatched = getattr(self, "_base_exit_dispatched", False)
@@ -816,24 +843,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         )
                     except asyncio.TimeoutError:
                          pass
-
-            if not records or len(records) < min_bars:
-                try:
-                    ib_records = await asyncio.wait_for(
-                        self._load_history_records(
-                            request=request,
-                            start=start,
-                            end=now,
-                            interval=delta,
-                            config=config,
-                            force_ib=True,
-                        ),
-                        timeout=90.0
-                    )
-                    if not records or (ib_records and len(ib_records) > len(records)):
-                        records = ib_records
-                except asyncio.TimeoutError:
-                    self.logger.warning("IB Backfill timed out for %s", timeframe)
 
             if not records:
                 self._last_backfill_error[timeframe] = "empty_history"
@@ -1041,11 +1050,18 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         exit_config = getattr(self, "exit_config", None)
         mode = getattr(exit_config, "mode", ExitMode.NONE)
         if mode != ExitMode.FIXED_RR:
+            bar_for_exit = bar
+            if mode in {ExitMode.ATR, ExitMode.TRAILING_ATR} and isinstance(bar, Mapping):
+                bar_interval = normalize_interval_token(bar.get("interval")) or normalize_interval_token(
+                    bar.get("timeframe")
+                )
+                if bar_interval != "5m":
+                    bar_for_exit = None
             return super().evaluate_exit_signal(
                 position=position,
                 entry_price=entry_price,
                 account_equity=account_equity,
-                bar=bar,
+                bar=bar_for_exit,
                 is_dom=is_dom,
             )
         if self._active_stop_loss is None and self._active_take_profit is None:
@@ -1104,7 +1120,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             ts = candle.get("end")
         except Exception:
             ts = None
-        # self._maybe_exit(candle) - Removed: using base exit on 1m bars
+        self._maybe_execute_base_exit(candle)
         
         # Log successful processing to verify data flow
         if ema21 is not None and ema50 is not None and ema200 is not None:
