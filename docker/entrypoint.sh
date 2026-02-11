@@ -55,7 +55,9 @@ load_env_file() {
             fi
         fi
         if [ -n "$key" ]; then
-            export "$key=$value"
+            if [ -z "${!key+x}" ]; then
+                export "$key=$value"
+            fi
         fi
     done <"$env_path"
 }

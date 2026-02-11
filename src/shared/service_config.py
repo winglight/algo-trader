@@ -157,7 +157,8 @@ class ServiceConfigResolver:
 
     def _build_config(self, url: str | None) -> ResolvedServiceConfig:
         metadata_url, metadata_prefix, metadata_channels = _extract_config(self._last_instance)
-        base_url = metadata_url or normalize_service_url(url) or self._explicit_base_url
+        resolved_url = normalize_service_url(url)
+        base_url = resolved_url or metadata_url or self._explicit_base_url
         channel_prefix = (
             metadata_prefix if metadata_prefix is not None else self._explicit_channel_prefix
         )
