@@ -346,7 +346,6 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY": (
             defaults.service_discovery_registry_key
         ),
-        "STRATEGY_ORDERS_SERVICE_NAME": defaults.orders_service_name,
         "STRATEGY_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
         "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
         "STRATEGY_ACCOUNT_POSITIONS_CHANNEL": defaults.account_positions_channel,
@@ -622,9 +621,7 @@ def load_strategy_service_settings(
         )
     )
     if orders_service_base_url_raw is None:
-        orders_service_base_url_raw = (
-            defaults.orders_service_base_url or "http://127.0.0.1:8101"
-        )
+        orders_service_base_url_raw = defaults.orders_service_base_url
     orders_service_base_url = (
         orders_service_base_url_raw.rstrip("/") if orders_service_base_url_raw else None
     )
