@@ -181,8 +181,12 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 # Handle list return from _ingest_bar_payload
                                 closed_events = closed if isinstance(closed, list) else [closed]
                                 for event in closed_events:
+                                    if not isinstance(event, Mapping):
+                                        continue
                                     with self._candles_lock:
                                         target = self.get_candles(self.interval)
+                                        while target and not isinstance(target[-1], Mapping):
+                                            target.pop()
                                         # Avoid duplicates based on end time
                                         if not target or target[-1].get("end") != event.get("end"):
                                             target.append(event)
@@ -440,9 +444,19 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                             # Ingest into base class logic
                             closed = self._ingest_bar_payload(item)
                             if closed:
-                                 with self._candles_lock:
-                                     self._candles[self.interval].append(closed)
-                                 ingested_count += 1
+                                closed_events = closed if isinstance(closed, list) else [closed]
+                                for event in closed_events:
+                                    if not isinstance(event, Mapping):
+                                        continue
+                                    with self._candles_lock:
+                                        target = self.get_candles(self.interval)
+                                        while target and not isinstance(target[-1], Mapping):
+                                            target.pop()
+                                        if target and target[-1].get("end") == event.get("end"):
+                                            target[-1] = event
+                                        else:
+                                            target.append(event)
+                                    ingested_count += 1
                     
                     self.logger.info(
                         "BuyTheDip backfilled history",
