@@ -419,7 +419,10 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                                 continue
                             closed = self._ingest_bar_payload(item)
                             if closed is not None:
-                                aggregated.append(closed)
+                                closed_events = closed if isinstance(closed, list) else [closed]
+                                for event in closed_events:
+                                    if isinstance(event, Mapping):
+                                        aggregated.append(event)
                         leftovers = self._flush_unified_bucket(close_partial=True)
                         if leftovers:
                             aggregated.extend(leftovers)

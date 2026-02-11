@@ -2989,6 +2989,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
             with self._candles_lock:
                 target_deque = self.get_candles(interval_hint)
+                while target_deque and not isinstance(target_deque[-1], Mapping):
+                    target_deque.pop()
                 if target_deque:
                     last = target_deque[-1]
                     if last.get("end") == normalised.get("end"):
@@ -3488,7 +3490,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 continue
             closed = self._ingest_bar_payload(item)
             if closed is not None:
-                aggregated.append(closed)
+                closed_events = closed if isinstance(closed, list) else [closed]
+                for event in closed_events:
+                    if isinstance(event, Mapping):
+                        aggregated.append(event)
         leftovers = self._flush_unified_bucket(close_partial=True)
         if leftovers:
             aggregated.extend(leftovers)
