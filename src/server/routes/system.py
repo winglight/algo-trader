@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
+import httpx
 
 from src.server.documentation import ServiceDocsAggregator
 from src.server.logs import (
@@ -17,6 +19,76 @@ from src.server.logs import (
 )
 
 router = APIRouter(prefix="/system", tags=["system"])
+
+
+def _is_docker_runtime() -> bool:
+    if Path("/.dockerenv").exists():
+        return True
+    cgroup_path = Path("/proc/1/cgroup")
+    if not cgroup_path.exists():
+        return False
+    try:
+        content = cgroup_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    lowered = content.lower()
+    return "docker" in lowered or "containerd" in lowered
+
+
+def _is_local_compose_runtime() -> bool:
+    return Path("/app/.git").exists()
+
+
+def _format_runtime_display(started_at: datetime) -> str:
+    return started_at.astimezone().strftime("%m-%d %H:%M")
+
+
+def _extract_image_tag(image_ref: str) -> str | None:
+    if not image_ref:
+        return None
+    ref = image_ref.strip()
+    if not ref:
+        return None
+    if "@" in ref:
+        ref = ref.split("@", 1)[0].strip()
+    if ":" not in ref:
+        return None
+    if "/" in ref and ref.rsplit("/", 1)[-1].count(":") == 0:
+        return None
+    tag = ref.rsplit(":", 1)[-1].strip()
+    return tag or None
+
+
+async def _fetch_container_image_tag() -> str | None:
+    socket_path = Path("/var/run/docker.sock")
+    if not socket_path.exists():
+        return None
+    container_id = os.environ.get("HOSTNAME")
+    if not container_id:
+        return None
+    transport = httpx.AsyncHTTPTransport(uds=str(socket_path))
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://docker") as client:
+            response = await client.get(f"/containers/{container_id}/json")
+    except Exception:
+        return None
+    if response.status_code >= 400:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    image_ref = None
+    config = payload.get("Config")
+    if isinstance(config, dict):
+        image_ref = config.get("Image")
+    if not image_ref:
+        image_ref = payload.get("Image")
+    if not isinstance(image_ref, str):
+        return None
+    return _extract_image_tag(image_ref)
 
 
 def _normalize_module_param(value: str | None) -> list[str] | None:
@@ -74,10 +146,21 @@ def _prepare_log_readers(logging_config, module_param: str | None) -> list[tuple
 async def system_info(request: Request) -> dict:
     settings = request.app.state.settings
     discovery_snapshot = getattr(request.app.state, "service_discovery_snapshot", None)
+    started_at = getattr(request.app.state, "started_at", None)
+    if not isinstance(started_at, datetime):
+        started_at = datetime.now(timezone.utc)
+    display_version = settings.version
+    if _is_docker_runtime() and _is_local_compose_runtime():
+        display_version = _format_runtime_display(started_at)
+    elif _is_docker_runtime():
+        image_tag = await _fetch_container_image_tag()
+        if image_tag:
+            display_version = image_tag
 
     return {
         "name": settings.app_name,
         "version": settings.version,
+        "display_version": display_version,
         "debug": settings.debug,
         "docs_url": settings.docs_url,
         "redoc_url": settings.redoc_url,
