@@ -19,6 +19,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_base_url,
     resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
@@ -167,8 +168,10 @@ def _default_content() -> str:
         "STRATEGY_PREDICTIVE_FUSION_CONFIDENCE_THRESHOLD": service_settings.predictive.fusion_defaults.confidence_threshold,
         "STRATEGY_PREDICTIVE_FUSION_ENABLE_NEWS_FEATURES": service_settings.predictive.fusion_defaults.enable_news_features,
         "STRATEGY_PREDICTIVE_FUSION_NEWS_MODEL_VERSION": service_settings.predictive.fusion_defaults.news_model_version or "",
-        "STRATEGY_MARKET_DATA_BASE_URL": (
-            service_settings.market_data_rest_base_url or "http://127.0.0.1:8102"
+        "STRATEGY_MARKET_DATA_BASE_URL": resolve_service_base_url(
+            service_settings.market_data_rest_base_url or "http://127.0.0.1:8102",
+            "market-data-service",
+            8102,
         ),
         "STRATEGY_MARKET_DATA_SYMBOLS": market_data_symbols,
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.market_data_dom_throttle_seconds,
