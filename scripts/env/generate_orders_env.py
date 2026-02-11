@@ -20,6 +20,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -61,7 +62,10 @@ def _default_content() -> str:
         "ORDERS_SERVICE_REGISTRY_ENABLED": orders_settings.service_registry_enabled,
         "ORDERS_SERVICE_REGISTRY_NAME": orders_settings.service_registry_name,
         "ORDERS_SERVICE_REGISTRY_SCHEME": orders_settings.service_registry_scheme,
-        "ORDERS_SERVICE_REGISTRY_HOST": orders_settings.service_registry_host,
+        "ORDERS_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            orders_settings.service_registry_host,
+            "orders-service",
+        ),
         "ORDERS_SERVICE_REGISTRY_PORT": orders_settings.service_registry_port,
         "ORDERS_SERVICE_REGISTRY_URL": orders_settings.service_registry_url or "",
         "ORDERS_SERVICE_REGISTRY_KEY": orders_settings.service_registry_key,

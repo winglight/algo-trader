@@ -29,6 +29,7 @@ from scripts.env._env_shared import (  # noqa: E402
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -84,7 +85,10 @@ def build_env_config() -> tuple[dict[str, str], Mapping[str, str]]:
         "AI_MODEL_OPS_SERVICE_REGISTRY_ENABLED": settings.service_registry.enabled,
         "AI_MODEL_OPS_SERVICE_REGISTRY_NAME": settings.service_registry.name,
         "AI_MODEL_OPS_SERVICE_REGISTRY_SCHEME": settings.service_registry.scheme,
-        "AI_MODEL_OPS_SERVICE_REGISTRY_HOST": settings.service_registry.host,
+        "AI_MODEL_OPS_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            settings.service_registry.host,
+            "ai-model-ops-api",
+        ),
         "AI_MODEL_OPS_SERVICE_REGISTRY_REMOTE_IP": settings.service_registry.remote_ip or "",
         "AI_MODEL_OPS_SERVICE_REGISTRY_PORT": settings.service_registry.port,
         "AI_MODEL_OPS_SERVICE_REGISTRY_URL": settings.service_registry.url or "",

@@ -20,6 +20,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -128,7 +129,10 @@ def _default_content() -> str:
         "MARKET_DATA_SERVICE_REGISTRY_ENABLED": api_settings.service_registry_enabled,
         "MARKET_DATA_SERVICE_REGISTRY_NAME": api_settings.service_registry_name,
         "MARKET_DATA_SERVICE_REGISTRY_SCHEME": api_settings.service_registry_scheme,
-        "MARKET_DATA_SERVICE_REGISTRY_HOST": api_settings.service_registry_host,
+        "MARKET_DATA_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            api_settings.service_registry_host,
+            "market-data-service",
+        ),
         "MARKET_DATA_SERVICE_REGISTRY_PORT": api_settings.service_registry_port,
         "MARKET_DATA_SERVICE_REGISTRY_URL": api_settings.service_registry_url or "",
         "MARKET_DATA_SERVICE_REGISTRY_KEY": api_settings.service_registry_key,
