@@ -85,6 +85,8 @@ class AppSettings:
     service_status_refresh_interval: float = 30.0
     metrics_queue_poll_interval: float = 5.0
     service_restart_timeout: float = 120.0
+    ib_gateway_docker_container: str | None = None
+    ib_gateway_docker_host: str | None = None
     market_data_path: str = "data/market-data"
     market_data_preferred_symbol: str | None = None
     backfill_queue_name: str | None = None
@@ -663,6 +665,20 @@ def load_app_settings(
     )
     if service_restart_timeout <= 0:
         service_restart_timeout = defaults.service_restart_timeout
+    ib_gateway_docker_container = (
+        env.get(
+            "IB_GATEWAY_DOCKER_CONTAINER",
+            defaults.ib_gateway_docker_container or "",
+        )
+        or None
+    )
+    ib_gateway_docker_host = (
+        env.get(
+            "IB_GATEWAY_DOCKER_HOST",
+            defaults.ib_gateway_docker_host or "",
+        )
+        or None
+    )
     service_discovery_enabled = env.get(
         "SERVICE_DISCOVERY_ENABLED",
         str(defaults.service_discovery_enabled),
@@ -828,6 +844,8 @@ def load_app_settings(
         service_status_refresh_interval=service_status_refresh_interval,
         metrics_queue_poll_interval=metrics_queue_poll_interval,
         service_restart_timeout=service_restart_timeout,
+        ib_gateway_docker_container=ib_gateway_docker_container,
+        ib_gateway_docker_host=ib_gateway_docker_host,
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
         market_data_path=env.get("MARKET_DATA_PATH", defaults.market_data_path),
