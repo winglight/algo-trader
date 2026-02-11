@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -25,6 +27,7 @@ LOGGER = logging.getLogger(__name__)
 _DEFAULT_MARKET_TIMEZONE = "America/New_York"
 _MARKET_OPEN_TIME = time(9, 30)
 _MARKET_CLOSE_TIME = time(16, 0)
+_METADATA_KEYS = ("instrumentTypes", "locationCodes", "scanCodes", "filterDefinitions")
 
 
 def _normalise_text(value: Any) -> str | None:
@@ -286,6 +289,61 @@ def _parse_scanner_metadata(raw: str | None) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def _metadata_has_options(payload: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(payload.get(key), list) and len(payload.get(key) or []) > 0
+        for key in _METADATA_KEYS
+    )
+
+
+def _extract_metadata_lists(payload: Mapping[str, Any]) -> dict[str, list[Any]]:
+    def _list_or_empty(value: Any) -> list[Any]:
+        if isinstance(value, list):
+            return list(value)
+        return []
+
+    return {
+        "instrumentTypes": _list_or_empty(
+            payload.get("instrumentTypes", payload.get("instruments"))
+        ),
+        "locationCodes": _list_or_empty(
+            payload.get("locationCodes", payload.get("locations"))
+        ),
+        "scanCodes": _list_or_empty(
+            payload.get("scanCodes", payload.get("scan_codes"))
+        ),
+        "filterDefinitions": _list_or_empty(
+            payload.get("filterDefinitions", payload.get("filters"))
+        ),
+    }
+
+
+def _load_scanner_metadata_fallback() -> tuple[dict[str, Any], Any] | None:
+    root = Path(__file__).resolve().parents[2]
+    candidate_paths = (
+        root / "config" / "scanner_metadata_fallback.json",
+        root / "src" / "config" / "scanner_metadata_fallback.json",
+    )
+    for path in candidate_paths:
+        if not path.exists():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            LOGGER.debug(
+                "Failed to parse scanner metadata fallback file: %s",
+                path,
+                exc_info=True,
+            )
+            continue
+        if not isinstance(payload, Mapping):
+            continue
+        parsed = _extract_metadata_lists(payload)
+        if _metadata_has_options(parsed):
+            return parsed, payload
+    return None
+
+
 def _split_scanner_profile(
     profile: Mapping[str, Any],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -429,43 +487,69 @@ class ScreenerService:
                 LOGGER.debug("Failed to close screener market data client", exc_info=True)
 
     async def get_metadata(self) -> dict[str, Any]:
-        def _build_payload(source: str, raw: str | None) -> dict[str, Any]:
-            parsed = _parse_scanner_metadata(raw)
+        def _build_payload(
+            source: str,
+            raw: str | Mapping[str, Any] | None,
+            parsed: Mapping[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            resolved = (
+                dict(parsed)
+                if parsed is not None
+                else _parse_scanner_metadata(raw if isinstance(raw, str) else None)
+            )
             payload = {"source": source, "metadata": raw}
-            payload.update(parsed)
+            payload.update(resolved)
             return payload
+
+        fallback_payload = _load_scanner_metadata_fallback()
+        fallback_parsed = fallback_payload[0] if fallback_payload else None
+        fallback_raw = fallback_payload[1] if fallback_payload else None
 
         if self._metadata_cache_path:
             try:
                 with open(self._metadata_cache_path, "r", encoding="utf-8") as handle:
                     cached = handle.read()
                 if cached:
-                    return _build_payload("cache", cached)
+                    cached_parsed = _parse_scanner_metadata(cached)
+                    if _metadata_has_options(cached_parsed):
+                        return _build_payload("cache", cached, parsed=cached_parsed)
             except FileNotFoundError:
                 pass
             except Exception:
                 LOGGER.debug("Failed to read screener metadata cache", exc_info=True)
-        
-        if self._market_data_client is None:
-             # Fallback or error if market data service is required but not available?
-             # Given user instruction, we should rely on MarketDataService.
-             # If client is None, we can't do anything.
-             LOGGER.error("MarketDataServiceClient not initialized, cannot fetch scanner metadata")
-             return _build_payload("error", None)
 
+        if self._market_data_client is None:
+            LOGGER.error("MarketDataServiceClient not initialized, cannot fetch scanner metadata")
+            if fallback_parsed is not None and fallback_raw is not None:
+                return _build_payload("fallback", fallback_raw, parsed=fallback_parsed)
+            return _build_payload("error", None)
+
+        metadata: str | None = None
         try:
             metadata = await self._market_data_client.get_scanner_parameters()
         except Exception:
-             LOGGER.exception("Failed to fetch scanner parameters from market data service")
-             return _build_payload("error", None)
-             
-        if self._metadata_cache_path and metadata:
-            try:
-                with open(self._metadata_cache_path, "w", encoding="utf-8") as handle:
-                    handle.write(metadata)
-            except Exception:
-                LOGGER.debug("Failed to write screener metadata cache", exc_info=True)
-        return _build_payload("market_data_service", metadata)
+            LOGGER.exception("Failed to fetch scanner parameters from market data service")
+
+        if metadata:
+            parsed_metadata = _parse_scanner_metadata(metadata)
+            if _metadata_has_options(parsed_metadata):
+                if self._metadata_cache_path:
+                    try:
+                        with open(self._metadata_cache_path, "w", encoding="utf-8") as handle:
+                            handle.write(metadata)
+                    except Exception:
+                        LOGGER.debug("Failed to write screener metadata cache", exc_info=True)
+                return _build_payload("market_data_service", metadata, parsed=parsed_metadata)
+            LOGGER.warning(
+                "Scanner metadata fetched but parsed options are empty, falling back to static metadata"
+            )
+
+        if fallback_parsed is not None and fallback_raw is not None:
+            return _build_payload("fallback", fallback_raw, parsed=fallback_parsed)
+
+        if metadata:
+            return _build_payload("market_data_service", metadata)
+        return _build_payload("error", None)
 
     async def run_screener(
         self, strategy_id: int, *, manual: bool = False

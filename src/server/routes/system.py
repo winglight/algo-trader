@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
 
+from src.common.ib_gateway import IBGatewaySettings
 from src.server.documentation import ServiceDocsAggregator
 from src.server.logs import (
     AggregateLogReader,
@@ -164,6 +166,32 @@ async def _docker_container_action(
         "status_code": response.status_code,
         "detail": detail,
     }
+
+
+async def _probe_tcp(host: str, port: int, timeout: float) -> bool:
+    if not host or port <= 0:
+        return False
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host=host, port=port),
+            timeout=timeout,
+        )
+    except Exception:
+        return False
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except Exception:
+        pass
+    return True
+
+
+async def _probe_ib_gateway(timeout: float) -> bool | None:
+    try:
+        settings = IBGatewaySettings.from_env()
+    except Exception:
+        return None
+    return await _probe_tcp(settings.host, settings.port, timeout)
 
 
 async def _fetch_container_image_tag() -> str | None:
@@ -498,9 +526,17 @@ async def runtime_status(request: Request) -> dict[str, object]:
 
     ib_payload: dict[str, object]
     if ib_container:
-        ib_payload = await _fetch_container_status(
-            host=ib_host, container_id=ib_container, timeout=timeout
-        )
+        try:
+            ib_payload = await _fetch_container_status(
+                host=ib_host, container_id=ib_container, timeout=timeout
+            )
+        except Exception:
+            ib_payload = {
+                "container": ib_container,
+                "running": None,
+                "exists": False,
+                "status": "unknown",
+            }
     else:
         ib_payload = {
             "container": None,
@@ -508,6 +544,15 @@ async def runtime_status(request: Request) -> dict[str, object]:
             "exists": False,
             "status": None,
         }
+
+    if ib_container and (
+        ib_payload.get("running") is None or not ib_payload.get("exists")
+    ):
+        probe = await _probe_ib_gateway(timeout=timeout)
+        if probe is not None:
+            ib_payload["running"] = probe
+            ib_payload["exists"] = bool(ib_payload.get("exists") or probe)
+            ib_payload["status"] = "reachable" if probe else "unreachable"
 
     return {"app": app_payload, "ib_gateway": ib_payload}
 
