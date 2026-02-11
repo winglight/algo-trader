@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass, field
-from datetime import date, datetime, time as dtime, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from statistics import mean
 from typing import Any, Dict, Iterable, Mapping, Sequence
 
@@ -641,6 +641,14 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._configure_liquidity_filter()
         self._register_parameters()
 
+    def _bootstrap_history_target(self) -> int:
+        indicator_need = max(
+            int(self.atr_length) * 4,
+            int(self.volume_ma_length) * 4,
+            120,
+        )
+        return max(80, min(int(self.history_limit), indicator_need))
+
     async def on_start(self) -> None:
         """Initialize strategy and perform active history backfill."""
         await super().on_start()
@@ -653,7 +661,7 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             candles = self.get_candles(self.interval)
             current_count = len(candles)
 
-        required_history = self.history_limit
+        required_history = self._bootstrap_history_target()
         if current_count < required_history:
             self.logger.info(
                 "Active backfill requested",
@@ -665,17 +673,17 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             
             # Calculate time range
-            delta = self._interval_delta
+            delta = timedelta(minutes=1)
             now = datetime.now(timezone.utc)
             missing = required_history - current_count
-            start_time = _floor_timestamp(now - (delta * missing), delta)
+            start_time = _floor_timestamp(now - (self._interval_delta * missing), delta)
             
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval=self.interval,
+                interval="1m",
                 options={
-                    "interval": self.interval,
+                    "interval": "1m",
                     "start": start_time,
                     "end": now,
                 },
@@ -691,29 +699,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     ),
                     timeout=60.0,
                 )
-
-                # Fallback to IB if empty or insufficient
-                if not records or len(records) < required_history:
-                    self.logger.info(
-                        "Primary backfill insufficient, trying IB fallback",
-                        extra={
-                            "symbol": self.symbol,
-                            "have": len(records) if records else 0,
-                            "need": required_history
-                        }
-                    )
-                    ib_records = await asyncio.wait_for(
-                        self._load_history_records(
-                            request=request,
-                            start=start_time,
-                            end=now,
-                            interval=delta,
-                            force_ib=True,
-                        ),
-                        timeout=90.0,
-                    )
-                    if not records or (ib_records and len(ib_records) > len(records)):
-                        records = ib_records
                 
                 ingested_count = 0
                 if records:
@@ -1114,10 +1099,6 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         if close_time is None:
             return
-
-        # 1. First, check for exits on the incoming candle (intraday high/low check)
-        # This ensures we respect SL/TP even if the bar hasn't closed yet or is just a partial update
-        self._maybe_execute_base_exit(candle)
 
         # Add regular status heartbeat to clear "awaiting_data"
         self._telemetry_set_phase_status(

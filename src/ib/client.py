@@ -298,7 +298,9 @@ class IBAsyncClient:
                 return
 
             self._settings.validate()
-            base_client_id = self._settings.client_id
+            base_client_id = self._client_id
+            if base_client_id < 0:
+                base_client_id = self._settings.client_id
             candidate_queue: deque[int] = deque()
             seen_ids: set[int] = set()
 
@@ -312,6 +314,8 @@ class IBAsyncClient:
             enqueue(base_client_id)
             for fallback in getattr(self._settings, "client_id_fallbacks", ()):
                 enqueue(fallback)
+            if base_client_id != self._settings.client_id:
+                enqueue(self._settings.client_id)
 
             attempts: list[int] = []
             last_exc: Exception | None = None
@@ -399,9 +403,9 @@ class IBAsyncClient:
                 self._loop = asyncio.get_running_loop()
                 self._connected.set()
                 self._connected_since = datetime.now(timezone.utc)
+                self._client_id = client_id
                 self._notify_connection_state("connected")
                 self._pending_reconnect_reason = None
-                self._client_id = client_id
                 if self._trade_update_handler is not None:
                     self._install_order_listeners(ib)
 
@@ -551,12 +555,7 @@ class IBAsyncClient:
             lowered_exc = text.lower()
             if "client id" in lowered_exc and "in use" in lowered_exc:
                 return True
-        
-        # Automatically retry on common connection failures which might mask a client ID conflict
-        # (e.g. peer closed connection immediately)
-        if isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError)):
-            return True
-            
+
         return False
 
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
@@ -1149,13 +1148,17 @@ class IBAsyncClient:
             for bar in bars:
                 result.append(_build_historical_bar(bar))
             return result
+        timeout_exc: asyncio.TimeoutError | None = None
         for attempt in range(2):
             try:
                 return await self._run_with_ib_async(fetch)
-            except asyncio.TimeoutError:
-                await self.reconnect(reason="timeout:reqHistoricalData")
+            except asyncio.TimeoutError as exc:
+                timeout_exc = exc
+                if attempt == 1:
+                    break
+                await asyncio.sleep(0.2 * (attempt + 1))
                 continue
-        raise IBMarketDataError("Failed to fetch historical bars")
+        raise IBMarketDataError("Failed to fetch historical bars") from timeout_exc
 
     async def get_historical_ticks(
         self,
@@ -1241,20 +1244,26 @@ class IBAsyncClient:
             return await asyncio.wait_for(request, timeout=timeout)
 
         bars: Any | None = None
+        last_exc: Exception | None = None
         for attempt in range(2):
             try:
                 bars = await self._run_with_ib_async(subscribe)
                 break
             except asyncio.TimeoutError as exc:
-                await self.reconnect(reason="timeout:reqHistoricalDataLive")
+                last_exc = exc
                 if attempt == 1:
                     raise IBMarketDataError("Failed to subscribe to historical bars") from exc
+                await asyncio.sleep(0.2 * (attempt + 1))
                 continue
             except Exception as exc:  # pragma: no cover - network failure
+                last_exc = exc
                 if attempt == 1:
                     raise IBMarketDataError("Failed to subscribe to historical bars") from exc
-                await self.reconnect(reason="subscribe_failure")
+                await asyncio.sleep(0.2 * (attempt + 1))
                 continue
+
+        if bars is None:
+            raise IBMarketDataError("Failed to subscribe to historical bars") from last_exc
 
         if emit_history:
             for bar in list(bars):

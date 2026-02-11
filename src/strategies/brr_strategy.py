@@ -6,7 +6,7 @@ import time
 import collections
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
 from src.common.market_data import MinuteBarAggregator, normalize_interval_token
@@ -176,6 +176,24 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         trend_interval = "15m" if entry_interval == "1m" else "30m"
         return entry_interval, trend_interval
 
+    def _bootstrap_source_history_target(self) -> int:
+        entry_interval, trend_interval = self._resolve_mode_intervals()
+        trend_trackers = self._trend_trackers.get(trend_interval) or {}
+        trend_period = max(trend_trackers.keys(), default=50)
+        trend_warmup_bars = trend_period + 20
+        trend_multiplier = 30 if trend_interval == "30m" else 15
+        trend_source_bars = trend_warmup_bars * trend_multiplier
+
+        entry_warmup_bars = max(
+            int(self.level_lookback) + int(self.retest_window) + int(self.rejection_window) + 20,
+            120,
+        )
+        entry_multiplier = 5 if entry_interval == "5m" else 1
+        entry_source_bars = entry_warmup_bars * entry_multiplier
+
+        baseline = max(trend_source_bars, entry_source_bars)
+        return max(300, min(int(self.history_limit), baseline))
+
     async def on_start(self) -> None:
         """Initialize strategy and perform active history backfill."""
         await super().on_start()
@@ -183,15 +201,12 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if self._history_replay_in_progress:
             return
 
-        # Active history retrieval (Backfill)
-        # BRR aggregates from 1m to mode-specific intervals
-        # We need enough 1m history to fill the aggregators and history buffers
-        # Max history is history_limit (6000) or determined by needs
-        
         entry_interval, trend_interval = self._resolve_mode_intervals()
-        required_history = self.history_limit
+        required_history = self._bootstrap_source_history_target()
+        entry_multiplier = 5 if entry_interval == "5m" else 1
         with self._candles_lock:
-            current_count = len(self._history.get(entry_interval, []))
+            current_entry_bars = len(self._history.get(entry_interval, []))
+        current_count = current_entry_bars * entry_multiplier
 
         if current_count < required_history:
             self.logger.info(
@@ -199,12 +214,13 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 extra={
                     "current": current_count,
                     "required": required_history,
+                    "entry_interval": entry_interval,
                     "symbol": self.symbol,
                 },
             )
             
             # Calculate time range
-            delta = _interval_to_delta("1m")
+            delta = timedelta(minutes=1)
             now = datetime.now(timezone.utc)
             missing = required_history - current_count
             start_time = _floor_timestamp(now - (delta * missing), delta)
@@ -212,9 +228,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval=self.interval,
+                interval="1m",
                 options={
-                    "interval": self.interval,
+                    "interval": "1m",
                     "start": start_time,
                     "end": now,
                 },
@@ -230,29 +246,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     ),
                     timeout=60.0,
                 )
-
-                # Fallback to IB if empty or insufficient
-                if not records or len(records) < missing:
-                    self.logger.info(
-                        "Primary backfill insufficient, trying IB fallback",
-                        extra={
-                            "symbol": self.symbol,
-                            "have": len(records) if records else 0,
-                            "need": missing
-                        }
-                    )
-                    ib_records = await asyncio.wait_for(
-                        self._load_history_records(
-                            request=request,
-                            start=start_time,
-                            end=now,
-                            interval=delta,
-                            force_ib=True,
-                        ),
-                        timeout=90.0,
-                    )
-                    if not records or (ib_records and len(ib_records) > len(records)):
-                        records = ib_records
                 
                 ingested_count = 0
                 if records:

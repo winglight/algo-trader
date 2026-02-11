@@ -2754,7 +2754,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             for item in (self.intervals or [self.interval])
         }
         source_intervals = set(self._resolve_subscription_intervals())
-        dated_candidates: list[tuple[datetime, str, Mapping[str, Any]]] = []
+        dated_candidates: list[tuple[datetime, str, Mapping[str, Any], bool]] = []
         saw_open_candidate = False
         skip_reason: str | None = None
         skip_details: dict[str, Any] = {}
@@ -2878,7 +2878,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     "guard_seconds": guard_seconds,
                 }
                 continue
-            dated_candidates.append((end_ts, interval_hint, candidate))
+            candidate_is_snapshot = bool(candidate.get("is_snapshot")) or payload_is_snapshot
+            dated_candidates.append((end_ts, interval_hint, candidate, candidate_is_snapshot))
 
         if not dated_candidates:
             if saw_open_candidate:
@@ -2946,7 +2947,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
 
         ordered = sorted(dated_candidates, key=lambda item: item[0])
-        for end_ts, interval_hint, candidate in ordered:
+        for end_ts, interval_hint, candidate, is_snapshot_candidate in ordered:
             last_end = self._last_processed_candle_end_by_interval.get(interval_hint)
             if end_ts is not None and last_end is not None:
                 if end_ts <= last_end:
@@ -3008,7 +3009,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 timestamp=end_ts,
             )
             self._record_closed_candle_summary(interval_hint, end_ts)
-            await self._invoke_candle_handlers(normalised)
+            # Snapshot payloads are historical catch-up bars emitted after (re)subscription.
+            # Keep indicators up to date, but suppress order generation during replay.
+            previous_replay_state = bool(getattr(self, "_history_replay_in_progress", False))
+            if is_snapshot_candidate:
+                self._history_replay_in_progress = True
+            try:
+                await self._invoke_candle_handlers(normalised)
+            finally:
+                if is_snapshot_candidate:
+                    self._history_replay_in_progress = previous_replay_state
 
     # ------------------------------------------------------------------
     async def on_market_event(self, event: Mapping[str, Any]) -> None:

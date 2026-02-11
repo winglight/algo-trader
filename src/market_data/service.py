@@ -1316,8 +1316,9 @@ class _SubscriptionHandle:
                 
                 contract = await self.ensure_contract()
                 await asyncio.sleep(random.uniform(0.25, 0.5))
-                async with aclosing(
-                    await _resolve_async_iterator(
+                historical_semaphore = getattr(self.service, "_historical_semaphore", None)
+                async with _optional_semaphore(historical_semaphore):
+                    stream = await _resolve_async_iterator(
                         client.stream_historical_bars(
                             contract,
                             end_datetime="",
@@ -1329,7 +1330,7 @@ class _SubscriptionHandle:
                             emit_history=False,
                         )
                     )
-                ) as stream:
+                async with aclosing(stream) as stream:
                     self.bar_request_id = getattr(stream, "req_id", None)
                     try:
                         async for bar in stream:
@@ -2717,15 +2718,17 @@ class MarketDataService:
         if needs_backfill:
             client = await self._ensure_ib_client()
             contract = await handle.ensure_contract()
+            historical_semaphore = self._historical_semaphore
             try:
-                fetched = await client.get_historical_data(
-                    contract,
-                    end_datetime="",
-                    duration=handle.config.resolved_bar_duration(self.settings),
-                    bar_size=handle.config.resolved_bar_size(self.settings),
-                    what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
-                    use_rth=handle.config.resolved_bar_use_rth(self.settings),
-                )
+                async with _optional_semaphore(historical_semaphore):
+                    fetched = await client.get_historical_data(
+                        contract,
+                        end_datetime="",
+                        duration=handle.config.resolved_bar_duration(self.settings),
+                        bar_size=handle.config.resolved_bar_size(self.settings),
+                        what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
+                        use_rth=handle.config.resolved_bar_use_rth(self.settings),
+                    )
             except Exception:
                 LOGGER.exception(
                     "Failed to fetch historical bars for %s",
@@ -3316,15 +3319,17 @@ class MarketDataService:
                     reason="ib_unavailable",
                 )
         
+        historical_semaphore = self._historical_semaphore
         try:
-            bars = await client.get_historical_data(
-                contract,
-                end_datetime="",
-                duration=snapshot_config.resolved_bar_duration(self.settings),
-                bar_size=snapshot_config.resolved_bar_size(self.settings),
-                what_to_show=snapshot_config.resolved_bar_what_to_show(self.settings),
-                use_rth=snapshot_config.resolved_bar_use_rth(self.settings),
-            )
+            async with _optional_semaphore(historical_semaphore):
+                bars = await client.get_historical_data(
+                    contract,
+                    end_datetime="",
+                    duration=snapshot_config.resolved_bar_duration(self.settings),
+                    bar_size=snapshot_config.resolved_bar_size(self.settings),
+                    what_to_show=snapshot_config.resolved_bar_what_to_show(self.settings),
+                    use_rth=snapshot_config.resolved_bar_use_rth(self.settings),
+                )
         except Exception as exc:
             LOGGER.exception(
                 "Failed to fetch historical bars for symbol lookup: %s",

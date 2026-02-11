@@ -853,7 +853,6 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             return
         if "dom" not in streams:
             return
-        now = datetime.now(timezone.utc)
         details = {
             "streams": ["dom"],
             "reason": reason or "stream_recovery_requested",
@@ -864,7 +863,6 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             tone="warning",
             deduplicate=False,
             details=details,
-            timestamp=now,
         )
         self._restart_dom_listener_task()
         symbol = self._dom_subscription_symbol or self.symbol
@@ -1241,17 +1239,16 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             return base_token
         base_channel = f"{prefix}{base_token}" if prefix else base_token
         identifier = (self.subscription_id or self.symbol or "").strip()
-        wildcard_prefix = "" if prefix else "*"
         if identifier:
             suffix = identifier.upper()
             if base_channel.upper().endswith(f"-{suffix}"):
-                return f"{wildcard_prefix}{base_channel}"
+                return base_channel
             if base_channel.endswith("-"):
-                return f"{wildcard_prefix}{base_channel}{suffix}"
-            return f"{wildcard_prefix}{base_channel}-{suffix}"
+                return f"{base_channel}{suffix}"
+            return f"{base_channel}-{suffix}"
         if base_channel.endswith("-"):
-            return f"{wildcard_prefix}{base_channel}*"
-        return f"{wildcard_prefix}{base_channel}-*"
+            return f"{base_channel}*"
+        return f"{base_channel}-*"
 
     # ------------------------------------------------------------------
     def _accept_snapshot(self, snapshot: Mapping[str, Any]) -> bool:
