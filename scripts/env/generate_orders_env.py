@@ -67,6 +67,9 @@ def _default_content() -> str:
         "ORDERS_SERVICE_REGISTRY_KEY": orders_settings.service_registry_key,
         "ORDERS_SERVICE_REGISTRY_HEARTBEAT": orders_settings.service_registry_heartbeat,
         "ORDERS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": orders_settings.service_registry_registration_attempts,
+        "ORDERS_SERVICE_REGISTRY_RESTART_MODE": orders_settings.service_registry_restart_mode or "",
+        "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER": orders_settings.service_registry_docker_container or "",
+        "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": orders_settings.service_registry_docker_host or "",
         "ORDERS_AUTO_CONFIGURE_IB": 1,
         "ORDERS_SYNC_TIMEOUT_SECONDS": orders_settings.sync_timeout_seconds,
     }

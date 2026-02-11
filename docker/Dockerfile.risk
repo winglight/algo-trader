@@ -35,6 +35,14 @@ RUN python ./cleanup_source.py
 COPY scripts/run/backend.sh ./scripts/run/backend.sh
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY scripts/env/generate_risk_env.py ./scripts/env/generate_risk_env.py
+COPY docker/replace_localhost.sh ./replace_localhost.sh
+
+RUN RISK_SERVICE_REGISTRY_RESTART_MODE=docker \
+    RISK_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-risk \
+    RISK_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock \
+    python ./scripts/env/generate_risk_env.py --output ./config/risk_service.env --overwrite
+RUN chmod +x ./replace_localhost.sh
+RUN ./replace_localhost.sh /app
 
 # Runtime will generate config from /app/.env
 

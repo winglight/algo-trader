@@ -122,6 +122,9 @@ def _default_content() -> str:
         "RISK_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
         "RISK_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
         "RISK_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": service_settings.service_registry_registration_attempts,
+        "RISK_SERVICE_REGISTRY_RESTART_MODE": service_settings.service_registry_restart_mode or "",
+        "RISK_SERVICE_REGISTRY_DOCKER_CONTAINER": service_settings.service_registry_docker_container or "",
+        "RISK_SERVICE_REGISTRY_DOCKER_HOST": service_settings.service_registry_docker_host or "",
         "MARKET_DATA_REDIS_CHANNEL_PREFIX": service_settings.market_data_channel_prefix
         or "",
         "MARKET_DATA_REDIS_DOM_CHANNEL": service_settings.market_data_dom_channel or "",
