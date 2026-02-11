@@ -1352,6 +1352,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.started_at = datetime.now(timezone.utc)
     app.state.resources = resources
     app.state.service_discovery_snapshot = discovery_snapshot
     app.state.metrics = metrics
