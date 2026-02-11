@@ -26,6 +26,27 @@ if str(SRC_DIR) not in sys.path:
 
 LOGGER = logging.getLogger(__name__)
 
+_LOCALHOST_VALUES = {"127.0.0.1", "localhost", "0.0.0.0"}
+
+
+def _is_docker_runtime() -> bool:
+    if os.environ.get("DOCKER_CONTAINER"):
+        return True
+    return Path("/.dockerenv").exists()
+
+
+def resolve_service_registry_host(
+    host: str | None,
+    docker_service_name: str | None,
+) -> str | None:
+    if not host or not docker_service_name:
+        return host
+    if not _is_docker_runtime():
+        return host
+    if host.strip() in _LOCALHOST_VALUES:
+        return docker_service_name
+    return host
+
 
 class RegistryResolutionError(RuntimeError):
     """Raised when the service registry cannot be queried for shared values."""
@@ -535,4 +556,3 @@ def render_env_template(template_path: Path, values: Mapping[str, str]) -> str:
             rendered.append(f"{key}={values[key]}")
 
     return "\n".join(rendered).rstrip() + "\n"
-

@@ -17,6 +17,7 @@ from scripts.env._env_shared import (  # noqa: E402
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -47,7 +48,10 @@ def _default_content() -> str:
         "NEWS_SERVICE_SERVICE_REGISTRY_ENABLED": settings.service_registry.enabled,
         "NEWS_SERVICE_SERVICE_REGISTRY_NAME": settings.service_registry.name,
         "NEWS_SERVICE_SERVICE_REGISTRY_SCHEME": settings.service_registry.scheme,
-        "NEWS_SERVICE_SERVICE_REGISTRY_HOST": settings.service_registry.host,
+        "NEWS_SERVICE_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            settings.service_registry.host,
+            "news-service",
+        ),
         "NEWS_SERVICE_SERVICE_REGISTRY_REMOTE_IP": settings.service_registry.remote_ip or "",
         "NEWS_SERVICE_SERVICE_REGISTRY_PORT": settings.service_registry.port,
         "NEWS_SERVICE_SERVICE_REGISTRY_URL": settings.service_registry.url or "",

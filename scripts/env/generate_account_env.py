@@ -20,6 +20,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -70,7 +71,10 @@ def _default_content() -> str:
         "ACCOUNT_SERVICE_REGISTRY_ENABLED": account_settings.service_registry_enabled,
         "ACCOUNT_SERVICE_REGISTRY_NAME": account_settings.service_registry_name,
         "ACCOUNT_SERVICE_REGISTRY_SCHEME": account_settings.service_registry_scheme,
-        "ACCOUNT_SERVICE_REGISTRY_HOST": account_settings.service_registry_host,
+        "ACCOUNT_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            account_settings.service_registry_host,
+            "account-service",
+        ),
         "ACCOUNT_SERVICE_REGISTRY_PORT": account_settings.service_registry_port,
         "ACCOUNT_SERVICE_REGISTRY_URL": account_settings.service_registry_url or "",
         "ACCOUNT_SERVICE_REGISTRY_KEY": account_settings.service_registry_key,

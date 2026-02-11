@@ -19,6 +19,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -184,7 +185,10 @@ def _default_content() -> str:
         "STRATEGY_SERVICE_REGISTRY_ENABLED": service_settings.service_registry_enabled,
         "STRATEGY_SERVICE_REGISTRY_NAME": service_settings.service_registry_name,
         "STRATEGY_SERVICE_REGISTRY_SCHEME": service_settings.service_registry_scheme,
-        "STRATEGY_SERVICE_REGISTRY_HOST": service_settings.service_registry_host,
+        "STRATEGY_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            service_settings.service_registry_host,
+            "strategy-service",
+        ),
         "STRATEGY_SERVICE_REGISTRY_PORT": service_settings.service_registry_port,
         "STRATEGY_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
         "STRATEGY_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,

@@ -20,6 +20,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
 )
@@ -116,7 +117,10 @@ def _default_content() -> str:
         "RISK_SERVICE_REGISTRY_ENABLED": service_settings.service_registry_enabled,
         "RISK_SERVICE_REGISTRY_NAME": service_settings.service_registry_name,
         "RISK_SERVICE_REGISTRY_SCHEME": service_settings.service_registry_scheme,
-        "RISK_SERVICE_REGISTRY_HOST": service_settings.service_registry_host,
+        "RISK_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            service_settings.service_registry_host,
+            "risk-service",
+        ),
         "RISK_SERVICE_REGISTRY_PORT": service_settings.service_registry_port,
         "RISK_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
         "RISK_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
