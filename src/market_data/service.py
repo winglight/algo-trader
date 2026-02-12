@@ -1791,7 +1791,22 @@ class MarketDataService:
         client = await self._ensure_ib_client()
         if client is None:
             raise MarketDataServiceError("IB client unavailable for scanner parameters")
-        return await client.reqScannerParameters()
+
+        modern_method = getattr(client, "request_scanner_parameters", None)
+        if callable(modern_method):
+            result = modern_method()
+            if inspect.isawaitable(result):
+                result = await result
+            return str(result)
+
+        legacy_method = getattr(client, "reqScannerParameters", None)
+        if callable(legacy_method):
+            result = legacy_method()
+            if inspect.isawaitable(result):
+                result = await result
+            return str(result)
+
+        raise MarketDataServiceError("IB client does not support scanner parameter requests")
 
     async def run_scanner(
         self,
@@ -1803,20 +1818,50 @@ class MarketDataService:
         if client is None:
             raise MarketDataServiceError("IB client unavailable for scanner execution")
 
+        normalized_filters: list[dict[str, Any]] = []
+        if filter_options:
+            for item in filter_options:
+                if not isinstance(item, Mapping):
+                    continue
+                tag = item.get("tag")
+                value = item.get("value")
+                if tag is None or value is None:
+                    continue
+                normalized_tag = str(tag).strip()
+                if not normalized_tag:
+                    continue
+                normalized_filters.append({"tag": normalized_tag, "value": value})
+
+        modern_method = getattr(client, "request_scanner_data", None)
+        if callable(modern_method):
+            result = modern_method(subscription, tag_filters=normalized_filters)
+            if inspect.isawaitable(result):
+                result = await result
+            if isinstance(result, list):
+                return result
+            return list(result or [])
+
+        legacy_method = getattr(client, "reqScannerSubscription", None)
+        if not callable(legacy_method):
+            raise MarketDataServiceError("IB client does not support scanner execution")
+
         scan_sub = ScannerSubscription()
         for k, v in subscription.items():
             if hasattr(scan_sub, k):
                 setattr(scan_sub, k, v)
 
-        scanner_filters = []
-        if filter_options:
-            for item in filter_options:
-                tag = item.get("tag")
-                value = item.get("value")
-                if tag and value:
-                    scanner_filters.append(TagValue(tag, str(value)))
+        scanner_filters = [
+            TagValue(item["tag"], str(item["value"]))
+            for item in normalized_filters
+            if item.get("tag") and item.get("value") is not None
+        ]
 
-        return await client.reqScannerSubscription(scan_sub, [], scanner_filters)
+        result = legacy_method(scan_sub, [], scanner_filters)
+        if inspect.isawaitable(result):
+            result = await result
+        if isinstance(result, list):
+            return result
+        return list(result or [])
 
     async def upsert_subscription(
         self,

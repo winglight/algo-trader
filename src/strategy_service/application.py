@@ -41,6 +41,7 @@ from src.strategy.screener_repository import ScreenerResultRepository
 from src.strategy.screener_service import ScreenerService
 from src.strategy.watchlist_repository import WatchlistRepository
 from src.strategy.screener_ai import (
+    ScreenerAiConfigRepository,
     ScreenerAiConfigStore,
     ScreenerAiGenerationService,
     ScreenerAiLogStore,
@@ -764,9 +765,16 @@ def create_app(
             await screener_service.start()
 
         try:
+            screener_ai_config_repository: ScreenerAiConfigRepository | None = None
+            if repository is not None:
+                screener_ai_config_repository = ScreenerAiConfigRepository(
+                    repository.session_factory
+                )
             screener_ai_config_store = ScreenerAiConfigStore(
-                resolve_screener_ai_config_path()
+                resolve_screener_ai_config_path(),
+                repository=screener_ai_config_repository,
             )
+            await screener_ai_config_store.initialize()
             screener_ai_log_store = ScreenerAiLogStore(resolve_screener_ai_log_path())
             if screener_service is not None:
                 screener_ai_service = ScreenerAiGenerationService(

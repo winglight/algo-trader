@@ -1232,7 +1232,21 @@ class MarketDataServiceClient:
         return MarketDataAvailability.model_validate(payload)
 
     async def get_scanner_parameters(self) -> str:
-        return await self._request("GET", "/market/scanner/parameters")
+        payload = await self._request(
+            "GET",
+            "/market/scanner/parameters",
+            expect_mapping=False,
+        )
+        if isinstance(payload, str):
+            return payload
+        if isinstance(payload, Mapping):
+            for key in ("parameters", "raw", "metadata"):
+                value = payload.get(key)
+                if isinstance(value, str):
+                    return value
+        if payload is None:
+            return ""
+        return str(payload)
 
     async def run_scanner(
         self,

@@ -361,6 +361,10 @@ class ScreenerAiConfigPayload(BaseModel):
         default=True,
         description="Whether each request starts a new upstream chat session",
     )
+    attach_filter_list_file: bool = Field(
+        default=False,
+        description="Whether to attach full IB filter definitions as a file to upstream AI",
+    )
 
 
 class ScreenerAiConfigUpdatePayload(BaseModel):
@@ -410,6 +414,7 @@ def _serialize_screener_ai_config(config: ScreenerAiConfig) -> dict[str, Any]:
         "model": config.model,
         "timeout_seconds": int(config.timeout_seconds),
         "is_new_session": bool(config.is_new_session),
+        "attach_filter_list_file": bool(config.attach_filter_list_file),
     }
 
 
@@ -449,14 +454,18 @@ async def update_screener_ai_config(
     request: Request,
 ) -> dict[str, Any]:
     store = _get_screener_ai_config_store(request, required=True)
+    existing = store.get_config()
+    raw_token = payload.config.token.strip()
+    token = raw_token if raw_token else existing.token
     config = ScreenerAiConfig(
         url=payload.config.url.strip(),
-        token=payload.config.token.strip(),
+        token=token,
         model=payload.config.model.strip() or "gpt-4",
         timeout_seconds=max(int(payload.config.timeout_seconds), 1),
         is_new_session=bool(payload.config.is_new_session),
+        attach_filter_list_file=bool(payload.config.attach_filter_list_file),
     )
-    saved, updated_at = store.save_config(config)
+    saved, updated_at = await store.save_config(config)
     return {"config": _serialize_screener_ai_config(saved), "updated_at": updated_at}
 
 

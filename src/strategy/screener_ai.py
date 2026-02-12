@@ -17,6 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
+from src.database import BaseRepository
 
 LOGGER = logging.getLogger(__name__)
 _LOG_HANDLER_LOCK = Lock()
@@ -27,6 +28,37 @@ _DEFAULT_UPSTREAM_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/122.0.0.0 Safari/537.36"
 )
+_DB_CONFIG_KEY = "strategy.screener_ai.config"
+_DB_CONFIG_DESCRIPTION = "Screener AI configuration"
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return max(default, 1)
+    try:
+        parsed = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return max(default, 1)
+    return max(parsed, 1)
+
+
+_PROMPT_FILTER_INLINE_LIMIT = _env_positive_int(
+    "STRATEGY_SCREENER_AI_PROMPT_FILTER_INLINE_LIMIT", 200
+)
+
+
+def _coerce_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if not lowered:
+            return default
+        return lowered in {"1", "true", "yes", "on"}
+    if value is None:
+        return default
+    return bool(value)
 
 
 @dataclass(slots=True, frozen=True)
@@ -38,6 +70,7 @@ class ScreenerAiConfig:
     model: str = "gpt-4"
     timeout_seconds: int = 120
     is_new_session: bool = True
+    attach_filter_list_file: bool = False
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -46,6 +79,7 @@ class ScreenerAiConfig:
             "model": self.model,
             "timeout_seconds": int(max(self.timeout_seconds, 1)),
             "is_new_session": bool(self.is_new_session),
+            "attach_filter_list_file": bool(self.attach_filter_list_file),
         }
 
     @classmethod
@@ -62,29 +96,40 @@ class ScreenerAiConfig:
             timeout_seconds = 120
         timeout_seconds = max(timeout_seconds, 1)
         is_new_session_raw = payload.get("is_new_session", payload.get("isNewSession", True))
-        if isinstance(is_new_session_raw, bool):
-            is_new_session = is_new_session_raw
-        elif isinstance(is_new_session_raw, str):
-            is_new_session = is_new_session_raw.strip().lower() in {"1", "true", "yes", "on"}
-        else:
-            is_new_session = bool(is_new_session_raw)
+        attach_filter_list_file_raw = payload.get(
+            "attach_filter_list_file",
+            payload.get(
+                "attachFilterListFile",
+                payload.get("send_filter_list_as_file", False),
+            ),
+        )
         return cls(
             url=url,
             token=token,
             model=model,
             timeout_seconds=timeout_seconds,
-            is_new_session=is_new_session,
+            is_new_session=_coerce_bool(is_new_session_raw, default=True),
+            attach_filter_list_file=_coerce_bool(
+                attach_filter_list_file_raw, default=False
+            ),
         )
 
 
 class ScreenerAiConfigStore:
-    """File-backed storage for Screener AI configuration."""
+    """DB-backed storage for Screener AI configuration with file fallback."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        repository: "ScreenerAiConfigRepository | None" = None,
+    ) -> None:
         self._path = path
+        self._repository = repository
         self._config = ScreenerAiConfig()
         self._updated_at: str | None = None
-        self._load()
+        self._loaded_from_file = False
+        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -93,17 +138,49 @@ class ScreenerAiConfigStore:
     def get_config(self) -> ScreenerAiConfig:
         return self._config
 
-    def save_config(self, config: ScreenerAiConfig) -> tuple[ScreenerAiConfig, str]:
+    async def initialize(self) -> None:
+        if self._repository is None:
+            return
+        try:
+            loaded = await self._repository.load()
+        except Exception:
+            LOGGER.exception("Failed to load Screener AI config from database")
+            loaded = None
+        if loaded is not None:
+            config, updated_at = loaded
+            self._config = config
+            self._updated_at = updated_at
+            self._loaded_from_file = False
+            return
+        # Auto-migrate legacy file config into DB on first boot.
+        if self._loaded_from_file:
+            try:
+                self._updated_at = await self._repository.save(self._config)
+            except Exception:
+                LOGGER.exception("Failed to migrate Screener AI config from file to database")
+            else:
+                self._loaded_from_file = False
+
+    async def save_config(self, config: ScreenerAiConfig) -> tuple[ScreenerAiConfig, str]:
         self._config = config
         self._updated_at = datetime.now(UTC).isoformat()
+        if self._repository is not None:
+            try:
+                self._updated_at = await self._repository.save(config)
+                self._loaded_from_file = False
+                return self._config, self._updated_at
+            except Exception:
+                LOGGER.exception("Failed to save Screener AI config to database")
+
         self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"config": config.to_payload(), "updatedAt": self._updated_at}
         self._path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        self._loaded_from_file = True
         return self._config, self._updated_at
 
-    def _load(self) -> None:
+    def _load_from_file(self) -> None:
         if not self._path.exists():
             return
         try:
@@ -131,6 +208,55 @@ class ScreenerAiConfigStore:
                 ).isoformat()
             except OSError:
                 self._updated_at = None
+        self._loaded_from_file = True
+
+
+class ScreenerAiConfigRepository(BaseRepository):
+    """Persistence for Screener AI configuration in the config table."""
+
+    CONFIG_KEY = _DB_CONFIG_KEY
+    DESCRIPTION = _DB_CONFIG_DESCRIPTION
+
+    async def load(self) -> tuple[ScreenerAiConfig, str | None] | None:
+        row = await self.fetch_one(
+            "SELECT config_value, updated_at FROM config WHERE config_key = ?",
+            (self.CONFIG_KEY,),
+        )
+        if row is None:
+            return None
+        raw_value = row.get("config_value")
+        config_payload: Mapping[str, Any] | None = None
+        if isinstance(raw_value, (bytes, bytearray)):
+            raw_value = raw_value.decode("utf-8")
+        if raw_value not in (None, ""):
+            parsed = _safe_parse_json(str(raw_value))
+            if isinstance(parsed, Mapping):
+                candidate = parsed.get("config", parsed)
+                if isinstance(candidate, Mapping):
+                    config_payload = candidate
+        config = ScreenerAiConfig.from_payload(config_payload)
+        updated_at = _normalize_config_timestamp(row.get("updated_at"))
+        return config, updated_at
+
+    async def save(self, config: ScreenerAiConfig) -> str:
+        serialized = json.dumps(
+            {"config": config.to_payload()}, ensure_ascii=False, separators=(",", ":")
+        )
+        result = await self.execute(
+            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
+            (serialized, self.DESCRIPTION, self.CONFIG_KEY),
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            await self.execute(
+                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
+                (self.CONFIG_KEY, serialized, self.DESCRIPTION),
+            )
+        row = await self.fetch_one(
+            "SELECT updated_at FROM config WHERE config_key = ?",
+            (self.CONFIG_KEY,),
+        )
+        updated_at = _normalize_config_timestamp(row.get("updated_at") if row else None)
+        return updated_at or datetime.now(UTC).isoformat()
 
 
 @dataclass(slots=True, frozen=True)
@@ -255,19 +381,30 @@ class ScreenerAiGenerationService:
             raise ValueError("Screener AI URL is not configured")
 
         metadata_payload = await self._metadata_provider()
+        metadata_source = _string_or_none(metadata_payload.get("source"))
         filter_definitions = _extract_filter_definitions(metadata_payload)
-        ib_guide_text = _build_ib_filter_guide(filter_definitions)
         prompt = _build_prompt(
             user_input=user_input,
             current_profile=current_profile,
-            ib_filter_guide=ib_guide_text,
+            filter_definitions=filter_definitions,
+            metadata_source=metadata_source,
+            attach_filter_list_file=config.attach_filter_list_file,
             image_count=len(images),
+        )
+        filter_list_attachment = (
+            _build_filter_definitions_attachment(
+                filter_definitions=filter_definitions,
+                metadata_source=metadata_source,
+            )
+            if config.attach_filter_list_file
+            else None
         )
         request_payload = _build_chat_request_payload(
             prompt=prompt,
             images=images,
             model=config.model,
             is_new_session=config.is_new_session,
+            filter_list_attachment=filter_list_attachment,
         )
 
         response_text_chunks: list[str] = []
@@ -314,6 +451,7 @@ def _build_chat_request_payload(
     images: Sequence[str],
     model: str,
     is_new_session: bool,
+    filter_list_attachment: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     messages: list[dict[str, Any]] = []
     for image_data in images:
@@ -335,6 +473,23 @@ def _build_chat_request_payload(
                     "role": "user",
                     "content": "用户上传了辅助图片，请结合图片和文字生成筛选条件。",
                     "image_data": fallback,
+                }
+            )
+    if isinstance(filter_list_attachment, Mapping):
+        attachment_content = _string_or_none(filter_list_attachment.get("content"))
+        if attachment_content:
+            attachment_payload = {
+                "name": _string_or_none(filter_list_attachment.get("name"))
+                or "ib_filter_definitions.json",
+                "mime_type": _string_or_none(filter_list_attachment.get("mime_type"))
+                or "application/json",
+                "content": attachment_content,
+            }
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "IB 字段清单已通过附件提供，请据此选择 filters 字段。",
+                    "file_data": attachment_payload,
                 }
             )
     messages.append({"role": "user", "content": prompt})
@@ -635,19 +790,57 @@ def _build_ib_filter_guide(filter_definitions: Sequence[Mapping[str, Any]]) -> s
     return "\n".join(lines) if lines else "未获取到筛选字段元数据。"
 
 
+def _build_prompt_filter_section(
+    *,
+    filter_definitions: Sequence[Mapping[str, Any]],
+    metadata_source: str | None,
+    attach_filter_list_file: bool,
+) -> tuple[str, str]:
+    source = (metadata_source or "").strip().lower()
+    if source in {"fallback", "error"} or not filter_definitions:
+        return (
+            "当前未提供可靠的 IB 字段清单（fallback 或获取失败）；请使用常见 IB scanner 字段名，不要编造字段。",
+            "",
+        )
+    if attach_filter_list_file:
+        return (
+            "完整 IB 字段清单已作为附件提供；filters 中每个 field 必须来自该附件。",
+            "",
+        )
+    selected = list(filter_definitions[:_PROMPT_FILTER_INLINE_LIMIT])
+    guide_text = _build_ib_filter_guide(selected)
+    total_count = len(filter_definitions)
+    shown_count = len(selected)
+    if total_count > shown_count:
+        title = f"IB 字段清单（共 {total_count} 项，以下展示前 {shown_count} 项）"
+    else:
+        title = f"IB 字段清单（共 {shown_count} 项）"
+    return (
+        "filters 中每个 field 优先使用下方字段清单；若清单未覆盖，可使用 IB 标准字段名。",
+        f"{title}：\n{guide_text}\n\n",
+    )
+
+
 def _build_prompt(
     *,
     user_input: str,
     current_profile: Mapping[str, Any] | None,
-    ib_filter_guide: str,
+    filter_definitions: Sequence[Mapping[str, Any]],
+    metadata_source: str | None,
+    attach_filter_list_file: bool,
     image_count: int,
 ) -> str:
     profile_payload = json.dumps(current_profile or {}, ensure_ascii=False, indent=2)
+    filter_rule, filter_section = _build_prompt_filter_section(
+        filter_definitions=filter_definitions,
+        metadata_source=metadata_source,
+        attach_filter_list_file=attach_filter_list_file,
+    )
     return (
         "你是 IB Screener 条件转换助手。\n"
         "任务：把用户自然语言（可结合图片信息）转换成可直接用于策略配置的筛选条件 JSON。\n"
         "严格要求：\n"
-        "1. 只能使用给定的 IB 筛选字段名称（field）。\n"
+        "1. field 必须是有效的 IB scanner 筛选字段名称。\n"
         "2. 返回内容必须是 JSON 对象，不要返回 Markdown，不要解释说明。\n"
         "3. JSON 必须匹配以下结构：\n"
         "{\n"
@@ -660,17 +853,77 @@ def _build_prompt(
         "  ]\n"
         "}\n"
         "4. 如果用户没有给出某项，可基于语义给出合理默认值。\n"
-        "5. filters 中每个 field 必须来自下方 IB 字段清单。\n\n"
+        f"5. {filter_rule}\n"
         "6. 若用户提出“先按 X 取前 N，再按 Y+Z 排序取前 M”这类两层排序：\n"
         "   - scan_code 与 number_of_rows 仅表达第一层排序（通常 number_of_rows=N）。\n"
         "   - 第二层算术排序无法由 IB scanner 直接表达时，不要虚构排序字段或语法。\n"
         "   - 尽可能把 Y/Z 对应为可用 filters 阈值做预筛选；若字段不存在则忽略该字段。\n"
         "7. 可识别过滤条件必须放在 filters 数组中，不要放到根对象的其他键。\n\n"
-        f"IB 字段清单：\n{ib_filter_guide}\n\n"
+        f"{filter_section}"
         f"当前已配置（可参考）：\n{profile_payload}\n\n"
         f"用户输入文本：\n{user_input.strip()}\n\n"
         f"用户图片数量：{image_count}\n"
     )
+
+
+def _build_filter_definitions_attachment(
+    *,
+    filter_definitions: Sequence[Mapping[str, Any]],
+    metadata_source: str | None,
+) -> dict[str, Any] | None:
+    source = (metadata_source or "").strip().lower()
+    if source in {"fallback", "error"} or not filter_definitions:
+        return None
+
+    normalized_definitions: list[dict[str, Any]] = []
+    for definition in filter_definitions:
+        name = _string_or_none(definition.get("name"))
+        if not name:
+            continue
+        item: dict[str, Any] = {"name": name}
+        for key in ("label", "type", "description", "group"):
+            text = _string_or_none(definition.get(key))
+            if text:
+                item[key] = text
+        for key in ("min", "max", "step"):
+            number = definition.get(key)
+            if number is not None:
+                item[key] = number
+        raw_options = definition.get("options")
+        if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
+            options: list[dict[str, str]] = []
+            for option in raw_options:
+                if isinstance(option, Mapping):
+                    value = _string_or_none(option.get("value"))
+                    if not value:
+                        continue
+                    payload = {"value": value}
+                    label = _string_or_none(option.get("label"))
+                    if label and label != value:
+                        payload["label"] = label
+                    options.append(payload)
+                    continue
+                value = _string_or_none(option)
+                if not value:
+                    continue
+                options.append({"value": value})
+            if options:
+                item["options"] = options
+        normalized_definitions.append(item)
+
+    if not normalized_definitions:
+        return None
+
+    payload = {
+        "source": source,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "filterDefinitions": normalized_definitions,
+    }
+    return {
+        "name": "ib_filter_definitions.json",
+        "mime_type": "application/json",
+        "content": json.dumps(payload, ensure_ascii=False),
+    }
 
 
 def _extract_json_payload(raw_text: str) -> Mapping[str, Any]:
@@ -820,6 +1073,9 @@ def _redact_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
         if lowered in {"image_data", "images"}:
             redacted[key] = _summarise_image_payload(item)
             continue
+        if lowered in {"file_data", "attachments", "files"}:
+            redacted[key] = _summarise_file_payload(item)
+            continue
         redacted[key] = _redact_value(item)
     return redacted
 
@@ -837,6 +1093,20 @@ def _summarise_image_payload(value: Any) -> Any:
         return {"type": "image_data", "size": len(value)}
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return {"type": "image_list", "count": len(value)}
+    return value
+
+
+def _summarise_file_payload(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        content = value.get("content")
+        return {
+            "type": "file_data",
+            "name": _string_or_none(value.get("name")),
+            "mime_type": _string_or_none(value.get("mime_type")),
+            "size": len(content) if isinstance(content, str) else None,
+        }
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return {"type": "file_list", "count": len(value)}
     return value
 
 
@@ -903,6 +1173,13 @@ def _parse_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+def _normalize_config_timestamp(value: Any) -> str | None:
+    parsed = _parse_timestamp(value)
+    if parsed is None:
+        return _string_or_none(value)
+    return parsed.isoformat()
+
+
 def _safe_parse_json(text: str) -> Any:
     try:
         return json.loads(text)
@@ -936,6 +1213,7 @@ def _coerce_float_or_none(value: Any) -> float | None:
 
 
 __all__ = [
+    "ScreenerAiConfigRepository",
     "ScreenerAiConfig",
     "ScreenerAiConfigStore",
     "ScreenerAiGenerationService",

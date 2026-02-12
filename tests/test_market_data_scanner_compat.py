@@ -1,0 +1,72 @@
+import pytest
+
+from src.common.market_data.api import MarketDataServiceClient
+from src.market_data.config import load_market_data_settings
+from src.market_data.service import MarketDataService
+
+
+@pytest.mark.asyncio
+async def test_get_scanner_parameters_uses_modern_client_api() -> None:
+    class _Client:
+        async def request_scanner_parameters(self) -> str:
+            return "<xml>ok</xml>"
+
+    service = MarketDataService(load_market_data_settings())
+    service._ib_client = _Client()
+
+    result = await service.get_scanner_parameters()
+
+    assert result == "<xml>ok</xml>"
+
+
+@pytest.mark.asyncio
+async def test_run_scanner_uses_modern_client_api_with_normalized_filters() -> None:
+    captured: dict[str, object] = {}
+
+    class _Client:
+        async def request_scanner_data(
+            self,
+            subscription,
+            *,
+            tag_filters=None,
+            stream_seconds=None,
+        ):
+            captured["subscription"] = subscription
+            captured["tag_filters"] = tag_filters
+            _ = stream_seconds
+            return [{"symbol": "AAPL"}]
+
+    service = MarketDataService(load_market_data_settings())
+    service._ib_client = _Client()
+
+    result = await service.run_scanner(
+        {"instrument": "STK", "locationCode": "STK.US.MAJOR"},
+        filter_options=[
+            {"tag": "priceAbove", "value": 1},
+            {"tag": "", "value": 100},
+            {"tag": "volumeAbove", "value": None},
+        ],
+    )
+
+    assert result == [{"symbol": "AAPL"}]
+    assert captured["subscription"] == {"instrument": "STK", "locationCode": "STK.US.MAJOR"}
+    assert captured["tag_filters"] == [{"tag": "priceAbove", "value": 1}]
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_get_scanner_parameters_accepts_scalar_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/scanner/parameters"
+        assert kwargs.get("expect_mapping") is False
+        return "<xml>ok</xml>"
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+
+    result = await client.get_scanner_parameters()
+
+    assert result == "<xml>ok</xml>"
