@@ -607,24 +607,41 @@ class ServiceController:
 
         host = context.docker_host or "http://localhost:2375"
         host = host.strip() or "http://localhost:2375"
-        if "//" not in host:
-            host = f"http://{host}"
-        target_url = f"{host.rstrip('/')}/containers/{quote(container_id, safe='')}/restart"
-        command_repr = (
-            "docker-api",
-            "POST",
-            target_url,
-        )
+        path = f"/containers/{quote(container_id, safe='')}/restart"
+        target_url: str
+        command_target = f"{host.rstrip('/')}{path}"
         start = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                response = await client.post(target_url)
+            if host.startswith("unix://"):
+                socket_path = host.replace("unix://", "", 1).strip().rstrip("/")
+                if not socket_path:
+                    socket_path = "/var/run/docker.sock"
+                command_target = f"unix://{socket_path}{path}"
+                transport = httpx.AsyncHTTPTransport(uds=socket_path)
+                target_url = path
+                async with httpx.AsyncClient(
+                    transport=transport,
+                    base_url="http://docker",
+                    timeout=self._timeout,
+                ) as client:
+                    response = await client.post(target_url)
+            else:
+                if "//" not in host:
+                    host = f"http://{host}"
+                target_url = f"{host.rstrip('/')}{path}"
+                command_target = target_url
+                async with httpx.AsyncClient(timeout=self._timeout) as client:
+                    response = await client.post(target_url)
         except httpx.RequestError as exc:
             duration_ms = (time.monotonic() - start) * 1000
             detail = f"Docker API 请求失败: {exc}".strip()
             return RestartResult(
                 service=service,
-                command=command_repr,
+                command=(
+                    "docker-api",
+                    "POST",
+                    command_target,
+                ),
                 return_code=1,
                 stdout="",
                 stderr=str(exc),
@@ -647,7 +664,11 @@ class ServiceController:
         detail = f"Docker API 响应状态 {response.status_code}"
         return RestartResult(
             service=service,
-            command=command_repr,
+            command=(
+                "docker-api",
+                "POST",
+                command_target,
+            ),
             return_code=0 if success else response.status_code or 1,
             stdout=stdout_text,
             stderr=stderr_text,
