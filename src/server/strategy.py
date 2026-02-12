@@ -640,11 +640,17 @@ class StrategyServiceClient:
     async def stream_screener_ai_generate(
         self, body: Mapping[str, Any]
     ) -> AsyncIterator[bytes]:
+        stream_timeout = httpx.Timeout(
+            connect=max(float(self._timeout), 1.0),
+            read=None,
+            write=max(float(self._timeout), 1.0),
+            pool=max(float(self._timeout), 1.0),
+        )
         return await self._stream_request(
             "POST",
             "/strategies/screener/ai/generate",
             json=dict(body),
-            timeout=self._long_request_timeout,
+            timeout=stream_timeout,
         )
 
     async def run_screener(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:

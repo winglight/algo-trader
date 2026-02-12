@@ -22,6 +22,11 @@ LOGGER = logging.getLogger(__name__)
 _LOG_HANDLER_LOCK = Lock()
 _CONFIG_DEFAULT_PATH = "data/screener_ai_config.json"
 _LOGGER_NAME = "strategy.screener_ai_requests"
+_DEFAULT_UPSTREAM_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/122.0.0.0 Safari/537.36"
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -352,6 +357,30 @@ def _resolve_upstream_chat_url(raw_url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
 
 
+def _resolve_authorization_header(token: str) -> str | None:
+    raw = str(token or "").strip()
+    if not raw:
+        return None
+    # Allow users to paste full auth values like "Bearer xxx" or "Token xxx".
+    parts = raw.split(" ", 1)
+    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+        return f"{parts[0].strip()} {parts[1].strip()}"
+    return f"Bearer {raw}"
+
+
+def _build_upstream_headers(*, token: str) -> dict[str, str]:
+    headers = {
+        "Accept": "application/x-ndjson",
+        "Content-Type": "application/json",
+        # Some upstreams sit behind anti-bot filters and reject default HTTP client UA.
+        "User-Agent": _DEFAULT_UPSTREAM_USER_AGENT,
+    }
+    authorization = _resolve_authorization_header(token)
+    if authorization:
+        headers["Authorization"] = authorization
+    return headers
+
+
 def _build_status_error_message(error: httpx.HTTPStatusError) -> str:
     response = error.response
     detail = ""
@@ -366,8 +395,15 @@ def _build_status_error_message(error: httpx.HTTPStatusError) -> str:
             detail = response.text.strip()
         except Exception:
             detail = ""
+    if detail.startswith("<!DOCTYPE html") or detail.startswith("<html"):
+        detail = ""
     status = response.status_code
     target = str(response.request.url)
+    if response.headers.get("cf-mitigated", "").strip().lower() == "challenge":
+        detail = (
+            "Upstream blocked the request with Cloudflare challenge; "
+            "use a server-to-server API endpoint or allow this route to bypass bot checks."
+        )
     if detail:
         return f"AI upstream request failed ({status}) at {target}: {detail}"
     return f"AI upstream request failed ({status}) at {target}"
@@ -380,15 +416,10 @@ async def _stream_chat_completion(
     timeout_seconds: int,
     request_payload: Mapping[str, Any],
 ) -> AsyncIterator[str]:
-    headers = {
-        "Accept": "application/x-ndjson",
-        "Content-Type": "application/json",
-    }
     target_url = _resolve_upstream_chat_url(url)
     if not target_url:
         raise RuntimeError("Screener AI URL is not configured")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = _build_upstream_headers(token=token)
     timeout = httpx.Timeout(
         connect=10.0,
         read=max(float(timeout_seconds), 1.0),
@@ -449,18 +480,129 @@ def _extract_delta_text(event: Mapping[str, Any]) -> str:
 
 
 def _extract_filter_definitions(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
-    candidates = metadata.get("filterDefinitions")
+    candidates = metadata.get("filterDefinitions", metadata.get("filters"))
     if not isinstance(candidates, Sequence):
         raw = metadata.get("metadata")
         if isinstance(raw, Mapping):
-            candidates = raw.get("filterDefinitions")
+            candidates = raw.get("filterDefinitions", raw.get("filters"))
     if not isinstance(candidates, Sequence):
         return []
+    seen: set[str] = set()
     results: list[dict[str, Any]] = []
     for entry in candidates:
-        if isinstance(entry, Mapping):
-            results.append(dict(entry))
+        normalized = _normalize_filter_definition(entry)
+        if not normalized:
+            continue
+        lookup = normalized["name"].strip().lower()
+        if lookup in seen:
+            continue
+        seen.add(lookup)
+        results.append(normalized)
     return results
+
+
+def _normalize_filter_definition(entry: Any) -> dict[str, Any] | None:
+    if not isinstance(entry, Mapping):
+        return None
+    name = _string_or_none(
+        entry.get("name")
+        or entry.get("key")
+        or entry.get("code")
+        or entry.get("id")
+    )
+    if not name:
+        return None
+    label = _string_or_none(entry.get("label") or entry.get("displayName")) or name
+    type_name = _string_or_none(entry.get("type") or entry.get("dataType")) or "number"
+    description = _string_or_none(entry.get("description"))
+    group = _string_or_none(entry.get("group"))
+
+    options: list[dict[str, Any]] | None = None
+    raw_options = entry.get("options")
+    if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
+        parsed_options: list[dict[str, Any]] = []
+        for item in raw_options:
+            if isinstance(item, Mapping):
+                value = _string_or_none(
+                    item.get("value")
+                    or item.get("code")
+                    or item.get("name")
+                    or item.get("id")
+                )
+                if not value:
+                    continue
+                parsed_options.append(
+                    {
+                        "value": value,
+                        "label": _string_or_none(
+                            item.get("label") or item.get("displayName")
+                        )
+                        or value,
+                    }
+                )
+                continue
+            value = _string_or_none(item)
+            if not value:
+                continue
+            parsed_options.append({"value": value, "label": value})
+        if parsed_options:
+            options = parsed_options
+
+    if options is None:
+        raw_value_list = _string_or_none(entry.get("valueList"))
+        if raw_value_list:
+            parsed_options = [
+                {"value": value.strip(), "label": value.strip()}
+                for value in re.split(r"[;,]+", raw_value_list)
+                if value.strip()
+            ]
+            if parsed_options:
+                options = parsed_options
+
+    return {
+        "name": name,
+        "label": label,
+        "type": type_name,
+        "description": description,
+        "group": group,
+        "min": _coerce_float_or_none(entry.get("min", entry.get("minValue"))),
+        "max": _coerce_float_or_none(entry.get("max", entry.get("maxValue"))),
+        "step": _coerce_float_or_none(entry.get("step", entry.get("increment"))),
+        "options": options,
+    }
+
+
+def _normalize_alias_key(value: str | None) -> str:
+    if not value:
+        return ""
+    lowered = value.strip().lower()
+    if not lowered:
+        return ""
+    return re.sub(r"[\s_\-]+", "", lowered)
+
+
+def _is_reserved_payload_key(key: str) -> bool:
+    lowered = key.strip().lower()
+    return lowered in {
+        "instrument",
+        "location_code",
+        "locationcode",
+        "scan_code",
+        "scancode",
+        "number_of_rows",
+        "numberofrows",
+        "filters",
+        "tag_filters",
+        "tagfilters",
+    }
+
+
+def _is_scalar_filter_value(value: Any) -> bool:
+    return isinstance(value, (str, int, float, bool))
+
+
+def _looks_like_filter_field(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]*", name.strip()))
 
 
 def _build_ib_filter_guide(filter_definitions: Sequence[Mapping[str, Any]]) -> str:
@@ -519,6 +661,11 @@ def _build_prompt(
         "}\n"
         "4. 如果用户没有给出某项，可基于语义给出合理默认值。\n"
         "5. filters 中每个 field 必须来自下方 IB 字段清单。\n\n"
+        "6. 若用户提出“先按 X 取前 N，再按 Y+Z 排序取前 M”这类两层排序：\n"
+        "   - scan_code 与 number_of_rows 仅表达第一层排序（通常 number_of_rows=N）。\n"
+        "   - 第二层算术排序无法由 IB scanner 直接表达时，不要虚构排序字段或语法。\n"
+        "   - 尽可能把 Y/Z 对应为可用 filters 阈值做预筛选；若字段不存在则忽略该字段。\n"
+        "7. 可识别过滤条件必须放在 filters 数组中，不要放到根对象的其他键。\n\n"
         f"IB 字段清单：\n{ib_filter_guide}\n\n"
         f"当前已配置（可参考）：\n{profile_payload}\n\n"
         f"用户输入文本：\n{user_input.strip()}\n\n"
@@ -547,17 +694,25 @@ def _normalize_conditions(
     filter_definitions: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     canonical_name_map: dict[str, str] = {}
-    for definition in filter_definitions:
-        raw_name = definition.get("name")
-        if not isinstance(raw_name, str):
-            continue
-        key = raw_name.strip().lower()
+
+    def _register_alias(alias: str | None, canonical_name: str) -> None:
+        if not alias or not canonical_name:
+            return
+        key = alias.strip().lower()
         if not key:
+            return
+        canonical_name_map[key] = canonical_name
+        collapsed = _normalize_alias_key(key)
+        if collapsed:
+            canonical_name_map[collapsed] = canonical_name
+
+    for definition in filter_definitions:
+        raw_name = _string_or_none(definition.get("name"))
+        if not raw_name:
             continue
-        canonical_name_map[key] = raw_name.strip()
-        raw_label = definition.get("label")
-        if isinstance(raw_label, str) and raw_label.strip():
-            canonical_name_map[raw_label.strip().lower()] = raw_name.strip()
+        canonical_name = raw_name.strip()
+        _register_alias(raw_name, canonical_name)
+        _register_alias(_string_or_none(definition.get("label")), canonical_name)
 
     conditions: dict[str, Any] = {
         "instrument": _string_or_none(payload.get("instrument")),
@@ -584,12 +739,33 @@ def _normalize_conditions(
                     continue
                 candidate_filters.append((str(field_name), entry.get("value")))
 
+    if not candidate_filters:
+        for key, value in payload.items():
+            if _is_reserved_payload_key(str(key)):
+                continue
+            if value is None or not _is_scalar_filter_value(value):
+                continue
+            field_name = str(key).strip()
+            if not field_name or not _looks_like_filter_field(field_name):
+                continue
+            candidate_filters.append((field_name, value))
+
     normalized_filters: list[dict[str, Any]] = []
+    seen_fields: set[str] = set()
     for field_name, value in candidate_filters:
         lookup = field_name.strip().lower()
-        canonical = canonical_name_map.get(lookup)
+        collapsed_lookup = _normalize_alias_key(lookup)
+        canonical = canonical_name_map.get(lookup) or canonical_name_map.get(
+            collapsed_lookup
+        )
+        if not canonical:
+            canonical = _string_or_none(field_name)
         if not canonical:
             continue
+        canonical_lookup = canonical.strip().lower()
+        if canonical_lookup in seen_fields:
+            continue
+        seen_fields.add(canonical_lookup)
         normalized_filters.append({"field": canonical, "value": value})
     conditions["filters"] = normalized_filters
     return conditions

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import datetime, timezone, tzinfo
 from typing import Any, Literal, Mapping, Iterable
@@ -1354,7 +1355,20 @@ async def generate_screener_ai(
     body = payload.model_dump()
     try:
         stream = await client.stream_screener_ai_generate(body)
-        return StreamingResponse(stream, media_type="application/x-ndjson")
+
+        async def _forward_stream():
+            try:
+                async for chunk in stream:
+                    if chunk:
+                        yield chunk
+            except Exception as exc:
+                error_event = {
+                    "type": "error",
+                    "message": f"Screener AI stream interrupted: {exc}",
+                }
+                yield f"{json.dumps(error_event, ensure_ascii=False)}\n".encode("utf-8")
+
+        return StreamingResponse(_forward_stream(), media_type="application/x-ndjson")
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1365,6 +1379,7 @@ async def generate_screener_ai(
     except AttributeError:
         base_url = getattr(client, "_base_url", None)
         timeout_val = getattr(client, "_timeout", None)
+        long_timeout_val = getattr(client, "_long_request_timeout", None)
         if not isinstance(base_url, str) or not base_url.strip():
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1372,7 +1387,14 @@ async def generate_screener_ai(
             )
         import httpx
 
-        http_client = httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 10.0)
+        timeout_seconds = max(float(long_timeout_val or timeout_val or 10.0), 1.0)
+        stream_timeout = httpx.Timeout(
+            connect=min(timeout_seconds, 10.0),
+            read=None,
+            write=min(timeout_seconds, 10.0),
+            pool=min(timeout_seconds, 10.0),
+        )
+        http_client = httpx.AsyncClient(base_url=base_url, timeout=stream_timeout)
         stream_ctx = http_client.stream(
             "POST",
             "/strategies/screener/ai/generate",
