@@ -70,3 +70,22 @@ async def test_market_data_client_get_scanner_parameters_accepts_scalar_payload(
     result = await client.get_scanner_parameters()
 
     assert result == "<xml>ok</xml>"
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_run_scanner_accepts_list_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "POST"
+        assert path == "/market/scanner/run"
+        assert kwargs.get("expect_mapping") is False
+        return [{"symbol": "AAPL"}]
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+
+    result = await client.run_scanner({"instrument": "STK"})
+
+    assert result == [{"symbol": "AAPL"}]

@@ -2959,7 +2959,21 @@ class MarketDataServiceClient:
         payload = {"subscription": subscription}
         if filter_options:
             payload["filter_options"] = filter_options
-        return await self._request("POST", "/market/scanner/run", json=payload)
+        result = await self._request(
+            "POST", "/market/scanner/run", json=payload, expect_mapping=False
+        )
+        if isinstance(result, list):
+            return result
+        if isinstance(result, Mapping):
+            items = result.get("items") or result.get("results")
+            if isinstance(items, list):
+                return items
+        if result is None:
+            return []
+        raise MarketDataServiceResponseError(
+            200,
+            "Market data service returned an unexpected scanner payload",
+        )
 
     async def start_subscription(
         self, payload: MarketDataSubscriptionStartRequest | Mapping[str, Any]
