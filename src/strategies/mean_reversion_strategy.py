@@ -361,6 +361,9 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
         price_value = float(price)
 
+        # Visible heartbeat
+        self.logger.info(f"Processing candle: {candle.get('end')} (Price: {price_value})")
+
         lookback = int(getattr(self, "lookback", 20))
         if self._history.maxlen != lookback:
             self._history = deque(self._history, maxlen=lookback)

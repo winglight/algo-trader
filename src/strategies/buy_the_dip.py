@@ -374,6 +374,10 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if time_diff > delta_seconds:
                 self.logger.debug(f"Skipping stale candle: time_diff={time_diff}s > delta={delta_seconds}s. Now={now}, Bar={bar_end_dt}")
                 return
+
+        # Visible heartbeat for user
+        self.logger.info(f"Processing candle: {bar_end} (Close: {bar_close})")
+
         candles = [
             item
             for item in self.get_candles()

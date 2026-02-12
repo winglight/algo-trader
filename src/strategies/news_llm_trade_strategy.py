@@ -155,7 +155,17 @@ class NewsLlmTradeStrategy(StrategyTemplate):
             metadata=metadata,
         )
         accepted = self.produce_signal(signal, is_exit_like=(action == "CLOSE"))
-        if not accepted:
+        if accepted:
+            self.logger.info(
+                "News signal accepted and queued",
+                extra={
+                    "symbol": symbol,
+                    "action": action,
+                    "quantity": quantity,
+                    "reason": reason
+                }
+            )
+        else:
             await self._record_rejection(
                 payload,
                 reason="signal_guard_blocked",

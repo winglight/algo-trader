@@ -1282,7 +1282,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                  self.logger.debug("DEBUG_STRATEGY: Hourly bias None. LongOK=%s, ShortOK=%s. Close=%s, EMA21=%s, EMA50=%s, EMA200=%s, Tol=%s", long_ok, short_ok, close_price, ema21, ema50, ema200, tolerance)
 
             self._telemetry_log(
-                "1小时趋势尚未确认",
+                "1小时趋势未确认 (震荡或反转中)",
                 level="INFO",
                 tone="neutral",
                 phase=self._PHASE_SIGNALS,
@@ -1290,42 +1290,47 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "symbol": self.symbol,
                     "interval": "1h",
                     "bar_end": bar_end_value,
-                    "long.ema21>=ema50+tolerance": self._format_rule(
-                        _ema_status(ema21, 21),
-                        long_threshold_value,
-                        ">=",
-                        bool(evaluations[0]["passed"]),
-                    ),
-                    "long.close>=ema50": self._format_rule(
-                        close_price,
-                        _ema_status(ema50, 50),
-                        ">=",
-                        bool(evaluations[1]["passed"]),
-                    ),
-                    "long.ema50>=ema200": self._format_rule(
-                        _ema_status(ema50, 50),
-                        _ema_status(ema200, 200),
-                        ">=",
-                        bool(evaluations[2]["passed"]),
-                    ),
-                    "short.ema50>=ema21+tolerance": self._format_rule(
-                        _ema_status(ema50, 50),
-                        short_threshold_value,
-                        ">=",
-                        bool(evaluations[3]["passed"]),
-                    ),
-                    "short.close<=ema50": self._format_rule(
-                        close_price,
-                        _ema_status(ema50, 50),
-                        "<=",
-                        bool(evaluations[4]["passed"]),
-                    ),
-                    "short.ema50<=ema200": self._format_rule(
-                        _ema_status(ema50, 50),
-                        _ema_status(ema200, 200),
-                        "<=",
-                        bool(evaluations[5]["passed"]),
-                    ),
+                    "reason": "需满足多头组 OR 空头组的所有条件",
+                    "check_long_group": {
+                        "1_ema_trend": self._format_rule(
+                            _ema_status(ema21, 21),
+                            long_threshold_value,
+                            ">=",
+                            bool(evaluations[0]["passed"]),
+                        ),
+                        "2_price_location": self._format_rule(
+                            close_price,
+                            _ema_status(ema50, 50),
+                            ">=",
+                            bool(evaluations[1]["passed"]),
+                        ),
+                        "3_ema200_filter": self._format_rule(
+                            _ema_status(ema50, 50),
+                            _ema_status(ema200, 200),
+                            ">=",
+                            bool(evaluations[2]["passed"]),
+                        ),
+                    },
+                    "check_short_group": {
+                        "1_ema_trend": self._format_rule(
+                            _ema_status(ema50, 50),
+                            short_threshold_value,
+                            ">=",
+                            bool(evaluations[3]["passed"]),
+                        ),
+                        "2_price_location": self._format_rule(
+                            close_price,
+                            _ema_status(ema50, 50),
+                            "<=",
+                            bool(evaluations[4]["passed"]),
+                        ),
+                        "3_ema200_filter": self._format_rule(
+                            _ema_status(ema50, 50),
+                            _ema_status(ema200, 200),
+                            "<=",
+                            bool(evaluations[5]["passed"]),
+                        ),
+                    },
                     "hourly_bars": have_hourly_bars,
                 },
                 deduplicate=False,

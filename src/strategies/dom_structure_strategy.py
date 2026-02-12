@@ -1167,19 +1167,28 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         if quantity <= 0:
             self._telemetry_status("Scaled quantity is zero", tone="warning")
             return
-        risk_permitted, risk_reason = await self._passes_risk(side, quantity)
-        if not risk_permitted:
-            message = "Signal blocked by risk controls"
-            details = None
-            if risk_reason:
-                message = f"{message}: {risk_reason}"
-                details = {"risk_reason": risk_reason}
-            self._telemetry_status(
-                message,
-                tone="warning",
-                details=details,
-            )
-            return
+
+        # Check for opposite position to trigger full close or skip risk check if it's a reduction
+        current_position = await self.current_position()
+        is_opposite = (side == "SELL" and current_position > 1e-9) or (
+            side == "BUY" and current_position < -1e-9
+        )
+
+        if not is_opposite:
+            risk_permitted, risk_reason = await self._passes_risk(side, quantity)
+            if not risk_permitted:
+                message = "Signal blocked by risk controls"
+                details = None
+                if risk_reason:
+                    message = f"{message}: {risk_reason}"
+                    details = {"risk_reason": risk_reason}
+                self._telemetry_status(
+                    message,
+                    tone="warning",
+                    details=details,
+                )
+                return
+
         tick_size = self._tick_size()
         stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
         contract_metadata = _extract_contract_metadata(snapshot.metadata)
@@ -1246,11 +1255,6 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 fallback_symbol = snapshot.metadata.get("symbol")
             metadata["symbol"] = fallback_symbol or snapshot.symbol
 
-        # Check for opposite position to trigger full close
-        current_position = self._current_position()
-        is_opposite = (side == "SELL" and current_position > 1e-9) or (
-            side == "BUY" and current_position < -1e-9
-        )
         if self.exit_config.mode != ExitMode.NONE and is_opposite:
             self._telemetry_log(
                 "Signal suppressed by managed exit mode",
