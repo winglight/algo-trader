@@ -850,6 +850,7 @@ class ScreenerAiConfigRequest(BaseModel):
     model: str = Field(default="gpt-4")
     timeout_seconds: int = Field(default=120, ge=1, le=600)
     is_new_session: bool = Field(default=True)
+    attach_filter_list_file: bool = Field(default=False)
 
 
 class ScreenerAiConfigUpdateRequest(BaseModel):
