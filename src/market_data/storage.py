@@ -190,7 +190,9 @@ class HistoricalDataProvider:
 
         entries = []
         if self._indexer is not None:
-            entries = await self._indexer.get_ranges(symbol, data_type, refresh=True)
+            # Use index data when available and avoid synchronous full-dataset
+            # scans on the request path.
+            entries = await self._indexer.get_ranges(symbol, data_type, refresh=False)
         else:
             entries = await _scan_symbol_directory(self._base_path, data_type, symbol)
 
@@ -393,12 +395,28 @@ class LocalDataIndexer:
     ) -> list[IndexedFile]:
         """Return indexed files for ``symbol`` and ``data_type``."""
 
-        if refresh or data_type not in self._loaded:
+        normalised_symbol = _normalise_symbol_component(symbol)
+        if refresh:
             await self._refresh(data_type)
+        elif data_type not in self._loaded:
+            async with self._lock:
+                symbol_map = self._index.get(data_type, {})
+                cached = symbol_map.get(normalised_symbol)
+                if cached is not None:
+                    return list(cached)
+
+            entries = await asyncio.to_thread(
+                self._scan_symbol_entries,
+                data_type,
+                normalised_symbol,
+            )
+            async with self._lock:
+                symbol_map = self._index.setdefault(data_type, {})
+                symbol_map[normalised_symbol] = entries
+            return list(entries)
 
         async with self._lock:
             symbol_map = self._index.get(data_type, {})
-            normalised_symbol = _normalise_symbol_component(symbol)
             return list(symbol_map.get(normalised_symbol, []))
 
     async def query_availability(
@@ -470,6 +488,50 @@ class LocalDataIndexer:
         async with self._lock:
             self._index[data_type] = mapping
             self._loaded.add(data_type)
+
+    def _scan_symbol_entries(
+        self,
+        data_type: str,
+        normalised_symbol: str,
+    ) -> list[IndexedFile]:
+        base = self._base_path / data_type
+        candidates = (
+            base / normalised_symbol,
+            base / f"symbol={normalised_symbol}",
+        )
+        entries: list[IndexedFile] = []
+
+        for symbol_dir in candidates:
+            if not symbol_dir.exists() or not symbol_dir.is_dir():
+                continue
+
+            symbol = _extract_symbol(symbol_dir.name)
+            for file_path in symbol_dir.rglob("*.parquet"):
+                start, end = _parse_time_range(file_path.stem)
+                if start is None or end is None:
+                    start, end = _infer_parquet_time_range(file_path)
+                stat = file_path.stat()
+                if stat.st_size == 0:
+                    continue
+                entries.append(
+                    IndexedFile(
+                        symbol=symbol,
+                        data_type=data_type,
+                        start=start,
+                        end=end,
+                        path=file_path,
+                        size_bytes=stat.st_size,
+                        updated_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
+                    )
+                )
+
+        entries.sort(
+            key=lambda item: (
+                item.start or datetime.min.replace(tzinfo=UTC),
+                item.updated_at,
+            )
+        )
+        return entries
 
     def _scan_data_type(self, data_type: str) -> dict[str, list[IndexedFile]]:
         base = self._base_path / data_type
@@ -743,6 +805,23 @@ def _normalise_symbol_component(symbol: str) -> str:
 
 
 def _parse_time_range(stem: str) -> tuple[datetime | None, datetime | None]:
+    # Monthly cache format: YYYYMM_<SYMBOL>_<TIMEFRAME>.parquet
+    monthly_match = re.match(r"^(?P<ym>\d{6})_.+$", stem)
+    if monthly_match:
+        ym = monthly_match.group("ym")
+        try:
+            year = int(ym[:4])
+            month = int(ym[4:6])
+            start = datetime(year, month, 1, tzinfo=UTC)
+            if month == 12:
+                next_month = datetime(year + 1, 1, 1, tzinfo=UTC)
+            else:
+                next_month = datetime(year, month + 1, 1, tzinfo=UTC)
+            end = next_month - timedelta(microseconds=1)
+            return start, end
+        except ValueError:
+            return None, None
+
     parts = stem.split("-")
     if len(parts) < 2:
         return None, None

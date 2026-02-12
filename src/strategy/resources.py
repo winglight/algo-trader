@@ -2769,7 +2769,7 @@ class StrategyMarketDataCoordinator:
                     bar_timeframes.append(str(candidate))
                 else:
                     missing_timeframes += 1
-            LOGGER.warning(
+            LOGGER.debug(
                 "Bar subscriber timeframes resolved",
                 extra={
                     "event": "strategy.market_data.bar_subscribers.timeframe",
@@ -2851,7 +2851,7 @@ class StrategyMarketDataCoordinator:
             or previous_subscription_id != state.subscription_id
         ):
             state.started_at = datetime.now(timezone.utc)
-            LOGGER.warning(
+            LOGGER.info(
                 "Ensured strategy market data subscription %s for %s (%s)",
                 state.subscription_id,
                 symbol,
@@ -5966,18 +5966,6 @@ class StrategyServiceResources:
         telemetry_service = getattr(strategy, "runtime_telemetry", None) or self.runtime_telemetry
 
         overall_success = True
-
-        # Force release if stale to ensure fresh subscription recovery
-        if reason and "stale" in str(reason) and coordinator is not None:
-            for demand in dom_demands:
-                try:
-                    await coordinator.release_strategy_subscription(
-                        strategy.name,
-                        demand,
-                        lock_timeout=lock_timeout,
-                    )
-                except Exception:
-                    pass
 
         for demand in dom_demands:
             symbol = demand.symbol
