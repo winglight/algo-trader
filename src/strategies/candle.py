@@ -66,10 +66,20 @@ def _parse_timestamp(value: Any) -> datetime:
         try:
             ts = datetime.fromisoformat(text)
         except ValueError:
-            ts = datetime.now(timezone.utc)
+            try:
+                seconds = float(text)
+            except Exception:
+                ts = datetime.now(timezone.utc)
+            else:
+                if abs(seconds) > 1_000_000_000_000:
+                    seconds /= 1000.0
+                ts = datetime.fromtimestamp(seconds, tz=timezone.utc)
     else:
         try:
-            ts = datetime.fromtimestamp(float(value), tz=timezone.utc)
+            seconds = float(value)
+            if abs(seconds) > 1_000_000_000_000:
+                seconds /= 1000.0
+            ts = datetime.fromtimestamp(seconds, tz=timezone.utc)
         except Exception:  # pragma: no cover - defensive
             ts = datetime.now(timezone.utc)
     if ts.tzinfo is None:
