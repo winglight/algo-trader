@@ -174,6 +174,43 @@ def _extract_strategy_interval_seconds(entry: Mapping[str, Any]) -> float | None
         seconds = _interval_to_seconds(candidate)
         if seconds is not None:
             return seconds
+    intervals = entry.get("intervals") or entry.get("timeframes")
+    if isinstance(intervals, Sequence) and not isinstance(intervals, (str, bytes)):
+        for candidate in intervals:
+            seconds = _interval_to_seconds(candidate)
+            if seconds is not None:
+                return seconds
+
+    params = entry.get("parameters")
+    if isinstance(params, Sequence) and not isinstance(params, (str, bytes)):
+        for param in params:
+            if not isinstance(param, Mapping):
+                continue
+            name = param.get("name")
+            if not isinstance(name, str):
+                continue
+            key = name.strip().lower()
+            if key in {
+                "interval",
+                "timeframe",
+                "bar_interval",
+                "bar_timeframe",
+                "candle_interval",
+                "candle_timeframe",
+            }:
+                candidate = param.get("value") or param.get("default")
+                seconds = _interval_to_seconds(candidate)
+                if seconds is not None:
+                    return seconds
+            if key in {"intervals", "timeframes", "intervals2", "timeframes2"}:
+                candidate = param.get("value") or param.get("default")
+                if isinstance(candidate, Sequence) and not isinstance(
+                    candidate, (str, bytes)
+                ):
+                    for value in candidate:
+                        seconds = _interval_to_seconds(value)
+                        if seconds is not None:
+                            return seconds
 
     config = entry.get("config")
     if isinstance(config, Mapping):
