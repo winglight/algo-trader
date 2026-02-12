@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import BaseModel
 
 from src.server.services import (
     RestartError,
@@ -17,6 +19,68 @@ from src.server.services import (
 
 router = APIRouter(prefix="/services", tags=["services"])
 LOGGER = logging.getLogger(__name__)
+_RESTART_NOTIFICATION_DEDUP_WINDOW_SECONDS = 2.0
+_RESTART_NOTIFICATION_DEDUP_MAX_ITEMS = 256
+
+
+class ServiceRestartRequestPayload(BaseModel):
+    reason: str | None = None
+    source: str | None = None
+
+
+def _normalize_restart_reason(reason: str | None, *, default: str) -> str:
+    if reason is None:
+        return default
+    text = str(reason).strip()
+    return text or default
+
+
+def _normalize_restart_source(source: str | None, *, default: str) -> str:
+    if source is None:
+        return default
+    text = str(source).strip()
+    return text or default
+
+
+def _should_publish_restart_notification(
+    request: Request,
+    *,
+    service_name: str,
+    succeeded: bool,
+    reason: str,
+    error: str | None,
+    source: str,
+) -> bool:
+    cache = getattr(request.app.state, "restart_notification_dedupe_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        request.app.state.restart_notification_dedupe_cache = cache
+
+    now = time.monotonic()
+    signature = "|".join(
+        (
+            service_name.strip().lower(),
+            "1" if succeeded else "0",
+            reason.strip(),
+            (error or "").strip(),
+            source.strip(),
+        )
+    )
+    last_seen = cache.get(signature)
+    if isinstance(last_seen, (int, float)) and (now - float(last_seen)) < _RESTART_NOTIFICATION_DEDUP_WINDOW_SECONDS:
+        return False
+    cache[signature] = now
+
+    if len(cache) > _RESTART_NOTIFICATION_DEDUP_MAX_ITEMS:
+        cutoff = now - (_RESTART_NOTIFICATION_DEDUP_WINDOW_SECONDS * 10.0)
+        stale_keys = [
+            key
+            for key, seen_at in cache.items()
+            if not isinstance(seen_at, (int, float)) or float(seen_at) < cutoff
+        ]
+        for key in stale_keys:
+            cache.pop(key, None)
+    return True
 
 
 def _get_health_checker(request: Request) -> ServiceHealthChecker:
@@ -152,6 +216,15 @@ async def _publish_restart_notification(
     manager = getattr(request.app.state, "notifications", None)
     if manager is None:
         return
+    if not _should_publish_restart_notification(
+        request,
+        service_name=service_name,
+        succeeded=succeeded,
+        reason=reason,
+        error=error,
+        source=source,
+    ):
+        return
     occurred_at = datetime.now(timezone.utc)
     status_text = "成功" if succeeded else "失败"
     message = (
@@ -193,15 +266,23 @@ async def _publish_restart_notification(
 )
 async def restart_service(request: Request, service_name: str) -> dict[str, object]:
     controller = _get_controller(request)
+    payload_dict: dict[str, object] = {}
+    try:
+        payload_dict = await request.json()
+    except Exception:
+        payload_dict = {}
+    payload = ServiceRestartRequestPayload.model_validate(payload_dict or {})
+    reason = _normalize_restart_reason(payload.reason, default="manual restart request")
+    source = _normalize_restart_source(payload.source, default="api:manual")
     try:
         result = await controller.restart_service(service_name)
         await _publish_restart_notification(
             request,
             service_name=service_name,
             succeeded=result.return_code == 0,
-            reason="manual restart request",
+            reason=reason,
             error=None if result.return_code == 0 else (result.stderr or result.detail),
-            source="api:manual",
+            source=source,
         )
     except ServiceNotFoundError as exc:
         raise HTTPException(
@@ -213,9 +294,9 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
             request,
             service_name=service_name,
             succeeded=False,
-            reason="manual restart request",
+            reason=reason,
             error=str(exc),
-            source="api:manual",
+            source=source,
         )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

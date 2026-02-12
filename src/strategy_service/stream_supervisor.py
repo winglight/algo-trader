@@ -472,7 +472,11 @@ class StrategyStreamSupervisor:
                 return False
         url = self._restart_url or os.getenv("API_SERVICE_URL") or _DEFAULT_API_BASE_URL
         target = f"{url.rstrip('/')}/services/strategy/restart"
-        payload = {"reason": "stream_recovery_failed", "strategy": strategy.name}
+        payload = {
+            "reason": "stream_recovery_failed",
+            "source": "strategy:auto-recovery",
+            "strategy": strategy.name,
+        }
         try:
             async with httpx.AsyncClient(timeout=self._restart_timeout) as client:
                 response = await client.post(target, json=payload)
