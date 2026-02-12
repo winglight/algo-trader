@@ -697,16 +697,24 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
             if have_bars < required:
                 reason_msg = f"等待{bias_timeframe}历史数据 ({have_bars}/{required})"
-                comparison_type = "bars"
+                comparison_type = "bars >="
+                wait_metric: float | str | None = float(have_bars)
+                wait_threshold: float | str | None = float(required)
+                condition_summary = "bars >= required"
+                bias_display = bias or "neutral"
             else:
                 reason_msg = f"{bias_timeframe}趋势不明朗 (震荡或反转)"
-                comparison_type = "trend_neutral"
+                comparison_type = "bias ∈"
+                wait_metric = bias or "neutral"
+                wait_threshold = "long/short"
+                condition_summary = "bias ∈ {long, short}"
+                bias_display = bias or "neutral"
 
             self._telemetry_log_signal_waiting(
                 step="趋势确认",
                 reason=reason_msg,
-                metric=float(have_bars),
-                threshold=float(required),
+                metric=wait_metric,
+                threshold=wait_threshold,
                 comparison=comparison_type,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
@@ -715,6 +723,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     "have_bars": have_bars,
                     "need_bars": required,
                     "trend_status": "neutral",
+                    "bias": bias_display,
+                    "condition": condition_summary,
                 },
                 timestamp=ts if isinstance(ts, datetime) else None,
             )
