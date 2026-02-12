@@ -421,6 +421,17 @@ class StrategyTemplate(BaseStrategy):
             
             orders.append(payload)
             virtual_position += signed_change
+            
+            # Log the generated order
+            self.logger.info(
+                "StrategyTemplate generated order",
+                extra={
+                    "symbol": payload.get("symbol"),
+                    "side": payload.get("side"),
+                    "quantity": payload.get("quantity"),
+                    "reason": payload.get("reason")
+                }
+            )
 
         return orders
 

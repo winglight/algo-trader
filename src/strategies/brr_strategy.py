@@ -695,18 +695,26 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 timestamp=ts if isinstance(ts, datetime) else None,
             )
 
+            if have_bars < required:
+                reason_msg = f"等待{bias_timeframe}历史数据 ({have_bars}/{required})"
+                comparison_type = "bars"
+            else:
+                reason_msg = f"{bias_timeframe}趋势不明朗 (震荡或反转)"
+                comparison_type = "trend_neutral"
+
             self._telemetry_log_signal_waiting(
                 step="趋势确认",
-                reason=f"等待{bias_timeframe}趋势确认",
+                reason=reason_msg,
                 metric=float(have_bars),
                 threshold=float(required),
-                comparison="bars",
+                comparison=comparison_type,
                 details={
                     "symbol": getattr(self, "symbol", "") or "",
                     "timeframe": timeframe,
                     "bias_timeframe": bias_timeframe,
                     "have_bars": have_bars,
                     "need_bars": required,
+                    "trend_status": "neutral",
                 },
                 timestamp=ts if isinstance(ts, datetime) else None,
             )
