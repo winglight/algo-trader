@@ -9,7 +9,6 @@ services:
     container_name: algo-trader-ai-model-ops-api
     environment:
       - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
-      - AI_MODEL_OPS_INTEGRATION_CONFIG=/app/config/integration.yml
       - AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE=docker
       - AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-ai-model-ops-api
       - AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
@@ -17,7 +16,6 @@ services:
       - "8000:8000"
     volumes:
       - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
-      - ../config/integration.yml:/app/config/integration.yml:ro
       - ../artifacts:/app/artifacts
       - ../logs:/app/logs
     depends_on:
@@ -29,10 +27,8 @@ services:
     command: ["python", "scripts/ai/ai_model_ops_worker.py"]
     environment:
       - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
-      - AI_MODEL_OPS_INTEGRATION_CONFIG=/app/config/integration.yml
     volumes:
       - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
-      - ../config/integration.yml:/app/config/integration.yml:ro
       - ../artifacts:/app/artifacts
       - ../logs:/app/logs
     depends_on:
@@ -46,14 +42,12 @@ services:
     image: algo-trader/news-service:integration
     container_name: algo-trader-news-service
     environment:
-      - NEWS_SERVICE_CONFIG=/app/config/news_service.yml
       - NEWS_SERVICE_SERVICE_REGISTRY_RESTART_MODE=docker
       - NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-news-service
       - NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
     ports:
       - "8102:8102"
     volumes:
-      - ../config/news_service.yml:/app/config/news_service.yml:ro
       - ../logs:/app/logs
       - ../data:/app/data
 

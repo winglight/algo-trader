@@ -603,17 +603,8 @@ apply_service_runtime_defaults() {
   local key="$1"
   case "$key" in
     ai_model_ops)
-      if [ -z "${AI_MODEL_OPS_CONFIG:-}" ]; then
-        export AI_MODEL_OPS_CONFIG="${project_root}/config/ai_model_ops.yml"
-      fi
-      if [ -z "${AI_MODEL_OPS_INTEGRATION_CONFIG:-}" ]; then
-        export AI_MODEL_OPS_INTEGRATION_CONFIG="${project_root}/config/integration.yml"
-      fi
       ;;
     news)
-      if [ -z "${NEWS_SERVICE_CONFIG:-}" ]; then
-        export NEWS_SERVICE_CONFIG="${project_root}/config/news_service.yml"
-      fi
       ;;
   esac
 }

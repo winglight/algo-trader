@@ -155,11 +155,12 @@ class SchedulerSettings:
             config_path = Path(config_env)
             if not config_path.is_absolute():
                 config_path = (Path.cwd() / config_path).resolve()
+            if config_path.exists():
+                data = _load_settings_from_file(config_path)
+            else:
+                data = {}
         else:
-            config_path = Path(__file__).resolve().parents[2] / "config" / "ai_model_ops.yml"
-        if not config_path.exists():
-            return cls()
-        data = _load_settings_from_file(config_path)
+            data = {}
         return cls.from_mapping(data)
 
     @property
