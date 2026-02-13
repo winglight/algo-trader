@@ -4572,10 +4572,28 @@ class OrderExecutionService:
 
         if not metrics_only:
             if update.filled is not None:
-                updates["filled_quantity"] = update.filled
+                current_filled = updates.get("filled_quantity")
+                if current_filled is None:
+                    updates["filled_quantity"] = update.filled
+                else:
+                    filled_float = _coerce_float(update.filled)
+                    current_float = _coerce_float(current_filled)
+                    if current_float is None:
+                        updates["filled_quantity"] = update.filled
+                    elif filled_float is not None and filled_float > current_float + 1e-9:
+                        updates["filled_quantity"] = update.filled
 
             if update.remaining is not None:
-                updates["remaining_quantity"] = update.remaining
+                current_remaining = updates.get("remaining_quantity")
+                if current_remaining is None:
+                    updates["remaining_quantity"] = update.remaining
+                else:
+                    remaining_float = _coerce_float(update.remaining)
+                    current_float = _coerce_float(current_remaining)
+                    if current_float is None:
+                        updates["remaining_quantity"] = update.remaining
+                    elif remaining_float is not None and remaining_float < current_float - 1e-9:
+                        updates["remaining_quantity"] = update.remaining
 
         status_for_update = updates.get("status")
         allowed_for_inference = status_for_update is None or status_for_update in {
