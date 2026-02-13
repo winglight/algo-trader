@@ -403,6 +403,7 @@ class DomRuntimeTelemetryService:
         timestamp: datetime | None = None,
         subscription_id: str | None = None,
         symbol: str | None = None,
+        data_label: str | None = None,
     ) -> datetime:
         """Record receipt of data for the given strategy.
 
@@ -421,6 +422,12 @@ class DomRuntimeTelemetryService:
         session.processed_count += 1
         if subscription_id is not None:
             session.subscription_id = subscription_id
+        normalised_label = self._normalise_data_label(data_label)
+        if normalised_label is not None:
+            previous_label = session.data_label
+            if normalised_label != previous_label:
+                session.data_label = normalised_label
+                self._update_session_label_logs(session, previous_label)
         if symbol is not None:
             session.symbol = symbol
             data_state = session.get_data_push_state(symbol)
@@ -789,6 +796,22 @@ class DomRuntimeTelemetryService:
             return result
         except Exception:
             return (timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None else timestamp.astimezone(timezone.utc))
+
+    def _normalise_data_label(self, label: str | None) -> str | None:
+        if label is None:
+            return None
+        token = label.strip().lower()
+        if not token:
+            return None
+        if token in {"bar", "bars", "kline", "candle", "candles"}:
+            return "bar"
+        if token in {"dom", "depth", "order_book", "orderbook", "book"}:
+            return "dom"
+        if token in {"ticker", "tick", "quote", "quotes"}:
+            return "ticker"
+        if token in {"news_signal", "news"}:
+            return "news_signal"
+        return token
 
     def _compute_data_status(
         self, session: _Session, now: datetime

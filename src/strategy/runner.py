@@ -504,6 +504,7 @@ class StrategyRunner:
                 strategy_id,
                 subscription_id=subscription_id,
                 symbol=symbol,
+                data_label=subscription.stream,
             )
         except Exception:  # pragma: no cover - defensive telemetry guard
             LOGGER.debug(
