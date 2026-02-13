@@ -301,6 +301,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _inactivity_recovery_inflight: bool = field(default=False, init=False, repr=False)
     _inactivity_recovery_next_attempt: float = field(default=0.0, init=False, repr=False)
     _inactivity_recovery_backoff: float = field(default=30.0, init=False, repr=False)
+    _suppress_order_queue: bool = field(default=False, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -1861,6 +1862,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def queue_order(self, order: Mapping[str, Any]) -> bool:
         self._last_order_block = None
+        if bool(getattr(self, "_history_replay_in_progress", False)) or bool(
+            getattr(self, "_suppress_order_queue", False)
+        ):
+            self._record_order_block(
+                "history_replay",
+                message="Order queue suppressed during history replay",
+            )
+            return False
         now_monotonic = self._monotonic_now()
         side_raw = order.get("side") or order.get("action")
         try:
@@ -3119,11 +3128,33 @@ class CandleSubscriptionStrategy(BaseStrategy):
             except ValueError:
                 delta = self._interval_delta
             end = start + delta
+        stale_replay = False
+        if end is not None:
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            now = datetime.now(timezone.utc)
+            interval_seconds = _interval_seconds(interval)
+            if interval_seconds is None:
+                interval_seconds = int(self._interval_delta.total_seconds())
+            allowed_lag = max(float(interval_seconds) * 2.0, 300.0)
+            if now - end > timedelta(seconds=allowed_lag):
+                stale_replay = True
         last_end = self._last_processed_candle_end_by_interval.get(interval)
         if end is not None and last_end is not None:
             if end <= last_end:
                 return
         self._record_last_processed(interval, start=start, end=end)
+        previous_replay_state = bool(getattr(self, "_history_replay_in_progress", False))
+        if stale_replay and not previous_replay_state:
+            self._history_replay_in_progress = True
+        history_replay = bool(getattr(self, "_history_replay_in_progress", False))
+        if history_replay:
+            snapshot["is_history"] = True
+        else:
+            snapshot["is_history"] = False
+        previous_suppress_state = bool(getattr(self, "_suppress_order_queue", False))
+        if history_replay:
+            self._suppress_order_queue = True
         try:
             res = self.on_candle(dict(snapshot))
             if asyncio.iscoroutine(res):
@@ -3152,6 +3183,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._maybe_execute_base_exit(snapshot)
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Base exit evaluation failed for %s", self.symbol)
+        if history_replay:
+            self._suppress_order_queue = previous_suppress_state
+        if stale_replay and not previous_replay_state:
+            self._history_replay_in_progress = previous_replay_state
         dispatcher = self._dispatch_event
         if dispatcher is None:
             return
