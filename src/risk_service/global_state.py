@@ -555,7 +555,6 @@ class GlobalRiskRuntime:
             if previous == token:
                 return
             await self._cache.set_halt_notification(scope, token)
-            created_at = datetime.now(timezone.utc).isoformat()
             message = "Global trading halted"
             if until_iso:
                 message = f"{message} until {until_iso}"

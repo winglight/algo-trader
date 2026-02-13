@@ -1069,21 +1069,6 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         is_opposite = (side == "SELL" and current_position > 1e-9) or (
             side == "BUY" and current_position < -1e-9
         )
-        
-        # Prevent stacking positions if already in the same direction
-        is_same_side = (side == "SELL" and current_position < -1e-9) or (
-            side == "BUY" and current_position > 1e-9
-        )
-        if is_same_side:
-            self._log_skip_reason(
-                "DOM momentum skip: already in position",
-                tone="neutral",
-                details={
-                    "current_position": float(current_position),
-                    "signal_side": side,
-                },
-            )
-            return
 
         if self.exit_config.mode != ExitMode.NONE and is_opposite:
             self._telemetry_log(
@@ -1297,3 +1282,23 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             if base.startswith(key):
                 return details.get("exchange", "CME"), details.get("sec_type", "FUT")
         return "SMART", "STK"
+
+    def start_dom_subscription(
+        self,
+        *,
+        symbol: str,
+        depth_levels: int,
+        metadata_tag: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload = dict(metadata or {})
+        exchange, sec_type = self._resolve_instrument(symbol)
+        payload.setdefault("symbol", symbol.strip().upper() if symbol else symbol)
+        payload.setdefault("exchange", exchange)
+        payload.setdefault("sec_type", sec_type)
+        super().start_dom_subscription(
+            symbol=symbol,
+            depth_levels=depth_levels,
+            metadata_tag=metadata_tag,
+            metadata=payload or None,
+        )

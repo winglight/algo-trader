@@ -101,8 +101,8 @@ def _default_content() -> str:
     )
     ib_client_id = os.environ.get("IB_CLIENT_ID")
     if ib_client_id is None or ib_client_id == "":
-        root_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
-        ib_client_id = root_env.get("IB_CLIENT_ID")
+        example_env = load_env_file(ROOT_DIR / ".env.example", keep_quotes=True)
+        ib_client_id = example_env.get("IB_CLIENT_ID")
     if ib_client_id is not None and ib_client_id != "":
         shared_env["IB_CLIENT_ID"] = ib_client_id
     apply_overrides(config, shared_env)
