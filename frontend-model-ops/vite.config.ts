@@ -22,6 +22,10 @@ export default defineConfig({
         // Direct to AI Model Ops backend for local development
         target: 'http://localhost:8106',
         changeOrigin: true
+      },
+      '/news': {
+        target: 'http://localhost:8107',
+        changeOrigin: true
       }
     }
   },

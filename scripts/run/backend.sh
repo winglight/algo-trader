@@ -384,19 +384,33 @@ get_service_fallback_env() {
   esac
 }
 
+is_truthy() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 get_service_default_log() {
+  local log_path=""
   case "$1" in
-    api) echo "${project_root}/logs/algo_trader_backend/algo_trader_backend.log" ;;
-    account) echo "${project_root}/logs/account_service/account_service.log" ;;
-    orders) echo "${project_root}/logs/orders_service/orders_service.log" ;;
-    market_data) echo "${project_root}/logs/market_data_service/market_data_service.log" ;;
-    risk) echo "${project_root}/logs/risk_service/risk_service.log" ;;
-    strategy) echo "${project_root}/logs/strategy_service/strategy_service.log" ;;
-    optimizer) echo "${project_root}/logs/optimizer_service/optimizer_service.log" ;;
-    ai_model_ops) echo "${project_root}/logs/ai_model_ops_service/ai_model_ops_service.log" ;;
-    news) echo "${project_root}/logs/news_service/news_service.log" ;;
+    api) log_path="${project_root}/logs/algo_trader_backend/algo_trader_backend.log" ;;
+    account) log_path="${project_root}/logs/account_service/account_service.log" ;;
+    orders) log_path="${project_root}/logs/orders_service/orders_service.log" ;;
+    market_data) log_path="${project_root}/logs/market_data_service/market_data_service.log" ;;
+    risk) log_path="${project_root}/logs/risk_service/risk_service.log" ;;
+    strategy) log_path="${project_root}/logs/strategy_service/strategy_service.log" ;;
+    optimizer) log_path="${project_root}/logs/optimizer_service/optimizer_service.log" ;;
+    ai_model_ops) log_path="${project_root}/logs/ai_model_ops_service/ai_model_ops_service.log" ;;
+    news) log_path="${project_root}/logs/news_service/news_service.log" ;;
     *) return 1 ;;
   esac
+  if is_truthy "${BACKEND_LOG_DATE_SUFFIX:-}"; then
+    log_path="${log_path}.$(date +%Y-%m-%d)"
+  fi
+  printf '%s\n' "$log_path"
 }
 
 info() {
@@ -1345,8 +1359,13 @@ run_service() {
     if [ -z "$service_log" ]; then
       service_log="${project_root}/logs/${key}.log"
     fi
+    if is_truthy "${BACKEND_FORCE_LOG_REDIRECT:-}"; then
+      redirect_output=1
+    fi
     if [ ! -t 1 ] || [ ! -t 2 ]; then
       redirect_output=1
+    fi
+    if [ "$redirect_output" -eq 1 ]; then
       mkdir -p "$(dirname "$service_log")"
     fi
     (
@@ -1354,10 +1373,18 @@ run_service() {
       apply_env_files "$env_file"
       apply_service_runtime_defaults "$key"
       if [ "$redirect_output" -eq 1 ]; then
-        if command -v setsid >/dev/null 2>&1; then
-          exec setsid "${uvicorn_cmd[@]}" >>"$service_log" 2>&1
+        if is_truthy "${BACKEND_TEE_LOGS:-}" && command -v tee >/dev/null 2>&1; then
+          if command -v setsid >/dev/null 2>&1; then
+            exec setsid "${uvicorn_cmd[@]}" 2>&1 | tee -a "$service_log"
+          else
+            exec "${uvicorn_cmd[@]}" 2>&1 | tee -a "$service_log"
+          fi
         else
-          exec "${uvicorn_cmd[@]}" >>"$service_log" 2>&1
+          if command -v setsid >/dev/null 2>&1; then
+            exec setsid "${uvicorn_cmd[@]}" >>"$service_log" 2>&1
+          else
+            exec "${uvicorn_cmd[@]}" >>"$service_log" 2>&1
+          fi
         fi
       else
         if command -v setsid >/dev/null 2>&1; then

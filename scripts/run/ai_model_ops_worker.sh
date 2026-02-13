@@ -53,6 +53,13 @@ LOGLEVEL="${AI_MODEL_OPS_WORKER_LOGLEVEL:-info}"
 CONCURRENCY="${AI_MODEL_OPS_WORKER_CONCURRENCY:-4}"
 TRAIN_QUEUE="${AI_MODEL_OPS_TRAIN_QUEUE:-ai_model_ops.train}"
 OPTIMIZE_QUEUE="${AI_MODEL_OPS_OPTIMIZE_QUEUE:-ai_model_ops.optimize}"
+LOG_DATE="$(date +%Y-%m-%d)"
+LOG_ROOT="${project_root}/logs"
+
+backend_restart() {
+  BACKEND_LOG_DATE_SUFFIX=1 BACKEND_TEE_LOGS=1 BACKEND_FORCE_LOG_REDIRECT=1 \
+    "${project_root}/scripts/run/backend.sh" restart "$1"
+}
 
 queues="$TRAIN_QUEUE,$OPTIMIZE_QUEUE"
 if [ "$WORKER_MODE" = "train" ]; then
@@ -61,19 +68,46 @@ elif [ "$WORKER_MODE" = "optimize" ]; then
   queues="$OPTIMIZE_QUEUE"
 fi
 
+stop_frontend_model_ops() {
+  local pids=""
+  pids="$(pgrep -f "frontend_model_ops.sh dev" || true)"
+  if [ -z "$pids" ]; then
+    return 0
+  fi
+  kill $pids >/dev/null 2>&1 || true
+}
+
+stop_mlflow() {
+  local pids=""
+  pids="$(pgrep -f "mlflow ui" || true)"
+  if [ -z "$pids" ]; then
+    return 0
+  fi
+  kill $pids >/dev/null 2>&1 || true
+}
+
 start_backend_ai_model_ops() {
   if "${project_root}/scripts/run/backend.sh" ai_model_ops status >/dev/null 2>&1; then
     return 0
   fi
-  "${project_root}/scripts/run/backend.sh" restart ai_model_ops
+  backend_restart ai_model_ops
+}
+
+start_backend_news() {
+  if "${project_root}/scripts/run/backend.sh" news status >/dev/null 2>&1; then
+    return 0
+  fi
+  backend_restart news
 }
 
 start_frontend_model_ops() {
   if pgrep -f "frontend_model_ops.sh dev" >/dev/null 2>&1; then
     return 0
   fi
-  mkdir -p "${project_root}/logs"
-  nohup "${project_root}/scripts/run/frontend_model_ops.sh" dev > "${project_root}/logs/frontend_model_ops.log" 2>&1 &
+  local log_dir="${LOG_ROOT}/frontend_model_ops"
+  local log_file="${log_dir}/frontend_model_ops.log.${LOG_DATE}"
+  mkdir -p "$log_dir"
+  ("${project_root}/scripts/run/frontend_model_ops.sh" dev 2>&1 | tee -a "$log_file") &
 }
 
 start_mlflow() {
@@ -84,16 +118,26 @@ start_mlflow() {
     echo "mlflow not found on PATH"
     return 0
   fi
-  mkdir -p "${project_root}/logs"
+  local log_dir="${LOG_ROOT}/mlflow"
+  local log_file="${log_dir}/mlflow.log.${LOG_DATE}"
+  mkdir -p "$log_dir"
   local mlflow_port="${MLFLOW_PORT:-5000}"
   local mlflow_backend="${MLFLOW_BACKEND_STORE_URI:-sqlite:///mlflow/mlflow.db}"
   local mlflow_artifacts="${MLFLOW_ARTIFACT_ROOT:-./mlflow/artifacts}"
-  nohup mlflow ui --port "$mlflow_port" --backend-store-uri "$mlflow_backend" --default-artifact-root "$mlflow_artifacts" \
-    > "${project_root}/logs/mlflow.log" 2>&1 &
+  (mlflow ui --port "$mlflow_port" --backend-store-uri "$mlflow_backend" --default-artifact-root "$mlflow_artifacts" \
+    2>&1 | tee -a "$log_file") &
 }
+
+if [ "$COMMAND" = "restart" ]; then
+  stop_frontend_model_ops
+  stop_mlflow
+  backend_restart ai_model_ops
+  backend_restart news
+fi
 
 if [ "$COMMAND" = "start" ] || [ "$COMMAND" = "restart" ]; then
   start_backend_ai_model_ops
+  start_backend_news
   start_frontend_model_ops
   start_mlflow
 fi
