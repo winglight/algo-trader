@@ -630,6 +630,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.logger.debug("DEBUG_STRATEGY: on_candle normalized is None")
             return
         interval = normalize_interval_token(candle.get("interval")) or "1m"
+        if interval != "1m":
+            return
         
         # Send execution heartbeat
         self._telemetry_set_phase_status(
@@ -684,12 +686,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
                     delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
                     self._hourly_backfill_next_attempt = now_monotonic + delay
-        if interval == "1h":
-            self._history["1h"].append(normalized)
-            await self._process_hourly(normalized)
-            return
-        
-        # For 1m or 5m (source) data, we aggregate
+        # For 1m source data, we aggregate
         closed = self._update_aggregations(normalized)
         for five in closed.get("5m", []):
             await self._process_five_minute(five)
