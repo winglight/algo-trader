@@ -558,7 +558,12 @@ def load_strategy_service_settings(
     if market_data_bar_channel is None:
         market_data_bar_channel = defaults.market_data_bar_channel
     market_data_rest_base_url_raw = _coerce_optional_str(
-        env_map.get("STRATEGY_MARKET_DATA_BASE_URL")
+        _select_env_value(
+            env_map,
+            "STRATEGY_MARKET_DATA_BASE_URL",
+            "MARKET_DATA_BASE_URL",
+            "MARKET_DATA_SERVICE_URL",
+        )
     )
     if market_data_rest_base_url_raw is None:
         market_data_rest_base_url_raw = defaults.market_data_rest_base_url
