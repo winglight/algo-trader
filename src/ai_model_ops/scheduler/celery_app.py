@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from .config import SchedulerSettings
 
@@ -20,12 +21,35 @@ def _parse_cron_expression(expression: str) -> Mapping[str, str] | None:
     }
 
 
+def _sanitize_redis_url(url: str) -> tuple[str, dict[str, float]]:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        return url, {}
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    transport_options: dict[str, float] = {}
+    for key in ("socket_timeout", "socket_connect_timeout"):
+        if key not in query:
+            continue
+        raw_value = query.pop(key)
+        value = raw_value[-1] if raw_value else ""
+        try:
+            transport_options[key] = float(value)
+        except (TypeError, ValueError):
+            continue
+    updated_query = urlencode(query, doseq=True)
+    sanitized = urlunparse(parsed._replace(query=updated_query))
+    return sanitized, transport_options
+
+
 def create_celery_app(settings: SchedulerSettings):  # pragma: no cover - thin wrapper around Celery
     from celery import Celery
     from celery.schedules import crontab
     from kombu import Exchange, Queue
 
-    app = Celery("ai_model_ops", broker=settings.broker_url, backend=settings.result_backend)
+    broker_url, broker_options = _sanitize_redis_url(settings.broker_url)
+    backend_url, backend_options = _sanitize_redis_url(settings.result_backend)
+
+    app = Celery("ai_model_ops", broker=broker_url, backend=backend_url)
 
     queues = (
         Queue(settings.train_queue, Exchange("ai_model_ops"), routing_key=settings.train_queue),
@@ -39,6 +63,10 @@ def create_celery_app(settings: SchedulerSettings):  # pragma: no cover - thin w
         task_time_limit=settings.task_time_limit,
         worker_concurrency=settings.worker_concurrency,
     )
+    if broker_options:
+        app.conf.broker_transport_options = broker_options
+    if backend_options:
+        app.conf.redis_backend_transport_options = backend_options
     beat_schedule: dict[str, Mapping[str, object]] = {}
     if settings.scheduled_training_enabled:
         cron = _parse_cron_expression(settings.training_cron)

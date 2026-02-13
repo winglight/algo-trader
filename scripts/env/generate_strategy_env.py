@@ -15,6 +15,7 @@ if str(ROOT_DIR) not in sys.path:
 import re
 from urllib.parse import urlparse
 from scripts.env._env_shared import (
+    _strip_surrounding_quotes,
     apply_overrides,
     apply_root_env_overrides,
     load_env_file,
@@ -173,6 +174,16 @@ def _default_content() -> str:
             "market-data-service",
             8102,
         ),
+        "STRATEGY_ORDERS_BASE_URL": resolve_service_base_url(
+            service_settings.orders_service_base_url or "http://127.0.0.1:8101",
+            "orders-service",
+            8101,
+        ),
+        "STRATEGY_ACCOUNT_BASE_URL": resolve_service_base_url(
+            service_settings.account_service_base_url or "http://127.0.0.1:8100",
+            "account-service",
+            8100,
+        ),
         "STRATEGY_MARKET_DATA_SYMBOLS": market_data_symbols,
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.market_data_dom_throttle_seconds,
         "STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS": service_settings.market_data_ticker_throttle_seconds,
@@ -228,7 +239,8 @@ def _default_content() -> str:
     apply_root_env_overrides(config)
 
     def _normalise_redis_url(url: str) -> str:
-        p = urlparse(url)
+        cleaned = _strip_surrounding_quotes(url.strip())
+        p = urlparse(cleaned)
         userinfo = ''
         if p.username:
             userinfo = p.username
