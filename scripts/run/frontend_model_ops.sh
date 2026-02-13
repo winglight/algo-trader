@@ -50,6 +50,19 @@ run_npm_script() {
   npm run "$script" -- "$@"
 }
 
+ensure_port_free() {
+  local port="$1"
+  local pids=""
+  if command -v lsof >/dev/null 2>&1; then
+    pids="$(lsof -ti TCP:"${port}" -sTCP:LISTEN || true)"
+  elif command -v ss >/dev/null 2>&1; then
+    pids="$(ss -ltnp "sport = :${port}" 2>/dev/null | awk -F',' 'NR>1{print $2}' | awk -F'=' '{print $2}' | tr -d '"' | sort -u)"
+  fi
+  if [ -n "$pids" ]; then
+    kill -9 $pids >/dev/null 2>&1 || true
+  fi
+}
+
 command="${1:-}"
 if [ -z "$command" ]; then
   usage
@@ -63,6 +76,7 @@ case "$command" in
     ;;
   dev)
     port="${PORT:-5173}"
+    ensure_port_free "$port"
     run_npm_script build
     run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
     ;;
