@@ -108,6 +108,11 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "max_in_memory_bars": 10000,
     "auto_restart": True,
     "restart_delay_seconds": 3.0,
+    "stream_watchdog_interval": 5.0,
+    "stream_watchdog_timeout": 30.0,
+    "stream_watchdog_restart_threshold": 6,
+    "service_self_restart_enabled": True,
+    "service_self_restart_cooldown_seconds": 300.0,
     "default_bar_size": "1 min",
     "default_bar_duration": "1 D",
     "default_bar_what_to_show": "TRADES",
@@ -171,6 +176,11 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_MAX_IN_MEMORY_BAR_RECORDS": "10000",
         "MARKET_DATA_AUTO_RESTART": "true",
         "MARKET_DATA_RESTART_DELAY_SECONDS": "3.0",
+        "MARKET_DATA_STREAM_WATCHDOG_INTERVAL": "5.0",
+        "MARKET_DATA_STREAM_WATCHDOG_TIMEOUT": "30.0",
+        "MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD": "6",
+        "MARKET_DATA_SERVICE_SELF_RESTART_ENABLED": "true",
+        "MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS": "300.0",
         "MARKET_DATA_DEFAULT_BAR_SIZE": "1 min",
         "MARKET_DATA_DEFAULT_BAR_DURATION": "1 D",
         "MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW": "TRADES",
@@ -614,6 +624,26 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_RESTART_DELAY_SECONDS"),
         default=float(defaults["restart_delay_seconds"]),
     )
+    stream_watchdog_interval = _coerce_float(
+        env.get("MARKET_DATA_STREAM_WATCHDOG_INTERVAL"),
+        default=float(defaults.get("stream_watchdog_interval", 5.0)),
+    )
+    stream_watchdog_timeout = _coerce_float(
+        env.get("MARKET_DATA_STREAM_WATCHDOG_TIMEOUT"),
+        default=float(defaults.get("stream_watchdog_timeout", 30.0)),
+    )
+    stream_watchdog_restart_threshold = _coerce_int(
+        env.get("MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD"),
+        default=int(defaults.get("stream_watchdog_restart_threshold", 6)),
+    )
+    service_self_restart_enabled = _coerce_bool(
+        env.get("MARKET_DATA_SERVICE_SELF_RESTART_ENABLED"),
+        default=bool(defaults.get("service_self_restart_enabled", True)),
+    )
+    service_self_restart_cooldown_seconds = _coerce_float(
+        env.get("MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS"),
+        default=float(defaults.get("service_self_restart_cooldown_seconds", 300.0)),
+    )
 
     default_bar_size = env.get(
         "MARKET_DATA_DEFAULT_BAR_SIZE", defaults["default_bar_size"]
@@ -757,6 +787,11 @@ def _resolve_market_data_service_settings(
         "max_in_memory_bars": max_in_memory_bars,
         "auto_restart": auto_restart,
         "restart_delay_seconds": restart_delay_seconds,
+        "stream_watchdog_interval": stream_watchdog_interval,
+        "stream_watchdog_timeout": stream_watchdog_timeout,
+        "stream_watchdog_restart_threshold": stream_watchdog_restart_threshold,
+        "service_self_restart_enabled": service_self_restart_enabled,
+        "service_self_restart_cooldown_seconds": service_self_restart_cooldown_seconds,
         "default_bar_size": default_bar_size,
         "default_bar_duration": default_bar_duration,
         "default_bar_what_to_show": default_bar_what_to_show,
@@ -1143,6 +1178,31 @@ class MarketDataServiceSettings:
     restart_delay_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults()["restart_delay_seconds"]
+        )
+    )
+    stream_watchdog_interval: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get("stream_watchdog_interval", 5.0)
+        )
+    )
+    stream_watchdog_timeout: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get("stream_watchdog_timeout", 30.0)
+        )
+    )
+    stream_watchdog_restart_threshold: int = field(
+        default_factory=lambda: int(
+            _market_data_service_defaults().get("stream_watchdog_restart_threshold", 6)
+        )
+    )
+    service_self_restart_enabled: bool = field(
+        default_factory=lambda: bool(
+            _market_data_service_defaults().get("service_self_restart_enabled", True)
+        )
+    )
+    service_self_restart_cooldown_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get("service_self_restart_cooldown_seconds", 300.0)
         )
     )
     default_bar_size: str = field(

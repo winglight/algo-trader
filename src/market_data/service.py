@@ -6,6 +6,8 @@ import asyncio
 import copy
 import logging
 import inspect
+import os
+import signal
 from collections import deque
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -1711,6 +1713,8 @@ class MarketDataService:
         self._last_ib_alert_at: datetime | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
+        self._service_restart_lock = asyncio.Lock()
+        self._last_service_restart_at: float | None = None
         # Initialize DOM concurrency gate if configured (> 0). Older code paths
         # expect attribute absence to mean "no gating", so keep None when disabled.
         try:
@@ -4683,6 +4687,50 @@ class MarketDataService:
         restart_url = (self.settings.ib_restart_url or "").strip()
         if restart_url:
             await self._invoke_ib_restart(restart_url)
+        if self.settings.ib_connection_required:
+            await self._request_service_restart(
+                reason="ib_healthcheck_failure",
+                details={
+                    "failure_count": self._ib_health_failures,
+                    "error": str(exc),
+                },
+            )
+
+    async def _request_service_restart(
+        self,
+        *,
+        reason: str,
+        details: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if not self.settings.service_self_restart_enabled:
+            return False
+        cooldown = max(
+            0.0, float(self.settings.service_self_restart_cooldown_seconds or 0.0)
+        )
+        now = monotonic()
+        last = self._last_service_restart_at
+        if last is not None and cooldown > 0.0 and (now - last) < cooldown:
+            return False
+        if self._service_restart_lock.locked():
+            return False
+        async with self._service_restart_lock:
+            now = monotonic()
+            last = self._last_service_restart_at
+            if last is not None and cooldown > 0.0 and (now - last) < cooldown:
+                return False
+            self._last_service_restart_at = now
+            payload: dict[str, Any] = {
+                "event": "market.service.restart",
+                "reason": reason,
+            }
+            if details:
+                payload["details"] = dict(details)
+            LOGGER.error("market.service.restart_requested", extra=payload)
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            except Exception:
+                os._exit(1)
+        return True
 
     async def _invoke_ib_restart(self, restart_url: str) -> None:
         timeout = float(self.settings.ib_restart_timeout_seconds)
@@ -4715,6 +4763,20 @@ class MarketDataService:
                 "attempt": attempt_number,
             },
         )
+        threshold = max(
+            0, int(getattr(self.settings, "stream_watchdog_restart_threshold", 0) or 0)
+        )
+        if threshold and attempt_number >= threshold:
+            invoked = await self._request_service_restart(
+                reason="stream_restart_exhausted",
+                details={
+                    "subscription_id": subscription_id,
+                    "stream": stream,
+                    "attempts": attempt_number,
+                },
+            )
+            if invoked:
+                return
         try:
             if stream == "bars":
                 await handle.stop_bar_stream()

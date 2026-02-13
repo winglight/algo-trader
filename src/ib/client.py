@@ -312,10 +312,6 @@ class IBAsyncClient:
                 return True
 
             enqueue(base_client_id)
-            for fallback in getattr(self._settings, "client_id_fallbacks", ()):
-                enqueue(fallback)
-            if base_client_id != self._settings.client_id:
-                enqueue(self._settings.client_id)
 
             attempts: list[int] = []
             last_exc: Exception | None = None
