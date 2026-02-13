@@ -7,7 +7,7 @@ import contextlib
 import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import (
     Any,
     Callable,
@@ -268,6 +268,10 @@ class RiskService:
             0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
         )
         self._exit_cooldown_cache: dict[str, datetime] = {}
+        self._alert_dedup_seconds = max(
+            0.0, float(getattr(self.settings, "alert_dedup_seconds", 0.0) or 0.0)
+        )
+        self._alert_dedup_cache: dict[str, datetime] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -924,19 +928,69 @@ class RiskService:
                 self._serialize_snapshot(metrics_snapshot),
             )
 
+    def _alert_signature(self, event: RiskEvent) -> str:
+        actions_key = ",".join(sorted(action.action.value for action in event.actions))
+        return f"{event.rule_id}:{event.symbol}:{event.level.value}:{event.message}:{actions_key}"
+
+    def _has_close_action(self, event: RiskEvent) -> bool:
+        return any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions)
+
+    async def _position_is_flat(self, symbol: str) -> bool:
+        store = self._state_store
+        if store is None:
+            return False
+        position = await store.get_position(symbol)
+        if position is None:
+            return True
+        epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
+        return abs(position.quantity) <= epsilon
+
+    def _prune_alert_cache(self, cutoff: datetime) -> None:
+        if not self._alert_dedup_cache:
+            return
+        stale_keys = [
+            key for key, timestamp in self._alert_dedup_cache.items() if timestamp < cutoff
+        ]
+        for key in stale_keys:
+            self._alert_dedup_cache.pop(key, None)
+
+    async def _should_suppress_event(self, event: RiskEvent) -> bool:
+        if self._has_close_action(event) and await self._position_is_flat(event.symbol):
+            return True
+        if self._alert_dedup_seconds <= 0:
+            return False
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(seconds=self._alert_dedup_seconds)
+        self._prune_alert_cache(cutoff)
+        signature = self._alert_signature(event)
+        last_seen = self._alert_dedup_cache.get(signature)
+        if last_seen is not None and last_seen >= cutoff:
+            return True
+        self._alert_dedup_cache[signature] = now
+        return False
+
     async def _handle_events(self, events: Sequence[RiskEvent]) -> None:
         if not events:
             await self._dispatch_order_actions(events)
             return
 
+        filtered: list[RiskEvent] = []
+        for event in events:
+            if await self._should_suppress_event(event):
+                continue
+            filtered.append(event)
+
+        if not filtered:
+            return
+
         metrics_snapshot: RiskPerformanceSnapshot | None = None
         async with self._lock:
-            self._tracker.observe(events)
+            self._tracker.observe(filtered)
             if self._publisher is not None and self.settings.publish_metrics:
                 metrics_snapshot = self._tracker.snapshot()
 
         if self._publisher is not None:
-            for event in events:
+            for event in filtered:
                 await self._publisher.publish(
                     self.settings.alerts_channel,
                     self._serialize_event(event),
@@ -947,7 +1001,7 @@ class RiskService:
                     self._serialize_snapshot(metrics_snapshot),
                 )
 
-        await self._dispatch_order_actions(events)
+        await self._dispatch_order_actions(filtered)
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
         return {

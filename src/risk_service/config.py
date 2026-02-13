@@ -84,6 +84,7 @@ class RiskServiceSettings:
     market_timezone: str = "America/New_York"
     exit_cooldown_seconds: float = 60.0
     exit_position_epsilon: float = 1e-4
+    alert_dedup_seconds: float = 180.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -175,6 +176,7 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
         "RISK_EXIT_COOLDOWN_SECONDS": defaults.exit_cooldown_seconds,
         "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
+        "RISK_ALERT_DEDUP_SECONDS": defaults.alert_dedup_seconds,
         "RISK_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "RISK_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "RISK_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
@@ -479,6 +481,12 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     if exit_position_epsilon is None or exit_position_epsilon <= 0:
         exit_position_epsilon = defaults.exit_position_epsilon
+    alert_dedup_seconds = _coerce_optional_float(
+        env_map.get("RISK_ALERT_DEDUP_SECONDS"),
+        default=defaults.alert_dedup_seconds,
+    )
+    if alert_dedup_seconds is None or alert_dedup_seconds <= 0:
+        alert_dedup_seconds = defaults.alert_dedup_seconds
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -521,6 +529,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         market_timezone=market_timezone,
         exit_cooldown_seconds=exit_cooldown_seconds,
         exit_position_epsilon=exit_position_epsilon,
+        alert_dedup_seconds=alert_dedup_seconds,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),
