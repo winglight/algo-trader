@@ -17,10 +17,6 @@ if [ -f "${project_root}/config/ai_model_ops_service.env" ]; then
   set +a
 fi
 
-if [ -z "${AI_MODEL_OPS_CONFIG:-}" ] && [ -f "${project_root}/config/ai_model_ops.yml" ]; then
-  export AI_MODEL_OPS_CONFIG="${project_root}/config/ai_model_ops.yml"
-fi
-
 normalize_redis_host() {
   local url="$1"
   url="${url#redis://}"
@@ -61,6 +57,19 @@ backend_restart() {
     "${project_root}/scripts/run/backend.sh" restart "$1"
 }
 
+kill_port_processes() {
+  local port="$1"
+  local pids=""
+  if command -v lsof >/dev/null 2>&1; then
+    pids="$(lsof -ti TCP:"${port}" -sTCP:LISTEN || true)"
+  elif command -v ss >/dev/null 2>&1; then
+    pids="$(ss -ltnp "sport = :${port}" 2>/dev/null | awk -F',' 'NR>1{print $2}' | awk -F'=' '{print $2}' | tr -d '"' | sort -u)"
+  fi
+  if [ -n "$pids" ]; then
+    kill -9 $pids >/dev/null 2>&1 || true
+  fi
+}
+
 queues="$TRAIN_QUEUE,$OPTIMIZE_QUEUE"
 if [ "$WORKER_MODE" = "train" ]; then
   queues="$TRAIN_QUEUE"
@@ -81,9 +90,13 @@ stop_mlflow() {
   local pids=""
   pids="$(pgrep -f "mlflow ui" || true)"
   if [ -z "$pids" ]; then
+    local mlflow_port="${MLFLOW_PORT:-5000}"
+    kill_port_processes "$mlflow_port"
     return 0
   fi
   kill $pids >/dev/null 2>&1 || true
+  local mlflow_port="${MLFLOW_PORT:-5000}"
+  kill_port_processes "$mlflow_port"
 }
 
 start_backend_ai_model_ops() {
@@ -111,6 +124,8 @@ start_frontend_model_ops() {
 }
 
 start_mlflow() {
+  local mlflow_port="${MLFLOW_PORT:-5000}"
+  kill_port_processes "$mlflow_port"
   if pgrep -f "mlflow ui" >/dev/null 2>&1; then
     return 0
   fi
@@ -121,7 +136,6 @@ start_mlflow() {
   local log_dir="${LOG_ROOT}/mlflow"
   local log_file="${log_dir}/mlflow.log.${LOG_DATE}"
   mkdir -p "$log_dir"
-  local mlflow_port="${MLFLOW_PORT:-5000}"
   local mlflow_backend="${MLFLOW_BACKEND_STORE_URI:-sqlite:///mlflow/mlflow.db}"
   local mlflow_artifacts="${MLFLOW_ARTIFACT_ROOT:-./mlflow/artifacts}"
   (mlflow ui --port "$mlflow_port" --backend-store-uri "$mlflow_backend" --default-artifact-root "$mlflow_artifacts" \

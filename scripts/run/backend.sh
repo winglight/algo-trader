@@ -1154,12 +1154,15 @@ ensure_port_available() {
   fi
 
   if [ "${#port_pids[@]}" -gt 0 ]; then
-    local upper_key
-    upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
-    upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
-    warn "${display} port ${port} already in use (PID(s): ${port_pids[*]})"
-    warn "Run ./scripts/run/backend.sh stop to clear backend services or set BACKEND_${upper_key}_PORT to another port"
-    return 1
+    local pid
+    for pid in "${port_pids[@]}"; do
+      if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+        continue
+      fi
+      warn "Force reclaiming ${display} port ${port} from PID $pid"
+      kill -9 "$pid" >/dev/null 2>&1 || true
+    done
+    return 0
   fi
 }
 

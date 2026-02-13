@@ -136,7 +136,7 @@ function inferModelOpsBaseUrl() {
 }
 
 const modelOpsBaseUrl = inferModelOpsBaseUrl();
-const newsBaseUrl = import.meta.env.VITE_NEWS_API_BASE_URL ?? '/news';
+const newsBaseUrl = import.meta.env.VITE_NEWS_API_BASE_URL ?? '/news-service';
 
 function inferStrategyBaseUrl() {
   const configured = import.meta.env.VITE_STRATEGY_API_BASE_URL;

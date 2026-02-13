@@ -23,7 +23,7 @@ export default defineConfig({
         target: 'http://localhost:8106',
         changeOrigin: true
       },
-      '/news': {
+      '/news-service': {
         target: 'http://localhost:8107',
         changeOrigin: true
       }
