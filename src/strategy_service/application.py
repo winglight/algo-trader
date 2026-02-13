@@ -715,6 +715,31 @@ def create_app(
             if value
         }
 
+        async def _resolve_endpoint_url(endpoint: object, fallback: str | None) -> str | None:
+            candidate_url = None
+            if endpoint is not None:
+                current_fn = getattr(endpoint, "current", None)
+                if callable(current_fn):
+                    try:
+                        candidate_url = current_fn()
+                    except Exception:  # pragma: no cover - defensive resolution
+                        candidate_url = None
+                if not candidate_url:
+                    resolver = getattr(endpoint, "resolve", None)
+                    if callable(resolver):
+                        try:
+                            candidate_url = await resolver()
+                        except Exception:  # pragma: no cover - defensive resolution
+                            candidate_url = None
+                    else:
+                        try:
+                            candidate_url = await endpoint.refresh(force=True)
+                        except Exception:  # pragma: no cover - defensive resolution
+                            candidate_url = None
+            if not candidate_url:
+                candidate_url = fallback
+            return candidate_url
+
         orders_config_resolver = ServiceConfigResolver(
             settings.orders_service_name,
             discovery=discovery_for_resolvers,
@@ -739,9 +764,15 @@ def create_app(
 
         if repository is not None and screener_repository is not None:
             market_data_client = None
-            if settings.market_data_rest_base_url:
+            candidate_market_url = await _resolve_endpoint_url(
+                market_data_config_resolver.endpoint
+                if market_data_config_resolver is not None
+                else None,
+                settings.market_data_rest_base_url,
+            )
+            if candidate_market_url:
                 market_data_client = MarketDataServiceClient(
-                    settings.market_data_rest_base_url,
+                    candidate_market_url,
                     timeout=settings.market_data_rest_timeout,
                 )
             screener_service = ScreenerService(
@@ -966,7 +997,9 @@ def create_app(
             LOGGER.warning("DEBUG_LIFESPAN: Refreshing orders endpoint")
             await orders_endpoint.refresh(force=True)
             LOGGER.warning("DEBUG_LIFESPAN: Orders endpoint refreshed")
-        orders_url = settings.orders_service_base_url
+        orders_url = await _resolve_endpoint_url(
+            orders_endpoint, settings.orders_service_base_url
+        )
         orders_client = resources.orders_client
         if orders_client is None and orders_url:
             orders_client = AsyncOrdersClient(
@@ -1064,11 +1097,9 @@ def create_app(
             nonlocal market_data_helper, helper_created
             if market_data_helper is not None:
                 return True
-            candidate_url = settings.market_data_rest_base_url
-            if not candidate_url and market_data_endpoint is not None:
-                candidate_url = market_data_endpoint.current()
-                if not candidate_url:
-                    candidate_url = await market_data_endpoint.refresh(force=True)
+            candidate_url = await _resolve_endpoint_url(
+                market_data_endpoint, settings.market_data_rest_base_url
+            )
             if not candidate_url:
                 return False
             market_data_helper = MarketDataSubscriptionBootstrapper(
@@ -1151,29 +1182,12 @@ def create_app(
                     )
         await _ensure_market_data_helper()
 
-        account_url = settings.account_service_base_url
+        account_url = await _resolve_endpoint_url(
+            account_endpoint, settings.account_service_base_url
+        )
         account_client = resources.account_client
         if account_client is None:
             candidate_url = account_url
-            if not candidate_url and account_endpoint is not None:
-                current_fn = getattr(account_endpoint, "current", None)
-                if callable(current_fn):
-                    try:
-                        candidate_url = current_fn()
-                    except Exception:  # pragma: no cover - defensive resolution
-                        candidate_url = None
-                if not candidate_url:
-                    resolver = getattr(account_endpoint, "resolve", None)
-                    if callable(resolver):
-                        try:
-                            candidate_url = await resolver()
-                        except Exception:  # pragma: no cover - defensive resolution
-                            candidate_url = None
-                    else:
-                        try:
-                            candidate_url = await account_endpoint.refresh(force=True)
-                        except Exception:  # pragma: no cover - defensive resolution
-                            candidate_url = None
             if candidate_url:
                 account_client = AccountServiceClient(
                     candidate_url,
