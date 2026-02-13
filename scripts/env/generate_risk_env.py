@@ -16,6 +16,7 @@ if str(ROOT_DIR) not in sys.path:
 import re
 from urllib.parse import urlparse
 from scripts.env._env_shared import (
+    _strip_surrounding_quotes,
     apply_overrides,
     apply_root_env_overrides,
     load_env_file,
@@ -145,7 +146,8 @@ def _default_content() -> str:
     apply_root_env_overrides(config)
 
     def _normalise_redis_url(url: str) -> str:
-        p = urlparse(url)
+        cleaned = _strip_surrounding_quotes(url.strip())
+        p = urlparse(cleaned)
         userinfo = ''
         if p.username:
             userinfo = p.username

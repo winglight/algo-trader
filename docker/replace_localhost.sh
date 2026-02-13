@@ -46,6 +46,13 @@ for file in $files_to_process; do
     fi
 
     # 微服务地址替换 (带端口)
+    sedi 's|http://localhost:8000|http://backend:8000|g' "$file"
+    sedi 's|http://localhost:8100|http://account-service:8100|g' "$file"
+    sedi 's|http://localhost:8101|http://orders-service:8101|g' "$file"
+    sedi 's|http://localhost:8102|http://market-data-service:8102|g' "$file"
+    sedi 's|http://localhost:8103|http://risk-service:8103|g' "$file"
+    sedi 's|http://localhost:8104|http://strategy-service:8104|g' "$file"
+    sedi 's|http://localhost:8105|http://optimizer-service:8105|g' "$file"
     sedi 's|localhost:8000|backend:8000|g' "$file"
     sedi 's|localhost:8100|account-service:8100|g' "$file"
     sedi 's|localhost:8101|orders-service:8101|g' "$file"
@@ -53,6 +60,13 @@ for file in $files_to_process; do
     sedi 's|localhost:8103|risk-service:8103|g' "$file"
     sedi 's|localhost:8104|strategy-service:8104|g' "$file"
     sedi 's|localhost:8105|optimizer-service:8105|g' "$file"
+    sedi 's|http://127.0.0.1:8000|http://backend:8000|g' "$file"
+    sedi 's|http://127.0.0.1:8100|http://account-service:8100|g' "$file"
+    sedi 's|http://127.0.0.1:8101|http://orders-service:8101|g' "$file"
+    sedi 's|http://127.0.0.1:8102|http://market-data-service:8102|g' "$file"
+    sedi 's|http://127.0.0.1:8103|http://risk-service:8103|g' "$file"
+    sedi 's|http://127.0.0.1:8104|http://strategy-service:8104|g' "$file"
+    sedi 's|http://127.0.0.1:8105|http://optimizer-service:8105|g' "$file"
     sedi 's|127.0.0.1:8000|backend:8000|g' "$file"
     sedi 's|127.0.0.1:8100|account-service:8100|g' "$file"
     sedi 's|127.0.0.1:8101|orders-service:8101|g' "$file"
