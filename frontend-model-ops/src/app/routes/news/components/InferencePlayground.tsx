@@ -54,7 +54,7 @@ function InferencePlayground({ overview, onRefreshOverview }: InferencePlaygroun
 
   async function loadSignals(limit = 8) {
     try {
-      const response = await newsClient.get<RecentSignalsResponse>('signals', {
+      const response = await newsClient.get<RecentSignalsResponse>('news/signals', {
         query: { limit: limit.toString() }
       });
       setRecentSignals(response.signals ?? []);
@@ -76,7 +76,7 @@ function InferencePlayground({ overview, onRefreshOverview }: InferencePlaygroun
       return;
     }
     setIsPredicting(true);
-    setPredictionInfo('Calling /news/predict…');
+    setPredictionInfo('Calling /news-service/news/predict…');
 
     const symbolList = symbols
       .split(',')
@@ -84,7 +84,7 @@ function InferencePlayground({ overview, onRefreshOverview }: InferencePlaygroun
       .filter(Boolean);
 
     try {
-      const response = await newsClient.post<PredictionResponse>('predict', {
+      const response = await newsClient.post<PredictionResponse>('news/predict', {
         items: [
           {
             id: `playground-${Date.now()}`,
@@ -243,7 +243,7 @@ function InferencePlayground({ overview, onRefreshOverview }: InferencePlaygroun
           </button>
           {signalsMessage ? <Text tone="muted">{signalsMessage}</Text> : null}
           {recentSignals.length === 0 ? (
-            <Text tone="muted">No cached signals exposed by /news/signals.</Text>
+            <Text tone="muted">No cached signals exposed by /news-service/news/signals.</Text>
           ) : (
             <ul className={styles.signalList}>
               {recentSignals.map((signal) => (

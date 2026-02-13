@@ -21,7 +21,7 @@ export interface NewsQueryResult {
 }
 
 export const fetchNews = async (filters: NewsQueryFilters): Promise<NewsQueryResult> => {
-  return newsClient.get<NewsQueryResult>('', {
+  return newsClient.get<NewsQueryResult>('news', {
     query: {
       symbol: filters.symbol || undefined,
       limit: filters.limit ?? undefined

@@ -18,12 +18,12 @@ function NewsDashboard() {
 
   const refreshOverview = useCallback(async () => {
     try {
-      const response = await newsClient.get<NewsOverviewResponse>('overview');
+      const response = await newsClient.get<NewsOverviewResponse>('news/overview');
       setOverview(response);
       setOverviewError(null);
     } catch (error) {
       console.warn('Failed to load news overview', error);
-      setOverviewError('Unable to load aggregated overview from /news/overview.');
+      setOverviewError('Unable to load aggregated overview from /news-service/news/overview.');
     }
   }, []);
 

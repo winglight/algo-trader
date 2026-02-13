@@ -189,7 +189,7 @@ function DatasetManager({ onJobCreated, onDataMutated, overview }: DatasetManage
   async function handleSeedDemo() {
     setSeedMessage('Sending demo payload to the ingestion service…');
     try {
-      await newsClient.post('demo/seed', {
+      await newsClient.post('news/demo/seed', {
         clear_existing: clearExisting,
         items: DEMO_SEED_ITEMS
       });
@@ -218,7 +218,7 @@ function DatasetManager({ onJobCreated, onDataMutated, overview }: DatasetManage
         setIsUploading(false);
         return;
       }
-      await newsClient.post('demo/seed', {
+      await newsClient.post('news/demo/seed', {
         clear_existing: false,
         items: parsed
       });
