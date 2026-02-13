@@ -1408,6 +1408,8 @@ def _load_settings_from_file(path: Path) -> Mapping[str, Any]:
 
 
 def _load_ai_model_ops_config() -> Mapping[str, Any]:
+    if not os.getenv("AI_MODEL_OPS_CONFIG"):
+        return {}
     config_path = _resolve_ai_model_ops_config_path()
     if config_path.exists():
         return _load_settings_from_file(config_path)
@@ -1440,10 +1442,10 @@ def _build_settings() -> AiModelOpsSettings:
         integration_path = Path(integration_path_env)
         if not integration_path.is_absolute():
             integration_path = (Path.cwd() / integration_path).resolve()
-    else:
-        integration_path = Path(__file__).resolve().parents[2] / "config" / "integration.yml"
-    if integration_path.exists():
-        integration_data = _load_settings_from_file(integration_path)
+        if integration_path.exists():
+            integration_data = _load_settings_from_file(integration_path)
+        else:
+            integration_data = {}
     else:
         integration_data = {}
 
@@ -1453,31 +1455,6 @@ def _build_settings() -> AiModelOpsSettings:
 
     def _clamp(value: float, minimum: float = 0.0, maximum: float = 1.0) -> float:
         return max(minimum, min(maximum, value))
-
-    try:
-        strategy_value = fusion_config.get("default_strategy", FusionDefaults().strategy.value)
-        strategy = schemas.FusionStrategy(strategy_value)
-    except (KeyError, ValueError):
-        strategy = FusionDefaults().strategy
-
-    try:
-        confidence_threshold = float(fusion_config.get("confidence_threshold", 0.6))
-    except (TypeError, ValueError):
-        confidence_threshold = 0.6
-
-    try:
-        news_weight = float(fusion_config.get("news_weight", 0.5))
-    except (TypeError, ValueError):
-        news_weight = 0.5
-
-    fusion_defaults = FusionDefaults(
-        enabled=bool(fusion_config.get("enabled", False)),
-        strategy=strategy,
-        confidence_threshold=_clamp(confidence_threshold),
-        news_weight=_clamp(news_weight),
-        news_model_version=fusion_config.get("news_model_version"),
-        signal_cache_path=fusion_config.get("signal_cache_path", "data/cache/news_signals.json"),
-    )
 
     def _env(name: str) -> Optional[str]:
         value = os.getenv(name)
@@ -1521,6 +1498,52 @@ def _build_settings() -> AiModelOpsSettings:
                 return float(str(value).strip())
             except (TypeError, ValueError):
                 return default
+
+    env_fusion_enabled = _env("AI_MODEL_OPS_FUSION_ENABLED")
+    env_fusion_strategy = _env("AI_MODEL_OPS_FUSION_DEFAULT_STRATEGY")
+    env_fusion_confidence = _env("AI_MODEL_OPS_FUSION_CONFIDENCE_THRESHOLD")
+    env_fusion_news_weight = _env("AI_MODEL_OPS_FUSION_NEWS_WEIGHT")
+    env_fusion_news_model_version = _env("AI_MODEL_OPS_FUSION_NEWS_MODEL_VERSION")
+    env_fusion_signal_cache_path = _env("AI_MODEL_OPS_FUSION_SIGNAL_CACHE_PATH")
+
+    try:
+        strategy_value = (
+            env_fusion_strategy
+            or fusion_config.get("default_strategy", FusionDefaults().strategy.value)
+        )
+        strategy = schemas.FusionStrategy(strategy_value)
+    except (KeyError, ValueError):
+        strategy = FusionDefaults().strategy
+
+    try:
+        confidence_threshold = float(
+            env_fusion_confidence
+            if env_fusion_confidence is not None
+            else fusion_config.get("confidence_threshold", 0.6)
+        )
+    except (TypeError, ValueError):
+        confidence_threshold = 0.6
+
+    try:
+        news_weight = float(
+            env_fusion_news_weight
+            if env_fusion_news_weight is not None
+            else fusion_config.get("news_weight", 0.5)
+        )
+    except (TypeError, ValueError):
+        news_weight = 0.5
+
+    fusion_defaults = FusionDefaults(
+        enabled=_coerce_bool(env_fusion_enabled, bool(fusion_config.get("enabled", False))),
+        strategy=strategy,
+        confidence_threshold=_clamp(confidence_threshold),
+        news_weight=_clamp(news_weight),
+        news_model_version=env_fusion_news_model_version or fusion_config.get("news_model_version"),
+        signal_cache_path=(
+            env_fusion_signal_cache_path
+            or fusion_config.get("signal_cache_path", "data/cache/news_signals.json")
+        ),
+    )
 
     service_registry_defaults = ServiceRegistrySettings()
     file_registry_enabled = service_registry_config.get(
@@ -1616,21 +1639,42 @@ def _build_settings() -> AiModelOpsSettings:
     if not isinstance(artifact_base_path_config, str):
         artifact_base_path_config = None
     env_artifact_base_path = _env("AI_MODEL_OPS_ARTIFACT_BASE_PATH")
+    env_namespace = _env("AI_MODEL_OPS_NAMESPACE")
+    env_progress_channel = _env("AI_MODEL_OPS_PROGRESS_CHANNEL")
+    env_result_channel = _env("AI_MODEL_OPS_RESULT_CHANNEL")
+    env_activation_channel = _env("AI_MODEL_OPS_ACTIVATION_CHANNEL")
+    env_default_resource_template = _env("AI_MODEL_OPS_DEFAULT_RESOURCE_TEMPLATE")
+    env_default_hyperparam_algorithm = _env("AI_MODEL_OPS_DEFAULT_HYPERPARAM_ALGORITHM")
+    env_data_cache_path = _env("AI_MODEL_OPS_DATA_CACHE_PATH")
+    env_data_default_symbol = _env("AI_MODEL_OPS_DATA_DEFAULT_SYMBOL")
+    env_data_default_interval = _env("AI_MODEL_OPS_DATA_DEFAULT_INTERVAL")
+    env_data_sequence_length = _env("AI_MODEL_OPS_DATA_SEQUENCE_LENGTH")
+    env_registry_tracking_uri = _env("AI_MODEL_OPS_REGISTRY_TRACKING_URI")
+    env_registry_uri = _env("AI_MODEL_OPS_REGISTRY_URI")
+    env_registry_model_name = _env("AI_MODEL_OPS_REGISTRY_MODEL_NAME")
+    env_news_activation_channel = _env("AI_MODEL_OPS_NEWS_ACTIVATION_CHANNEL")
+    env_news_default_latency = _env("AI_MODEL_OPS_NEWS_DEFAULT_LATENCY_MS")
+    env_news_label_template = _env("AI_MODEL_OPS_NEWS_LABEL_TEMPLATE")
     artifact_base_path = (
         env_artifact_base_path or artifact_base_path_config or "data/artifacts"
     )
 
     data_settings = DataSettings(
-        cache_path=data_config.get("cache_path", "data/cache/trend"),
-        default_symbol=data_config.get("default_symbol", "BTC-USDT"),
-        default_interval=data_config.get("default_interval", "1h"),
-        sequence_length=int(data_config.get("sequence_length", 256)),
+        cache_path=env_data_cache_path or data_config.get("cache_path", "data/cache/trend"),
+        default_symbol=env_data_default_symbol or data_config.get("default_symbol", "BTC-USDT"),
+        default_interval=env_data_default_interval or data_config.get("default_interval", "1h"),
+        sequence_length=_coerce_int(
+            env_data_sequence_length,
+            _coerce_int(data_config.get("sequence_length", 256), 256),
+        ),
     )
 
     registry_settings = RegistrySettings(
-        tracking_uri=model_registry_config.get("tracking_uri", "file:mlruns"),
-        registry_uri=model_registry_config.get("registry_uri", "file:mlruns"),
-        model_name=model_registry_config.get("model_name", "trend_probability"),
+        tracking_uri=env_registry_tracking_uri
+        or model_registry_config.get("tracking_uri", "file:mlruns"),
+        registry_uri=env_registry_uri or model_registry_config.get("registry_uri", "file:mlruns"),
+        model_name=env_registry_model_name
+        or model_registry_config.get("model_name", "trend_probability"),
     )
 
     env_catalog_json = os.getenv("AI_MODEL_OPS_MODEL_CATALOG")
@@ -1658,14 +1702,18 @@ def _build_settings() -> AiModelOpsSettings:
     )
 
     settings_data = {
-        "namespace": file_data.get("namespace", "ai_model_ops"),
-        "progress_channel": file_data.get("progress_channel", "ai_model_ops.progress"),
-        "result_channel": file_data.get("result_channel", "ai_model_ops.result"),
-        "activation_channel": _env("AI_MODEL_OPS_ACTIVATION_CHANNEL")
+        "namespace": env_namespace or file_data.get("namespace", "ai_model_ops"),
+        "progress_channel": env_progress_channel
+        or file_data.get("progress_channel", "ai_model_ops.progress"),
+        "result_channel": env_result_channel
+        or file_data.get("result_channel", "ai_model_ops.result"),
+        "activation_channel": env_activation_channel
         or file_data.get("activation_channel", "ai_model_ops.model.activated"),
         "artifact_base_path": artifact_base_path,
-        "default_resource_template": file_data.get("default_resource_template", "standard-gpu"),
-        "default_hyperparam_algorithm": file_data.get("default_hyperparam_algorithm", "bayesian"),
+        "default_resource_template": env_default_resource_template
+        or file_data.get("default_resource_template", "standard-gpu"),
+        "default_hyperparam_algorithm": env_default_hyperparam_algorithm
+        or file_data.get("default_hyperparam_algorithm", "bayesian"),
         "resource_templates_path": resource_templates_path,
         "model_catalog": parsed_catalog.models,
         "model_families": parsed_catalog.families,
@@ -1673,9 +1721,14 @@ def _build_settings() -> AiModelOpsSettings:
         "data": data_settings,
         "registry": registry_settings,
         "news_integration": NewsIntegrationSettings(
-            activation_channel=news_config.get("activation_channel", "news_service.model.activated"),
-            default_latency_ms=int(news_config.get("default_latency_ms", 250)),
-            label_template=news_config.get(
+            activation_channel=env_news_activation_channel
+            or news_config.get("activation_channel", "news_service.model.activated"),
+            default_latency_ms=_coerce_int(
+                env_news_default_latency,
+                _coerce_int(news_config.get("default_latency_ms", 250), 250),
+            ),
+            label_template=env_news_label_template
+            or news_config.get(
                 "label_template",
                 "{version} · range={score_min}-{score_max} · dim={embedding_dimension}",
             ),

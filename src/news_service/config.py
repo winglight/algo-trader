@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from functools import lru_cache
@@ -134,44 +135,10 @@ def _build_settings_from_mapping(
     ingestion_section = data.get("ingestion", {}) if isinstance(data.get("ingestion"), Mapping) else {}
     sources_section = ingestion_section.get("sources", []) if isinstance(ingestion_section, Mapping) else []
 
-    sources: list[SourceSettings] = []
-    if isinstance(sources_section, Iterable):
-        for raw in sources_section:
-            if not isinstance(raw, Mapping):
-                continue
-            name = str(raw.get("name", "source"))
-            interval = int(raw.get("interval_seconds", 300))
-            enabled = bool(raw.get("enabled", True))
-            sources.append(SourceSettings(name=name, interval_seconds=interval, enabled=enabled))
-
-    ingestion_settings = IngestionSettings(
-        cache_path=str(ingestion_section.get("cache_path", "data/cache/news")),
-        batch_size=int(ingestion_section.get("batch_size", 50)),
-        sources=tuple(sources) if sources else IngestionSettings().sources,
-    )
-
     publisher_section = data.get("publisher", {}) if isinstance(data.get("publisher"), Mapping) else {}
-    publisher_settings = PublisherSettings(
-        signal_channel=str(publisher_section.get("signal_channel", "news_service.signals")),
-        trade_signal_channel=str(
-            publisher_section.get("trade_signal_channel", "news_service.trade_signals")
-        ),
-        event_ttl_seconds=int(publisher_section.get("event_ttl_seconds", 3600)),
-    )
 
     inference_section = data.get("inference", {}) if isinstance(data.get("inference"), Mapping) else {}
     cache_section = inference_section.get("cache", {}) if isinstance(inference_section, Mapping) else {}
-    cache_settings = CacheSettings(
-        ttl_seconds=int(cache_section.get("ttl_seconds", 900)),
-        max_items=int(cache_section.get("max_items", 200)),
-    )
-    inference_settings = InferenceSettings(
-        cache=cache_settings,
-        default_limit=int(inference_section.get("default_limit", 50)),
-        activation_channel=str(
-            inference_section.get("activation_channel", "news_service.model.activated")
-        ),
-    )
 
     service_registry_section = (
         data.get("service_registry", {})
@@ -180,6 +147,13 @@ def _build_settings_from_mapping(
     )
 
     env_map = env or os.environ
+
+    def _env(name: str) -> Optional[str]:
+        value = env_map.get(name)
+        if value is None:
+            return None
+        stripped = str(value).strip()
+        return stripped if stripped else ""
 
     def _coerce_bool(value: object, default: bool) -> bool:
         if value is None:
@@ -217,24 +191,107 @@ def _build_settings_from_mapping(
             except (TypeError, ValueError):
                 return default
 
+    env_sources_json = _env("NEWS_SERVICE_SOURCES_JSON")
+    env_sources = _env("NEWS_SERVICE_SOURCES")
+    env_cache_path = _env("NEWS_SERVICE_CACHE_PATH")
+    env_batch_size = env_map.get("NEWS_SERVICE_BATCH_SIZE")
+    env_source_interval = env_map.get("NEWS_SERVICE_SOURCE_INTERVAL_SECONDS")
+    env_source_enabled = env_map.get("NEWS_SERVICE_SOURCE_ENABLED")
+
+    sources: list[SourceSettings] = []
+    if env_sources_json:
+        try:
+            parsed_sources = json.loads(env_sources_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError("NEWS_SERVICE_SOURCES_JSON must contain valid JSON") from exc
+        if not isinstance(parsed_sources, list):
+            raise ValueError("NEWS_SERVICE_SOURCES_JSON must be a JSON array")
+        for raw in parsed_sources:
+            if not isinstance(raw, Mapping):
+                continue
+            name = str(raw.get("name", "source"))
+            interval = _coerce_int(raw.get("interval_seconds"), 300)
+            enabled = _coerce_bool(raw.get("enabled"), True)
+            sources.append(SourceSettings(name=name, interval_seconds=interval, enabled=enabled))
+    elif env_sources:
+        default_interval = _coerce_int(env_source_interval, 300)
+        default_enabled = _coerce_bool(env_source_enabled, True)
+        for name in (segment.strip() for segment in env_sources.split(",")):
+            if not name:
+                continue
+            sources.append(
+                SourceSettings(
+                    name=name,
+                    interval_seconds=default_interval,
+                    enabled=default_enabled,
+                )
+            )
+    elif isinstance(sources_section, Iterable):
+        for raw in sources_section:
+            if not isinstance(raw, Mapping):
+                continue
+            name = str(raw.get("name", "source"))
+            interval = _coerce_int(raw.get("interval_seconds"), 300)
+            enabled = _coerce_bool(raw.get("enabled"), True)
+            sources.append(SourceSettings(name=name, interval_seconds=interval, enabled=enabled))
+
+    ingestion_settings = IngestionSettings(
+        cache_path=env_cache_path or str(ingestion_section.get("cache_path", "data/cache/news")),
+        batch_size=_coerce_int(env_batch_size, _coerce_int(ingestion_section.get("batch_size"), 50)),
+        sources=tuple(sources) if sources else IngestionSettings().sources,
+    )
+
+    env_signal_channel = _env("NEWS_SERVICE_SIGNAL_CHANNEL")
+    env_trade_signal_channel = _env("NEWS_SERVICE_TRADE_SIGNAL_CHANNEL")
+    env_event_ttl = env_map.get("NEWS_SERVICE_EVENT_TTL_SECONDS")
+    publisher_settings = PublisherSettings(
+        signal_channel=env_signal_channel
+        or str(publisher_section.get("signal_channel", "news_service.signals")),
+        trade_signal_channel=env_trade_signal_channel
+        or str(publisher_section.get("trade_signal_channel", "news_service.trade_signals")),
+        event_ttl_seconds=_coerce_int(
+            env_event_ttl, _coerce_int(publisher_section.get("event_ttl_seconds"), 3600)
+        ),
+    )
+
+    env_cache_ttl = env_map.get("NEWS_SERVICE_CACHE_TTL_SECONDS")
+    env_cache_max_items = env_map.get("NEWS_SERVICE_CACHE_MAX_ITEMS")
+    cache_settings = CacheSettings(
+        ttl_seconds=_coerce_int(env_cache_ttl, _coerce_int(cache_section.get("ttl_seconds"), 900)),
+        max_items=_coerce_int(env_cache_max_items, _coerce_int(cache_section.get("max_items"), 200)),
+    )
+    env_inference_default_limit = env_map.get("NEWS_SERVICE_INFERENCE_DEFAULT_LIMIT")
+    env_activation_channel = _env("NEWS_SERVICE_ACTIVATION_CHANNEL")
+    inference_settings = InferenceSettings(
+        cache=cache_settings,
+        default_limit=_coerce_int(
+            env_inference_default_limit,
+            _coerce_int(inference_section.get("default_limit"), 50),
+        ),
+        activation_channel=env_activation_channel
+        or str(inference_section.get("activation_channel", "news_service.model.activated")),
+    )
+
+    def _registry_env(key: str) -> Optional[str]:
+        value = env_map.get(f"NEWS_SERVICE_SERVICE_REGISTRY_{key}")
+        if value is None:
+            value = env_map.get(f"NEWS_SERVICE_REGISTRY_{key}")
+        if value is None:
+            return None
+        stripped = str(value).strip()
+        return stripped if stripped else ""
+
     defaults = ServiceRegistrySettings()
     registry_enabled = _coerce_bool(
-        env_map.get("NEWS_SERVICE_REGISTRY_ENABLED"),
+        _registry_env("ENABLED"),
         _coerce_bool(service_registry_section.get("enabled"), defaults.enabled),
     )
-    registry_name = env_map.get("NEWS_SERVICE_REGISTRY_NAME") or service_registry_section.get(
-        "name", defaults.name
-    )
-    registry_scheme = env_map.get("NEWS_SERVICE_REGISTRY_SCHEME") or service_registry_section.get(
+    registry_name = _registry_env("NAME") or service_registry_section.get("name", defaults.name)
+    registry_scheme = _registry_env("SCHEME") or service_registry_section.get(
         "scheme", defaults.scheme
     )
-    registry_host = env_map.get("NEWS_SERVICE_REGISTRY_HOST") or service_registry_section.get(
-        "host", defaults.host
-    )
-    registry_remote_ip = (
-        env_map.get("NEWS_SERVICE_SERVICE_REGISTRY_REMOTE_IP")
-        or env_map.get("NEWS_SERVICE_REGISTRY_REMOTE_IP")
-    )
+    registry_host = _registry_env("HOST") or service_registry_section.get("host", defaults.host)
+    registry_remote_ip = _registry_env("REMOTE_IP")
     if registry_remote_ip is None:
         registry_remote_ip = (
             env_map.get("SERVICE_REMOTE_IP")
@@ -245,41 +302,39 @@ def _build_settings_from_mapping(
     if registry_remote_ip is not None:
         registry_remote_ip = str(registry_remote_ip).strip()
     registry_port = _coerce_int(
-        env_map.get("NEWS_SERVICE_REGISTRY_PORT"),
+        _registry_env("PORT"),
         _coerce_int(service_registry_section.get("port"), defaults.port),
     )
-    registry_url = env_map.get("NEWS_SERVICE_REGISTRY_URL")
+    registry_url = _registry_env("URL")
     if registry_url is None:
         registry_url = service_registry_section.get("url") or defaults.url
     if registry_url is not None:
         registry_url = str(registry_url).strip()
-    registry_key = env_map.get("NEWS_SERVICE_REGISTRY_KEY") or service_registry_section.get(
-        "key", defaults.key
-    )
+    registry_key = _registry_env("KEY") or service_registry_section.get("key", defaults.key)
     registry_heartbeat = _coerce_float(
-        env_map.get("NEWS_SERVICE_REGISTRY_HEARTBEAT"),
+        _registry_env("HEARTBEAT"),
         _coerce_float(service_registry_section.get("heartbeat"), defaults.heartbeat),
     )
     registry_attempts = _coerce_int(
-        env_map.get("NEWS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+        _registry_env("REGISTRATION_ATTEMPTS"),
         _coerce_int(
             service_registry_section.get("registration_attempts"),
             defaults.registration_attempts,
         ),
     )
-    registry_restart_mode = env_map.get("NEWS_SERVICE_REGISTRY_RESTART_MODE")
+    registry_restart_mode = _registry_env("RESTART_MODE")
     if registry_restart_mode is None:
         registry_restart_mode = service_registry_section.get("restart_mode") or defaults.restart_mode
     if registry_restart_mode is not None:
         registry_restart_mode = str(registry_restart_mode).strip()
-    registry_container = env_map.get("NEWS_SERVICE_REGISTRY_DOCKER_CONTAINER")
+    registry_container = _registry_env("DOCKER_CONTAINER")
     if registry_container is None:
         registry_container = (
             service_registry_section.get("docker_container") or defaults.docker_container
         )
     if registry_container is not None:
         registry_container = str(registry_container).strip()
-    registry_docker_host = env_map.get("NEWS_SERVICE_REGISTRY_DOCKER_HOST")
+    registry_docker_host = _registry_env("DOCKER_HOST")
     if registry_docker_host is None:
         registry_docker_host = service_registry_section.get("docker_host") or defaults.docker_host
     if registry_docker_host is not None:
@@ -331,14 +386,23 @@ def _build_settings_from_mapping(
     )
     news_llm_scheduler = NewsLlmSchedulerSettings(enabled=scheduler_enabled)
 
+    env_namespace = _env("NEWS_SERVICE_NAMESPACE")
+    env_api_prefix = _env("NEWS_SERVICE_API_PREFIX")
+    env_default_model_version = _env("NEWS_SERVICE_DEFAULT_MODEL_VERSION")
+    env_model_registry_path = _env("NEWS_SERVICE_MODEL_REGISTRY_PATH")
+
     return NewsServiceSettings(
-        namespace=str(data.get("namespace", "news_service")),
-        api_prefix=str(data.get("api_prefix", "/news-service")),
-        default_model_version=str(data.get("default_model_version", "v0")),
+        namespace=str(env_namespace or data.get("namespace", "news_service")),
+        api_prefix=str(env_api_prefix or data.get("api_prefix", "/news-service")),
+        default_model_version=str(
+            env_default_model_version or data.get("default_model_version", "v0")
+        ),
         ingestion=ingestion_settings,
         publisher=publisher_settings,
         inference=inference_settings,
-        model_registry_path=str(data.get("model_registry_path", "data/models/news")),
+        model_registry_path=str(
+            env_model_registry_path or data.get("model_registry_path", "data/models/news")
+        ),
         service_registry=service_registry,
         market_data=market_data,
         news_llm_scheduler=news_llm_scheduler,
@@ -347,18 +411,15 @@ def _build_settings_from_mapping(
 
 @lru_cache()
 def load_settings() -> NewsServiceSettings:
-    """Load news service settings from ``config/news_service.yml`` if available."""
-
     config_env = os.getenv("NEWS_SERVICE_CONFIG")
     if config_env:
         config_path = Path(config_env)
         if not config_path.is_absolute():
             config_path = (Path.cwd() / config_path).resolve()
-    else:
-        config_path = Path(__file__).resolve().parents[2] / "config" / "news_service.yml"
-
-    if config_path.exists():
-        raw = _load_yaml(config_path)
+        if config_path.exists():
+            raw = _load_yaml(config_path)
+        else:
+            raw = {}
     else:
         raw = {}
 
