@@ -75,6 +75,7 @@ from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
 from .stream_supervisor import StrategyStreamSupervisor
+from .strategy_command_service import StrategyCommandService
 
 __all__ = ["create_app"]
 
@@ -1253,6 +1254,7 @@ def create_app(
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
         app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+        app.state.strategy_command_service = None
         if market_data_helper is not None:
             app.state.market_data_bootstrapper = market_data_helper
 
@@ -1282,6 +1284,15 @@ def create_app(
         if runner is not None:
             resources.attach_market_data_handlers(runner)
             resources.attach_risk_manager_handlers(runner)
+            app.state.strategy_command_service = StrategyCommandService(
+                manager=resources.manager,
+                runner=runner,
+                order_executor=resources.order_executor,
+                publisher=resources.pubsub_channel,
+                intent_channel=getattr(settings, "intent_channel", "strategy.intent"),
+                audit_channel=getattr(settings, "audit_channel", "strategy.audit"),
+                enabled=bool(getattr(settings, "dom_guardrails_intent_enabled", True)),
+            )
         if performance_service is not None:
             performance_service.set_runtime_observer(None)
         if orders_endpoint is not None:
@@ -1631,6 +1642,17 @@ def create_app(
             and settings.orders_fill_channel
             and settings.orders_status_channel
         ):
+            async def _on_manual_intervention(payload: Mapping[str, Any]) -> None:
+                if runner is None:
+                    return
+                try:
+                    runner.handle_manual_intervention(payload)
+                except Exception:
+                    LOGGER.debug(
+                        "Failed to handle manual intervention payload",
+                        exc_info=True,
+                    )
+
             pubsub = resources.pubsub_channel
             if pubsub is None:
                 pubsub = PubSubChannel(
@@ -1649,6 +1671,10 @@ def create_app(
                 strategy_repository=repository,
                 feedback_repository=resources.feedback_repository,
                 news_trade_execution_repository=news_trade_execution_repository,
+                manual_intervention_callback=_on_manual_intervention,
+                manual_detection_enabled=bool(
+                    getattr(settings, "dom_guardrails_manual_enabled", True)
+                ),
             )
             await orders_event_bridge.start()
             app.state.orders_event_bridge = orders_event_bridge

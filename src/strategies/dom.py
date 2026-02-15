@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import inspect
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -588,6 +589,10 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     _last_dom_snapshot_at: datetime | None = field(default=None, init=False, repr=False)
     _dom_forced_refresh_next_at: float = field(default=0.0, init=False, repr=False)
     _dom_stale_log_next_at: float = field(default=0.0, init=False, repr=False)
+    _dq_message_times: deque[datetime] = field(default_factory=deque, init=False, repr=False)
+    _dq_window_seconds: float = field(default=10.0, init=False, repr=False)
+    _dq_min_rate_hz: float = field(default=2.0, init=False, repr=False)
+    _dq_stale_seconds: float = field(default=5.0, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -623,6 +628,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         self._dom_stream_health_check_interval = interval
         self._dom_forced_refresh_next_at = 0.0
         self._dom_stale_log_next_at = 0.0
+        self._dq_message_times = deque()
 
     # ------------------------------------------------------------------
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
@@ -1314,6 +1320,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         asks = snapshot.get("asks") or []
         bid_volume = sum(_coerce_float(level.get("size")) for level in bids)
         ask_volume = sum(_coerce_float(level.get("size")) for level in asks)
+        data_quality = self._evaluate_data_quality(snapshot)
         event = {
             "type": "dom",
             "symbol": snapshot.get("symbol") or self.symbol,
@@ -1329,9 +1336,56 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             "depth": snapshot.get("depth"),
             "total_bid_size": snapshot.get("total_bid_size", bid_volume),
             "total_ask_size": snapshot.get("total_ask_size", ask_volume),
+            "stream_lag_ms": data_quality["lag_ms"],
+            "dom_rate_hz": data_quality["rate_hz"],
+            "data_quality": data_quality,
             "snapshot": snapshot,
         }
         return event
+
+    def _evaluate_data_quality(self, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        self._dq_message_times.append(now)
+        window = max(1.0, float(self._dq_window_seconds))
+        while self._dq_message_times and (now - self._dq_message_times[0]).total_seconds() > window:
+            self._dq_message_times.popleft()
+        rate_hz = float(len(self._dq_message_times)) / window
+        stale_seconds = max(0.5, float(self._dq_stale_seconds))
+        lag_ms: float | None = None
+        snapshot_ts = self._parse_timestamp(snapshot.get("timestamp"))
+        if snapshot_ts is not None:
+            lag_ms = max(0.0, (now - snapshot_ts).total_seconds() * 1000.0)
+        score = 100.0
+        status = "GREEN"
+        missing_fields = 0
+        for field_name in ("best_bid", "best_ask"):
+            if snapshot.get(field_name) is None:
+                missing_fields += 1
+        if missing_fields:
+            score -= min(30.0, 10.0 * missing_fields)
+        if rate_hz < self._dq_min_rate_hz:
+            score -= min(40.0, (self._dq_min_rate_hz - rate_hz) * 20.0)
+        if lag_ms is not None and lag_ms > stale_seconds * 1000.0:
+            score -= min(60.0, (lag_ms / 1000.0 - stale_seconds) * 10.0)
+        if str(snapshot.get("status") or "").strip().lower() == "no_data":
+            score -= 50.0
+        score = max(0.0, min(100.0, score))
+        if (
+            str(snapshot.get("status") or "").strip().lower() == "no_data"
+            or (lag_ms is not None and lag_ms > stale_seconds * 1000.0)
+            or rate_hz < max(0.1, self._dq_min_rate_hz * 0.5)
+        ):
+            status = "RED"
+        elif score < 70.0:
+            status = "YELLOW"
+        return {
+            "score": round(score, 2),
+            "status": status,
+            "lag_ms": round(float(lag_ms), 2) if lag_ms is not None else None,
+            "rate_hz": round(rate_hz, 3),
+            "stale_seconds": stale_seconds,
+            "missing_fields": missing_fields,
+        }
 
     # ------------------------------------------------------------------
     def latest_snapshot(self) -> Mapping[str, Any] | None:

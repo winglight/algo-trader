@@ -50,6 +50,7 @@ from .repository import (
     StrategyRiskSettingsRepository,
 )
 from .runner import StrategyRunner
+from .guardrails import StrategyGuardrails, StrategyGuardrailsConfig
 from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
 from .orders_client import (
     AsyncOrdersClient,
@@ -3288,6 +3289,7 @@ class StrategyServiceResources:
     risk_manager: StrategyRiskManager | None = None
     orders_client: AsyncOrdersClient | None = None
     order_executor: StrategyOrderExecutor | None = None
+    guardrails: StrategyGuardrails | None = None
     stop_handler: StopHandler | None = None
     monitor: "StrategyServiceMonitor" = field(default_factory=lambda: _create_strategy_service_monitor())
     predictive_runner: "PredictiveLiveStrategyRunner | None" = None
@@ -5318,12 +5320,120 @@ class StrategyServiceResources:
         if self.risk_manager is not None and self.stop_handler is not None:
             self.risk_manager.set_stop_handler(self.stop_handler)
         if self.runner_factory is None:
+            self.guardrails = StrategyGuardrails(
+                StrategyGuardrailsConfig(
+                    enabled=bool(getattr(settings, "dom_guardrails_enabled", False)),
+                    entry_enabled=bool(
+                        getattr(settings, "dom_guardrails_entry_enabled", False)
+                    ),
+                    entry_timezone=str(
+                        getattr(
+                            settings,
+                            "dom_guardrails_entry_timezone",
+                            "America/New_York",
+                        )
+                    ),
+                    allowed_windows=tuple(
+                        getattr(
+                            settings,
+                            "dom_guardrails_entry_allowed_windows",
+                            ("07:00-16:00",),
+                        )
+                    ),
+                    min_entry_vol_ticks=float(
+                        getattr(
+                            settings,
+                            "dom_guardrails_entry_min_vol_ticks",
+                            0.8,
+                        )
+                    ),
+                    max_spread_ticks=float(
+                        getattr(
+                            settings,
+                            "dom_guardrails_entry_max_spread_ticks",
+                            2.0,
+                        )
+                    ),
+                    min_total_depth=float(
+                        getattr(
+                            settings,
+                            "dom_guardrails_entry_min_total_depth",
+                            0.0,
+                        )
+                    ),
+                    manual_enabled=bool(
+                        getattr(settings, "dom_guardrails_manual_enabled", True)
+                    ),
+                    manual_cooldown_seconds=float(
+                        getattr(
+                            settings,
+                            "dom_guardrails_manual_cooldown_seconds",
+                            300.0,
+                        )
+                    ),
+                    post_exit_cooldown_seconds=float(
+                        getattr(
+                            settings,
+                            "dom_guardrails_post_exit_cooldown_seconds",
+                            30.0,
+                        )
+                    ),
+                    data_quality_enabled=bool(
+                        getattr(settings, "dom_guardrails_data_quality_enabled", True)
+                    ),
+                    block_on_data_quality_red=bool(
+                        getattr(
+                            settings,
+                            "dom_guardrails_block_on_data_quality_red",
+                            True,
+                        )
+                    ),
+                    adaptive_sltp_enabled=bool(
+                        getattr(settings, "dom_guardrails_adaptive_sltp_enabled", False)
+                    ),
+                    adaptive_sltp_k_sl=float(
+                        getattr(settings, "dom_guardrails_adaptive_sltp_k_sl", 2.0)
+                    ),
+                    adaptive_sltp_min_sl_ticks=float(
+                        getattr(settings, "dom_guardrails_adaptive_sltp_min_sl_ticks", 4.0)
+                    ),
+                    adaptive_sltp_max_sl_ticks=float(
+                        getattr(settings, "dom_guardrails_adaptive_sltp_max_sl_ticks", 40.0)
+                    ),
+                    adaptive_rr=float(
+                        getattr(settings, "dom_guardrails_adaptive_rr", 2.0)
+                    ),
+                    progress_enabled=bool(
+                        getattr(settings, "dom_guardrails_progress_enabled", False)
+                    ),
+                    progress_grace_seconds=float(
+                        getattr(settings, "dom_guardrails_progress_grace_seconds", 30.0)
+                    ),
+                    progress_min_ticks=float(
+                        getattr(settings, "dom_guardrails_progress_min_ticks", 2.0)
+                    ),
+                    progress_max_hold_seconds=float(
+                        getattr(settings, "dom_guardrails_progress_max_hold_seconds", 300.0)
+                    ),
+                    partial_tp_enabled=bool(
+                        getattr(settings, "dom_guardrails_partial_tp_enabled", False)
+                    ),
+                    partial_tp_levels_r=tuple(
+                        getattr(settings, "dom_guardrails_partial_tp_levels_r", (1.0, 2.0))
+                    ),
+                    partial_tp_fractions=tuple(
+                        getattr(settings, "dom_guardrails_partial_tp_fractions", (0.5, 0.5))
+                    ),
+                )
+            )
             async def _composite_handler(strategy, orders):
                 if self.order_executor is not None:
                     await self.order_executor.handle_orders(strategy, list(orders))
                 await self._default_order_handler(strategy, list(orders))
             self.runner_factory = lambda manager: StrategyRunner(
-                manager, order_handler=_composite_handler
+                manager,
+                order_handler=_composite_handler,
+                guardrails=self.guardrails,
             )
         self.ensure_data_layer_manager(settings)
         self._ensure_account_observers()

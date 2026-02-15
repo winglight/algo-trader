@@ -387,6 +387,7 @@ SnapshotPositionLookup = Callable[
     [StrategyIdentifier | str | None, str], float | None
 ]
 StrategyMetadataProvider = Callable[[BaseStrategy], Mapping[str, Any]]
+ManualInterventionCallback = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 
 
 class StrategyOrderExecutor:
@@ -1826,6 +1827,8 @@ class OrdersEventBridge:
         strategy_repository: "StrategyRepository" | None = None,
         feedback_repository: StrategyFeedbackRepository | None = None,
         news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
+        manual_intervention_callback: ManualInterventionCallback | None = None,
+        manual_detection_enabled: bool = True,
     ) -> None:
         self._pubsub = pubsub
         self._performance = performance_service
@@ -1836,6 +1839,8 @@ class OrdersEventBridge:
         self._strategy_repository = strategy_repository
         self._feedback_repository = feedback_repository
         self._news_trade_execution_repository = news_trade_execution_repository
+        self._manual_intervention_callback = manual_intervention_callback
+        self._manual_detection_enabled = bool(manual_detection_enabled)
         self._tasks: list[asyncio.Task[None]] = []
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
@@ -1931,6 +1936,13 @@ class OrdersEventBridge:
             info["side"] = str(payload.get("side"))
         if payload.get("symbol"):
             info["symbol"] = str(payload.get("symbol"))
+        if payload.get("order_source"):
+            info["order_source"] = str(payload.get("order_source"))
+        invoker_type = payload.get("invoker_type")
+        if invoker_type is None:
+            invoker_type = _get_metadata_value(payload, "invoker_type")
+        if invoker_type is not None:
+            info["invoker_type"] = str(invoker_type)
         metrics_owner = payload.get("metrics_owner_id")
         if metrics_owner is None:
             metrics_owner = _get_metadata_value(payload, "metrics_owner_id")
@@ -1983,6 +1995,7 @@ class OrdersEventBridge:
         payload = _ensure_mapping(message)
         if payload is None:
             return
+        is_manual_fill = self._is_manual_fill(payload)
         order_id = _normalise_key(payload.get("id"))
         ib_id = _normalise_key(payload.get("ib_order_id"))
         info = None
@@ -1990,6 +2003,19 @@ class OrdersEventBridge:
             info = self._orders_by_id[order_id]
         elif ib_id and ib_id in self._orders_by_ib:
             info = self._orders_by_ib[ib_id]
+        if info is not None and not is_manual_fill:
+            is_manual_fill = self._is_manual_fill(payload, info)
+        quantity = _coerce_float(payload.get("fill_delta"))
+        if quantity is None or abs(quantity) < 1e-9:
+            return
+        timestamp = _parse_timestamp(payload.get("timestamp"))
+        if is_manual_fill:
+            await self._emit_manual_intervention(
+                payload=payload,
+                info=info,
+                quantity=quantity,
+                timestamp=timestamp,
+            )
         if not info:
             return
         strategy_name = info.get("strategy_name")
@@ -2008,9 +2034,6 @@ class OrdersEventBridge:
         owner_identifier = metrics_owner_hint or strategy_key or normalize_strategy_identifier(strategy_name)
         if owner_identifier is None:
             return
-        quantity = _coerce_float(payload.get("fill_delta"))
-        if quantity is None or abs(quantity) < 1e-9:
-            return
         side = info.get("side")
         if not side:
             side = "SELL" if quantity < 0 else "BUY"
@@ -2020,7 +2043,6 @@ class OrdersEventBridge:
             or _coerce_float(payload.get("avg_fill_price"))
             or 0.0
         )
-        timestamp = _parse_timestamp(payload.get("timestamp"))
         metadata: dict[str, Any] = {
             "order_id": payload.get("id"),
             "ib_order_id": payload.get("ib_order_id"),
@@ -2170,6 +2192,81 @@ class OrdersEventBridge:
                         "Failed to record execution for strategy %s",
                     identifier_label,
                     )
+
+    def _is_manual_fill(
+        self,
+        payload: Mapping[str, Any],
+        info: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if not self._manual_detection_enabled:
+            return False
+        source = payload.get("order_source")
+        if source is None and info is not None:
+            source = info.get("order_source")
+        if source is None:
+            source = _get_metadata_value(payload, "order_source")
+        if isinstance(source, str):
+            source_token = source.strip().upper()
+            if source_token and source_token != OrderSource.STRATEGY.value:
+                return True
+        invoker_type = payload.get("invoker_type")
+        if invoker_type is None and info is not None:
+            invoker_type = info.get("invoker_type")
+        if invoker_type is None:
+            invoker_type = _get_metadata_value(payload, "invoker_type")
+        if isinstance(invoker_type, str):
+            token = invoker_type.strip().lower()
+            if token in {"user", "ui", "manual", "operator"}:
+                return True
+        return False
+
+    async def _emit_manual_intervention(
+        self,
+        *,
+        payload: Mapping[str, Any],
+        info: Mapping[str, Any] | None,
+        quantity: float,
+        timestamp: datetime,
+    ) -> None:
+        if not self._manual_detection_enabled:
+            return
+        strategy_id = normalize_strategy_identifier(payload.get("strategy_id"))
+        strategy_name: str | None = None
+        symbol = payload.get("symbol")
+        if info is not None:
+            strategy_name = _normalise_key(info.get("strategy_name")) or strategy_name
+            if strategy_id is None:
+                strategy_id = normalize_strategy_identifier(
+                    info.get("strategy_record_id")
+                ) or normalize_strategy_identifier(info.get("strategy_id"))
+            if symbol is None:
+                symbol = info.get("symbol")
+        if strategy_name is None:
+            strategy_name = _normalise_key(payload.get("strategy_name"))
+        if not isinstance(symbol, str) or not symbol.strip():
+            symbol = None
+        event = {
+            "event": "strategy.intent.manual_intervention_detected",
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name,
+            "symbol": symbol,
+            "fill_delta": float(quantity),
+            "timestamp": timestamp.astimezone(timezone.utc).isoformat(),
+            "order_source": payload.get("order_source"),
+            "invoker_type": payload.get("invoker_type"),
+        }
+        callback = self._manual_intervention_callback
+        if callback is not None:
+            try:
+                result = callback(event)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                LOGGER.debug("Failed to process manual intervention callback", exc_info=True)
+        try:
+            await self._pubsub.publish(self._channel("strategy.status"), event)
+        except Exception:
+            LOGGER.debug("Failed to publish manual intervention event", exc_info=True)
 
     async def _publish_metrics_update(
         self,

@@ -1245,6 +1245,19 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             orders.append(payload)
         return orders
 
+    def reset_signals(self, reason: str) -> None:
+        self._signals.clear()
+        self._trigger_start_time = None
+        self._exit_dispatched = False
+        self.logger.info(
+            "DOM momentum signals reset",
+            extra={
+                "event": "strategy.signal.reset",
+                "reason_code": reason,
+                "strategy": self.name,
+            },
+        )
+
     def _log_skip_reason(
         self,
         message: str,

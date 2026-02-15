@@ -125,3 +125,48 @@ def test_orders_fill_publishes_strategy_metric_update() -> None:
     assert payload.get("strategy_id") == 13
     assert payload.get("period") == "day"
     assert payload.get("metrics") == {"daily_pnl": 128.5, "daily_trades": 3}
+
+
+def test_orders_manual_fill_triggers_manual_intervention_event() -> None:
+    pubsub = _FakePubSub()
+    performance = _FakePerformanceService()
+    captured: list[dict[str, object]] = []
+
+    async def _on_manual(payload: dict[str, object]) -> None:
+        captured.append(payload)
+
+    bridge = OrdersEventBridge(
+        pubsub=pubsub,  # type: ignore[arg-type]
+        performance_service=performance,  # type: ignore[arg-type]
+        status_channel="orders.status",
+        fill_channel="orders.fill",
+        manual_intervention_callback=_on_manual,
+        manual_detection_enabled=True,
+    )
+
+    async def _run() -> None:
+        await bridge._handle_fill(
+            {
+                "id": "manual-1",
+                "strategy_id": 13,
+                "strategy_name": "test-strategy",
+                "symbol": "MES",
+                "fill_delta": -1,
+                "fill_price": 5011.0,
+                "order_source": "MANUAL",
+                "invoker_type": "ui",
+                "timestamp": "2026-02-10T06:30:53+00:00",
+            }
+        )
+
+    asyncio.run(_run())
+
+    assert len(captured) == 1
+    assert captured[0]["event"] == "strategy.intent.manual_intervention_detected"
+    status_events = [
+        message
+        for channel, message in pubsub.published
+        if channel == "strategy.status"
+    ]
+    assert len(status_events) == 1
+    assert status_events[0]["event"] == "strategy.intent.manual_intervention_detected"
