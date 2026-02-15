@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping
 import json
@@ -9,6 +10,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.server.orders import OrderServiceClient, OrderServiceResponseError, OrderServiceUnavailable
@@ -63,6 +65,11 @@ class TradeLogAiGenerateRequest(BaseModel):
 class TradeLogAiGenerateResponse(BaseModel):
     payload: dict[str, Any]
     llm: dict[str, Any]
+
+
+def _build_stream_event(event_type: str, **payload: Any) -> bytes:
+    envelope = {"type": event_type, **payload}
+    return f"{json.dumps(envelope, ensure_ascii=False)}\n".encode("utf-8")
 
 
 def _get_orders_client(request: Request) -> OrderServiceClient:
@@ -312,12 +319,16 @@ async def delete_trade_log(
 compat_router.include_router(router)
 
 
-@router.post("/trade_logs/ai/generate", summary="Generate trade log payload with AI")
+@router.post(
+    "/trade_logs/ai/generate",
+    summary="Generate trade log payload with AI",
+    response_class=StreamingResponse,
+)
 async def generate_trade_log_by_ai(
     request: Request,
     body: TradeLogAiGenerateRequest = Body(...),
     user: AuthenticatedUser = Depends(get_current_user),
-) -> TradeLogAiGenerateResponse:
+) -> StreamingResponse:
     del user
     period_type = body.period_type.strip().lower()
     if period_type not in _SUPPORTED_PERIODS:
@@ -331,100 +342,105 @@ async def generate_trade_log_by_ai(
     orders_client = _get_orders_client(request)
     strategy_client = _get_strategy_client(request)
     headers = _extract_identity_headers(request)
-    try:
-        orders_payload = await orders_client.list_orders(
-            params={
-                "created_from": start_dt.isoformat(),
-                "created_to": end_dt.isoformat(),
-                "page": 1,
-                "page_size": 500,
-                "include_deleted": False,
-            }
-        )
-    except OrderServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Orders service unavailable",
-        ) from exc
-    except OrderServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-
-    trade_logs_client_payload: Any = []
-    try:
-        trade_logs_client_payload = await orders_client.list_trade_logs(
-            params={"start": anchor.isoformat(), "end": anchor.isoformat()},
-            headers=headers,
-        )
-    except Exception:
-        trade_logs_client_payload = []
-
-    strategies_payload: list[dict[str, Any]] = []
-    if strategy_client is not None:
-        try:
-            listing = await strategy_client.list_strategies(compact=True)
-            strategies_payload = [entry.model_dump(mode="json") for entry in listing.strategies]
-        except (StrategyServiceUnavailable, StrategyServiceResponseError):
-            strategies_payload = []
-        except Exception:
-            strategies_payload = []
-
-    llm_body = {
-        "module": "pnl_review",
-        "variables": {
-            "period_type": period_type,
-            "start_date": start_dt.isoformat(),
-            "end_date": end_dt.isoformat(),
-            "orders": [item.model_dump(mode="json") for item in orders_payload.items],
-            "strategies": strategies_payload,
-            "orders_schema": _ORDERS_SCHEMA_WITH_COMMENT,
-            "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
-            "existing_trade_logs": trade_logs_client_payload,
-            "current_log": body.current_log or {},
-        },
-    }
-
     if strategy_client is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Strategy service unavailable for LLM generation",
         )
 
-    try:
-        llm_result = await strategy_client.run_llm(llm_body)
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Strategy service unavailable for LLM generation",
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    generated_json = llm_result.get("json")
-    if not isinstance(generated_json, Mapping):
-        text = llm_result.get("text")
+    async def _iterator() -> AsyncIterator[bytes]:
+        yield _build_stream_event(
+            "processing",
+            message="AI generating review payload",
+            stage="collect_context",
+        )
         try:
-            parsed = json.loads(text) if isinstance(text, str) and text.strip() else None
+            orders_payload = await orders_client.list_orders(
+                params={
+                    "created_from": start_dt.isoformat(),
+                    "created_to": end_dt.isoformat(),
+                    "page": 1,
+                    "page_size": 500,
+                    "include_deleted": False,
+                }
+            )
+        except OrderServiceUnavailable:
+            yield _build_stream_event("error", message="Orders service unavailable")
+            return
+        except OrderServiceResponseError as exc:
+            yield _build_stream_event("error", message=exc.detail or "Orders service request failed")
+            return
+
+        trade_logs_client_payload: Any = []
+        try:
+            trade_logs_client_payload = await orders_client.list_trade_logs(
+                params={"start": anchor.isoformat(), "end": anchor.isoformat()},
+                headers=headers,
+            )
         except Exception:
-            parsed = None
-        if isinstance(parsed, Mapping):
-            generated_json = parsed
-        else:
-            generated_json = {}
+            trade_logs_client_payload = []
 
-    normalized_payload = _normalize_generated_trade_log_payload(
-        generated_json,
-        period_type=period_type,
-        anchor_date=anchor,
-        llm_log_id=str(llm_result.get("log_id") or "").strip() or None,
-    )
+        strategies_payload: list[dict[str, Any]] = []
+        try:
+            listing = await strategy_client.list_strategies(compact=True)
+            strategies_payload = [entry.model_dump(mode="json") for entry in listing.strategies]
+        except Exception:
+            strategies_payload = []
 
-    return TradeLogAiGenerateResponse(
-        payload=normalized_payload,
-        llm={
-            "ok": bool(llm_result.get("ok")),
-            "error": llm_result.get("error"),
-            "log_id": llm_result.get("log_id"),
-            "model": llm_result.get("model"),
-            "duration_ms": llm_result.get("duration_ms"),
-        },
-    )
+        llm_body = {
+            "module": "pnl_review",
+            "variables": {
+                "period_type": period_type,
+                "start_date": start_dt.isoformat(),
+                "end_date": end_dt.isoformat(),
+                "orders": [item.model_dump(mode="json") for item in orders_payload.items],
+                "strategies": strategies_payload,
+                "orders_schema": _ORDERS_SCHEMA_WITH_COMMENT,
+                "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
+                "existing_trade_logs": trade_logs_client_payload,
+                "current_log": body.current_log or {},
+            },
+        }
+
+        yield _build_stream_event(
+            "processing",
+            message="Context ready, running LLM",
+            stage="run_llm",
+        )
+        try:
+            llm_result = await strategy_client.run_llm(llm_body)
+        except StrategyServiceUnavailable:
+            yield _build_stream_event("error", message="Strategy service unavailable for LLM generation")
+            return
+        except StrategyServiceResponseError as exc:
+            yield _build_stream_event("error", message=exc.detail or "LLM service request failed")
+            return
+
+        generated_json = llm_result.get("json")
+        if not isinstance(generated_json, Mapping):
+            text = llm_result.get("text")
+            try:
+                parsed = json.loads(text) if isinstance(text, str) and text.strip() else None
+            except Exception:
+                parsed = None
+            generated_json = parsed if isinstance(parsed, Mapping) else {}
+
+        normalized_payload = _normalize_generated_trade_log_payload(
+            generated_json,
+            period_type=period_type,
+            anchor_date=anchor,
+            llm_log_id=str(llm_result.get("log_id") or "").strip() or None,
+        )
+        yield _build_stream_event(
+            "result",
+            payload=normalized_payload,
+            llm={
+                "ok": bool(llm_result.get("ok")),
+                "error": llm_result.get("error"),
+                "log_id": llm_result.get("log_id"),
+                "model": llm_result.get("model"),
+                "duration_ms": llm_result.get("duration_ms"),
+            },
+        )
+
+    return StreamingResponse(_iterator(), media_type="application/x-ndjson")
