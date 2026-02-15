@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+import base64
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timezone
 from logging.handlers import TimedRotatingFileHandler
@@ -527,13 +528,25 @@ class LlmService:
                 log_id=None,
             )
 
-        prompt = render_prompt(template.template, variables)
+        attachments, rendered_files = _extract_attachments_from_variables(variables)
+        rendered_variables = dict(variables)
+        if rendered_files is not None:
+            rendered_variables["files"] = rendered_files
+        prompt = render_prompt(template.template, rendered_variables)
+        prompt = prompt.strip() or "请根据附件和上下文生成结构化结果。"
         request_payload = {
             "module": module,
             "template_id": template.id,
-            "variables": variables,
+            "variables": rendered_variables,
             "prompt": prompt,
             "model": config.model,
+            "attachments": [
+                {
+                    "name": item.get("name"),
+                    "mime_type": item.get("mime_type"),
+                }
+                for item in attachments
+            ],
         }
 
         start = time.perf_counter()
@@ -541,7 +554,15 @@ class LlmService:
         json_payload: Any = None
         error_message: str | None = None
         try:
-            response_text = await _request_chat_completion(config=config, prompt=prompt)
+            response_text = await _request_chat_completion(
+                config=config,
+                prompt=prompt,
+                attachments=attachments,
+            )
+            if isinstance(response_text, str):
+                normalized_text = response_text.strip().lower()
+                if normalized_text in {"", "no response found"}:
+                    raise RuntimeError("No response found from upstream AI service")
             json_payload = extract_json_payload(response_text)
         except Exception as exc:  # noqa: BLE001
             error_message = str(exc)
@@ -650,8 +671,12 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "你是资深交易复盘教练。请仅返回 JSON，不要附加解释。\n"
                 "复盘周期: {{period_type}}\n"
                 "区间: {{start_date}} ~ {{end_date}}\n"
-                "订单数据: {{orders}}\n"
-                "策略上下文: {{strategies}}\n"
+                "请重点参考附件文件:\n"
+                "- 订单CSV: {{orders_file_name_csv}}\n"
+                "- 策略CSV: {{strategies_file_name_csv}}\n"
+                "订单条数: {{orders_count}}\n"
+                "策略条数: {{strategies_count}}\n"
+                "文件列表: {{files}}\n"
                 "订单表结构: {{orders_schema}}\n"
                 "复盘表结构: {{trade_logs_schema}}\n"
                 "已有复盘(可为空): {{current_log}}\n"
@@ -664,11 +689,19 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
     ]
 
 
-async def _request_chat_completion(*, config: LlmProviderConfig, prompt: str) -> str:
+async def _request_chat_completion(
+    *,
+    config: LlmProviderConfig,
+    prompt: str,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
     target_url = _resolve_upstream_chat_url(config.url)
     headers = _build_upstream_headers(token=config.token)
+    message: dict[str, Any] = {"role": "user", "content": prompt}
+    if attachments:
+        message["attachments"] = [dict(item) for item in attachments]
     request_payload = {
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [message],
         "model": config.model or "gpt-4o-mini",
         "stream": True,
         "is_new_session": bool(config.is_new_session),
@@ -682,6 +715,7 @@ async def _request_chat_completion(*, config: LlmProviderConfig, prompt: str) ->
     )
 
     chunks: list[str] = []
+    stream_error: str | None = None
     async with httpx.AsyncClient(timeout=timeout) as client:
         async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
             response.raise_for_status()
@@ -695,14 +729,19 @@ async def _request_chat_completion(*, config: LlmProviderConfig, prompt: str) ->
                         continue
                 event = _safe_parse_json(text)
                 if isinstance(event, Mapping):
-                    if isinstance(event.get("error"), str) and event.get("error", "").strip():
-                        raise RuntimeError(event["error"].strip())
+                    error_text = event.get("error")
+                    if isinstance(error_text, str) and error_text.strip():
+                        stream_error = error_text.strip()
+                        continue
                     delta = _extract_delta_text(event)
                     if delta:
                         chunks.append(delta)
                 else:
                     chunks.append(text)
-    return "".join(chunks).strip()
+    result = "".join(chunks).strip()
+    if not result and stream_error:
+        raise RuntimeError(stream_error)
+    return result
 
 
 def _resolve_upstream_chat_url(raw_url: str) -> str:
@@ -757,6 +796,69 @@ def _extract_delta_text(event: Mapping[str, Any]) -> str:
                 if isinstance(text, str):
                     return text
     return ""
+
+
+def _extract_attachments_from_variables(
+    variables: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
+    raw_files = variables.get("files")
+    if not isinstance(raw_files, Sequence):
+        return [], None
+
+    attachments: list[dict[str, Any]] = []
+    rendered_files: list[dict[str, Any]] = []
+    for item in raw_files:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or item.get("filename") or "").strip()
+        if not name:
+            continue
+        content = item.get("content")
+        if not isinstance(content, str):
+            continue
+        mime_type = _resolve_attachment_mime_type(
+            name=name,
+            explicit=item.get("mime_type"),
+            format_value=item.get("format"),
+        )
+        data_uri = _text_to_data_uri(content, mime_type=mime_type)
+        attachments.append(
+            {
+                "name": name,
+                "mime_type": mime_type,
+                "data": data_uri,
+            }
+        )
+        rendered_files.append(
+            {
+                "name": name,
+                "mime_type": mime_type,
+                "size": len(content),
+            }
+        )
+    return attachments, rendered_files
+
+
+def _resolve_attachment_mime_type(*, name: str, explicit: Any, format_value: Any) -> str:
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    lowered_name = name.lower()
+    if lowered_name.endswith(".csv"):
+        return "text/csv"
+    if lowered_name.endswith(".json"):
+        return "application/json"
+    if isinstance(format_value, str):
+        token = format_value.strip().lower()
+        if token == "csv":
+            return "text/csv"
+        if token == "json":
+            return "application/json"
+    return "text/plain"
+
+
+def _text_to_data_uri(content: str, *, mime_type: str) -> str:
+    encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    return f"data:{mime_type};base64,{encoded}"
 
 
 def _format_prompt_value(value: Any) -> str:

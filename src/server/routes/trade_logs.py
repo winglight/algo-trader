@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import date, datetime, timedelta, timezone
+from io import StringIO
 from typing import Any, Mapping
+import csv
 import json
 
 import logging
@@ -25,6 +27,35 @@ compat_router = APIRouter(prefix="/api", tags=["trade_logs"], include_in_schema=
 LOGGER = logging.getLogger(__name__)
 
 _SUPPORTED_PERIODS = {"daily", "weekly", "monthly", "yearly"}
+_ORDER_REVIEW_FIELDS: tuple[str, ...] = (
+    "id",
+    "executed_at",
+    "symbol",
+    "side",
+    "status",
+    "order_type",
+    "quantity",
+    "filled_quantity",
+    "avg_fill_price",
+    "realized_pnl",
+    "commission",
+    "strategy",
+    "strategy_name",
+    "notes",
+)
+_STRATEGY_REVIEW_FIELDS: tuple[str, ...] = (
+    "id",
+    "name",
+    "title",
+    "description",
+    "enabled",
+    "active",
+    "strategy_type",
+    "primary_symbol",
+    "data_source",
+    "strategy_origin",
+    "parameters",
+)
 
 _ORDERS_SCHEMA_WITH_COMMENT = [
     {"field": "id", "type": "BIGINT", "comment": "订单主键"},
@@ -182,11 +213,160 @@ def _normalize_generated_trade_log_payload(
     }
     payload: dict[str, Any] = {"date": anchor_date.isoformat(), "type": period_type}
     for key in allowed_keys:
-        if key in generated:
-            payload[key] = generated[key]
+        if key not in generated:
+            continue
+        value = generated[key]
+        if key in {
+            "overall_feeling",
+            "fact_record",
+            "learning_points",
+            "improvement_direction",
+            "self_affirmation",
+            "next_good_habit",
+            "next_mistake_to_avoid",
+            "next_specific_actions",
+            "weekly_affirmation",
+            "system_strategy_improvement",
+        } and isinstance(value, (Mapping, list)):
+            payload[key] = json.dumps(value, ensure_ascii=False, indent=2)
+            continue
+        payload[key] = value
+
+    stats_payload = generated.get("stats")
+    if "trades_count" not in payload and isinstance(stats_payload, Mapping):
+        realized_trade_events = stats_payload.get("realized_trade_events")
+        total_orders_in_range = stats_payload.get("total_orders_in_range")
+        if isinstance(realized_trade_events, (int, float)):
+            payload["trades_count"] = int(realized_trade_events)
+        elif isinstance(total_orders_in_range, (int, float)):
+            payload["trades_count"] = int(total_orders_in_range)
     if llm_log_id:
         payload["llm_log_id"] = llm_log_id
     return payload
+
+
+def _extract_json_mapping_from_text(text: Any) -> Mapping[str, Any] | None:
+    if not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, Mapping):
+        return parsed
+    try:
+        match = json.loads(raw[raw.find("{") : raw.rfind("}") + 1]) if "{" in raw and "}" in raw else None
+    except Exception:
+        match = None
+    if isinstance(match, Mapping):
+        return match
+    return None
+
+
+async def _load_generated_json_from_llm_logs(
+    *,
+    strategy_client: StrategyServiceClient,
+    log_id: str,
+) -> Mapping[str, Any] | None:
+    try:
+        logs_payload = await strategy_client.list_llm_logs(limit=80, module="pnl_review")
+    except Exception:
+        return None
+    items = logs_payload.get("items")
+    if not isinstance(items, list):
+        return None
+    target: Mapping[str, Any] | None = None
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        entry_id = str(item.get("id") or "").strip()
+        if entry_id == log_id:
+            target = item
+            break
+    if target is None:
+        return None
+    response_payload = target.get("response_payload")
+    if not isinstance(response_payload, Mapping):
+        return None
+    response_json = response_payload.get("json")
+    if isinstance(response_json, Mapping):
+        return response_json
+    return _extract_json_mapping_from_text(response_payload.get("text"))
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _compact_order_for_review(raw: Mapping[str, Any]) -> dict[str, Any]:
+    reduced: dict[str, Any] = {}
+    for key in _ORDER_REVIEW_FIELDS:
+        reduced[key] = raw.get(key)
+    return reduced
+
+
+def _compact_strategy_for_review(raw: Mapping[str, Any]) -> dict[str, Any]:
+    reduced: dict[str, Any] = {
+        "id": raw.get("id"),
+        "name": raw.get("name"),
+        "title": raw.get("title"),
+        "description": raw.get("description"),
+        "enabled": raw.get("enabled"),
+        "active": raw.get("active"),
+        "strategy_type": raw.get("strategy_type"),
+        "primary_symbol": raw.get("primary_symbol") or raw.get("symbol"),
+        "data_source": raw.get("data_source"),
+        "strategy_origin": raw.get("strategy_origin"),
+    }
+    parameters = raw.get("parameters")
+    if isinstance(parameters, list):
+        reduced["parameters"] = [
+            {
+                "name": item.get("name"),
+                "value": item.get("value"),
+            }
+            for item in parameters
+            if isinstance(item, Mapping) and item.get("name")
+        ]
+    elif isinstance(parameters, Mapping):
+        reduced["parameters"] = dict(parameters)
+    else:
+        reduced["parameters"] = None
+    return reduced
+
+
+def _rows_to_csv(rows: list[Mapping[str, Any]], headers: tuple[str, ...]) -> str:
+    buffer = StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(headers), extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        normalized: dict[str, Any] = {}
+        for key in headers:
+            value = row.get(key)
+            if isinstance(value, (dict, list)):
+                normalized[key] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            elif value is None:
+                normalized[key] = ""
+            else:
+                normalized[key] = value
+        writer.writerow(normalized)
+    return buffer.getvalue()
 
 
 @router.get("/trade_logs", summary="List trade logs")
@@ -351,8 +531,8 @@ async def generate_trade_log_by_ai(
     async def _iterator() -> AsyncIterator[bytes]:
         yield _build_stream_event(
             "processing",
-            message="AI generating review payload",
-            stage="collect_context",
+            message="开始准备复盘上下文",
+            stage="init",
         )
         try:
             orders_payload = await orders_client.list_orders(
@@ -371,6 +551,24 @@ async def generate_trade_log_by_ai(
             yield _build_stream_event("error", message=exc.detail or "Orders service request failed")
             return
 
+        raw_orders = [item.model_dump(mode="json") for item in orders_payload.items]
+        compact_orders: list[dict[str, Any]] = []
+        for raw_order in raw_orders:
+            executed_at = _parse_timestamp(raw_order.get("executed_at"))
+            created_at = _parse_timestamp(raw_order.get("created_at"))
+            target_ts = executed_at or created_at
+            if target_ts is None:
+                continue
+            if not (start_dt <= target_ts < end_dt):
+                continue
+            compact_orders.append(_compact_order_for_review(raw_order))
+        orders_csv = _rows_to_csv(compact_orders, _ORDER_REVIEW_FIELDS)
+        yield _build_stream_event(
+            "processing",
+            message=f"已查询订单（{len(compact_orders)}条）",
+            stage="orders_loaded",
+        )
+
         trade_logs_client_payload: Any = []
         try:
             trade_logs_client_payload = await orders_client.list_trade_logs(
@@ -383,9 +581,25 @@ async def generate_trade_log_by_ai(
         strategies_payload: list[dict[str, Any]] = []
         try:
             listing = await strategy_client.list_strategies(compact=True)
-            strategies_payload = [entry.model_dump(mode="json") for entry in listing.strategies]
+            raw_strategies = [entry.model_dump(mode="json") for entry in listing.strategies]
+            strategies_payload = [
+                _compact_strategy_for_review(item) for item in raw_strategies
+            ]
         except Exception:
             strategies_payload = []
+        strategies_csv = _rows_to_csv(strategies_payload, _STRATEGY_REVIEW_FIELDS)
+        yield _build_stream_event(
+            "processing",
+            message=f"已查询策略（{len(strategies_payload)}条）",
+            stage="strategies_loaded",
+        )
+
+        orders_file_base = f"orders_{period_type}_{anchor.isoformat()}"
+        strategies_file_base = f"strategies_{period_type}_{anchor.isoformat()}"
+        llm_files = [
+            {"name": f"{orders_file_base}.csv", "format": "csv", "content": orders_csv},
+            {"name": f"{strategies_file_base}.csv", "format": "csv", "content": strategies_csv},
+        ]
 
         llm_body = {
             "module": "pnl_review",
@@ -393,8 +607,13 @@ async def generate_trade_log_by_ai(
                 "period_type": period_type,
                 "start_date": start_dt.isoformat(),
                 "end_date": end_dt.isoformat(),
-                "orders": [item.model_dump(mode="json") for item in orders_payload.items],
-                "strategies": strategies_payload,
+                "orders": f"见附件 {orders_file_base}.csv",
+                "strategies": f"见附件 {strategies_file_base}.csv",
+                "orders_count": len(compact_orders),
+                "strategies_count": len(strategies_payload),
+                "orders_file_name_csv": f"{orders_file_base}.csv",
+                "strategies_file_name_csv": f"{strategies_file_base}.csv",
+                "files": llm_files,
                 "orders_schema": _ORDERS_SCHEMA_WITH_COMMENT,
                 "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
                 "existing_trade_logs": trade_logs_client_payload,
@@ -404,8 +623,13 @@ async def generate_trade_log_by_ai(
 
         yield _build_stream_event(
             "processing",
-            message="Context ready, running LLM",
-            stage="run_llm",
+            message="已生成Prompt上下文",
+            stage="prompt_ready",
+        )
+        yield _build_stream_event(
+            "processing",
+            message="已提交AI服务器，等待返回",
+            stage="llm_submitted",
         )
         try:
             llm_result = await strategy_client.run_llm(llm_body)
@@ -418,18 +642,22 @@ async def generate_trade_log_by_ai(
 
         generated_json = llm_result.get("json")
         if not isinstance(generated_json, Mapping):
-            text = llm_result.get("text")
-            try:
-                parsed = json.loads(text) if isinstance(text, str) and text.strip() else None
-            except Exception:
-                parsed = None
-            generated_json = parsed if isinstance(parsed, Mapping) else {}
+            generated_json = _extract_json_mapping_from_text(llm_result.get("text"))
+
+        llm_log_id = str(llm_result.get("log_id") or "").strip() or None
+        if not isinstance(generated_json, Mapping) and llm_log_id:
+            generated_json = await _load_generated_json_from_llm_logs(
+                strategy_client=strategy_client,
+                log_id=llm_log_id,
+            )
+        if not isinstance(generated_json, Mapping):
+            generated_json = {}
 
         normalized_payload = _normalize_generated_trade_log_payload(
             generated_json,
             period_type=period_type,
             anchor_date=anchor,
-            llm_log_id=str(llm_result.get("log_id") or "").strip() or None,
+            llm_log_id=llm_log_id,
         )
         yield _build_stream_event(
             "result",
