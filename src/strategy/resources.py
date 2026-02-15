@@ -3362,6 +3362,9 @@ class StrategyServiceResources:
     _risk_mapping_missing_logged: set[StrategyIdentifier] = field(
         default_factory=set, init=False, repr=False
     )
+    _risk_symbol_no_mapping_logged: set[str] = field(
+        default_factory=set, init=False, repr=False
+    )
     _market_data_snapshot_lock: threading.Lock = field(init=False, repr=False)
     _latest_market_data_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
@@ -4583,16 +4586,20 @@ class StrategyServiceResources:
                                     except Exception:
                                         any_strategies = False
                                     if any_strategies or has_configs:
-                                        LOGGER.warning(
-                                            "No strategies mapped for symbol",
-                                            extra={
-                                                "event": "strategy.risk.no_mapping",
-                                                "payload": {
-                                                    "symbol": normalized_symbol,
-                                                    "root": root_key,
+                                        logged = self._resources._risk_symbol_no_mapping_logged
+                                        key = f"{normalized_symbol}:{root_key}"
+                                        if key not in logged:
+                                            logged.add(key)
+                                            LOGGER.warning(
+                                                "No strategies mapped for symbol",
+                                                extra={
+                                                    "event": "strategy.risk.no_mapping",
+                                                    "payload": {
+                                                        "symbol": normalized_symbol,
+                                                        "root": root_key,
+                                                    },
                                                 },
-                                            },
-                                        )
+                                            )
                                     else:
                                         pass
                             for strategy_id in strategies:
