@@ -15,7 +15,7 @@ import time
 from types import ModuleType
 from typing import Any, AsyncIterator, Iterable, Mapping, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -51,11 +51,13 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
+from src.strategy_service.strategy_command_service import StrategyCommandService
 from src.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
 from src.database import StrategyFeedbackRepository
+from src.server.security import AuthenticatedUser, get_current_user
 from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
@@ -650,6 +652,13 @@ class StrategyModelTelemetry(BaseModel):
     win_rate: float | None = Field(default=None, serialization_alias="winRate")
 
 
+class StrategyIntentPayload(BaseModel):
+    intent: str = Field(..., description="Intent command, e.g. PAUSE_ENTRY/RESUME_ENTRY/FLATTEN")
+    params: dict[str, Any] = Field(default_factory=dict, description="Command parameters")
+    actor: dict[str, Any] = Field(default_factory=dict, description="Actor metadata for audit trail")
+    command_id: str | None = Field(default=None, description="Optional external command id")
+
+
 def _isoformat(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -1044,6 +1053,37 @@ def _get_performance(
 
 def _get_runtime_telemetry(request: Request) -> DomRuntimeTelemetryService | None:
     return getattr(request.app.state, "strategy_runtime_telemetry", None)
+
+
+def _get_command_service(request: Request, *, required: bool = True) -> StrategyCommandService | None:
+    service = getattr(request.app.state, "strategy_command_service", None)
+    if service is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Strategy command service unavailable"
+        )
+    return service
+
+
+def _assert_intent_authorized(
+    request: Request,
+    user: AuthenticatedUser,
+    intent: str,
+) -> None:
+    settings = getattr(request.app.state, "strategy_settings", None)
+    trader_roles = set(getattr(settings, "intent_trader_roles", ("trader", "trader_admin", "admin")))
+    admin_roles = set(getattr(settings, "intent_admin_roles", ("trader_admin", "admin")))
+    user_roles = set(user.roles or ())
+    if not user_roles.intersection(trader_roles):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role to execute strategy intents",
+        )
+    admin_only = {"FLATTEN", "LOCKOUT", "SET_COOLDOWN", "RESET"}
+    if intent in admin_only and not user_roles.intersection(admin_roles):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=f"Intent '{intent}' requires elevated role",
+        )
 
 
 def _get_repository(request: Request) -> StrategyRepository | None:
@@ -2151,6 +2191,39 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
         "message": f"Strategy '{runtime_name}' stopped successfully",
         "strategy": payload,
     }
+
+
+@router.post(
+    "/{strategy_id:int}/intent",
+    summary="Execute a strategy intent command",
+)
+async def execute_strategy_intent(
+    strategy_id: int,
+    payload: StrategyIntentPayload,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    command_service = _get_command_service(request, required=True)
+    record = await _require_strategy_record(repository, strategy_id)
+    runtime_name = record.name
+    try:
+        strategy = manager.get(runtime_name)
+    except StrategyRegistrationError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    intent = str(payload.intent or "").strip().upper()
+    _assert_intent_authorized(request, current_user, intent)
+    result = await command_service.execute(
+        strategy=strategy,
+        intent=intent,
+        params=payload.params,
+        actor={**payload.actor, "username": current_user.username, "roles": list(current_user.roles)},
+        command_id=payload.command_id,
+    )
+    response = result.as_dict()
+    response["strategy_db_id"] = strategy_id
+    return response
 
 
 @router.post(

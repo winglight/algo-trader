@@ -70,6 +70,10 @@ class StrategyServiceSettings:
     request_id_header: str = "X-Request-ID"
     status_channel: str = "strategy.status"
     metrics_channel: str = "strategy.metric"
+    intent_channel: str = "strategy.intent"
+    audit_channel: str = "strategy.audit"
+    intent_trader_roles: Tuple[str, ...] = ("trader", "trader_admin", "admin")
+    intent_admin_roles: Tuple[str, ...] = ("trader_admin", "admin")
     publish_status_events: bool = True
     publish_metric_events: bool = True
     metrics_refresh_interval: float = 0.0
@@ -110,6 +114,31 @@ class StrategyServiceSettings:
     account_positions_channel: str | None = "account.positions"
     exit_cooldown_seconds: float = 60.0
     exit_position_epsilon: float = 1e-4
+    dom_guardrails_enabled: bool = True
+    dom_guardrails_entry_enabled: bool = True
+    dom_guardrails_entry_timezone: str = "America/New_York"
+    dom_guardrails_entry_allowed_windows: Tuple[str, ...] = ("07:00-16:00",)
+    dom_guardrails_entry_min_vol_ticks: float = 0.8
+    dom_guardrails_entry_max_spread_ticks: float = 2.0
+    dom_guardrails_entry_min_total_depth: float = 0.0
+    dom_guardrails_manual_enabled: bool = True
+    dom_guardrails_manual_cooldown_seconds: float = 300.0
+    dom_guardrails_post_exit_cooldown_seconds: float = 30.0
+    dom_guardrails_data_quality_enabled: bool = True
+    dom_guardrails_block_on_data_quality_red: bool = True
+    dom_guardrails_adaptive_sltp_enabled: bool = True
+    dom_guardrails_adaptive_sltp_k_sl: float = 2.0
+    dom_guardrails_adaptive_sltp_min_sl_ticks: float = 4.0
+    dom_guardrails_adaptive_sltp_max_sl_ticks: float = 40.0
+    dom_guardrails_adaptive_rr: float = 2.0
+    dom_guardrails_progress_enabled: bool = True
+    dom_guardrails_progress_grace_seconds: float = 30.0
+    dom_guardrails_progress_min_ticks: float = 2.0
+    dom_guardrails_progress_max_hold_seconds: float = 300.0
+    dom_guardrails_partial_tp_enabled: bool = True
+    dom_guardrails_partial_tp_levels_r: Tuple[float, ...] = (1.0, 2.0)
+    dom_guardrails_partial_tp_fractions: Tuple[float, ...] = (0.5, 0.5)
+    dom_guardrails_intent_enabled: bool = True
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy"
     service_registry_scheme: str = "http"
@@ -139,6 +168,21 @@ def _split_env_list(value: str | None) -> tuple[str, ...]:
     if not value:
         return tuple()
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _split_env_float_list(value: str | None) -> tuple[float, ...]:
+    if not value:
+        return tuple()
+    parsed: list[float] = []
+    for item in value.split(","):
+        token = item.strip()
+        if not token:
+            continue
+        try:
+            parsed.append(float(token))
+        except (TypeError, ValueError):
+            continue
+    return tuple(parsed)
 
 
 def _build_predictive_settings(
@@ -284,6 +328,10 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_REQUEST_ID_HEADER": defaults.request_id_header,
         "STRATEGY_STATUS_CHANNEL": defaults.status_channel,
         "STRATEGY_METRICS_CHANNEL": defaults.metrics_channel,
+        "STRATEGY_INTENT_CHANNEL": defaults.intent_channel,
+        "STRATEGY_AUDIT_CHANNEL": defaults.audit_channel,
+        "STRATEGY_INTENT_TRADER_ROLES": ",".join(defaults.intent_trader_roles),
+        "STRATEGY_INTENT_ADMIN_ROLES": ",".join(defaults.intent_admin_roles),
         "STRATEGY_NEWS_TRADE_SIGNAL_CHANNEL": defaults.news_trade_signal_channel or "",
         "STRATEGY_PUBLISH_STATUS_EVENTS": defaults.publish_status_events,
         "STRATEGY_PUBLISH_METRIC_EVENTS": defaults.publish_metric_events,
@@ -351,6 +399,71 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ACCOUNT_POSITIONS_CHANNEL": defaults.account_positions_channel,
         "STRATEGY_EXIT_COOLDOWN_SECONDS": defaults.exit_cooldown_seconds,
         "STRATEGY_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
+        "STRATEGY_DOM_GUARDRAILS_ENABLED": defaults.dom_guardrails_enabled,
+        "STRATEGY_DOM_GUARDRAILS_ENTRY_ENABLED": defaults.dom_guardrails_entry_enabled,
+        "STRATEGY_DOM_GUARDRAILS_ENTRY_TIMEZONE": defaults.dom_guardrails_entry_timezone,
+        "STRATEGY_DOM_GUARDRAILS_ENTRY_WINDOWS": ",".join(
+            defaults.dom_guardrails_entry_allowed_windows
+        ),
+        "STRATEGY_DOM_GUARDRAILS_MIN_ENTRY_VOL_TICKS": (
+            defaults.dom_guardrails_entry_min_vol_ticks
+        ),
+        "STRATEGY_DOM_GUARDRAILS_MAX_SPREAD_TICKS": (
+            defaults.dom_guardrails_entry_max_spread_ticks
+        ),
+        "STRATEGY_DOM_GUARDRAILS_MIN_TOTAL_DEPTH": (
+            defaults.dom_guardrails_entry_min_total_depth
+        ),
+        "STRATEGY_DOM_GUARDRAILS_MANUAL_ENABLED": defaults.dom_guardrails_manual_enabled,
+        "STRATEGY_DOM_GUARDRAILS_MANUAL_COOLDOWN_SECONDS": (
+            defaults.dom_guardrails_manual_cooldown_seconds
+        ),
+        "STRATEGY_DOM_GUARDRAILS_POST_EXIT_COOLDOWN_SECONDS": (
+            defaults.dom_guardrails_post_exit_cooldown_seconds
+        ),
+        "STRATEGY_DOM_GUARDRAILS_DATA_QUALITY_ENABLED": (
+            defaults.dom_guardrails_data_quality_enabled
+        ),
+        "STRATEGY_DOM_GUARDRAILS_BLOCK_ON_DQ_RED": (
+            defaults.dom_guardrails_block_on_data_quality_red
+        ),
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_ENABLED": (
+            defaults.dom_guardrails_adaptive_sltp_enabled
+        ),
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_K_SL": (
+            defaults.dom_guardrails_adaptive_sltp_k_sl
+        ),
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_MIN_SL_TICKS": (
+            defaults.dom_guardrails_adaptive_sltp_min_sl_ticks
+        ),
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_MAX_SL_TICKS": (
+            defaults.dom_guardrails_adaptive_sltp_max_sl_ticks
+        ),
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_RR": defaults.dom_guardrails_adaptive_rr,
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_ENABLED": (
+            defaults.dom_guardrails_progress_enabled
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_GRACE_SECONDS": (
+            defaults.dom_guardrails_progress_grace_seconds
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_MIN_TICKS": (
+            defaults.dom_guardrails_progress_min_ticks
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_MAX_HOLD_SECONDS": (
+            defaults.dom_guardrails_progress_max_hold_seconds
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_ENABLED": (
+            defaults.dom_guardrails_partial_tp_enabled
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_LEVELS_R": ",".join(
+            str(value) for value in defaults.dom_guardrails_partial_tp_levels_r
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_FRACTIONS": ",".join(
+            str(value) for value in defaults.dom_guardrails_partial_tp_fractions
+        ),
+        "STRATEGY_DOM_GUARDRAILS_INTENT_ENABLED": (
+            defaults.dom_guardrails_intent_enabled
+        ),
         "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
         "STRATEGY_ACCOUNT_SERVICE_NAME": defaults.account_service_name,
@@ -485,6 +598,16 @@ def load_strategy_service_settings(
 
     status_channel = env_map.get("STRATEGY_STATUS_CHANNEL", defaults.status_channel)
     metrics_channel = env_map.get("STRATEGY_METRICS_CHANNEL", defaults.metrics_channel)
+    intent_channel = env_map.get("STRATEGY_INTENT_CHANNEL", defaults.intent_channel)
+    audit_channel = env_map.get("STRATEGY_AUDIT_CHANNEL", defaults.audit_channel)
+    intent_trader_roles = (
+        _split_env_list(env_map.get("STRATEGY_INTENT_TRADER_ROLES"))
+        or defaults.intent_trader_roles
+    )
+    intent_admin_roles = (
+        _split_env_list(env_map.get("STRATEGY_INTENT_ADMIN_ROLES"))
+        or defaults.intent_admin_roles
+    )
     news_trade_signal_channel = _coerce_optional_str(
         _select_env_value(
             env_map,
@@ -725,6 +848,103 @@ def load_strategy_service_settings(
     )
     if exit_position_epsilon is None or exit_position_epsilon <= 0:
         exit_position_epsilon = defaults.exit_position_epsilon
+    dom_guardrails_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ENABLED"),
+        default=defaults.dom_guardrails_enabled,
+    )
+    dom_guardrails_entry_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ENTRY_ENABLED"),
+        default=defaults.dom_guardrails_entry_enabled,
+    )
+    dom_guardrails_entry_timezone = (
+        _coerce_optional_str(env_map.get("STRATEGY_DOM_GUARDRAILS_ENTRY_TIMEZONE"))
+        or defaults.dom_guardrails_entry_timezone
+    )
+    dom_guardrails_entry_allowed_windows = _split_env_list(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ENTRY_WINDOWS")
+    ) or defaults.dom_guardrails_entry_allowed_windows
+    dom_guardrails_entry_min_vol_ticks = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_MIN_ENTRY_VOL_TICKS"),
+        default=defaults.dom_guardrails_entry_min_vol_ticks,
+    )
+    dom_guardrails_entry_max_spread_ticks = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_MAX_SPREAD_TICKS"),
+        default=defaults.dom_guardrails_entry_max_spread_ticks,
+    )
+    dom_guardrails_entry_min_total_depth = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_MIN_TOTAL_DEPTH"),
+        default=defaults.dom_guardrails_entry_min_total_depth,
+    )
+    dom_guardrails_manual_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_MANUAL_ENABLED"),
+        default=defaults.dom_guardrails_manual_enabled,
+    )
+    dom_guardrails_manual_cooldown_seconds = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_MANUAL_COOLDOWN_SECONDS"),
+        default=defaults.dom_guardrails_manual_cooldown_seconds,
+    )
+    dom_guardrails_post_exit_cooldown_seconds = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_POST_EXIT_COOLDOWN_SECONDS"),
+        default=defaults.dom_guardrails_post_exit_cooldown_seconds,
+    )
+    dom_guardrails_data_quality_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_DATA_QUALITY_ENABLED"),
+        default=defaults.dom_guardrails_data_quality_enabled,
+    )
+    dom_guardrails_block_on_data_quality_red = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_BLOCK_ON_DQ_RED"),
+        default=defaults.dom_guardrails_block_on_data_quality_red,
+    )
+    dom_guardrails_adaptive_sltp_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_ENABLED"),
+        default=defaults.dom_guardrails_adaptive_sltp_enabled,
+    )
+    dom_guardrails_adaptive_sltp_k_sl = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_K_SL"),
+        default=defaults.dom_guardrails_adaptive_sltp_k_sl,
+    )
+    dom_guardrails_adaptive_sltp_min_sl_ticks = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_MIN_SL_TICKS"),
+        default=defaults.dom_guardrails_adaptive_sltp_min_sl_ticks,
+    )
+    dom_guardrails_adaptive_sltp_max_sl_ticks = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_MAX_SL_TICKS"),
+        default=defaults.dom_guardrails_adaptive_sltp_max_sl_ticks,
+    )
+    dom_guardrails_adaptive_rr = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_ADAPTIVE_RR"),
+        default=defaults.dom_guardrails_adaptive_rr,
+    )
+    dom_guardrails_progress_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_ENABLED"),
+        default=defaults.dom_guardrails_progress_enabled,
+    )
+    dom_guardrails_progress_grace_seconds = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_GRACE_SECONDS"),
+        default=defaults.dom_guardrails_progress_grace_seconds,
+    )
+    dom_guardrails_progress_min_ticks = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_MIN_TICKS"),
+        default=defaults.dom_guardrails_progress_min_ticks,
+    )
+    dom_guardrails_progress_max_hold_seconds = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_MAX_HOLD_SECONDS"),
+        default=defaults.dom_guardrails_progress_max_hold_seconds,
+    )
+    dom_guardrails_partial_tp_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_ENABLED"),
+        default=defaults.dom_guardrails_partial_tp_enabled,
+    )
+    dom_guardrails_partial_tp_levels_r = _split_env_float_list(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_LEVELS_R")
+    ) or defaults.dom_guardrails_partial_tp_levels_r
+    dom_guardrails_partial_tp_fractions = _split_env_float_list(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_FRACTIONS")
+    ) or defaults.dom_guardrails_partial_tp_fractions
+    dom_guardrails_intent_enabled = _coerce_bool(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_INTENT_ENABLED"),
+        default=defaults.dom_guardrails_intent_enabled,
+    )
 
     service_registry_enabled = _coerce_bool(
         env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
@@ -865,6 +1085,10 @@ def load_strategy_service_settings(
         ),
         status_channel=status_channel,
         metrics_channel=metrics_channel,
+        intent_channel=intent_channel,
+        audit_channel=audit_channel,
+        intent_trader_roles=intent_trader_roles,
+        intent_admin_roles=intent_admin_roles,
         news_trade_signal_channel=news_trade_signal_channel,
         publish_status_events=publish_status_events,
         publish_metric_events=publish_metric_events,
@@ -902,6 +1126,31 @@ def load_strategy_service_settings(
         account_positions_channel=account_positions_channel,
         exit_cooldown_seconds=exit_cooldown_seconds,
         exit_position_epsilon=exit_position_epsilon,
+        dom_guardrails_enabled=dom_guardrails_enabled,
+        dom_guardrails_entry_enabled=dom_guardrails_entry_enabled,
+        dom_guardrails_entry_timezone=dom_guardrails_entry_timezone,
+        dom_guardrails_entry_allowed_windows=dom_guardrails_entry_allowed_windows,
+        dom_guardrails_entry_min_vol_ticks=dom_guardrails_entry_min_vol_ticks,
+        dom_guardrails_entry_max_spread_ticks=dom_guardrails_entry_max_spread_ticks,
+        dom_guardrails_entry_min_total_depth=dom_guardrails_entry_min_total_depth,
+        dom_guardrails_manual_enabled=dom_guardrails_manual_enabled,
+        dom_guardrails_manual_cooldown_seconds=dom_guardrails_manual_cooldown_seconds,
+        dom_guardrails_post_exit_cooldown_seconds=dom_guardrails_post_exit_cooldown_seconds,
+        dom_guardrails_data_quality_enabled=dom_guardrails_data_quality_enabled,
+        dom_guardrails_block_on_data_quality_red=dom_guardrails_block_on_data_quality_red,
+        dom_guardrails_adaptive_sltp_enabled=dom_guardrails_adaptive_sltp_enabled,
+        dom_guardrails_adaptive_sltp_k_sl=dom_guardrails_adaptive_sltp_k_sl,
+        dom_guardrails_adaptive_sltp_min_sl_ticks=dom_guardrails_adaptive_sltp_min_sl_ticks,
+        dom_guardrails_adaptive_sltp_max_sl_ticks=dom_guardrails_adaptive_sltp_max_sl_ticks,
+        dom_guardrails_adaptive_rr=dom_guardrails_adaptive_rr,
+        dom_guardrails_progress_enabled=dom_guardrails_progress_enabled,
+        dom_guardrails_progress_grace_seconds=dom_guardrails_progress_grace_seconds,
+        dom_guardrails_progress_min_ticks=dom_guardrails_progress_min_ticks,
+        dom_guardrails_progress_max_hold_seconds=dom_guardrails_progress_max_hold_seconds,
+        dom_guardrails_partial_tp_enabled=dom_guardrails_partial_tp_enabled,
+        dom_guardrails_partial_tp_levels_r=dom_guardrails_partial_tp_levels_r,
+        dom_guardrails_partial_tp_fractions=dom_guardrails_partial_tp_fractions,
+        dom_guardrails_intent_enabled=dom_guardrails_intent_enabled,
         service_registry_enabled=service_registry_enabled,
         service_registry_name=service_registry_name,
         service_registry_scheme=service_registry_scheme,

@@ -22,6 +22,7 @@ class PlaybackEvent:
     """Container describing a market event fed into a strategy."""
 
     payload: Mapping[str, Any]
+    kind: str = "market"
 
 
 @dataclass(slots=True)
@@ -32,6 +33,7 @@ class StrategyPlaybackReport:
     processed_events: int
     orders: Sequence[Mapping[str, Any]]
     performance_summary: Mapping[str, Any]
+    lifecycle_events: Sequence[Mapping[str, Any]]
 
 
 class StrategyPlaybackEngine:
@@ -66,6 +68,7 @@ class StrategyPlaybackEngine:
         strategy = self._manager.get(strategy_id)
 
         orders_collected: list[Mapping[str, Any]] = []
+        lifecycle_events: list[Mapping[str, Any]] = []
 
         async def recorder(strategy, orders: list[Mapping[str, Any]]) -> None:
             orders_collected.extend(orders)
@@ -78,8 +81,38 @@ class StrategyPlaybackEngine:
 
             processed = 0
             for raw in events:
-                payload = raw.payload if isinstance(raw, PlaybackEvent) else raw
-                await self._runner.dispatch_market_event(strategy_id, payload)
+                if isinstance(raw, PlaybackEvent):
+                    payload = raw.payload
+                    kind = str(raw.kind or "market").strip().lower()
+                else:
+                    payload = raw
+                    kind = str(payload.get("kind") or "market").strip().lower()
+                if kind == "intent":
+                    intent = str(payload.get("intent") or "").strip().upper()
+                    details = self._runner.apply_intent(
+                        strategy,
+                        intent=intent,
+                        payload=payload.get("params")
+                        if isinstance(payload.get("params"), Mapping)
+                        else payload,
+                    )
+                    lifecycle_events.append(
+                        {
+                            "type": "intent",
+                            "intent": intent,
+                            "details": dict(details),
+                        }
+                    )
+                elif kind == "manual_intervention":
+                    self._runner.handle_manual_intervention(payload)
+                    lifecycle_events.append(
+                        {
+                            "type": "manual_intervention",
+                            "payload": dict(payload),
+                        }
+                    )
+                else:
+                    await self._runner.dispatch_market_event(strategy_id, payload)
                 processed += 1
                 if self._dispatch_interval:
                     await asyncio.sleep(self._dispatch_interval)
@@ -109,6 +142,7 @@ class StrategyPlaybackEngine:
                 processed_events=processed,
                 orders=list(orders_collected),
                 performance_summary=summary,
+                lifecycle_events=list(lifecycle_events),
             )
         finally:
             self._runner.remove_order_handler(recorder)

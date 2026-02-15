@@ -120,6 +120,11 @@ class BaseStrategy:
         return None
 
     # ------------------------------------------------------------------
+    def reset_signals(self, reason: str) -> None:
+        """Optional hook used by guardrails to clear stale signal state."""
+        return None
+
+    # ------------------------------------------------------------------
     def start(self) -> bool:
         """Activate the strategy runtime."""
 

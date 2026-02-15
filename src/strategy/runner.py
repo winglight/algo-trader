@@ -13,6 +13,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping
 from src.common.market_data import normalize_interval_token
 
 from .base import BaseStrategy, StrategyError, StrategyManager
+from .guardrails import StrategyGuardrails
+from .types import normalize_strategy_identifier
 
 __all__ = ["StrategyRunner", "StrategyEvent"]
 
@@ -39,8 +41,10 @@ class StrategyRunner:
         manager: StrategyManager,
         *,
         order_handler: OrderHandler | None = None,
+        guardrails: StrategyGuardrails | None = None,
     ) -> None:
         self._manager = manager
+        self._guardrails = guardrails
         self._order_handlers: List[OrderHandler] = []
         if order_handler is not None:
             self._order_handlers.append(order_handler)
@@ -95,6 +99,49 @@ class StrategyRunner:
     # ------------------------------------------------------------------
     def unregister_config(self, strategy_id: str) -> None:
         self._configs.pop(strategy_id, None)
+
+    # ------------------------------------------------------------------
+    def handle_manual_intervention(self, payload: Mapping[str, Any]) -> None:
+        if self._guardrails is None:
+            return
+        strategy_id = payload.get("strategy_id")
+        normalized_strategy_id = normalize_strategy_identifier(strategy_id)
+        strategy_name = payload.get("strategy_name")
+        target_strategy: BaseStrategy | None = None
+        for candidate in self._manager.iter_strategies():
+            candidate_identifier = normalize_strategy_identifier(
+                getattr(candidate, "identifier", None)
+            )
+            if (
+                normalized_strategy_id is not None
+                and candidate_identifier == normalized_strategy_id
+            ):
+                target_strategy = candidate
+                break
+            if isinstance(strategy_name, str) and strategy_name:
+                if getattr(candidate, "name", None) == strategy_name:
+                    target_strategy = candidate
+                    break
+        if target_strategy is not None:
+            self._guardrails.on_manual_intervention_for_strategy(
+                target_strategy, "manual_intervention"
+            )
+            return
+        self._guardrails.handle_manual_intervention(payload)
+
+    # ------------------------------------------------------------------
+    def apply_intent(
+        self,
+        strategy: BaseStrategy,
+        *,
+        intent: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if self._guardrails is None:
+            return {"applied": False, "reason": "guardrails_unavailable"}
+        return self._guardrails.apply_intent(
+            strategy, intent=intent, payload=payload
+        )
 
     # ------------------------------------------------------------------
     async def start_strategy(self, strategy_id: str, *, ignore_schedule: bool = False) -> None:
@@ -702,6 +749,21 @@ class StrategyRunner:
                             event_type,
                             event_symbol,
                         )
+                    if self._guardrails is not None and orders:
+                        t0 = time.monotonic()
+                        orders = self._guardrails.filter_orders(
+                            strategy, event, list(orders)
+                        )
+                        dt = time.monotonic() - t0
+                        if dt > self._slow_handler_threshold:
+                            LOGGER.warning(
+                                "Strategy '%s' blocked loop for %.3fs during guardrails filtering (stream: %s, event: %s, symbol: %s)",
+                                strategy.name,
+                                dt,
+                                subscription.stream,
+                                event_type,
+                                event_symbol,
+                            )
 
                     t0 = time.monotonic()
                     self._evaluate_exit_targets(
