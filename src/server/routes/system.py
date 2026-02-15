@@ -277,6 +277,15 @@ def _prepare_log_readers(logging_config, module_param: str | None) -> list[tuple
     return [(name, LogReader(path)) for name, path in selected]
 
 
+def _list_available_log_modules(logging_config) -> list[str]:
+    log_path = logging_config.resolve_log_path()
+    log_dir = Path(logging_config.log_dir)
+    base_dir = log_dir.parent
+    discovered = discover_log_files(base_dir)
+    discovered.setdefault(logging_config.module_name, log_path)
+    return sorted({name for name in discovered.keys() if name and str(name).strip()})
+
+
 @router.get("/info", summary="Return application metadata")
 async def system_info(request: Request) -> dict:
     settings = request.app.state.settings
@@ -349,6 +358,7 @@ async def read_logs(
     if start and end and end < start:
         start, end = end, start
 
+    available_modules = _list_available_log_modules(logging_config)
     readers = _prepare_log_readers(logging_config, module)
     query = LogQuery(
         page=page,
@@ -399,6 +409,7 @@ async def read_logs(
             "search": search.strip() if search else None,
         },
         "source": source_payload,
+        "available_modules": available_modules,
         "generated_at": result.generated_at.isoformat(),
         "latest_sequence": latest_sequence,
     }
@@ -427,6 +438,7 @@ async def stream_logs(
     if start and end and end < start:
         start, end = end, start
 
+    available_modules = _list_available_log_modules(logging_config)
     readers = _prepare_log_readers(logging_config, module)
     query = LogQuery(
         page=1,
@@ -485,6 +497,7 @@ async def stream_logs(
         "latest_sequence": latest_sequence,
         "has_more": has_more,
         "available_levels": available_levels,
+        "available_modules": available_modules,
         "filters": {
             "levels": [level.upper() for level in levels],
             "start": start.isoformat() if start else None,

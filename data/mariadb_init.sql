@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS trade_logs (
     next_mistake_to_avoid TEXT NULL,
     next_specific_actions TEXT NULL,
     weekly_affirmation TEXT NULL,
+    system_strategy_improvement TEXT NULL,
+    llm_log_id VARCHAR(64) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
