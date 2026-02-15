@@ -266,9 +266,9 @@ class LogReader:
     def _normalize_query_datetime(value: datetime | None) -> datetime | None:
         if value is None:
             return None
-        if value.tzinfo is not None:
-            return value.astimezone(timezone.utc).replace(tzinfo=None)
-        return value
+        if value.tzinfo is None:
+            return value.replace(tzinfo=_log_timezone()).astimezone(timezone.utc)
+        return value.astimezone(timezone.utc)
 
     def tail(
         self,
@@ -352,7 +352,15 @@ class LogReader:
 
         filtered.sort(
             key=lambda entry: (
-                entry.timestamp or datetime.min,
+                (
+                    (
+                        entry.timestamp
+                        if entry.timestamp.tzinfo is not None
+                        else entry.timestamp.replace(tzinfo=timezone.utc)
+                    ).timestamp()
+                    if entry.timestamp is not None
+                    else float("-inf")
+                ),
                 entry.sequence,
             ),
             reverse=True,
@@ -415,7 +423,15 @@ class AggregateLogReader:
 
         aggregated.sort(
             key=lambda entry: (
-                entry.timestamp or datetime.min,
+                (
+                    (
+                        entry.timestamp
+                        if entry.timestamp.tzinfo is not None
+                        else entry.timestamp.replace(tzinfo=timezone.utc)
+                    ).timestamp()
+                    if entry.timestamp is not None
+                    else float("-inf")
+                ),
                 entry.sequence,
             ),
             reverse=True,
