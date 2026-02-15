@@ -592,6 +592,96 @@ class StrategyServiceClient:
             )
         return dict(payload)
 
+    async def get_llm_config(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/llm/config",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def update_llm_config(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PUT",
+            "/strategies/llm/config",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def list_llm_templates(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/llm/templates",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def update_llm_templates(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PUT",
+            "/strategies/llm/templates",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def list_llm_logs(
+        self,
+        *,
+        limit: int = 20,
+        day: str | None = None,
+        module: str | None = None,
+        template_id: str | None = None,
+    ) -> Mapping[str, Any]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if day:
+            params["day"] = day
+        if module:
+            params["module"] = module
+        if template_id:
+            params["template_id"] = template_id
+        payload = await self._request(
+            "GET",
+            "/strategies/llm/logs",
+            params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def run_llm(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            "/strategies/llm/run",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
     async def get_screener_ai_config(self) -> Mapping[str, Any]:
         payload = await self._request(
             "GET",

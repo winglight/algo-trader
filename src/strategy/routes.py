@@ -52,6 +52,13 @@ from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistra
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
 from src.strategy_service.strategy_command_service import StrategyCommandService
+from src.llm import (
+    LlmProviderConfig,
+    LlmPromptTemplate,
+    LlmService,
+    LlmLogEntry,
+    default_prompt_templates,
+)
 from src.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
@@ -373,6 +380,40 @@ class ScreenerAiConfigUpdatePayload(BaseModel):
     config: ScreenerAiConfigPayload
 
 
+class LlmProviderConfigPayload(BaseModel):
+    url: str = Field(default="", description="Unified LLM API URL")
+    token: str = Field(default="", description="Unified LLM API token")
+    model: str = Field(default="gpt-4o-mini", description="Model name")
+    timeout_seconds: int = Field(default=90, ge=1, le=600, description="Request timeout")
+    is_new_session: bool = Field(default=True, description="Whether to start a new upstream session")
+
+
+class LlmProviderConfigUpdatePayload(BaseModel):
+    config: LlmProviderConfigPayload
+
+
+class LlmPromptTemplatePayload(BaseModel):
+    id: str
+    module: str
+    name: str
+    template: str
+    description: str | None = None
+    output_schema_hint: str | None = None
+    enabled: bool = True
+    updated_at: str | None = None
+
+
+class LlmPromptTemplateUpdatePayload(BaseModel):
+    templates: list[LlmPromptTemplatePayload] = Field(default_factory=list)
+
+
+class LlmRunPayload(BaseModel):
+    module: str
+    template_id: str | None = None
+    variables: dict[str, Any] = Field(default_factory=dict)
+    request_id: str | None = None
+
+
 class ScreenerAiGeneratePayload(BaseModel):
     user_input: str = Field(..., description="Natural language input from user")
     images: list[str] = Field(
@@ -420,6 +461,16 @@ def _serialize_screener_ai_config(config: ScreenerAiConfig) -> dict[str, Any]:
     }
 
 
+def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, Any]:
+    return {
+        "url": config.url,
+        "token": config.token,
+        "model": config.model,
+        "timeout_seconds": int(config.timeout_seconds),
+        "is_new_session": bool(config.is_new_session),
+    }
+
+
 def _serialize_screener_ai_log(entry: ScreenerAiLogEntry) -> dict[str, Any]:
     return {
         "id": entry.id,
@@ -433,6 +484,26 @@ def _serialize_screener_ai_log(entry: ScreenerAiLogEntry) -> dict[str, Any]:
     }
 
 
+def _serialize_llm_log(entry: LlmLogEntry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "timestamp": entry.timestamp.isoformat(),
+        "module": entry.module,
+        "template_id": entry.template_id,
+        "status": entry.status,
+        "duration_ms": entry.duration_ms,
+        "request_payload": entry.request_payload,
+        "response_payload": entry.response_payload,
+        "error": entry.error,
+        "model": entry.model,
+        "request_id": entry.request_id,
+    }
+
+
+def _serialize_llm_template(entry: LlmPromptTemplate) -> dict[str, Any]:
+    return entry.to_payload()
+
+
 async def _watchlist_snapshot_payload(
     repository: WatchlistRepository,
 ) -> dict[str, Any]:
@@ -440,8 +511,135 @@ async def _watchlist_snapshot_payload(
     return {"groups": [_serialize_watchlist_group(group) for group in groups]}
 
 
+@router.get("/llm/config", summary="Fetch unified LLM provider configuration")
+async def get_llm_provider_config(request: Request) -> dict[str, Any]:
+    store = _get_llm_config_store(request, required=True)
+    config = store.get_config()
+    return {
+        "config": _serialize_llm_provider_config(config),
+        "updated_at": store.updated_at,
+    }
+
+
+@router.put("/llm/config", summary="Update unified LLM provider configuration")
+async def update_llm_provider_config(
+    payload: LlmProviderConfigUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    store = _get_llm_config_store(request, required=True)
+    existing = store.get_config()
+    raw_token = payload.config.token.strip()
+    token = raw_token if raw_token else existing.token
+    config = LlmProviderConfig(
+        url=payload.config.url.strip(),
+        token=token,
+        model=payload.config.model.strip() or "gpt-4o-mini",
+        timeout_seconds=max(int(payload.config.timeout_seconds), 1),
+        is_new_session=bool(payload.config.is_new_session),
+    )
+    saved, updated_at = await store.save_config(config)
+    return {"config": _serialize_llm_provider_config(saved), "updated_at": updated_at}
+
+
+@router.get("/llm/templates", summary="List unified LLM prompt templates")
+async def list_llm_templates(request: Request) -> dict[str, Any]:
+    store = _get_llm_template_store(request, required=True)
+    templates = store.list_templates()
+    if not templates:
+        templates = default_prompt_templates()
+    return {
+        "templates": [_serialize_llm_template(entry) for entry in templates],
+        "updated_at": store.updated_at,
+    }
+
+
+@router.put("/llm/templates", summary="Update unified LLM prompt templates")
+async def update_llm_templates(
+    payload: LlmPromptTemplateUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    store = _get_llm_template_store(request, required=True)
+    now = datetime.now(timezone.utc).isoformat()
+    templates: list[LlmPromptTemplate] = []
+    for item in payload.templates:
+        template = LlmPromptTemplate(
+            id=item.id.strip(),
+            module=item.module.strip().lower(),
+            name=item.name.strip(),
+            template=item.template,
+            description=item.description,
+            output_schema_hint=item.output_schema_hint,
+            enabled=bool(item.enabled),
+            updated_at=item.updated_at or now,
+        )
+        templates.append(template)
+    saved, updated_at = await store.save_templates(templates)
+    return {
+        "templates": [_serialize_llm_template(entry) for entry in saved],
+        "updated_at": updated_at,
+    }
+
+
+@router.get("/llm/logs", summary="List unified LLM request logs")
+async def list_llm_logs(
+    request: Request,
+    limit: int = Query(20, ge=1, le=200),
+    day: date | None = Query(
+        None, description="Optional local date filter in YYYY-MM-DD format"
+    ),
+    module: str | None = Query(None, description="Optional module filter"),
+    template_id: str | None = Query(None, description="Optional template id filter"),
+) -> dict[str, Any]:
+    store = _get_llm_log_store(request, required=True)
+    selected_day = day or datetime.now().astimezone().date()
+    entries = store.fetch_recent(
+        limit=limit,
+        day=selected_day,
+        module=module,
+        template_id=template_id,
+    )
+    return {
+        "items": [_serialize_llm_log(entry) for entry in entries],
+        "total": len(entries),
+        "day": selected_day.isoformat(),
+    }
+
+
+@router.post("/llm/run", summary="Run a unified LLM prompt")
+async def run_llm_prompt(payload: LlmRunPayload, request: Request) -> dict[str, Any]:
+    service = _get_llm_service(request, required=True)
+    module = payload.module.strip().lower()
+    if not module:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "module is required")
+    result = await service.run(
+        module=module,
+        template_id=payload.template_id,
+        variables=payload.variables,
+        request_id=payload.request_id,
+    )
+    return {
+        "ok": result.ok,
+        "text": result.text,
+        "json": result.json_payload,
+        "error": result.error,
+        "duration_ms": result.duration_ms,
+        "model": result.model,
+        "log_id": result.log_id,
+    }
+
+
 @router.get("/screener/ai/config", summary="Fetch Screener AI configuration")
 async def get_screener_ai_config(request: Request) -> dict[str, Any]:
+    llm_store = _get_llm_config_store(request, required=False)
+    if llm_store is not None:
+        config = llm_store.get_config()
+        return {
+            "config": {
+                **_serialize_llm_provider_config(config),
+                "attach_filter_list_file": False,
+            },
+            "updated_at": llm_store.updated_at,
+        }
     store = _get_screener_ai_config_store(request, required=True)
     config = store.get_config()
     return {
@@ -455,6 +653,26 @@ async def update_screener_ai_config(
     payload: ScreenerAiConfigUpdatePayload,
     request: Request,
 ) -> dict[str, Any]:
+    llm_store = _get_llm_config_store(request, required=False)
+    if llm_store is not None:
+        existing = llm_store.get_config()
+        raw_token = payload.config.token.strip()
+        token = raw_token if raw_token else existing.token
+        config = LlmProviderConfig(
+            url=payload.config.url.strip(),
+            token=token,
+            model=payload.config.model.strip() or "gpt-4o-mini",
+            timeout_seconds=max(int(payload.config.timeout_seconds), 1),
+            is_new_session=bool(payload.config.is_new_session),
+        )
+        saved, updated_at = await llm_store.save_config(config)
+        return {
+            "config": {
+                **_serialize_llm_provider_config(saved),
+                "attach_filter_list_file": bool(payload.config.attach_filter_list_file),
+            },
+            "updated_at": updated_at,
+        }
     store = _get_screener_ai_config_store(request, required=True)
     existing = store.get_config()
     raw_token = payload.config.token.strip()
@@ -479,6 +697,19 @@ async def list_screener_ai_logs(
         None, description="Optional local date filter in YYYY-MM-DD format"
     ),
 ) -> dict[str, Any]:
+    llm_log_store = _get_llm_log_store(request, required=False)
+    if llm_log_store is not None:
+        selected_day = day or datetime.now().astimezone().date()
+        entries = llm_log_store.fetch_recent(
+            limit=limit,
+            day=selected_day,
+            module="screener",
+        )
+        return {
+            "items": [_serialize_llm_log(entry) for entry in entries],
+            "total": len(entries),
+            "day": selected_day.isoformat(),
+        }
     store = _get_screener_ai_log_store(request, required=True)
     selected_day = day or datetime.now().astimezone().date()
     entries = store.fetch_recent(limit=limit, day=selected_day)
@@ -498,6 +729,38 @@ async def generate_screener_ai_conditions(
     payload: ScreenerAiGeneratePayload,
     request: Request,
 ) -> StreamingResponse:
+    llm_service = _get_llm_service(request, required=False)
+    if llm_service is not None:
+        user_input = payload.user_input.strip()
+        if not user_input:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "User input is required")
+        metadata_payload: dict[str, Any] = {}
+        screener_service = _get_screener_service(request, required=False)
+        if screener_service is not None:
+            try:
+                metadata_payload = dict(await screener_service.get_metadata())
+            except Exception:
+                metadata_payload = {}
+
+        async def _llm_iterator() -> AsyncIterator[bytes]:
+            result = await llm_service.run(
+                module="screener",
+                variables={
+                    "user_input": user_input,
+                    "current_profile": payload.current_profile or {},
+                    "filter_definitions": metadata_payload.get("filterDefinitions", []),
+                },
+            )
+            if result.ok:
+                if result.text:
+                    yield f"{json.dumps({'type': 'delta', 'content': result.text}, ensure_ascii=False)}\n".encode("utf-8")
+                conditions = result.json_payload if isinstance(result.json_payload, Mapping) else None
+                yield f"{json.dumps({'type': 'result', 'raw_text': result.text or '', 'conditions': conditions}, ensure_ascii=False)}\n".encode("utf-8")
+            else:
+                yield f"{json.dumps({'type': 'error', 'message': result.error or 'Screener AI failed'}, ensure_ascii=False)}\n".encode("utf-8")
+
+        return StreamingResponse(_llm_iterator(), media_type="application/x-ndjson")
+
     service = _get_screener_ai_service(request, required=True)
     config_store = _get_screener_ai_config_store(request, required=True)
     user_input = payload.user_input.strip()
@@ -1135,6 +1398,40 @@ def _get_screener_ai_service(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI service unavailable"
         )
+    return service
+
+
+def _get_llm_config_store(request: Request, *, required: bool = False):
+    store = getattr(request.app.state, "llm_config_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM config store unavailable"
+        )
+    return store
+
+
+def _get_llm_template_store(request: Request, *, required: bool = False):
+    store = getattr(request.app.state, "llm_template_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM template store unavailable"
+        )
+    return store
+
+
+def _get_llm_log_store(request: Request, *, required: bool = False):
+    store = getattr(request.app.state, "llm_log_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM log store unavailable"
+        )
+    return store
+
+
+def _get_llm_service(request: Request, *, required: bool = False) -> LlmService | None:
+    service = getattr(request.app.state, "llm_service", None)
+    if service is None and required:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "LLM service unavailable")
     return service
 
 

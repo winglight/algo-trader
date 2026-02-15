@@ -55,6 +55,8 @@ class TradeLogPayload(BaseModel):
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
     weekly_affirmation: str | None = None
+    system_strategy_improvement: str | None = None
+    llm_log_id: str | None = None
 
 
 class TradeLogUpdatePayload(BaseModel):
@@ -82,6 +84,8 @@ class TradeLogUpdatePayload(BaseModel):
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
     weekly_affirmation: str | None = None
+    system_strategy_improvement: str | None = None
+    llm_log_id: str | None = None
 
 
 def _get_trade_log_repository(request: Request) -> TradeLogRepository:

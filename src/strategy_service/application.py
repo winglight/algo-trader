@@ -48,6 +48,18 @@ from src.strategy.screener_ai import (
     resolve_screener_ai_config_path,
     resolve_screener_ai_log_path,
 )
+from src.llm import (
+    LlmLogStore,
+    LlmProviderConfigRepository,
+    LlmProviderConfigStore,
+    LlmPromptTemplateRepository,
+    LlmPromptTemplateStore,
+    LlmService,
+    default_prompt_templates,
+    resolve_llm_log_path,
+    resolve_llm_prompt_templates_path,
+    resolve_llm_provider_config_path,
+)
 from src.strategy.types import normalize_strategy_identifier
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.pubsub import PubSubChannel
@@ -546,6 +558,10 @@ def create_app(
         screener_ai_config_store: ScreenerAiConfigStore | None = None
         screener_ai_log_store: ScreenerAiLogStore | None = None
         screener_ai_service: ScreenerAiGenerationService | None = None
+        llm_config_store: LlmProviderConfigStore | None = None
+        llm_template_store: LlmPromptTemplateStore | None = None
+        llm_log_store: LlmLogStore | None = None
+        llm_service: LlmService | None = None
         redis_client = None
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
@@ -825,6 +841,45 @@ def create_app(
             app.state.screener_ai_service = screener_ai_service
         if watchlist_repository is not None:
             app.state.watchlist_repository = watchlist_repository
+
+        try:
+            llm_config_repository: LlmProviderConfigRepository | None = None
+            llm_template_repository: LlmPromptTemplateRepository | None = None
+            if repository is not None:
+                llm_config_repository = LlmProviderConfigRepository(
+                    repository.session_factory
+                )
+                llm_template_repository = LlmPromptTemplateRepository(
+                    repository.session_factory
+                )
+            llm_config_store = LlmProviderConfigStore(
+                resolve_llm_provider_config_path(),
+                repository=llm_config_repository,
+            )
+            llm_template_store = LlmPromptTemplateStore(
+                resolve_llm_prompt_templates_path(),
+                repository=llm_template_repository,
+                defaults=default_prompt_templates(),
+            )
+            await llm_config_store.initialize()
+            await llm_template_store.initialize()
+            llm_log_store = LlmLogStore(resolve_llm_log_path())
+            llm_service = LlmService(
+                config_store=llm_config_store,
+                template_store=llm_template_store,
+                log_store=llm_log_store,
+            )
+        except Exception:
+            LOGGER.exception("Failed to initialize unified LLM services")
+
+        if llm_config_store is not None:
+            app.state.llm_config_store = llm_config_store
+        if llm_template_store is not None:
+            app.state.llm_template_store = llm_template_store
+        if llm_log_store is not None:
+            app.state.llm_log_store = llm_log_store
+        if llm_service is not None:
+            app.state.llm_service = llm_service
 
         # Account channels for positions and account data
         account_channels = {

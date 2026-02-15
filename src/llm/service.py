@@ -1,0 +1,931 @@
+"""Shared LLM configuration, template, invocation, and logging helpers."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timezone
+from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
+from threading import Lock
+from typing import Any, Mapping, Sequence
+from uuid import uuid4
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+
+from src.database import BaseRepository
+
+LOGGER = logging.getLogger(__name__)
+_LOGGER_NAME = "llm.requests"
+_LOG_HANDLER_LOCK = Lock()
+
+_DB_PROVIDER_CONFIG_KEY = "llm.provider.config"
+_DB_PROVIDER_CONFIG_DESCRIPTION = "Unified LLM provider configuration"
+_DB_TEMPLATE_CONFIG_KEY = "llm.prompt.templates"
+_DB_TEMPLATE_CONFIG_DESCRIPTION = "Unified LLM prompt templates"
+
+_DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/122.0.0.0 Safari/537.36"
+)
+
+
+@dataclass(slots=True, frozen=True)
+class LlmProviderConfig:
+    url: str = ""
+    token: str = ""
+    model: str = "gpt-4o-mini"
+    timeout_seconds: int = 90
+    is_new_session: bool = True
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "token": self.token,
+            "model": self.model,
+            "timeout_seconds": int(max(self.timeout_seconds, 1)),
+            "is_new_session": bool(self.is_new_session),
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any] | None) -> "LlmProviderConfig":
+        if not isinstance(payload, Mapping):
+            return cls()
+        timeout_raw = payload.get("timeout_seconds", payload.get("timeoutSeconds", 90))
+        try:
+            timeout_seconds = int(timeout_raw)
+        except (TypeError, ValueError):
+            timeout_seconds = 90
+        is_new_session_raw = payload.get("is_new_session", payload.get("isNewSession", True))
+        return cls(
+            url=str(payload.get("url") or "").strip(),
+            token=str(payload.get("token") or "").strip(),
+            model=str(payload.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini",
+            timeout_seconds=max(timeout_seconds, 1),
+            is_new_session=_coerce_bool(is_new_session_raw, default=True),
+        )
+
+
+@dataclass(slots=True, frozen=True)
+class LlmPromptTemplate:
+    id: str
+    module: str
+    name: str
+    template: str
+    description: str | None = None
+    output_schema_hint: str | None = None
+    enabled: bool = True
+    updated_at: str | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "module": self.module,
+            "name": self.name,
+            "template": self.template,
+            "description": self.description,
+            "output_schema_hint": self.output_schema_hint,
+            "enabled": self.enabled,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any] | None) -> "LlmPromptTemplate | None":
+        if not isinstance(payload, Mapping):
+            return None
+        template_id = str(payload.get("id") or "").strip()
+        module = str(payload.get("module") or "").strip().lower()
+        name = str(payload.get("name") or "").strip()
+        template = str(payload.get("template") or "").strip()
+        if not template_id or not module or not name or not template:
+            return None
+        return cls(
+            id=template_id,
+            module=module,
+            name=name,
+            template=template,
+            description=_string_or_none(payload.get("description")),
+            output_schema_hint=_string_or_none(
+                payload.get("output_schema_hint", payload.get("outputSchemaHint"))
+            ),
+            enabled=_coerce_bool(payload.get("enabled"), default=True),
+            updated_at=_string_or_none(payload.get("updated_at", payload.get("updatedAt"))),
+        )
+
+
+@dataclass(slots=True, frozen=True)
+class LlmRunResult:
+    ok: bool
+    text: str | None
+    json_payload: Any
+    error: str | None
+    duration_ms: float | None
+    model: str | None
+    log_id: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class LlmLogEntry:
+    id: str
+    timestamp: datetime
+    module: str
+    template_id: str | None
+    status: str
+    duration_ms: float | None
+    request_payload: Any
+    response_payload: Any
+    error: str | None
+    model: str | None
+    request_id: str | None
+
+
+class LlmProviderConfigRepository(BaseRepository):
+    async def load(self) -> tuple[LlmProviderConfig, str | None] | None:
+        row = await self.fetch_one(
+            "SELECT config_value, updated_at FROM config WHERE config_key = ?",
+            (_DB_PROVIDER_CONFIG_KEY,),
+        )
+        if row is None:
+            return None
+        payload = _parse_config_value(row.get("config_value"))
+        value = payload.get("config") if isinstance(payload.get("config"), Mapping) else payload
+        config = LlmProviderConfig.from_payload(value if isinstance(value, Mapping) else None)
+        return config, _normalize_config_timestamp(row.get("updated_at"))
+
+    async def save(self, config: LlmProviderConfig) -> str:
+        serialized = json.dumps({"config": config.to_payload()}, ensure_ascii=False, separators=(",", ":"))
+        result = await self.execute(
+            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
+            (serialized, _DB_PROVIDER_CONFIG_DESCRIPTION, _DB_PROVIDER_CONFIG_KEY),
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            await self.execute(
+                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
+                (_DB_PROVIDER_CONFIG_KEY, serialized, _DB_PROVIDER_CONFIG_DESCRIPTION),
+            )
+        row = await self.fetch_one(
+            "SELECT updated_at FROM config WHERE config_key = ?",
+            (_DB_PROVIDER_CONFIG_KEY,),
+        )
+        return _normalize_config_timestamp(row.get("updated_at") if row else None) or datetime.now(UTC).isoformat()
+
+
+class LlmPromptTemplateRepository(BaseRepository):
+    async def load(self) -> tuple[list[LlmPromptTemplate], str | None] | None:
+        row = await self.fetch_one(
+            "SELECT config_value, updated_at FROM config WHERE config_key = ?",
+            (_DB_TEMPLATE_CONFIG_KEY,),
+        )
+        if row is None:
+            return None
+        payload = _parse_config_value(row.get("config_value"))
+        raw_templates = payload.get("templates") if isinstance(payload, Mapping) else None
+        templates: list[LlmPromptTemplate] = []
+        if isinstance(raw_templates, Sequence):
+            for item in raw_templates:
+                candidate = LlmPromptTemplate.from_payload(item if isinstance(item, Mapping) else None)
+                if candidate is not None:
+                    templates.append(candidate)
+        return templates, _normalize_config_timestamp(row.get("updated_at"))
+
+    async def save(self, templates: Sequence[LlmPromptTemplate]) -> str:
+        serialized = json.dumps(
+            {"templates": [item.to_payload() for item in templates]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        result = await self.execute(
+            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
+            (serialized, _DB_TEMPLATE_CONFIG_DESCRIPTION, _DB_TEMPLATE_CONFIG_KEY),
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            await self.execute(
+                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
+                (_DB_TEMPLATE_CONFIG_KEY, serialized, _DB_TEMPLATE_CONFIG_DESCRIPTION),
+            )
+        row = await self.fetch_one(
+            "SELECT updated_at FROM config WHERE config_key = ?",
+            (_DB_TEMPLATE_CONFIG_KEY,),
+        )
+        return _normalize_config_timestamp(row.get("updated_at") if row else None) or datetime.now(UTC).isoformat()
+
+
+class LlmProviderConfigStore:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        repository: LlmProviderConfigRepository | None = None,
+    ) -> None:
+        self._path = path
+        self._repository = repository
+        self._config = LlmProviderConfig()
+        self._updated_at: str | None = None
+        self._loaded_from_file = False
+        self._load_from_file()
+
+    @property
+    def updated_at(self) -> str | None:
+        return self._updated_at
+
+    def get_config(self) -> LlmProviderConfig:
+        return self._config
+
+    async def initialize(self) -> None:
+        if self._repository is None:
+            return
+        loaded = await self._repository.load()
+        if loaded is not None:
+            self._config, self._updated_at = loaded
+            self._loaded_from_file = False
+            return
+        if self._loaded_from_file:
+            try:
+                self._updated_at = await self._repository.save(self._config)
+                self._loaded_from_file = False
+            except Exception:
+                LOGGER.exception("Failed to migrate LLM provider config")
+
+    async def save_config(self, config: LlmProviderConfig) -> tuple[LlmProviderConfig, str]:
+        self._config = config
+        self._updated_at = datetime.now(UTC).isoformat()
+        if self._repository is not None:
+            try:
+                self._updated_at = await self._repository.save(config)
+                self._loaded_from_file = False
+                return self._config, self._updated_at
+            except Exception:
+                LOGGER.exception("Failed to persist LLM provider config")
+        self._persist_file()
+        return self._config, self._updated_at
+
+    def _persist_file(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"config": self._config.to_payload(), "updatedAt": self._updated_at}
+        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._loaded_from_file = True
+
+    def _load_from_file(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(payload, Mapping):
+            return
+        config_payload = payload.get("config", payload)
+        self._config = LlmProviderConfig.from_payload(config_payload if isinstance(config_payload, Mapping) else None)
+        self._updated_at = _string_or_none(payload.get("updatedAt"))
+        self._loaded_from_file = True
+
+
+class LlmPromptTemplateStore:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        repository: LlmPromptTemplateRepository | None = None,
+        defaults: Sequence[LlmPromptTemplate] | None = None,
+    ) -> None:
+        self._path = path
+        self._repository = repository
+        self._templates: list[LlmPromptTemplate] = list(defaults or ())
+        self._updated_at: str | None = None
+        self._loaded_from_file = False
+        self._load_from_file()
+
+    @property
+    def updated_at(self) -> str | None:
+        return self._updated_at
+
+    def list_templates(self) -> list[LlmPromptTemplate]:
+        return list(self._templates)
+
+    async def initialize(self) -> None:
+        if self._repository is None:
+            return
+        loaded = await self._repository.load()
+        if loaded is not None and loaded[0]:
+            self._templates, self._updated_at = loaded
+            self._loaded_from_file = False
+            return
+        if self._loaded_from_file and self._templates:
+            try:
+                self._updated_at = await self._repository.save(self._templates)
+                self._loaded_from_file = False
+            except Exception:
+                LOGGER.exception("Failed to migrate LLM prompt templates")
+
+    def find_template(self, module: str, template_id: str | None = None) -> LlmPromptTemplate | None:
+        normalized_module = (module or "").strip().lower()
+        if not normalized_module:
+            return None
+        if template_id:
+            normalized_template_id = template_id.strip()
+            for item in self._templates:
+                if (
+                    item.enabled
+                    and item.module == normalized_module
+                    and item.id == normalized_template_id
+                ):
+                    return item
+        for item in self._templates:
+            if item.enabled and item.module == normalized_module:
+                return item
+        return None
+
+    async def save_templates(
+        self,
+        templates: Sequence[LlmPromptTemplate],
+    ) -> tuple[list[LlmPromptTemplate], str]:
+        self._templates = list(templates)
+        self._updated_at = datetime.now(UTC).isoformat()
+        if self._repository is not None:
+            try:
+                self._updated_at = await self._repository.save(self._templates)
+                self._loaded_from_file = False
+                return self.list_templates(), self._updated_at
+            except Exception:
+                LOGGER.exception("Failed to persist LLM prompt templates")
+        self._persist_file()
+        return self.list_templates(), self._updated_at
+
+    def _persist_file(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "templates": [item.to_payload() for item in self._templates],
+            "updatedAt": self._updated_at,
+        }
+        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._loaded_from_file = True
+
+    def _load_from_file(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(payload, Mapping):
+            return
+        raw_templates = payload.get("templates")
+        loaded_templates: list[LlmPromptTemplate] = []
+        if isinstance(raw_templates, Sequence):
+            for item in raw_templates:
+                candidate = LlmPromptTemplate.from_payload(item if isinstance(item, Mapping) else None)
+                if candidate is not None:
+                    loaded_templates.append(candidate)
+        if loaded_templates:
+            self._templates = loaded_templates
+            self._updated_at = _string_or_none(payload.get("updatedAt"))
+            self._loaded_from_file = True
+
+
+class LlmLogStore:
+    def __init__(
+        self,
+        log_path: Path,
+        *,
+        rotation: str = "midnight",
+        retention_days: int = 7,
+    ) -> None:
+        self._log_path = log_path
+        self._rotation = rotation
+        self._retention_days = retention_days
+        self._logger = self._ensure_logger()
+
+    def log_request(
+        self,
+        *,
+        module: str,
+        template_id: str | None,
+        request_payload: Any,
+        response_payload: Any,
+        error: str | None,
+        duration_ms: float | None,
+        model: str | None,
+        request_id: str | None = None,
+    ) -> str:
+        log_id = str(uuid4())
+        entry = {
+            "id": log_id,
+            "timestamp": datetime.now(UTC).isoformat(),
+            "module": module,
+            "template_id": template_id,
+            "status": "failed" if error else "success",
+            "duration_ms": duration_ms,
+            "request_payload": _redact_payload(request_payload),
+            "response_payload": _redact_payload(response_payload),
+            "error": error,
+            "model": model,
+            "request_id": request_id,
+        }
+        self._logger.info(json.dumps(entry, ensure_ascii=False))
+        return log_id
+
+    def fetch_recent(
+        self,
+        *,
+        limit: int = 20,
+        day: date | None = None,
+        module: str | None = None,
+        template_id: str | None = None,
+    ) -> list[LlmLogEntry]:
+        entries = self._load_entries()
+        if day is not None:
+            entries = [
+                entry for entry in entries if entry.timestamp.astimezone().date() == day
+            ]
+        if module:
+            normalized = module.strip().lower()
+            entries = [entry for entry in entries if entry.module.lower() == normalized]
+        if template_id:
+            normalized_template = template_id.strip()
+            entries = [entry for entry in entries if entry.template_id == normalized_template]
+        return entries[: max(limit, 1)]
+
+    def _ensure_logger(self) -> logging.Logger:
+        logger = logging.getLogger(_LOGGER_NAME)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        self._log_path.parent.mkdir(parents=True, exist_ok=True)
+        with _LOG_HANDLER_LOCK:
+            if not self._has_handler(logger):
+                handler = TimedRotatingFileHandler(
+                    self._log_path,
+                    when=self._rotation,
+                    backupCount=self._retention_days,
+                    encoding="utf-8",
+                )
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                logger.addHandler(handler)
+        return logger
+
+    def _has_handler(self, logger: logging.Logger) -> bool:
+        for handler in logger.handlers:
+            filename = getattr(handler, "baseFilename", None)
+            if filename and Path(str(filename)) == self._log_path:
+                return True
+        return False
+
+    def _load_entries(self) -> list[LlmLogEntry]:
+        entries: list[LlmLogEntry] = []
+        for path in _iter_log_files(self._log_path):
+            entries.extend(_read_entries_from_file(path))
+        entries.sort(key=lambda entry: entry.timestamp, reverse=True)
+        return entries
+
+
+class LlmService:
+    def __init__(
+        self,
+        *,
+        config_store: LlmProviderConfigStore,
+        template_store: LlmPromptTemplateStore,
+        log_store: LlmLogStore,
+    ) -> None:
+        self._config_store = config_store
+        self._template_store = template_store
+        self._log_store = log_store
+
+    async def run(
+        self,
+        *,
+        module: str,
+        variables: Mapping[str, Any],
+        template_id: str | None = None,
+        request_id: str | None = None,
+    ) -> LlmRunResult:
+        config = self._config_store.get_config()
+        if not config.url:
+            return LlmRunResult(
+                ok=False,
+                text=None,
+                json_payload=None,
+                error="LLM URL is not configured",
+                duration_ms=None,
+                model=config.model or None,
+                log_id=None,
+            )
+
+        template = self._template_store.find_template(module, template_id)
+        if template is None:
+            return LlmRunResult(
+                ok=False,
+                text=None,
+                json_payload=None,
+                error=f"No enabled template configured for module '{module}'",
+                duration_ms=None,
+                model=config.model or None,
+                log_id=None,
+            )
+
+        prompt = render_prompt(template.template, variables)
+        request_payload = {
+            "module": module,
+            "template_id": template.id,
+            "variables": variables,
+            "prompt": prompt,
+            "model": config.model,
+        }
+
+        start = time.perf_counter()
+        response_text: str | None = None
+        json_payload: Any = None
+        error_message: str | None = None
+        try:
+            response_text = await _request_chat_completion(config=config, prompt=prompt)
+            json_payload = extract_json_payload(response_text)
+        except Exception as exc:  # noqa: BLE001
+            error_message = str(exc)
+
+        duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        log_id = self._log_store.log_request(
+            module=module,
+            template_id=template.id,
+            request_payload=request_payload,
+            response_payload={"text": response_text, "json": json_payload},
+            error=error_message,
+            duration_ms=duration_ms,
+            model=config.model or None,
+            request_id=request_id,
+        )
+
+        return LlmRunResult(
+            ok=error_message is None,
+            text=response_text,
+            json_payload=json_payload,
+            error=error_message,
+            duration_ms=duration_ms,
+            model=config.model or None,
+            log_id=log_id,
+        )
+
+
+def render_prompt(template: str, variables: Mapping[str, Any]) -> str:
+    rendered = str(template)
+    for key, value in variables.items():
+        rendered = rendered.replace(f"{{{{{key}}}}}", _format_prompt_value(value))
+    return rendered
+
+
+def extract_json_payload(text: str | None) -> Any:
+    if text is None:
+        return None
+    raw = text.strip()
+    if not raw:
+        return None
+    parsed = _safe_parse_json(raw)
+    if parsed is not None:
+        return parsed
+
+    match = re.search(r"\{.*\}|\[.*\]", raw, flags=re.DOTALL)
+    if match:
+        snippet = match.group(0)
+        parsed = _safe_parse_json(snippet)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def resolve_llm_provider_config_path(path_value: str | None = None) -> Path:
+    candidate = path_value or os.environ.get("LLM_PROVIDER_CONFIG_PATH") or "data/llm_provider_config.json"
+    path = Path(candidate)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[2] / path
+    return path
+
+
+def resolve_llm_prompt_templates_path(path_value: str | None = None) -> Path:
+    candidate = path_value or os.environ.get("LLM_PROMPT_TEMPLATES_PATH") or "data/llm_prompt_templates.json"
+    path = Path(candidate)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[2] / path
+    return path
+
+
+def resolve_llm_log_path(path_value: str | None = None) -> Path:
+    if path_value:
+        path = Path(path_value)
+    else:
+        base_dir = os.environ.get("LOG_DIRECTORY") or os.environ.get("LOG_DIR") or "logs"
+        path = Path(base_dir) / "llm_requests.log"
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[2] / path
+    return path
+
+
+def default_prompt_templates() -> list[LlmPromptTemplate]:
+    now = datetime.now(UTC).isoformat()
+    return [
+        LlmPromptTemplate(
+            id="screener-default",
+            module="screener",
+            name="Screener 条件生成",
+            description="将自然语言转换为 screener profile JSON",
+            template=(
+                "你是交易筛选条件生成助手。请严格输出 JSON，不要输出多余文本。\n"
+                "用户输入: {{user_input}}\n"
+                "当前配置: {{current_profile}}\n"
+                "筛选器元数据: {{filter_definitions}}\n"
+                "返回 JSON 结构: {\"instrument\":\"\",\"location_code\":\"\",\"scan_code\":\"\",\"number_of_rows\":10,\"filters\":[{\"field\":\"\",\"value\":\"\"}]}"
+            ),
+            output_schema_hint="Screener profile JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="pnl-review-default",
+            module="pnl_review",
+            name="PnL 复盘生成",
+            description="根据订单与策略上下文生成复盘 JSON",
+            template=(
+                "你是资深交易复盘教练。请仅返回 JSON，不要附加解释。\n"
+                "复盘周期: {{period_type}}\n"
+                "区间: {{start_date}} ~ {{end_date}}\n"
+                "订单数据: {{orders}}\n"
+                "策略上下文: {{strategies}}\n"
+                "订单表结构: {{orders_schema}}\n"
+                "复盘表结构: {{trade_logs_schema}}\n"
+                "已有复盘(可为空): {{current_log}}\n"
+                "输出字段必须兼容 trade_logs，至少包含: overall_feeling,fact_record,learning_points,improvement_direction,self_affirmation,system_strategy_improvement"
+            ),
+            output_schema_hint="Trade log JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+    ]
+
+
+async def _request_chat_completion(*, config: LlmProviderConfig, prompt: str) -> str:
+    target_url = _resolve_upstream_chat_url(config.url)
+    headers = _build_upstream_headers(token=config.token)
+    request_payload = {
+        "messages": [{"role": "user", "content": prompt}],
+        "model": config.model or "gpt-4o-mini",
+        "stream": True,
+        "is_new_session": bool(config.is_new_session),
+    }
+
+    timeout = httpx.Timeout(
+        connect=10.0,
+        read=max(float(config.timeout_seconds), 1.0),
+        write=10.0,
+        pool=10.0,
+    )
+
+    chunks: list[str] = []
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                text = (line or "").strip()
+                if not text:
+                    continue
+                if text.startswith("data:"):
+                    text = text[5:].strip()
+                    if not text or text == "[DONE]":
+                        continue
+                event = _safe_parse_json(text)
+                if isinstance(event, Mapping):
+                    if isinstance(event.get("error"), str) and event.get("error", "").strip():
+                        raise RuntimeError(event["error"].strip())
+                    delta = _extract_delta_text(event)
+                    if delta:
+                        chunks.append(delta)
+                else:
+                    chunks.append(text)
+    return "".join(chunks).strip()
+
+
+def _resolve_upstream_chat_url(raw_url: str) -> str:
+    text = str(raw_url or "").strip()
+    if not text:
+        raise RuntimeError("LLM URL is not configured")
+    parsed = urlsplit(text)
+    path = parsed.path.strip()
+    if not path or path == "/":
+        path = "/chat"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
+def _resolve_authorization_header(token: str) -> str | None:
+    raw = str(token or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(" ", 1)
+    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+        return f"{parts[0].strip()} {parts[1].strip()}"
+    return f"Bearer {raw}"
+
+
+def _build_upstream_headers(*, token: str) -> dict[str, str]:
+    headers = {
+        "Accept": "application/x-ndjson",
+        "Content-Type": "application/json",
+        "User-Agent": _DEFAULT_USER_AGENT,
+    }
+    authorization = _resolve_authorization_header(token)
+    if authorization:
+        headers["Authorization"] = authorization
+    return headers
+
+
+def _extract_delta_text(event: Mapping[str, Any]) -> str:
+    direct = event.get("content")
+    if isinstance(direct, str):
+        return direct
+    choices = event.get("choices")
+    if isinstance(choices, Sequence) and choices:
+        first = choices[0]
+        if isinstance(first, Mapping):
+            delta = first.get("delta")
+            if isinstance(delta, Mapping):
+                text = delta.get("content")
+                if isinstance(text, str):
+                    return text
+            message = first.get("message")
+            if isinstance(message, Mapping):
+                text = message.get("content")
+                if isinstance(text, str):
+                    return text
+    return ""
+
+
+def _format_prompt_value(value: Any) -> str:
+    if isinstance(value, (Mapping, list)):
+        try:
+            return json.dumps(value, ensure_ascii=False, indent=2)
+        except Exception:
+            return str(value)
+    return str(value)
+
+
+def _safe_parse_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _coerce_bool(value: Any, *, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if not lowered:
+            return default
+        return lowered in {"1", "true", "yes", "on"}
+    if value is None:
+        return default
+    return bool(value)
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize_config_timestamp(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+    return _string_or_none(value)
+
+
+def _parse_config_value(value: Any) -> dict[str, Any]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8")
+    if value in (None, ""):
+        return {}
+    parsed = _safe_parse_json(str(value))
+    if isinstance(parsed, Mapping):
+        return dict(parsed)
+    return {}
+
+
+def _redact_payload(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        output: dict[str, Any] = {}
+        for key, item in value.items():
+            if _is_sensitive_key(str(key)):
+                output[str(key)] = "***"
+            else:
+                output[str(key)] = _redact_payload(item)
+        return output
+    if isinstance(value, list):
+        return [_redact_payload(item) for item in value]
+    return value
+
+
+def _is_sensitive_key(key: str) -> bool:
+    lowered = key.strip().lower()
+    return lowered in {
+        "token",
+        "authorization",
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "secret",
+        "password",
+    }
+
+
+def _iter_log_files(log_path: Path) -> list[Path]:
+    if not log_path.parent.exists():
+        return []
+    candidates = [path for path in log_path.parent.glob(f"{log_path.name}*") if path.is_file()]
+    return sorted(candidates, key=lambda path: path.stat().st_mtime, reverse=True)
+
+
+def _read_entries_from_file(path: Path) -> list[LlmLogEntry]:
+    entries: list[LlmLogEntry] = []
+    try:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return entries
+
+    for line in content.splitlines():
+        payload = _safe_parse_json(line.strip())
+        if not isinstance(payload, Mapping):
+            continue
+        timestamp = _parse_timestamp(payload.get("timestamp"))
+        if timestamp is None:
+            continue
+        entries.append(
+            LlmLogEntry(
+                id=str(payload.get("id") or uuid4()),
+                timestamp=timestamp,
+                module=str(payload.get("module") or "unknown"),
+                template_id=_string_or_none(payload.get("template_id")),
+                status=str(payload.get("status") or "unknown"),
+                duration_ms=_coerce_float(payload.get("duration_ms")),
+                request_payload=payload.get("request_payload"),
+                response_payload=payload.get("response_payload"),
+                error=_string_or_none(payload.get("error")),
+                model=_string_or_none(payload.get("model")),
+                request_id=_string_or_none(payload.get("request_id")),
+            )
+        )
+    return entries
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _coerce_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+__all__ = [
+    "LlmProviderConfig",
+    "LlmPromptTemplate",
+    "LlmRunResult",
+    "LlmLogEntry",
+    "LlmProviderConfigRepository",
+    "LlmPromptTemplateRepository",
+    "LlmProviderConfigStore",
+    "LlmPromptTemplateStore",
+    "LlmLogStore",
+    "LlmService",
+    "render_prompt",
+    "extract_json_payload",
+    "resolve_llm_provider_config_path",
+    "resolve_llm_prompt_templates_path",
+    "resolve_llm_log_path",
+    "default_prompt_templates",
+]
