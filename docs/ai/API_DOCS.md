@@ -1,6 +1,6 @@
 # AI Web to API - API 调用文档
 
-本文档详细说明如何调用 AI Web to API 后端接口，包括文本对话、发送图片以及会话管理。
+本文档详细说明如何调用 AI Web to API 后端接口，包括文本对话、发送图片/文件以及会话管理。
 
 ## 1. 基础信息
 
@@ -30,8 +30,19 @@
 | :--- | :--- | :--- | :--- |
 | `role` | String | 是 | 角色，通常为 "user" |
 | `content` | String | 是 | 文本内容 |
-| `image_data` | String | 否 | Base64 编码的图片数据 (Data URI 格式，例如 `data:image/png;base64,...`) |
-| `image_url` | String | 否 | 图片 URL (备用字段，目前主要使用 image_data) |
+| `image_data` | String | 否 | Base64 编码的图片数据 (Data URI 格式，例如 `data:image/png;base64,...`)，兼容旧版 |
+| `image_url` | String | 否 | 图片 URL (备用字段，兼容旧版) |
+| `attachments` | List[Object] | 否 | 通用附件列表（推荐） |
+
+**Attachment Object**:
+
+| 字段名 | 类型 | 必填 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `name` | String | 否 | 文件名 |
+| `filename` | String | 否 | 文件名（与 name 等价） |
+| `mime_type` | String | 否 | MIME 类型 |
+| `data` | String | 否 | Data URI 格式数据 |
+| `url` | String | 否 | 文件 URL（插件侧会拉取） |
 
 **Response (JSON)**:
 
@@ -85,7 +96,7 @@
 
 以下是一个完整的 Python 示例，包含：
 1. 发送普通文本消息
-2. 发送带图片的消息 (多模态)
+2. 发送带文件的消息（图片/语音/JSON 等）
 3. 模拟连续对话
 
 首先安装依赖:
@@ -100,11 +111,22 @@ import requests
 import base64
 import json
 import os
+import mimetypes
 
 # API 地址
 API_URL = "http://localhost:8000/chat"
 
-def send_chat(text, image_path=None):
+def file_to_data_uri(file_path):
+    if not file_path or not os.path.exists(file_path):
+        return None, None
+    mime_type, _ = mimetypes.guess_type(file_path)
+    if not mime_type:
+        mime_type = "application/octet-stream"
+    with open(file_path, "rb") as f:
+        encoded = base64.b64encode(f.read()).decode("utf-8")
+    return f"data:{mime_type};base64,{encoded}", mime_type
+
+def send_chat(text, file_path=None):
     """
     发送聊天请求
     :param text: 文本提示词
@@ -116,17 +138,17 @@ def send_chat(text, image_path=None):
         "content": text
     }
 
-    # 如果有图片，转换为 Base64
-    if image_path:
-        if os.path.exists(image_path):
-            with open(image_path, "rb") as image_file:
-                encoded_string = base64.b64encode(image_file.read()).decode('utf-8')
-                # 自动识别 mime type 比较复杂，这里简单假设为 png 或 jpg
-                mime_type = "image/png" if image_path.endswith(".png") else "image/jpeg"
-                message["image_data"] = f"data:{mime_type};base64,{encoded_string}"
-                print(f"[INFO] 已加载图片: {image_path}")
+    if file_path:
+        data_uri, mime_type = file_to_data_uri(file_path)
+        if data_uri:
+            message["attachments"] = [{
+                "name": os.path.basename(file_path),
+                "mime_type": mime_type,
+                "data": data_uri
+            }]
+            print(f"[INFO] 已加载文件: {file_path}")
         else:
-            print(f"[WARN] 图片不存在: {image_path}")
+            print(f"[WARN] 文件不存在: {file_path}")
 
     payload = {
         "messages": [message],
@@ -159,14 +181,14 @@ if __name__ == "__main__":
     print("\n>>> 测试连续对话")
     send_chat("刚才我问了什么？")
 
-    # 3. 发送图片 (多模态)
-    # 请确保目录下有一张名为 test_image.png 的图片，或者修改路径
-    print("\n>>> 测试图片分析")
-    # 创建一个简单的测试图片（如果不存在）
-    if not os.path.exists("test_image.png"):
-        print("未找到测试图片，跳过图片测试。")
-    else:
+    # 3. 发送文件 (图片/语音/JSON 等)
+    print("\n>>> 测试文件分析")
+    if os.path.exists("test_image.png"):
         send_chat("这张图片里有什么？请详细描述。", "test_image.png")
+    elif os.path.exists("sample.json"):
+        send_chat("请阅读这个 JSON 文件并总结主要字段。", "sample.json")
+    else:
+        print("未找到测试文件，跳过文件测试。")
 ```
 
 ### 4.2 流式调用示例
@@ -174,12 +196,34 @@ if __name__ == "__main__":
 ```python
 import requests
 import json
+import base64
+import mimetypes
+import os
 
 API_URL = "http://localhost:8000/chat"
 
-def chat_stream(text):
+def file_to_data_uri(file_path):
+    if not file_path or not os.path.exists(file_path):
+        return None, None
+    mime_type, _ = mimetypes.guess_type(file_path)
+    if not mime_type:
+        mime_type = "application/octet-stream"
+    with open(file_path, "rb") as f:
+        encoded = base64.b64encode(f.read()).decode("utf-8")
+    return f"data:{mime_type};base64,{encoded}", mime_type
+
+def chat_stream(text, file_path=None):
+    attachments = []
+    if file_path:
+        data_uri, mime_type = file_to_data_uri(file_path)
+        if data_uri:
+            attachments.append({
+                "name": os.path.basename(file_path),
+                "mime_type": mime_type,
+                "data": data_uri
+            })
     payload = {
-        "messages": [{"role": "user", "content": text}],
+        "messages": [{"role": "user", "content": text, "attachments": attachments}],
         "stream": True,
         "is_new_session": True
     }
@@ -207,7 +251,7 @@ def chat_stream(text):
         print(f"请求失败: {e}")
 
 if __name__ == "__main__":
-    chat_stream("请写一首关于春天的短诗")
+    chat_stream("请根据文件内容进行总结", "sample.json")
 ```
 
 ## 5. 注意事项
