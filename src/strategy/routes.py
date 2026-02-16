@@ -1691,6 +1691,70 @@ def _describe_runtime_strategy(
     return payload
 
 
+def _strategy_schedule_state(
+    strategy: BaseStrategy,
+    *,
+    moment: datetime | None = None,
+) -> dict[str, Any]:
+    runtime_config = getattr(strategy, "runtime_config", None)
+    schedule = getattr(runtime_config, "schedule", None)
+    now = moment or datetime.now(timezone.utc)
+    symbol = (
+        getattr(strategy, "symbol", None)
+        or getattr(runtime_config, "primary_symbol", None)
+    )
+    exchange = (
+        getattr(strategy, "exchange", None)
+        or getattr(runtime_config, "primary_exchange", None)
+    )
+    sec_type = (
+        getattr(strategy, "sec_type", None)
+        or getattr(runtime_config, "primary_sec_type", None)
+    )
+
+    if schedule is None:
+        return {
+            "is_market_open": None,
+            "is_available_now": None,
+            "next_open_at": None,
+        }
+
+    market_open = bool(
+        schedule.is_market_open(
+            now,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+    )
+    available_now = bool(
+        runtime_config.is_available(
+            now,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+    )
+    next_open_at: str | None = None
+    if not available_now:
+        next_active = schedule.next_active_at(
+            now,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+        if next_active is not None:
+            if next_active.tzinfo is None:
+                next_active = next_active.replace(tzinfo=timezone.utc)
+            next_open_at = next_active.astimezone(timezone.utc).isoformat()
+
+    return {
+        "is_market_open": market_open,
+        "is_available_now": available_now,
+        "next_open_at": next_open_at,
+    }
+
+
 async def _persist_registered_strategy(
     manager: StrategyManager,
     runner: StrategyRunner,
@@ -1752,7 +1816,14 @@ async def _persist_registered_strategy(
             message = str(exc)
             if not ignore_schedule and schedule.skip_weekends:
                 symbol = getattr(strategy.runtime_config, "primary_symbol", None)
-                if not schedule.is_market_open(moment, symbol=symbol):
+                exchange = getattr(strategy.runtime_config, "primary_exchange", None)
+                sec_type = getattr(strategy.runtime_config, "primary_sec_type", None)
+                if not schedule.is_market_open(
+                    moment,
+                    symbol=symbol,
+                    exchange=exchange,
+                    sec_type=sec_type,
+                ):
                     code = "auto_start_market_closed"
                     message = "当前不在交易时段，策略稍后会自动启动"
             elif not ignore_schedule and "outside configured schedule" in message:
@@ -2118,6 +2189,12 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         "active": strategy.active if strategy is not None else False,
         "enabled": strategy.enabled if strategy is not None else config_model.enabled,
     }
+    schedule_state: dict[str, Any] | None = None
+    if strategy is not None:
+        try:
+            schedule_state = _strategy_schedule_state(strategy)
+        except Exception:
+            schedule_state = None
 
     runtime_detail = {
         "id": record.id,
@@ -2127,6 +2204,8 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         "trigger_count": config_model.trigger_count,
         "last_triggered_at": _isoformat(config_model.last_triggered_at),
     }
+    if schedule_state is not None:
+        runtime_detail["schedule_state"] = schedule_state
 
     return {
         "strategy": _describe_runtime_strategy(strategy, runtime_name, record.id),
@@ -2405,7 +2484,14 @@ async def start_strategy(
             skip_weekends = bool(getattr(schedule, "skip_weekends", False)) if schedule else False
             if skip_weekends and schedule is not None:
                 symbol = getattr(strategy.runtime_config, "primary_symbol", None)
-                if not schedule.is_market_open(moment, symbol=symbol):
+                exchange = getattr(strategy.runtime_config, "primary_exchange", None)
+                sec_type = getattr(strategy.runtime_config, "primary_sec_type", None)
+                if not schedule.is_market_open(
+                    moment,
+                    symbol=symbol,
+                    exchange=exchange,
+                    sec_type=sec_type,
+                ):
                     detail = "当前不在交易时段，请稍后再试"
             elif "outside configured schedule" in detail:
                 detail = "当前不在策略允许的运行时间内，请稍后再试"
@@ -2936,6 +3022,12 @@ async def get_strategy_runtime(
             status.HTTP_404_NOT_FOUND,
             detail=f"Strategy '{runtime_name}' is not currently running",
         )
+    schedule_state: dict[str, Any] | None = None
+    if strategy is not None:
+        try:
+            schedule_state = _strategy_schedule_state(strategy)
+        except Exception:
+            schedule_state = None
 
     runtime_snapshot: Mapping[str, Any] | None = None
     if refresh:
@@ -3029,6 +3121,20 @@ async def get_strategy_runtime(
     runtime_data.setdefault("runner_status", runner_status)
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
+    if schedule_state is not None:
+        runtime_data["schedule_state"] = schedule_state
+        result["schedule_state"] = schedule_state
+        summary_section = snapshot_payload.get("summary")
+        if isinstance(summary_section, Mapping):
+            merged_summary = dict(summary_section)
+            if "next_open_at" not in merged_summary:
+                merged_summary["next_open_at"] = schedule_state.get("next_open_at")
+            snapshot_payload["summary"] = merged_summary
+        elif "next_open_at" in schedule_state:
+            snapshot_payload["summary"] = {
+                **summary_data,
+                "next_open_at": schedule_state.get("next_open_at"),
+            }
 
     runtime_snapshot_payload: dict[str, Any] | None = None
     if isinstance(runtime_snapshot, Mapping):
