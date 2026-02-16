@@ -587,6 +587,29 @@ def create_app(
             app.state.logger = logger_handle
         
         LOGGER.warning("DEBUG_LIFESPAN: Logging setup complete")
+        LOGGER.warning(
+            "Loaded DOM guardrails settings",
+            extra={
+                "event": "strategy.guardrail.config",
+                "enabled": bool(getattr(settings, "dom_guardrails_enabled", False)),
+                "entry_enabled": bool(
+                    getattr(settings, "dom_guardrails_entry_enabled", False)
+                ),
+                "manual_enabled": bool(
+                    getattr(settings, "dom_guardrails_manual_enabled", False)
+                ),
+                "intent_enabled": bool(
+                    getattr(settings, "dom_guardrails_intent_enabled", False)
+                ),
+                "data_quality_enabled": bool(
+                    getattr(
+                        settings,
+                        "dom_guardrails_data_quality_enabled",
+                        False,
+                    )
+                ),
+            },
+        )
 
         database_engine: AsyncEngine | None = None
         if repository is None and _should_auto_configure_database(os.environ):

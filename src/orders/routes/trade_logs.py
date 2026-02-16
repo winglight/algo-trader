@@ -182,6 +182,14 @@ def _is_missing_trade_logs_table_error(exc: Exception) -> bool:
     )
 
 
+def _is_weekly_log_type(value: Any) -> bool:
+    if isinstance(value, TradeLogType):
+        return value.value == TradeLogType.WEEKLY.value
+    if isinstance(value, str):
+        return value.strip().lower() == TradeLogType.WEEKLY.value
+    return False
+
+
 async def _apply_weekly_metrics(
     payload: dict[str, Any],
     request: Request,
@@ -251,7 +259,7 @@ async def create_trade_log(
     _ensure_identity_matches(payload_dict, resolved_user_id, resolved_account_id)
     _apply_identity(payload_dict, resolved_user_id, resolved_account_id)
 
-    if payload.type == TradeLogType.weekly and payload.date is not None:
+    if _is_weekly_log_type(payload.type) and payload.date is not None:
         await _apply_weekly_metrics(payload_dict, request, payload.date)
 
     record = await repository.create(payload_dict)
@@ -282,9 +290,9 @@ async def update_trade_log(
 
     target_type = payload_dict.get("type", existing.type)
     target_date = payload_dict.get("date", existing.date)
-    if target_type == TradeLogType.weekly and target_date is not None:
+    if _is_weekly_log_type(target_type) and target_date is not None:
         await _apply_weekly_metrics(payload_dict, request, target_date)
-    elif target_type == TradeLogType.weekly:
+    elif _is_weekly_log_type(target_type):
         for field in WEEKLY_READONLY_FIELDS:
             payload_dict.pop(field, None)
 

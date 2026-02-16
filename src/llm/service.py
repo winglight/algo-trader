@@ -671,6 +671,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "你是资深交易复盘教练。请仅返回 JSON，不要附加解释。\n"
                 "复盘周期: {{period_type}}\n"
                 "区间: {{start_date}} ~ {{end_date}}\n"
+                "时区: {{timezone}}\n"
                 "请重点参考附件文件:\n"
                 "- 订单CSV: {{orders_file_name_csv}}\n"
                 "- 策略CSV: {{strategies_file_name_csv}}\n"
@@ -709,7 +710,7 @@ async def _request_chat_completion(
 
     timeout = httpx.Timeout(
         connect=10.0,
-        read=max(float(config.timeout_seconds), 1.0),
+        read=None,
         write=10.0,
         pool=10.0,
     )
