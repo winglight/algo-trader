@@ -23,6 +23,11 @@ except Exception:  # pragma: no cover - optional dependency
     load_dotenv = None  # type: ignore[assignment]
 
 from src.common.pricing_defaults import resolve_index_future_point_value
+from src.common.market_hours import (
+    is_market_open as is_unified_market_open,
+    is_us_equity_holiday as is_unified_us_holiday,
+    is_us_equity_trading_day as is_unified_us_trading_day,
+)
 from src.database import DatabaseSettings, create_async_engine, create_session_factory
 
 # Setup logging
@@ -103,9 +108,7 @@ _DEFAULT_RETRY_DELAY = 2.0
 _BASE_INTERVALS = {"1m", "1h", "1d", "1w", "1mo", "1y"}
 SIMULATION_TIMEZONE = ZoneInfo("America/New_York")
 CME_SESSION_CLOSE_TIME = time(17, 0)
-CME_SESSION_OPEN_TIME = time(18, 0)
 PRECLOSE_WINDOW = timedelta(minutes=30)
-_HOLIDAY_CACHE: dict[int, set[date]] = {}
 
 
 def _to_market_time(moment: datetime) -> datetime:
@@ -114,94 +117,25 @@ def _to_market_time(moment: datetime) -> datetime:
     return moment.astimezone(SIMULATION_TIMEZONE)
 
 
-def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> date:
-    first = date(year, month, 1)
-    offset = (weekday - first.weekday()) % 7
-    return first + timedelta(days=offset + 7 * (n - 1))
-
-
-def _last_weekday_of_month(year: int, month: int, weekday: int) -> date:
-    if month == 12:
-        next_month = date(year + 1, 1, 1)
-    else:
-        next_month = date(year, month + 1, 1)
-    last_day = next_month - timedelta(days=1)
-    offset = (last_day.weekday() - weekday) % 7
-    return last_day - timedelta(days=offset)
-
-
-def _easter_date(year: int) -> date:
-    a = year % 19
-    b = year // 100
-    c = year % 100
-    d = b // 4
-    e = b % 4
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i = c // 4
-    k = c % 4
-    l_var = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l_var) // 451
-    month = (h + l_var - 7 * m + 114) // 31
-    day = ((h + l_var - 7 * m + 114) % 31) + 1
-    return date(year, month, day)
-
-
-def _observed_date(day: date) -> date:
-    if day.weekday() == 5:
-        return day - timedelta(days=1)
-    if day.weekday() == 6:
-        return day + timedelta(days=1)
-    return day
-
-
-def _us_market_holidays(year: int) -> set[date]:
-    cached = _HOLIDAY_CACHE.get(year)
-    if cached is not None:
-        return cached
-    holidays = {
-        _observed_date(date(year, 1, 1)),
-        _nth_weekday_of_month(year, 1, 0, 3),
-        _nth_weekday_of_month(year, 2, 0, 3),
-        _last_weekday_of_month(year, 5, 0),
-        _observed_date(date(year, 6, 19)),
-        _observed_date(date(year, 7, 4)),
-        _nth_weekday_of_month(year, 9, 0, 1),
-        _nth_weekday_of_month(year, 11, 3, 4),
-        _observed_date(date(year, 12, 25)),
-        _easter_date(year) - timedelta(days=2),
-    }
-    _HOLIDAY_CACHE[year] = holidays
-    return holidays
-
-
 def _is_holiday(day: date) -> bool:
-    return day in _us_market_holidays(day.year) or day in _us_market_holidays(day.year + 1)
+    return is_unified_us_holiday(day)
 
 
 def _is_trading_day(day: date) -> bool:
-    return day.weekday() < 5 and not _is_holiday(day)
+    return is_unified_us_trading_day(day)
 
 
-def _is_exchange_session_open(moment: datetime) -> bool:
-    local = _to_market_time(moment)
-    local_day = local.date()
-    if _is_holiday(local_day):
-        return False
-    weekday = local.weekday()
-    current_time = local.time()
-    if weekday == 5:
-        return False
-    if weekday == 6:
-        return current_time >= CME_SESSION_OPEN_TIME
-    if weekday == 4:
-        return current_time < CME_SESSION_CLOSE_TIME
-    return current_time < CME_SESSION_CLOSE_TIME or current_time >= CME_SESSION_OPEN_TIME
+def _is_exchange_session_open(moment: datetime, symbol: str | None = None) -> bool:
+    return is_unified_market_open(
+        moment,
+        symbol=symbol or "MES",
+        exchange="CME",
+        sec_type="FUT",
+    )
 
 
-def _is_trading_blocked_at(moment: datetime) -> bool:
-    if not _is_exchange_session_open(moment):
+def _is_trading_blocked_at(moment: datetime, symbol: str | None = None) -> bool:
+    if not _is_exchange_session_open(moment, symbol=symbol):
         return True
     local = _to_market_time(moment)
     local_date = local.date()
@@ -213,7 +147,7 @@ def _is_trading_blocked_at(moment: datetime) -> bool:
     return local >= preclose_dt
 
 
-def _should_force_close_at(moment: datetime) -> bool:
+def _should_force_close_at(moment: datetime, symbol: str | None = None) -> bool:
     local = _to_market_time(moment)
     local_date = local.date()
     if not _is_trading_day(local_date):
@@ -237,8 +171,12 @@ def _has_non_trading_gap(start_day: date, next_day: date) -> bool:
     return False
 
 
-def _should_force_close_with_next(moment: datetime, next_moment: datetime | None) -> bool:
-    if _should_force_close_at(moment):
+def _should_force_close_with_next(
+    moment: datetime,
+    next_moment: datetime | None,
+    symbol: str | None = None,
+) -> bool:
+    if _should_force_close_at(moment, symbol=symbol):
         return True
     if next_moment is None:
         return False
@@ -759,7 +697,7 @@ class CandleReplayEngine:
     def _is_trading_blocked(self, moment: datetime | None) -> bool:
         if not self.weekend_force_close or moment is None:
             return False
-        return _is_trading_blocked_at(moment)
+        return _is_trading_blocked_at(moment, symbol=self.symbol)
 
     def _should_force_close(
         self,
@@ -768,7 +706,11 @@ class CandleReplayEngine:
     ) -> bool:
         if not self.weekend_force_close or moment is None:
             return False
-        return _should_force_close_with_next(moment, next_moment)
+        return _should_force_close_with_next(
+            moment,
+            next_moment,
+            symbol=self.symbol,
+        )
 
     def _resolve_exit_interval(self) -> str:
         candidates: list[tuple[int, str]] = []

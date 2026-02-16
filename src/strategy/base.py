@@ -973,7 +973,21 @@ class StrategyManager:
                 message = f"Cannot start '{name}': symbol is not configured"
                 self._logger.warning(message)
                 raise StrategyError(message)
-        if not ignore_schedule and not strategy.runtime_config.is_available(self._clock()):
+        runtime_symbol = getattr(strategy, "symbol", None) or getattr(
+            strategy.runtime_config, "primary_symbol", None
+        )
+        runtime_exchange = getattr(strategy, "exchange", None) or getattr(
+            strategy.runtime_config, "primary_exchange", None
+        )
+        runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
+            strategy.runtime_config, "primary_sec_type", None
+        )
+        if not ignore_schedule and not strategy.runtime_config.is_available(
+            self._clock(),
+            symbol=runtime_symbol,
+            exchange=runtime_exchange,
+            sec_type=runtime_sec_type,
+        ):
             message = f"Cannot start '{name}': outside configured schedule"
             self._logger.info(message)
             raise StrategyError(message)
@@ -1028,7 +1042,21 @@ class StrategyManager:
                     strategy.stop()
                     actions[name] = "stopped"
                 continue
-            should_run = strategy.runtime_config.is_available(moment)
+            runtime_symbol = getattr(strategy, "symbol", None) or getattr(
+                strategy.runtime_config, "primary_symbol", None
+            )
+            runtime_exchange = getattr(strategy, "exchange", None) or getattr(
+                strategy.runtime_config, "primary_exchange", None
+            )
+            runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
+                strategy.runtime_config, "primary_sec_type", None
+            )
+            should_run = strategy.runtime_config.is_available(
+                moment,
+                symbol=runtime_symbol,
+                exchange=runtime_exchange,
+                sec_type=runtime_sec_type,
+            )
             if should_run and not strategy.active:
                 try:
                     strategy.start()
