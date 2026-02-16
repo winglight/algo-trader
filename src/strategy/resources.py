@@ -5241,7 +5241,22 @@ class StrategyServiceResources:
             if self.metrics_scheduler is None:
                 self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
         if self.runtime_telemetry is None:
-            self.runtime_telemetry = DomRuntimeTelemetryService()
+            stale_after_seconds = 120.0
+            if settings is not None:
+                configured = getattr(
+                    settings,
+                    "market_data_inactivity_threshold_seconds",
+                    None,
+                )
+                try:
+                    if configured is not None:
+                        stale_after_seconds = float(configured)
+                except (TypeError, ValueError):
+                    stale_after_seconds = 120.0
+            stale_after_seconds = max(10.0, stale_after_seconds)
+            self.runtime_telemetry = DomRuntimeTelemetryService(
+                stale_after=timedelta(seconds=stale_after_seconds)
+            )
         self.shared_dependencies.setdefault("runtime_telemetry", self.runtime_telemetry)
         self._attach_market_data_snapshot_handlers()
         if self.risk_manager is None:
