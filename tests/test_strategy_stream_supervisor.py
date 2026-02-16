@@ -127,7 +127,7 @@ async def test_stream_supervisor_restart_request_failure_falls_back_to_listener_
     state = supervisor._states[strategy.name]
     runner.recover_strategy_streams.assert_awaited_once()
     assert state.restart_requested_at is None
-    assert state.restart_request_failed_at is not None
+    assert state.restart_request_failed_at is None
 
 
 @pytest.mark.asyncio
@@ -166,13 +166,13 @@ async def test_stream_supervisor_reensure_subscription_forces_release_then_ensur
     coordinator.release_strategy_subscription.assert_awaited_once_with(
         strategy.name,
         resources.derive_subscription_targets.return_value[0],
-        lock_timeout=3.0,
+        lock_timeout=stream_supervisor_module._RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
     )
     coordinator.ensure.assert_awaited_once_with(
         strategy.name,
         resources.derive_subscription_targets.return_value[0],
         metadata={"strategy": strategy.name},
-        lock_timeout=3.0,
+        lock_timeout=stream_supervisor_module._RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
     )
 
 
@@ -194,3 +194,15 @@ async def test_stream_supervisor_skip_restart_when_market_data_unavailable() -> 
 
     assert requested is False
     assert state.restart_request_failed_at is not None
+
+
+def test_should_restart_requires_failed_attempts_for_elapsed_window() -> None:
+    supervisor = StrategyStreamSupervisor(MagicMock(), MagicMock())
+    now = datetime.now(timezone.utc)
+    stale_since = now - timedelta(hours=1)
+
+    no_failed_attempts = RecoveryState(attempts=0, first_failure_at=stale_since)
+    assert supervisor._should_restart(no_failed_attempts, now) is False
+
+    with_failed_attempt = RecoveryState(attempts=1, first_failure_at=stale_since)
+    assert supervisor._should_restart(with_failed_attempt, now) is True

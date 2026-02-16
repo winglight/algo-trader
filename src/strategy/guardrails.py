@@ -44,6 +44,9 @@ class GuardrailRuntimeState:
     adaptive_seeded: bool = False
     pending_exit_reason: str | None = None
     partial_tp_levels_done: set[int] | None = None
+    blocked_reason: str | None = None
+    blocked_at: datetime | None = None
+    blocked_until: datetime | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -103,6 +106,7 @@ class StrategyGuardrails:
         self._refresh_runtime_state(state, now)
         self._sync_position_state(strategy, event, state, now)
         blocked_reason = self._entry_block_reason(event, state, now)
+        self._update_block_state(state, blocked_reason, event, now_utc=now)
         filtered: list[Mapping[str, Any]] = []
         has_exit_order = False
         for order in orders:
@@ -125,6 +129,37 @@ class StrategyGuardrails:
                 self._apply_post_exit_cooldown(strategy, state, now)
         return filtered
 
+    def describe_strategy(self, strategy: BaseStrategy) -> Mapping[str, Any] | None:
+        if not self._config.enabled:
+            return None
+        state = self._state_for(strategy)
+        now = datetime.now(timezone.utc)
+        self._refresh_runtime_state(state, now)
+
+        blocked_reason = state.blocked_reason
+        blocked_until = state.blocked_until
+        active = False
+        if blocked_reason:
+            if blocked_until is None or blocked_until > now:
+                active = True
+            elif state.blocked_at is not None:
+                # Keep non-time-based reasons visible briefly for runtime popup feedback.
+                active = (now - state.blocked_at).total_seconds() <= 30.0
+
+        remaining_seconds: float | None = None
+        if blocked_until is not None:
+            remaining_seconds = max(0.0, (blocked_until - now).total_seconds())
+        return {
+            "enabled": True,
+            "state": state.state.value,
+            "is_blocking": active,
+            "reason_code": blocked_reason,
+            "reason": self._reason_display(blocked_reason),
+            "blocked_at": state.blocked_at.isoformat() if state.blocked_at else None,
+            "blocked_until": blocked_until.isoformat() if blocked_until else None,
+            "remaining_seconds": remaining_seconds,
+        }
+
     def handle_manual_intervention(self, payload: Mapping[str, Any]) -> None:
         if not self._config.enabled or not self._config.manual_enabled:
             return
@@ -143,6 +178,9 @@ class StrategyGuardrails:
             state.manual_lock_until = now + timedelta(
                 seconds=max(0.0, self._config.manual_cooldown_seconds)
             )
+            state.blocked_reason = "manual_lockout"
+            state.blocked_at = now
+            state.blocked_until = state.manual_lock_until
         if candidates:
             # reset signals only for current runtime strategy instances handled by runner callbacks
             return
@@ -154,6 +192,9 @@ class StrategyGuardrails:
             state.manual_lock_until = now + timedelta(
                 seconds=max(0.0, self._config.manual_cooldown_seconds)
             )
+            state.blocked_reason = "manual_lockout"
+            state.blocked_at = now
+            state.blocked_until = state.manual_lock_until
 
     def on_manual_intervention_for_strategy(self, strategy: BaseStrategy, reason: str) -> None:
         if not self._config.enabled or not self._config.manual_enabled:
@@ -165,6 +206,9 @@ class StrategyGuardrails:
         state.manual_lock_until = now + timedelta(
             seconds=max(0.0, self._config.manual_cooldown_seconds)
         )
+        state.blocked_reason = "manual_lockout"
+        state.blocked_at = now
+        state.blocked_until = state.manual_lock_until
         self._reset_strategy_signals(strategy, reason)
 
     def apply_intent(
@@ -182,12 +226,18 @@ class StrategyGuardrails:
         if command in {"PAUSE_ENTRY", "PAUSE"}:
             state.state = GuardrailState.SUSPENDED
             state.last_reason = "intent_pause"
+            state.blocked_reason = "intent_pause"
+            state.blocked_at = now
+            state.blocked_until = None
             return {"applied": True, "state": state.state.value, "reason": state.last_reason}
         if command in {"RESUME_ENTRY", "RESUME"}:
             state.state = GuardrailState.IDLE
             state.cooldown_until = None
             state.manual_lock_until = None
             state.last_reason = "intent_resume"
+            state.blocked_reason = None
+            state.blocked_at = None
+            state.blocked_until = None
             return {"applied": True, "state": state.state.value, "reason": state.last_reason}
         if command in {"LOCKOUT", "SET_LOCKOUT"}:
             seconds = _coerce_float(details.get("cooldown_seconds"))
@@ -196,6 +246,9 @@ class StrategyGuardrails:
             state.state = GuardrailState.MANUAL_LOCKOUT
             state.manual_lock_until = now + timedelta(seconds=max(0.0, seconds))
             state.last_reason = "intent_lockout"
+            state.blocked_reason = "manual_lockout"
+            state.blocked_at = now
+            state.blocked_until = state.manual_lock_until
             self._reset_strategy_signals(strategy, "intent_lockout")
             return {
                 "applied": True,
@@ -210,6 +263,9 @@ class StrategyGuardrails:
             state.state = GuardrailState.COOLDOWN
             state.cooldown_until = now + timedelta(seconds=max(0.0, seconds))
             state.last_reason = "intent_cooldown"
+            state.blocked_reason = "cooldown_active"
+            state.blocked_at = now
+            state.blocked_until = state.cooldown_until
             return {
                 "applied": True,
                 "state": state.state.value,
@@ -221,6 +277,9 @@ class StrategyGuardrails:
             state.cooldown_until = None
             state.manual_lock_until = None
             state.last_reason = "intent_reset"
+            state.blocked_reason = None
+            state.blocked_at = None
+            state.blocked_until = None
             self._reset_strategy_signals(strategy, "intent_reset")
             return {"applied": True, "state": state.state.value, "reason": state.last_reason}
         return {"applied": False, "state": state.state.value, "reason": "unsupported_intent"}
@@ -673,7 +732,84 @@ class StrategyGuardrails:
         state.state = GuardrailState.COOLDOWN
         state.cooldown_until = now + timedelta(seconds=seconds)
         state.last_reason = "post_exit_cooldown"
+        state.blocked_reason = "cooldown_active"
+        state.blocked_at = now
+        state.blocked_until = state.cooldown_until
         self._reset_strategy_signals(strategy, "exit")
+
+    def _update_block_state(
+        self,
+        state: GuardrailRuntimeState,
+        blocked_reason: str | None,
+        event: Mapping[str, Any],
+        *,
+        now_utc: datetime,
+    ) -> None:
+        if blocked_reason is None:
+            if state.state == GuardrailState.COOLDOWN and state.cooldown_until is not None:
+                state.blocked_reason = "cooldown_active"
+                state.blocked_at = now_utc
+                state.blocked_until = state.cooldown_until
+                return
+            if state.state == GuardrailState.MANUAL_LOCKOUT and state.manual_lock_until is not None:
+                state.blocked_reason = "manual_lockout"
+                state.blocked_at = now_utc
+                state.blocked_until = state.manual_lock_until
+                return
+            if state.state == GuardrailState.SUSPENDED:
+                state.blocked_reason = "intent_pause"
+                state.blocked_at = now_utc
+                state.blocked_until = None
+                return
+            return
+        state.blocked_reason = blocked_reason
+        state.blocked_at = now_utc
+        if blocked_reason == "cooldown_active":
+            state.blocked_until = state.cooldown_until
+            return
+        if blocked_reason == "manual_lockout":
+            state.blocked_until = state.manual_lock_until
+            return
+        if blocked_reason == "outside_allowed_window":
+            state.blocked_until = self._next_allowed_window_start(event, now_utc)
+            return
+        state.blocked_until = None
+
+    def _next_allowed_window_start(
+        self, event: Mapping[str, Any], now_utc: datetime
+    ) -> datetime | None:
+        windows = self._parse_allowed_windows()
+        if not windows:
+            return None
+        try:
+            tz = ZoneInfo(self._config.entry_timezone)
+        except Exception:
+            tz = timezone.utc
+        timestamp = _parse_timestamp(event.get("timestamp")) or now_utc
+        local_now = timestamp.astimezone(tz)
+        for offset_days in range(0, 8):
+            candidate_date = (local_now + timedelta(days=offset_days)).date()
+            for start, _ in windows:
+                candidate_local = datetime.combine(candidate_date, start, tz)
+                if candidate_local > local_now:
+                    return candidate_local.astimezone(timezone.utc)
+        return None
+
+    @staticmethod
+    def _reason_display(reason: str | None) -> str | None:
+        if not reason:
+            return None
+        mapping = {
+            "manual_lockout": "Manual lockout active",
+            "intent_pause": "Entry paused by intent",
+            "cooldown_active": "Cooldown active",
+            "outside_allowed_window": "Outside allowed trading window",
+            "data_quality_red": "Blocked by data quality",
+            "low_volatility": "Volatility below threshold",
+            "wide_spread": "Spread above threshold",
+            "thin_depth": "Market depth below threshold",
+        }
+        return mapping.get(reason, reason)
 
     @staticmethod
     def _is_exit_like(order: Mapping[str, Any]) -> bool:
