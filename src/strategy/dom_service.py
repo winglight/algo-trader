@@ -59,6 +59,13 @@ class _SymbolState:
     symbol_state: Mapping[str, Any] | None = None
 
 
+@dataclass(slots=True)
+class _ListenerBinding:
+    callback: Callable[[DomSnapshot], Awaitable[None] | None]
+    symbol: str | None = None
+    subscription_id: str | None = None
+
+
 class RedisDomService:
     """Translate Redis DOM snapshots into :class:`DomSnapshot` instances."""
 
@@ -81,7 +88,7 @@ class RedisDomService:
         self._owner_id = _normalise_owner(owner_id)
         self._dom_throttle = dom_throttle
         self._extended_parsing = bool(extended_parsing)
-        self._listeners: set[Callable[[DomSnapshot], Awaitable[None] | None]] = set()
+        self._listeners: dict[Callable[[DomSnapshot], Awaitable[None] | None], _ListenerBinding] = {}
         self._lock = asyncio.Lock()
         self._running = False
         self._listener_task: asyncio.Task[None] | None = None
@@ -102,14 +109,24 @@ class RedisDomService:
 
     # ------------------------------------------------------------------
     def register_listener(
-        self, listener: Callable[[DomSnapshot], Awaitable[None] | None]
+        self,
+        listener: Callable[[DomSnapshot], Awaitable[None] | None],
+        *,
+        symbol: str | None = None,
+        subscription_id: str | None = None,
     ) -> Callable[[], None]:
         if not callable(listener):
             raise TypeError("listener must be callable")
-        self._listeners.add(listener)
+        symbol_token = str(symbol or "").strip().upper() or None
+        subscription_token = str(subscription_id or "").strip() or None
+        self._listeners[listener] = _ListenerBinding(
+            callback=listener,
+            symbol=symbol_token,
+            subscription_id=subscription_token,
+        )
 
         def _remove() -> None:
-            self._listeners.discard(listener)
+            self._listeners.pop(listener, None)
 
         return _remove
 
@@ -441,12 +458,33 @@ class RedisDomService:
 
     # ------------------------------------------------------------------
     async def _notify_listeners(self, snapshot: DomSnapshot) -> None:
-        if not self._listeners:
+        listeners = tuple(self._listeners.values())
+        if not listeners:
             return
+        snapshot_symbol = str(snapshot.symbol or "").strip().upper()
+        snapshot_subscription = ""
+        try:
+            raw_subscription = (
+                snapshot.metadata.get("subscription_id")
+                or snapshot.metadata.get("subscriptionId")
+            )
+            if raw_subscription is not None:
+                snapshot_subscription = str(raw_subscription).strip()
+        except Exception:
+            snapshot_subscription = ""
         tasks: list[Awaitable[None]] = []
-        for listener in tuple(self._listeners):
+        for binding in listeners:
+            if binding.symbol and binding.symbol != snapshot_symbol:
+                continue
+            if binding.subscription_id:
+                if not snapshot_subscription:
+                    continue
+                if _normalise_subscription_id(snapshot_subscription) != _normalise_subscription_id(
+                    binding.subscription_id
+                ):
+                    continue
             try:
-                result = listener(snapshot)
+                result = binding.callback(snapshot)
             except Exception:  # pragma: no cover - defensive
                 LOGGER.exception("DOM listener callback failed")
                 continue

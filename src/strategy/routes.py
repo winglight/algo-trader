@@ -3130,6 +3130,24 @@ async def get_strategy_runtime(
     runtime_data.setdefault("runner_status", runner_status)
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
+    resources = _get_resources(request)
+    guardrail_snapshot: Mapping[str, Any] | None = None
+    if strategy is not None and resources is not None:
+        guardrails = getattr(resources, "guardrails", None)
+        describe_guardrails = getattr(guardrails, "describe_strategy", None)
+        if callable(describe_guardrails):
+            try:
+                payload = describe_guardrails(strategy)
+            except Exception:
+                payload = None
+            if isinstance(payload, Mapping):
+                guardrail_snapshot = dict(payload)
+                snapshot_payload["guardrail"] = guardrail_snapshot
+                summary_section = snapshot_payload.get("summary")
+                if isinstance(summary_section, Mapping):
+                    merged_summary = dict(summary_section)
+                    merged_summary["guardrail"] = guardrail_snapshot
+                    snapshot_payload["summary"] = merged_summary
     if schedule_state is not None:
         runtime_data["schedule_state"] = schedule_state
         result["schedule_state"] = schedule_state

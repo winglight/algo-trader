@@ -345,7 +345,9 @@ class StrategyStreamSupervisor:
             # Count only consecutive failed recovery actions; successful recovery
             # attempts should not push the strategy toward forced restart.
             state.attempts = 0
+            state.first_failure_at = None
             state.last_failure_reason = None
+            state.restart_request_failed_at = None
         else:
             state.last_failure_reason = reason
             state.attempts += 1
@@ -448,13 +450,15 @@ class StrategyStreamSupervisor:
         return False, "unknown_recovery_action"
 
     def _should_restart(self, state: RecoveryState, now: datetime) -> bool:
-        if state.attempts < self._recovery_max_attempts:
-            if state.first_failure_at is None:
-                return False
-            elapsed = (now - state.first_failure_at).total_seconds()
-            restart_after = max(600.0, self._inactivity_threshold * self._recovery_max_attempts)
-            return elapsed >= restart_after
-        return True
+        if state.attempts >= self._recovery_max_attempts:
+            return True
+        if state.attempts <= 0:
+            return False
+        if state.first_failure_at is None:
+            return False
+        elapsed = (now - state.first_failure_at).total_seconds()
+        restart_after = max(600.0, self._inactivity_threshold * self._recovery_max_attempts)
+        return elapsed >= restart_after
 
     async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> bool:
         now = datetime.now(timezone.utc)

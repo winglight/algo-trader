@@ -782,10 +782,22 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
             callback = getattr(self, "_on_dom_snapshot", None)
             registrar = getattr(self._dom_service, "register_listener", None)
             if callable(registrar) and callable(callback):
-                remover = registrar(callback)
+                try:
+                    remover = registrar(
+                        callback,
+                        symbol=self.symbol,
+                        subscription_id=self.subscription_id or self.symbol or None,
+                    )
+                except TypeError:
+                    # Backward compatible with adapters that only accept callback.
+                    remover = registrar(callback)
                 if callable(remover):
                     setattr(self, "_listener_remove", remover)
-        if self._pubsub is not None and self._dispatch_event is not None:
+        if (
+            self._dom_service is None
+            and self._pubsub is not None
+            and self._dispatch_event is not None
+        ):
             loop = asyncio.get_running_loop()
             self._listener_task = loop.create_task(
                 self._run_listener(), name=f"{self.name}-dom-listener"
