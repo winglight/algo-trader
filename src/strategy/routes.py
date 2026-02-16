@@ -1696,6 +1696,12 @@ def _strategy_schedule_state(
     *,
     moment: datetime | None = None,
 ) -> dict[str, Any]:
+    if bool(getattr(strategy, "is_screener", False)) or getattr(strategy, "strategy_type", None) == "screener":
+        return {
+            "is_market_open": None,
+            "is_available_now": True,
+            "next_open_at": None,
+        }
     runtime_config = getattr(strategy, "runtime_config", None)
     schedule = getattr(runtime_config, "schedule", None)
     now = moment or datetime.now(timezone.utc)
@@ -2478,11 +2484,14 @@ async def start_strategy(
         await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
     except StrategyError as exc:
         detail = str(exc)
+        is_screener = bool(getattr(strategy, "is_screener", False)) or (
+            getattr(strategy, "strategy_type", None) == "screener"
+        )
         if not ignore_schedule:
             schedule = getattr(strategy.runtime_config, "schedule", None)
             moment = getattr(manager, "_clock", datetime.now)()
             skip_weekends = bool(getattr(schedule, "skip_weekends", False)) if schedule else False
-            if skip_weekends and schedule is not None:
+            if (not is_screener) and skip_weekends and schedule is not None:
                 symbol = getattr(strategy.runtime_config, "primary_symbol", None)
                 exchange = getattr(strategy.runtime_config, "primary_exchange", None)
                 sec_type = getattr(strategy.runtime_config, "primary_sec_type", None)

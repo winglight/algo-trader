@@ -160,8 +160,10 @@ def _is_index_future_symbol(symbol: str | None) -> bool:
     token = _normalise_symbol(symbol)
     if not token:
         return False
-    root = re.sub(r"\d+.*", "", token)
-    return root in _INDEX_FUTURE_ROOTS
+    if token in _INDEX_FUTURE_ROOTS:
+        return True
+    # Match roots as prefixes to support expiries like M2KH6 / MNQM6.
+    return any(token.startswith(root) for root in _INDEX_FUTURE_ROOTS)
 
 
 def _is_us_equity_symbol(symbol: str | None) -> bool:
@@ -271,4 +273,3 @@ def next_market_open(
     if days == 0:
         days = 1
     return datetime.combine(local.date() + timedelta(days=days), time(0, 0), tzinfo=_market_tz())
-

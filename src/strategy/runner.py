@@ -150,7 +150,7 @@ class StrategyRunner:
         if strategy_id in self._starting:
             return
         strategy = self._manager.get(strategy_id)
-        if getattr(strategy, "strategy_type", None) == "screener":
+        if bool(getattr(strategy, "is_screener", False)) or getattr(strategy, "strategy_type", None) == "screener":
             strategy.logger.info("Skipping runner start for screener strategy")
             return
         started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
