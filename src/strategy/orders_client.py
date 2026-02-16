@@ -1895,6 +1895,7 @@ class OrdersEventBridge:
         if not order_id:
             return
         info = self._orders_by_id.setdefault(order_id, {})
+        info["order_id"] = order_id
         strategy_field = payload.get("strategy")
         identifier = normalize_strategy_identifier(payload.get("strategy_id"))
         record_identifier: int | None = identifier if isinstance(identifier, int) else None
@@ -1995,16 +1996,37 @@ class OrdersEventBridge:
         payload = _ensure_mapping(message)
         if payload is None:
             return
-        is_manual_fill = self._is_manual_fill(payload)
         order_id = _normalise_key(payload.get("id"))
         ib_id = _normalise_key(payload.get("ib_order_id"))
         info = None
+        info_source: str | None = None
         if order_id and order_id in self._orders_by_id:
             info = self._orders_by_id[order_id]
+            info_source = "order_id"
         elif ib_id and ib_id in self._orders_by_ib:
             info = self._orders_by_ib[ib_id]
-        if info is not None and not is_manual_fill:
+            info_source = "ib_order_id"
+
+        is_manual_fill = self._is_manual_fill(payload)
+        info_order_id = _normalise_key(info.get("order_id")) if info is not None else None
+        ib_mapping_mismatch = (
+            info is not None
+            and info_source == "ib_order_id"
+            and order_id is not None
+            and info_order_id is not None
+            and info_order_id != order_id
+        )
+        if info is not None and not is_manual_fill and not ib_mapping_mismatch:
             is_manual_fill = self._is_manual_fill(payload, info)
+        if ib_mapping_mismatch:
+            LOGGER.warning(
+                "Detected fill mapping mismatch; skipping info-based manual detection",
+                extra={
+                    "orders.fill.order_id": order_id,
+                    "orders.fill.info_order_id": info_order_id,
+                    "orders.fill.ib_order_id": ib_id,
+                },
+            )
         quantity = _coerce_float(payload.get("fill_delta"))
         if quantity is None or abs(quantity) < 1e-9:
             return
