@@ -552,6 +552,9 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
     _latest_snapshot: Mapping[str, Any] | None = field(
         default=None, init=False, repr=False
     )
+    _last_snapshot_fingerprint: tuple[Any, ...] | None = field(
+        default=None, init=False, repr=False
+    )
     runtime_telemetry: DomRuntimeTelemetryService | None = field(
         default=None, init=False, repr=False
     )
@@ -907,48 +910,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                                 break
                             if not isinstance(message, Mapping):
                                 continue
-                            if not self._accept_snapshot(message):
-                                try:
-                                    candidate_id = message.get("subscription_id")
-                                    symbol = message.get("symbol")
-                                except Exception:
-                                    candidate_id = None
-                                    symbol = None
-                                self._telemetry_log(
-                                    "DOM snapshot rejected",
-                                    level="INFO",
-                                    tone="neutral",
-                                    deduplicate=False,
-                                    details={
-                                        "candidate_subscription_id": candidate_id,
-                                        "candidate_symbol": symbol,
-                                        "configured_subscription_id": self.subscription_id,
-                                        "configured_symbol": self.symbol,
-                                    },
-                                )
-                                self._last_dom_rejected_at = datetime.now(timezone.utc)
-                                continue
-                            snapshot = dict(message)
-                            self._telemetry_record_snapshot(snapshot)
-                            status_token = str(snapshot.get("status") or "").strip().lower()
-                            if status_token == "no_data":
-                                await self._on_no_data_snapshot(snapshot)
-                            self._latest_snapshot = snapshot
-                            event = self._build_dom_event(snapshot)
-                            try:
-                                # Dispatch to self for local strategy processing
-                                if hasattr(self, "on_market_event") and callable(self.on_market_event):
-                                    await self.on_market_event(event)
-                                # Dispatch to external coordinator if configured
-                                if dispatcher is not None:
-                                    await dispatcher(event)
-                            except Exception:
-                                self.logger.exception("DOM event dispatch failed")
-                                self._telemetry_log(
-                                    "DOM event dispatch failed",
-                                    level="ERROR",
-                                    tone="negative",
-                                )
+                            await self._handle_snapshot_message(message, dispatcher=dispatcher)
                         backoff = 1.0
                     finally:
                         await stream.aclose()
@@ -972,6 +934,116 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 level="INFO",
                 tone="neutral",
             )
+
+    async def _on_dom_snapshot(self, snapshot: DomSnapshot) -> None:
+        if not self.active:
+            return
+        payload = self._snapshot_payload_from_dom_service(snapshot)
+        await self._handle_snapshot_message(payload, dispatcher=self._dispatch_event)
+
+    async def _handle_snapshot_message(
+        self,
+        message: Mapping[str, Any],
+        *,
+        dispatcher: _Dispatcher | None,
+    ) -> None:
+        if not self._accept_snapshot(message):
+            try:
+                candidate_id = message.get("subscription_id")
+                symbol = message.get("symbol")
+            except Exception:
+                candidate_id = None
+                symbol = None
+            self._telemetry_log(
+                "DOM snapshot rejected",
+                level="INFO",
+                tone="neutral",
+                deduplicate=False,
+                details={
+                    "candidate_subscription_id": candidate_id,
+                    "candidate_symbol": symbol,
+                    "configured_subscription_id": self.subscription_id,
+                    "configured_symbol": self.symbol,
+                },
+            )
+            self._last_dom_rejected_at = datetime.now(timezone.utc)
+            return
+
+        snapshot = dict(message)
+        fingerprint = self._snapshot_fingerprint(snapshot)
+        if fingerprint and fingerprint == self._last_snapshot_fingerprint:
+            return
+        if fingerprint:
+            self._last_snapshot_fingerprint = fingerprint
+
+        self._telemetry_record_snapshot(snapshot)
+        status_token = str(snapshot.get("status") or "").strip().lower()
+        if status_token == "no_data":
+            await self._on_no_data_snapshot(snapshot)
+        self._latest_snapshot = snapshot
+        event = self._build_dom_event(snapshot)
+        try:
+            if hasattr(self, "on_market_event") and callable(self.on_market_event):
+                await self.on_market_event(event)
+            if dispatcher is not None:
+                await dispatcher(event)
+        except Exception:
+            self.logger.exception("DOM event dispatch failed")
+            self._telemetry_log(
+                "DOM event dispatch failed",
+                level="ERROR",
+                tone="negative",
+            )
+
+    def _snapshot_payload_from_dom_service(self, snapshot: DomSnapshot) -> Mapping[str, Any]:
+        payload = dict(snapshot.metadata or {})
+        payload.setdefault("symbol", snapshot.symbol)
+        payload.setdefault("subscription_id", self.subscription_id or snapshot.symbol)
+        payload.setdefault("timestamp", snapshot.received_at.isoformat())
+        bids = [
+            {"price": float(level.price), "size": float(level.size)}
+            for level in snapshot.bids
+        ]
+        asks = [
+            {"price": float(level.price), "size": float(level.size)}
+            for level in snapshot.asks
+        ]
+        payload["bids"] = bids
+        payload["asks"] = asks
+        payload.setdefault("depth", max(len(bids), len(asks)))
+        if bids:
+            payload.setdefault("best_bid", bids[0])
+        if asks:
+            payload.setdefault("best_ask", asks[0])
+        if bids and asks:
+            try:
+                mid_price = (float(bids[0]["price"]) + float(asks[0]["price"])) / 2.0
+                payload.setdefault("mid_price", mid_price)
+                payload.setdefault("spread", float(asks[0]["price"]) - float(bids[0]["price"]))
+            except Exception:
+                pass
+        return payload
+
+    def _snapshot_fingerprint(self, snapshot: Mapping[str, Any]) -> tuple[Any, ...]:
+        bids = snapshot.get("bids") or []
+        asks = snapshot.get("asks") or []
+        best_bid = bids[0] if bids else {}
+        best_ask = asks[0] if asks else {}
+        if not isinstance(best_bid, Mapping):
+            best_bid = {}
+        if not isinstance(best_ask, Mapping):
+            best_ask = {}
+        return (
+            str(snapshot.get("symbol") or ""),
+            str(snapshot.get("subscription_id") or ""),
+            str(snapshot.get("timestamp") or ""),
+            str(best_bid.get("price") or ""),
+            str(best_bid.get("size") or ""),
+            str(best_ask.get("price") or ""),
+            str(best_ask.get("size") or ""),
+            str(snapshot.get("depth") or ""),
+            str(snapshot.get("status") or ""),
+        )
 
     async def _on_no_data_snapshot(self, snapshot: Mapping[str, Any]) -> None:
         facade = self._coordinator_facade()

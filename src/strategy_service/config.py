@@ -97,6 +97,7 @@ class StrategyServiceSettings:
     market_data_bar_throttle_seconds: float | None = 1.0
     market_data_dom_refresh_seconds: float | None = 5.0
     market_data_retry_interval_seconds: float | None = 5.0
+    strategy_schedule_sync_interval_seconds: float | None = 30.0
     market_data_stream_supervisor_interval_seconds: float | None = 30.0
     market_data_inactivity_threshold_seconds: float | None = 180.0
     market_data_recovery_max_attempts: int = 3
@@ -354,6 +355,9 @@ def load_strategy_example_defaults() -> dict[str, str]:
         ),
         "STRATEGY_MARKET_DATA_RETRY_INTERVAL": (
             defaults.market_data_retry_interval_seconds
+        ),
+        "STRATEGY_SCHEDULE_SYNC_INTERVAL_SECONDS": (
+            defaults.strategy_schedule_sync_interval_seconds
         ),
         "STRATEGY_MARKET_DATA_STREAM_SUPERVISOR_INTERVAL": (
             defaults.market_data_stream_supervisor_interval_seconds
@@ -719,6 +723,10 @@ def load_strategy_service_settings(
     retry_interval = _coerce_optional_float(
         env_map.get("STRATEGY_MARKET_DATA_RETRY_INTERVAL"),
         default=defaults.market_data_retry_interval_seconds,
+    )
+    schedule_sync_interval = _coerce_optional_float(
+        env_map.get("STRATEGY_SCHEDULE_SYNC_INTERVAL_SECONDS"),
+        default=defaults.strategy_schedule_sync_interval_seconds,
     )
     supervisor_interval = _coerce_optional_float(
         env_map.get("STRATEGY_MARKET_DATA_STREAM_SUPERVISOR_INTERVAL"),
@@ -1110,6 +1118,7 @@ def load_strategy_service_settings(
         market_data_ticker_throttle_seconds=ticker_throttle_seconds,
         market_data_bar_throttle_seconds=bar_throttle_seconds,
         market_data_retry_interval_seconds=retry_interval,
+        strategy_schedule_sync_interval_seconds=schedule_sync_interval,
         market_data_stream_supervisor_interval_seconds=supervisor_interval,
         market_data_inactivity_threshold_seconds=inactivity_threshold,
         market_data_recovery_max_attempts=recovery_max_attempts,
