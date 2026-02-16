@@ -670,11 +670,18 @@ class StrategyServiceClient:
         return dict(payload)
 
     async def run_llm(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        llm_timeout = httpx.Timeout(
+            connect=max(float(self._timeout), 1.0),
+            read=None,
+            write=max(float(self._timeout), 1.0),
+            pool=max(float(self._timeout), 1.0),
+        )
         payload = await self._request(
             "POST",
             "/strategies/llm/run",
             json=dict(body),
-            timeout=self._long_request_timeout,
+            timeout=llm_timeout,
+            retry_attempts=0,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -1582,6 +1589,7 @@ class StrategyServiceClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
         timeout: float | httpx.Timeout | None = None,
+        retry_attempts: int | None = None,
     ) -> Any:
         await self._maybe_refresh_base_url()
         if not self._base_url:
@@ -1615,13 +1623,21 @@ class StrategyServiceClient:
             )
         except Exception:
             pass
+        normalized_method = method.upper().strip()
+        if retry_attempts is not None:
+            effective_retries = max(0, int(retry_attempts))
+        elif normalized_method in {"GET", "HEAD", "OPTIONS"}:
+            effective_retries = self._retry_attempts
+        else:
+            # Non-idempotent requests should not be retried automatically.
+            effective_retries = 0
         response: httpx.Response | None = None
-        for attempt in range(self._retry_attempts + 1):
+        for attempt in range(effective_retries + 1):
             try:
                 response = await client.request(method, path, **request_kwargs)
                 break
             except httpx.RequestError as exc:
-                if attempt >= self._retry_attempts:
+                if attempt >= effective_retries:
                     handler = self._unavailable_handler
                     if handler is not None:
                         try:

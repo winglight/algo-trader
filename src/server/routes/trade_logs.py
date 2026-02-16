@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import date, datetime, timedelta, timezone
 from io import StringIO
 from typing import Any, Mapping
 import csv
 import json
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import logging
 
@@ -25,8 +28,11 @@ router = APIRouter(tags=["trade_logs"])
 compat_router = APIRouter(prefix="/api", tags=["trade_logs"], include_in_schema=False)
 
 LOGGER = logging.getLogger(__name__)
+_AI_GENERATION_GUARD = asyncio.Lock()
+_AI_GENERATION_INFLIGHT_KEYS: set[str] = set()
 
 _SUPPORTED_PERIODS = {"daily", "weekly", "monthly", "yearly"}
+_MARKET_TZ = ZoneInfo("America/New_York")
 _ORDER_REVIEW_FIELDS: tuple[str, ...] = (
     "id",
     "executed_at",
@@ -159,28 +165,30 @@ def _parse_date_or_400(value: str) -> date:
         ) from exc
 
 
-def _resolve_period_bounds(period_type: str, anchor: date) -> tuple[datetime, datetime]:
+def _resolve_period_bounds(
+    period_type: str, anchor: date
+) -> tuple[datetime, datetime, datetime, datetime]:
     normalized = period_type.strip().lower()
     if normalized == "daily":
-        start = datetime.combine(anchor, datetime.min.time(), tzinfo=timezone.utc)
-        end = start + timedelta(days=1)
-        return start, end
+        start_local = datetime.combine(anchor, datetime.min.time(), tzinfo=_MARKET_TZ)
+        end_local = start_local + timedelta(days=1)
+        return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc), start_local, end_local
     if normalized == "weekly":
         monday = anchor - timedelta(days=anchor.weekday())
-        start = datetime.combine(monday, datetime.min.time(), tzinfo=timezone.utc)
-        end = start + timedelta(days=7)
-        return start, end
+        start_local = datetime.combine(monday, datetime.min.time(), tzinfo=_MARKET_TZ)
+        end_local = start_local + timedelta(days=7)
+        return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc), start_local, end_local
     if normalized == "monthly":
-        start = datetime(anchor.year, anchor.month, 1, tzinfo=timezone.utc)
+        start_local = datetime(anchor.year, anchor.month, 1, tzinfo=_MARKET_TZ)
         if anchor.month == 12:
-            end = datetime(anchor.year + 1, 1, 1, tzinfo=timezone.utc)
+            end_local = datetime(anchor.year + 1, 1, 1, tzinfo=_MARKET_TZ)
         else:
-            end = datetime(anchor.year, anchor.month + 1, 1, tzinfo=timezone.utc)
-        return start, end
+            end_local = datetime(anchor.year, anchor.month + 1, 1, tzinfo=_MARKET_TZ)
+        return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc), start_local, end_local
     if normalized == "yearly":
-        start = datetime(anchor.year, 1, 1, tzinfo=timezone.utc)
-        end = datetime(anchor.year + 1, 1, 1, tzinfo=timezone.utc)
-        return start, end
+        start_local = datetime(anchor.year, 1, 1, tzinfo=_MARKET_TZ)
+        end_local = datetime(anchor.year + 1, 1, 1, tzinfo=_MARKET_TZ)
+        return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc), start_local, end_local
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="period_type must be daily/weekly/monthly/yearly",
@@ -517,7 +525,8 @@ async def generate_trade_log_by_ai(
             detail="period_type must be daily/weekly/monthly/yearly",
         )
     anchor = _parse_date_or_400(body.date)
-    start_dt, end_dt = _resolve_period_bounds(period_type, anchor)
+    start_dt, end_dt, start_local, end_local = _resolve_period_bounds(period_type, anchor)
+    request_id = f"pnl-review-{uuid4()}"
 
     orders_client = _get_orders_client(request)
     strategy_client = _get_strategy_client(request)
@@ -528,147 +537,197 @@ async def generate_trade_log_by_ai(
             detail="Strategy service unavailable for LLM generation",
         )
 
+    user_scope = headers.get("X-User-Id", "anon-user")
+    account_scope = headers.get("X-Account-Id", "anon-account")
+    inflight_key = f"{user_scope}:{account_scope}:{period_type}:{anchor.isoformat()}"
+    async with _AI_GENERATION_GUARD:
+        if inflight_key in _AI_GENERATION_INFLIGHT_KEYS:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An AI generation request for this period is already in progress",
+            )
+        _AI_GENERATION_INFLIGHT_KEYS.add(inflight_key)
+
     async def _iterator() -> AsyncIterator[bytes]:
-        yield _build_stream_event(
-            "processing",
-            message="开始准备复盘上下文",
-            stage="init",
-        )
         try:
-            orders_payload = await orders_client.list_orders(
-                params={
-                    "created_from": start_dt.isoformat(),
-                    "created_to": end_dt.isoformat(),
-                    "page": 1,
-                    "page_size": 500,
-                    "include_deleted": False,
+            LOGGER.info(
+                "trade_logs.ai.generate.start request_id=%s key=%s period=%s date=%s",
+                request_id,
+                inflight_key,
+                period_type,
+                anchor.isoformat(),
+            )
+            yield _build_stream_event(
+                "processing",
+                message="开始准备复盘上下文",
+                stage="init",
+            )
+            try:
+                orders_payload = await orders_client.list_orders(
+                    params={
+                        "created_from": start_dt.isoformat(),
+                        "created_to": end_dt.isoformat(),
+                        "page": 1,
+                        "page_size": 500,
+                        "include_deleted": False,
+                    }
+                )
+            except OrderServiceUnavailable:
+                yield _build_stream_event("error", message="Orders service unavailable")
+                return
+            except OrderServiceResponseError as exc:
+                yield _build_stream_event("error", message=exc.detail or "Orders service request failed")
+                return
+
+            raw_orders = [item.model_dump(mode="json") for item in orders_payload.items]
+            compact_orders: list[dict[str, Any]] = []
+            for raw_order in raw_orders:
+                executed_at = _parse_timestamp(raw_order.get("executed_at"))
+                created_at = _parse_timestamp(raw_order.get("created_at"))
+                target_ts = executed_at or created_at
+                if target_ts is None:
+                    continue
+                if not (start_dt <= target_ts < end_dt):
+                    continue
+                compact_orders.append(_compact_order_for_review(raw_order))
+            orders_csv = _rows_to_csv(compact_orders, _ORDER_REVIEW_FIELDS)
+            yield _build_stream_event(
+                "processing",
+                message=f"已查询订单（{len(compact_orders)}条）",
+                stage="orders_loaded",
+            )
+
+            trade_logs_client_payload: Any = []
+            try:
+                trade_logs_client_payload = await orders_client.list_trade_logs(
+                    params={"start": anchor.isoformat(), "end": anchor.isoformat()},
+                    headers=headers,
+                )
+            except Exception:
+                trade_logs_client_payload = []
+
+            strategies_payload: list[dict[str, Any]] = []
+            try:
+                listing = await strategy_client.list_strategies(compact=True)
+                raw_strategies = [entry.model_dump(mode="json") for entry in listing.strategies]
+                all_strategies_payload = [
+                    _compact_strategy_for_review(item) for item in raw_strategies
+                ]
+                referenced_strategy_ids = {
+                    str(item.get("strategy") or "").strip()
+                    for item in compact_orders
+                    if str(item.get("strategy") or "").strip()
                 }
+                referenced_strategy_names = {
+                    str(item.get("strategy_name") or "").strip()
+                    for item in compact_orders
+                    if str(item.get("strategy_name") or "").strip()
+                }
+                strategies_payload = [
+                    item
+                    for item in all_strategies_payload
+                    if (
+                        str(item.get("id") or "").strip() in referenced_strategy_ids
+                        or str(item.get("name") or "").strip() in referenced_strategy_names
+                    )
+                ]
+            except Exception:
+                strategies_payload = []
+            strategies_csv = _rows_to_csv(strategies_payload, _STRATEGY_REVIEW_FIELDS)
+            yield _build_stream_event(
+                "processing",
+                message=f"已查询策略（{len(strategies_payload)}条）",
+                stage="strategies_loaded",
             )
-        except OrderServiceUnavailable:
-            yield _build_stream_event("error", message="Orders service unavailable")
-            return
-        except OrderServiceResponseError as exc:
-            yield _build_stream_event("error", message=exc.detail or "Orders service request failed")
-            return
 
-        raw_orders = [item.model_dump(mode="json") for item in orders_payload.items]
-        compact_orders: list[dict[str, Any]] = []
-        for raw_order in raw_orders:
-            executed_at = _parse_timestamp(raw_order.get("executed_at"))
-            created_at = _parse_timestamp(raw_order.get("created_at"))
-            target_ts = executed_at or created_at
-            if target_ts is None:
-                continue
-            if not (start_dt <= target_ts < end_dt):
-                continue
-            compact_orders.append(_compact_order_for_review(raw_order))
-        orders_csv = _rows_to_csv(compact_orders, _ORDER_REVIEW_FIELDS)
-        yield _build_stream_event(
-            "processing",
-            message=f"已查询订单（{len(compact_orders)}条）",
-            stage="orders_loaded",
-        )
-
-        trade_logs_client_payload: Any = []
-        try:
-            trade_logs_client_payload = await orders_client.list_trade_logs(
-                params={"start": anchor.isoformat(), "end": anchor.isoformat()},
-                headers=headers,
-            )
-        except Exception:
-            trade_logs_client_payload = []
-
-        strategies_payload: list[dict[str, Any]] = []
-        try:
-            listing = await strategy_client.list_strategies(compact=True)
-            raw_strategies = [entry.model_dump(mode="json") for entry in listing.strategies]
-            strategies_payload = [
-                _compact_strategy_for_review(item) for item in raw_strategies
+            orders_file_base = f"orders_{period_type}_{anchor.isoformat()}"
+            strategies_file_base = f"strategies_{period_type}_{anchor.isoformat()}"
+            llm_files = [
+                {"name": f"{orders_file_base}.csv", "format": "csv", "content": orders_csv},
+                {"name": f"{strategies_file_base}.csv", "format": "csv", "content": strategies_csv},
             ]
-        except Exception:
-            strategies_payload = []
-        strategies_csv = _rows_to_csv(strategies_payload, _STRATEGY_REVIEW_FIELDS)
-        yield _build_stream_event(
-            "processing",
-            message=f"已查询策略（{len(strategies_payload)}条）",
-            stage="strategies_loaded",
-        )
 
-        orders_file_base = f"orders_{period_type}_{anchor.isoformat()}"
-        strategies_file_base = f"strategies_{period_type}_{anchor.isoformat()}"
-        llm_files = [
-            {"name": f"{orders_file_base}.csv", "format": "csv", "content": orders_csv},
-            {"name": f"{strategies_file_base}.csv", "format": "csv", "content": strategies_csv},
-        ]
+            llm_body = {
+                "module": "pnl_review",
+                "request_id": request_id,
+                "variables": {
+                    "period_type": period_type,
+                    "start_date": start_local.isoformat(),
+                    "end_date": end_local.isoformat(),
+                    "timezone": "America/New_York",
+                    "orders": f"见附件 {orders_file_base}.csv",
+                    "strategies": f"见附件 {strategies_file_base}.csv",
+                    "orders_count": len(compact_orders),
+                    "strategies_count": len(strategies_payload),
+                    "orders_file_name_csv": f"{orders_file_base}.csv",
+                    "strategies_file_name_csv": f"{strategies_file_base}.csv",
+                    "files": llm_files,
+                    "orders_schema": _ORDERS_SCHEMA_WITH_COMMENT,
+                    "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
+                    "existing_trade_logs": trade_logs_client_payload,
+                    "current_log": body.current_log or {},
+                },
+            }
 
-        llm_body = {
-            "module": "pnl_review",
-            "variables": {
-                "period_type": period_type,
-                "start_date": start_dt.isoformat(),
-                "end_date": end_dt.isoformat(),
-                "orders": f"见附件 {orders_file_base}.csv",
-                "strategies": f"见附件 {strategies_file_base}.csv",
-                "orders_count": len(compact_orders),
-                "strategies_count": len(strategies_payload),
-                "orders_file_name_csv": f"{orders_file_base}.csv",
-                "strategies_file_name_csv": f"{strategies_file_base}.csv",
-                "files": llm_files,
-                "orders_schema": _ORDERS_SCHEMA_WITH_COMMENT,
-                "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
-                "existing_trade_logs": trade_logs_client_payload,
-                "current_log": body.current_log or {},
-            },
-        }
-
-        yield _build_stream_event(
-            "processing",
-            message="已生成Prompt上下文",
-            stage="prompt_ready",
-        )
-        yield _build_stream_event(
-            "processing",
-            message="已提交AI服务器，等待返回",
-            stage="llm_submitted",
-        )
-        try:
-            llm_result = await strategy_client.run_llm(llm_body)
-        except StrategyServiceUnavailable:
-            yield _build_stream_event("error", message="Strategy service unavailable for LLM generation")
-            return
-        except StrategyServiceResponseError as exc:
-            yield _build_stream_event("error", message=exc.detail or "LLM service request failed")
-            return
-
-        generated_json = llm_result.get("json")
-        if not isinstance(generated_json, Mapping):
-            generated_json = _extract_json_mapping_from_text(llm_result.get("text"))
-
-        llm_log_id = str(llm_result.get("log_id") or "").strip() or None
-        if not isinstance(generated_json, Mapping) and llm_log_id:
-            generated_json = await _load_generated_json_from_llm_logs(
-                strategy_client=strategy_client,
-                log_id=llm_log_id,
+            yield _build_stream_event(
+                "processing",
+                message="已生成Prompt上下文",
+                stage="prompt_ready",
             )
-        if not isinstance(generated_json, Mapping):
-            generated_json = {}
+            yield _build_stream_event(
+                "processing",
+                message="已提交AI服务器，等待返回",
+                stage="llm_submitted",
+            )
+            LOGGER.info("trade_logs.ai.generate.llm_call request_id=%s", request_id)
+            try:
+                llm_result = await strategy_client.run_llm(llm_body)
+            except StrategyServiceUnavailable:
+                yield _build_stream_event("error", message="Strategy service unavailable for LLM generation")
+                return
+            except StrategyServiceResponseError as exc:
+                yield _build_stream_event("error", message=exc.detail or "LLM service request failed")
+                return
 
-        normalized_payload = _normalize_generated_trade_log_payload(
-            generated_json,
-            period_type=period_type,
-            anchor_date=anchor,
-            llm_log_id=llm_log_id,
-        )
-        yield _build_stream_event(
-            "result",
-            payload=normalized_payload,
-            llm={
-                "ok": bool(llm_result.get("ok")),
-                "error": llm_result.get("error"),
-                "log_id": llm_result.get("log_id"),
-                "model": llm_result.get("model"),
-                "duration_ms": llm_result.get("duration_ms"),
-            },
-        )
+            generated_json = llm_result.get("json")
+            if not isinstance(generated_json, Mapping):
+                generated_json = _extract_json_mapping_from_text(llm_result.get("text"))
+
+            llm_log_id = str(llm_result.get("log_id") or "").strip() or None
+            if not isinstance(generated_json, Mapping) and llm_log_id:
+                generated_json = await _load_generated_json_from_llm_logs(
+                    strategy_client=strategy_client,
+                    log_id=llm_log_id,
+                )
+            if not isinstance(generated_json, Mapping):
+                generated_json = {}
+
+            normalized_payload = _normalize_generated_trade_log_payload(
+                generated_json,
+                period_type=period_type,
+                anchor_date=anchor,
+                llm_log_id=llm_log_id,
+            )
+            yield _build_stream_event(
+                "result",
+                payload=normalized_payload,
+                llm={
+                    "ok": bool(llm_result.get("ok")),
+                    "error": llm_result.get("error"),
+                    "log_id": llm_result.get("log_id"),
+                    "model": llm_result.get("model"),
+                    "duration_ms": llm_result.get("duration_ms"),
+                    "request_id": request_id,
+                },
+            )
+            LOGGER.info(
+                "trade_logs.ai.generate.done request_id=%s llm_ok=%s log_id=%s",
+                request_id,
+                bool(llm_result.get("ok")),
+                str(llm_result.get("log_id") or ""),
+            )
+        finally:
+            async with _AI_GENERATION_GUARD:
+                _AI_GENERATION_INFLIGHT_KEYS.discard(inflight_key)
 
     return StreamingResponse(_iterator(), media_type="application/x-ndjson")

@@ -413,6 +413,7 @@ class OrderQuery:
 
 
 
+@dataclass(slots=True)
 class TradeLogRecord(BaseModel):
     """Representation of a trade log row."""
 
