@@ -30,6 +30,12 @@ def test_cme_presidents_day_day_session_remains_available() -> None:
     assert schedule.is_market_open(_utc(2026, 2, 16, 15, 0), symbol="M2K") is True
 
 
+def test_m2k_sunday_evening_is_recognized_as_cme_session() -> None:
+    schedule = StrategySchedule(skip_weekends=True, timezone="UTC")
+    # Sunday 18:30 America/New_York -> should be open for CME index futures.
+    assert schedule.is_market_open(_utc(2026, 1, 4, 23, 30), symbol="M2K") is True
+
+
 def test_nasdaq_regular_session_open() -> None:
     schedule = StrategySchedule(skip_weekends=True, timezone="UTC")
     # 10:00 America/New_York

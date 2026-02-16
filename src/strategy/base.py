@@ -955,6 +955,9 @@ class StrategyManager:
     # ------------------------------------------------------------------
     def start(self, name: str, *, ignore_schedule: bool = False) -> bool:
         strategy = self.get(name)
+        is_screener = bool(getattr(strategy, "is_screener", False)) or (
+            getattr(strategy, "strategy_type", None) == "screener"
+        )
         if hasattr(strategy, "symbol"):
             symbol = getattr(strategy, "symbol")
             symbol_missing = symbol is None
@@ -982,7 +985,7 @@ class StrategyManager:
         runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
             strategy.runtime_config, "primary_sec_type", None
         )
-        if not ignore_schedule and not strategy.runtime_config.is_available(
+        if (not ignore_schedule) and (not is_screener) and not strategy.runtime_config.is_available(
             self._clock(),
             symbol=runtime_symbol,
             exchange=runtime_exchange,
@@ -1042,6 +1045,9 @@ class StrategyManager:
                     strategy.stop()
                     actions[name] = "stopped"
                 continue
+            is_screener = bool(getattr(strategy, "is_screener", False)) or (
+                getattr(strategy, "strategy_type", None) == "screener"
+            )
             runtime_symbol = getattr(strategy, "symbol", None) or getattr(
                 strategy.runtime_config, "primary_symbol", None
             )
@@ -1051,7 +1057,7 @@ class StrategyManager:
             runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
                 strategy.runtime_config, "primary_sec_type", None
             )
-            should_run = strategy.runtime_config.is_available(
+            should_run = True if is_screener else strategy.runtime_config.is_available(
                 moment,
                 symbol=runtime_symbol,
                 exchange=runtime_exchange,
