@@ -547,6 +547,37 @@ def _is_bar_stream_reset_error(message: Any) -> bool:
     tokens = ("error 366", "no historical data query found")
     return any(token in text for token in tokens)
 
+
+def _is_competing_live_session_error(message: Any) -> bool:
+    text = _normalise_error_text(message)
+    if not text:
+        return False
+    tokens = (
+        "error 10197",
+        "competing live session",
+        "trading tws session is connected from a different ip address",
+    )
+    return any(token in text for token in tokens)
+
+
+def _is_ib_gateway_host_resolution_error(message: Any) -> bool:
+    text = _normalise_error_text(message)
+    if not text:
+        return False
+    tokens = ("name or service not known", "gaierror", "temporary failure in name resolution")
+    return any(token in text for token in tokens)
+
+
+def _competing_session_backoff_seconds(
+    *,
+    failures: int,
+    default_delay: float,
+) -> float:
+    attempt = max(1, int(failures))
+    capped_power = min(attempt - 1, 5)
+    penalty = 5.0 * (2 ** capped_power)
+    return max(default_delay, min(120.0, penalty))
+
 _CONTRACT_MONTH_CODES: dict[str, int] = {
     "F": 1,
     "G": 2,
@@ -1298,6 +1329,7 @@ class _SubscriptionHandle:
         self.started_at = None
 
     async def _run_bar_stream(self) -> None:
+        competing_session_failures = 0
         while True:
             self.bar_request_id = None
             try:
@@ -1337,6 +1369,7 @@ class _SubscriptionHandle:
                     try:
                         async for bar in stream:
                             await self.service._handle_bar_update(self, bar)
+                            competing_session_failures = 0
                     finally:
                         self.bar_request_id = None
             except asyncio.CancelledError:
@@ -1355,21 +1388,52 @@ class _SubscriptionHandle:
                 continue
             except IBMarketDataError as exc:
                 error_text = str(exc)
+                default_delay = max(0.1, self.config.restart_delay(self.service.settings))
                 if _is_bar_stream_reset_error(error_text):
                     LOGGER.warning(
                         "Bar stream reset for %s: %s",
                         self.config.subscription_id,
                         error_text,
                     )
+                    competing_session_failures = 0
+                elif _is_competing_live_session_error(error_text):
+                    competing_session_failures += 1
+                    delay = _competing_session_backoff_seconds(
+                        failures=competing_session_failures,
+                        default_delay=default_delay,
+                    )
+                    LOGGER.error(
+                        "Bar stream blocked by competing live IB session for %s (attempt=%s, retry_in=%.1fs): %s",
+                        self.config.subscription_id,
+                        competing_session_failures,
+                        delay,
+                        error_text,
+                    )
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(delay)
+                    continue
+                elif _is_ib_gateway_host_resolution_error(error_text):
+                    competing_session_failures = 0
+                    delay = max(5.0, default_delay)
+                    LOGGER.error(
+                        "Bar stream failed due to IB gateway host resolution for %s (retry_in=%.1fs): %s",
+                        self.config.subscription_id,
+                        delay,
+                        error_text,
+                    )
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(delay)
+                    continue
                 else:
+                    competing_session_failures = 0
                     LOGGER.exception(
                         "Bar stream failed for %s", self.config.subscription_id
                     )
                 if not self.config.should_auto_restart(self.service.settings):
                     break
-                await asyncio.sleep(
-                    max(0.1, self.config.restart_delay(self.service.settings))
-                )
+                await asyncio.sleep(default_delay)
                 continue
             except Exception:
                 LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)

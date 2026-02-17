@@ -122,6 +122,8 @@ LOGGER = logging.getLogger(__name__)
 
 CLIENT_ID_CONFLICT_CODES = {326}
 _AUTO_CLIENT_ID_RETRY_LIMIT = 15
+_COMPETING_LIVE_SESSION_ERROR_CODE = 10197
+_DISCONNECTED_LIVE_UPDATES_ERROR_CODE = 10182
 
 _MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089, 10092, 309}
 _ORDER_REJECTION_ERROR_CODES = {201}
@@ -553,6 +555,15 @@ class IBAsyncClient:
                 return True
 
         return False
+
+    @staticmethod
+    def _is_competing_live_session_error(code: int | None, message: Any) -> bool:
+        if code == _COMPETING_LIVE_SESSION_ERROR_CODE:
+            return True
+        lowered = str(message or "").lower()
+        if "competing live session" in lowered and "market data" in lowered:
+            return True
+        return "different ip address" in lowered and "trading tws session" in lowered
 
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
         """Fetch account summary information."""
@@ -2243,6 +2254,20 @@ class IBAsyncClient:
                 LOGGER.warning("IB disconnected or data lost (code %s): %s", code, msg)
                 asyncio.create_task(
                     self._schedule_reconnect(reason=f"ib_error_{code}")
+                )
+            elif code == _DISCONNECTED_LIVE_UPDATES_ERROR_CODE:
+                LOGGER.warning("IB live update request disconnected (code %s): %s", code, msg)
+                asyncio.create_task(
+                    self._schedule_reconnect(reason=f"ib_error_{code}")
+                )
+            elif self._is_competing_live_session_error(code, msg):
+                LOGGER.error(
+                    "IB competing live session detected (code %s): %s; scheduling reconnect",
+                    code,
+                    msg,
+                )
+                asyncio.create_task(
+                    self._schedule_reconnect(reason="ib_competing_live_session")
                 )
             elif code == 1101:
                 # Connectivity restored; rely on ping loop to verify
