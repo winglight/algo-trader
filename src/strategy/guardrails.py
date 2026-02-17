@@ -99,7 +99,7 @@ class StrategyGuardrails:
         event: Mapping[str, Any],
         orders: Sequence[Mapping[str, Any]],
     ) -> list[Mapping[str, Any]]:
-        if not self._config.enabled:
+        if not self._config.enabled or not self._is_dom_strategy(strategy):
             return list(orders)
         now = datetime.now(timezone.utc)
         state = self._state_for(strategy)
@@ -130,7 +130,7 @@ class StrategyGuardrails:
         return filtered
 
     def describe_strategy(self, strategy: BaseStrategy) -> Mapping[str, Any] | None:
-        if not self._config.enabled:
+        if not self._config.enabled or not self._is_dom_strategy(strategy):
             return None
         state = self._state_for(strategy)
         now = datetime.now(timezone.utc)
@@ -166,6 +166,10 @@ class StrategyGuardrails:
             "blocked_until": blocked_until.isoformat() if blocked_until else None,
             "remaining_seconds": remaining_seconds,
         }
+
+    def _is_dom_strategy(self, strategy: BaseStrategy) -> bool:
+        data_mode = getattr(strategy, "data_feed_mode", None)
+        return isinstance(data_mode, str) and data_mode.lower() == "dom"
 
     def handle_manual_intervention(self, payload: Mapping[str, Any]) -> None:
         if not self._config.enabled or not self._config.manual_enabled:
