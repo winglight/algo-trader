@@ -872,7 +872,11 @@ class StrategyRiskManager:
                 state.unrealized_pnl = float(unrealized_pnl)
             state.last_update = datetime.now(timezone.utc)
             state.last_unrealized_pnl = state.unrealized_pnl
-            state.loss_duration = max(float(loss_duration or 0.0), 0.0)
+            if loss_duration is not None:
+                try:
+                    state.loss_duration = max(float(loss_duration), 0.0)
+                except (TypeError, ValueError):
+                    pass
 
             handler = self._stop_handler
             schedule = config.schedule

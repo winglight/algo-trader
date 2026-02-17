@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from src.strategy.base import BaseStrategy
@@ -260,3 +260,24 @@ def test_guardrails_partial_tp_generates_reduce_only_order() -> None:
     assert len(orders) == 1
     assert orders[0]["reduce_only"] is True
     assert orders[0]["metadata"]["close_position"] is False
+
+
+def test_guardrails_describe_strategy_reports_outside_window_without_order_flow() -> None:
+    strategy = _DummyStrategy(name="dom-test")
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(minutes=5)).strftime("%H:%M")
+    end = (now + timedelta(minutes=6)).strftime("%H:%M")
+    guardrails = StrategyGuardrails(
+        StrategyGuardrailsConfig(
+            enabled=True,
+            entry_enabled=True,
+            entry_timezone="UTC",
+            allowed_windows=(f"{start}-{end}",),
+        )
+    )
+
+    snapshot = guardrails.describe_strategy(strategy)
+    assert snapshot is not None
+    assert snapshot["reason_code"] == "outside_allowed_window"
+    assert snapshot["is_blocking"] is True
+    assert snapshot["remaining_seconds"] is not None
