@@ -2559,6 +2559,9 @@ class OrderExecutionService:
 
         # Guard against stale terminal orders absorbing unrelated fills when
         # broker identifiers are reused/recycled later in the session.
+        #
+        # Exception: if trade metrics are still missing, allow attachment so
+        # manual sync/backfill can recover commission/PnL for completed orders.
         terminal_statuses = {
             OrderStatus.FILLED,
             OrderStatus.CANCELLED,
@@ -2582,7 +2585,11 @@ class OrderExecutionService:
                 existing_qty is None
                 or existing_filled >= max(existing_qty - 1e-9, 0.0)
             )
-            if age_ok and qty_filled:
+            needs_trade_metric_backfill = any(
+                getattr(order, field_name, None) is None
+                for field_name in ("commission", "realized_pnl", "pnl")
+            )
+            if age_ok and qty_filled and not needs_trade_metric_backfill:
                 LOGGER.warning(
                     "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
                     order.id,

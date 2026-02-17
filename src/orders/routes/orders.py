@@ -328,7 +328,7 @@ async def sync_orders(request: Request) -> dict[str, Any]:
         job_id, started = await service.start_manual_sync_with_broker(
             lookback=timedelta(minutes=30),
             match_window=timedelta(minutes=20),
-            include_stale=False,
+            include_stale=True,
             trigger="api",
             request_id=request_id,
         )
