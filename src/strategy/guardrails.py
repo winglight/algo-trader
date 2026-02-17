@@ -69,6 +69,7 @@ class StrategyGuardrailsConfig:
     adaptive_sltp_max_sl_ticks: float = 40.0
     adaptive_rr: float = 2.0
     progress_enabled: bool = True
+    progress_min_hold_seconds: float = 120.0
     progress_grace_seconds: float = 30.0
     progress_min_ticks: float = 2.0
     progress_max_hold_seconds: float = 300.0
@@ -490,8 +491,9 @@ class StrategyGuardrails:
             if age_seconds >= max(0.0, self._config.progress_max_hold_seconds):
                 state.pending_exit_reason = "max_hold_reached"
                 return [self._build_exit_order(strategy, state, "dom_guardrails_time_stop")]
+            min_hold_seconds = max(0.0, self._config.progress_min_hold_seconds)
             if (
-                age_seconds >= max(0.0, self._config.progress_grace_seconds)
+                age_seconds >= max(min_hold_seconds, max(0.0, self._config.progress_grace_seconds))
                 and state.mfe_ticks < max(0.0, self._config.progress_min_ticks)
             ):
                 state.pending_exit_reason = "no_progress"

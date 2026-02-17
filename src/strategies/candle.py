@@ -3408,6 +3408,47 @@ class CandleSubscriptionStrategy(BaseStrategy):
         
         position, entry_price = self._resolve_position_state()
 
+        # Guard against stale strategy-local position state. A stale non-zero
+        # position can produce phantom exit signals (e.g. BUY to close short)
+        # that never progress to risk/order logs when the account is actually flat.
+        account_position: float | None = None
+        current_position = getattr(self, "_current_position", None)
+        if callable(current_position):
+            try:
+                observed = self._resolve_maybe_awaitable_float(
+                    current_position(),
+                    default=None,
+                    label=f"{self.name}.current_position",
+                )
+            except Exception:
+                observed = None
+            if observed is not None:
+                account_position = float(observed)
+
+        if (
+            account_position is not None
+            and abs(account_position) <= 1e-9
+            and abs(position) > 1e-9
+        ):
+            self.logger.warning(
+                "Skipping base exit due to stale position state for %s",
+                self.symbol,
+                extra={
+                    "event": "strategy.exit.position_mismatch",
+                    "strategy": self.name,
+                    "symbol": self.symbol,
+                    "strategy_position": float(position),
+                    "account_position": float(account_position),
+                },
+            )
+            try:
+                setattr(self, "_position", 0.0)
+                setattr(self, "_entry_price", None)
+            except Exception:
+                pass
+            self._base_exit_dispatched = False
+            return
+
         if abs(position) <= 1e-9:
             self._base_exit_dispatched = False
             return

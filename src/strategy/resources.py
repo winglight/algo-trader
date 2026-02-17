@@ -5428,6 +5428,11 @@ class StrategyServiceResources:
                     progress_enabled=bool(
                         getattr(settings, "dom_guardrails_progress_enabled", False)
                     ),
+                    progress_min_hold_seconds=float(
+                        getattr(
+                            settings, "dom_guardrails_progress_min_hold_seconds", 120.0
+                        )
+                    ),
                     progress_grace_seconds=float(
                         getattr(settings, "dom_guardrails_progress_grace_seconds", 30.0)
                     ),

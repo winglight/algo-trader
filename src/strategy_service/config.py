@@ -133,6 +133,7 @@ class StrategyServiceSettings:
     dom_guardrails_adaptive_sltp_max_sl_ticks: float = 40.0
     dom_guardrails_adaptive_rr: float = 2.0
     dom_guardrails_progress_enabled: bool = True
+    dom_guardrails_progress_min_hold_seconds: float = 120.0
     dom_guardrails_progress_grace_seconds: float = 30.0
     dom_guardrails_progress_min_ticks: float = 2.0
     dom_guardrails_progress_max_hold_seconds: float = 300.0
@@ -446,6 +447,9 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_RR": defaults.dom_guardrails_adaptive_rr,
         "STRATEGY_DOM_GUARDRAILS_PROGRESS_ENABLED": (
             defaults.dom_guardrails_progress_enabled
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_MIN_HOLD_SECONDS": (
+            defaults.dom_guardrails_progress_min_hold_seconds
         ),
         "STRATEGY_DOM_GUARDRAILS_PROGRESS_GRACE_SECONDS": (
             defaults.dom_guardrails_progress_grace_seconds
@@ -927,6 +931,10 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_ENABLED"),
         default=defaults.dom_guardrails_progress_enabled,
     )
+    dom_guardrails_progress_min_hold_seconds = _coerce_float(
+        env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_MIN_HOLD_SECONDS"),
+        default=defaults.dom_guardrails_progress_min_hold_seconds,
+    )
     dom_guardrails_progress_grace_seconds = _coerce_float(
         env_map.get("STRATEGY_DOM_GUARDRAILS_PROGRESS_GRACE_SECONDS"),
         default=defaults.dom_guardrails_progress_grace_seconds,
@@ -1153,6 +1161,7 @@ def load_strategy_service_settings(
         dom_guardrails_adaptive_sltp_max_sl_ticks=dom_guardrails_adaptive_sltp_max_sl_ticks,
         dom_guardrails_adaptive_rr=dom_guardrails_adaptive_rr,
         dom_guardrails_progress_enabled=dom_guardrails_progress_enabled,
+        dom_guardrails_progress_min_hold_seconds=dom_guardrails_progress_min_hold_seconds,
         dom_guardrails_progress_grace_seconds=dom_guardrails_progress_grace_seconds,
         dom_guardrails_progress_min_ticks=dom_guardrails_progress_min_ticks,
         dom_guardrails_progress_max_hold_seconds=dom_guardrails_progress_max_hold_seconds,
