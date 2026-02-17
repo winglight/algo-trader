@@ -2556,6 +2556,48 @@ class OrderExecutionService:
                     stored_timestamp = self._ensure_aware_datetime(refreshed.fill_time)
                     return True, stored_timestamp, fill_tracked, False
             return False, stored_timestamp, fill_tracked, False
+
+        # Guard against stale terminal orders absorbing unrelated fills when
+        # broker identifiers are reused/recycled later in the session.
+        terminal_statuses = {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+            OrderStatus.INACTIVE,
+        }
+        if order.status in terminal_statuses:
+            reference_time = (
+                self._ensure_aware_datetime(order.executed_at)
+                or self._ensure_aware_datetime(order.updated_at)
+                or self._ensure_aware_datetime(order.order_timestamp)
+                or self._ensure_aware_datetime(order.created_at)
+            )
+            existing_filled = self._safe_float(order.filled_quantity) or 0.0
+            existing_qty = self._safe_float(order.quantity)
+            age_ok = False
+            if reference_time is not None:
+                age_ok = (datetime.now(timezone.utc) - reference_time) >= timedelta(minutes=2)
+            qty_filled = (
+                existing_qty is None
+                or existing_filled >= max(existing_qty - 1e-9, 0.0)
+            )
+            if age_ok and qty_filled:
+                LOGGER.warning(
+                    "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
+                    order.id,
+                    order.status.value if isinstance(order.status, OrderStatus) else order.status,
+                    fill.exec_id,
+                    extra={
+                        "orders.id": order.id,
+                        "orders.exec_id": fill.exec_id,
+                        "orders.status": order.status.value
+                        if isinstance(order.status, OrderStatus)
+                        else order.status,
+                    },
+                )
+                return False, self._ensure_aware_datetime(fill.fill_time), False, True
+
         order_symbol = self._normalize_symbol_for_match(order.symbol)
         fill_symbol = self._normalize_symbol_for_match(fill.symbol)
         if order_symbol and fill_symbol and order_symbol != fill_symbol:
