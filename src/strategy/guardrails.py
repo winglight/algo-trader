@@ -136,6 +136,13 @@ class StrategyGuardrails:
         now = datetime.now(timezone.utc)
         self._refresh_runtime_state(state, now)
 
+        # Keep window-based blocking state observable even when a strategy does not
+        # emit candidate orders for the current loop (for example, due to upstream
+        # data issues). This keeps runtime UI guardrail messaging consistent.
+        reference_event: Mapping[str, Any] = {"timestamp": now.isoformat()}
+        blocked_reason = self._entry_block_reason(reference_event, state, now)
+        self._update_block_state(state, blocked_reason, reference_event, now_utc=now)
+
         blocked_reason = state.blocked_reason
         blocked_until = state.blocked_until
         active = False

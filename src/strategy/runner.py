@@ -749,7 +749,7 @@ class StrategyRunner:
                             event_type,
                             event_symbol,
                         )
-                    if self._guardrails is not None and orders:
+                    if self._guardrails is not None:
                         t0 = time.monotonic()
                         orders = self._guardrails.filter_orders(
                             strategy, event, list(orders)
