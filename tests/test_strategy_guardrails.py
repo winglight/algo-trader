@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any, ClassVar, Mapping
 
 from src.strategy.base import BaseStrategy
 from src.strategy.guardrails import StrategyGuardrails, StrategyGuardrailsConfig
@@ -10,6 +10,7 @@ from src.strategy.guardrails import StrategyGuardrails, StrategyGuardrailsConfig
 
 @dataclass
 class _DummyStrategy(BaseStrategy):
+    data_feed_mode: ClassVar[str] = "dom"
     reset_reasons: list[str] | None = None
 
     def __post_init__(self) -> None:
@@ -281,3 +282,24 @@ def test_guardrails_describe_strategy_reports_outside_window_without_order_flow(
     assert snapshot["reason_code"] == "outside_allowed_window"
     assert snapshot["is_blocking"] is True
     assert snapshot["remaining_seconds"] is not None
+
+
+def test_guardrails_skip_non_dom_strategy() -> None:
+    strategy = _DummyStrategy(name="kline-test")
+    strategy.data_feed_mode = "kline"
+    guardrails = StrategyGuardrails(
+        StrategyGuardrailsConfig(
+            enabled=True,
+            entry_enabled=True,
+            entry_timezone="UTC",
+            allowed_windows=("00:00-00:01",),
+        )
+    )
+
+    filtered = guardrails.filter_orders(
+        strategy,
+        _event(vol_ticks=0.1, data_quality={"status": "RED"}),
+        [{"side": "BUY", "quantity": 1}],
+    )
+    assert len(filtered) == 1
+    assert guardrails.describe_strategy(strategy) is None
