@@ -597,6 +597,14 @@ class StrategyRiskManager:
                 violations.append(StrategyViolation(code="max_position", message=message))
 
         current_position = float(request.current_position)
+        if abs(current_position) < tolerance:
+            # Order assessment may run before/without a fresh flat execution snapshot.
+            # Reset loss-based stop state here to avoid carrying stale breach duration
+            # into the next entry attempt after the position has already been closed.
+            state.loss_duration = 0.0
+            state.unrealized_pnl = 0.0
+            state.last_unrealized_pnl = 0.0
+            self._reset_loss_state(state)
         same_direction = False
         if current_position > 0 and request.side is OrderSide.BUY:
             same_direction = True
@@ -872,7 +880,11 @@ class StrategyRiskManager:
                 state.unrealized_pnl = float(unrealized_pnl)
             state.last_update = datetime.now(timezone.utc)
             state.last_unrealized_pnl = state.unrealized_pnl
-            state.loss_duration = max(float(loss_duration or 0.0), 0.0)
+            if loss_duration is not None:
+                try:
+                    state.loss_duration = max(float(loss_duration), 0.0)
+                except (TypeError, ValueError):
+                    pass
 
             handler = self._stop_handler
             schedule = config.schedule

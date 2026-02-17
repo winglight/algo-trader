@@ -17,7 +17,7 @@ from src.strategy.resources import StrategyServiceResources, StrategySubscriptio
 from src.strategy.runner import StrategyRunner
 
 LOGGER = logging.getLogger(__name__)
-_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 3.0
+_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 10.0
 
 _DEFAULT_API_BASE_URL = "http://localhost:8000"
 
@@ -345,7 +345,9 @@ class StrategyStreamSupervisor:
             # Count only consecutive failed recovery actions; successful recovery
             # attempts should not push the strategy toward forced restart.
             state.attempts = 0
+            state.first_failure_at = None
             state.last_failure_reason = None
+            state.restart_request_failed_at = None
         else:
             state.last_failure_reason = reason
             state.attempts += 1
@@ -408,14 +410,19 @@ class StrategyStreamSupervisor:
             metadata = dict(self._resources._strategy_metadata_payload(strategy.name))
             metadata.setdefault("strategy", strategy.name)
             success = True
+            lock_failure = False
             for demand in demands:
                 # Drop and rebuild this strategy's target so recovery performs a real re-subscribe.
                 try:
-                    await coordinator.release_strategy_subscription(
+                    released = await coordinator.release_strategy_subscription(
                         strategy.name,
                         demand,
                         lock_timeout=_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
                     )
+                    if not released:
+                        success = False
+                        lock_failure = True
+                        continue
                 except Exception:
                     success = False
                 try:
@@ -430,20 +437,28 @@ class StrategyStreamSupervisor:
                 else:
                     if not getattr(outcome, "success", False):
                         success = False
-            reason = None if success else "subscription_reensure_failed"
+                        if getattr(outcome, "cause_code", None) == "market_data/lock_timeout":
+                            lock_failure = True
+            reason = None if success else (
+                "subscription_reensure_lock_timeout"
+                if lock_failure
+                else "subscription_reensure_failed"
+            )
             self._log_recovery_event(strategy, action, streams, reason)
             return success, reason
 
         return False, "unknown_recovery_action"
 
     def _should_restart(self, state: RecoveryState, now: datetime) -> bool:
-        if state.attempts < self._recovery_max_attempts:
-            if state.first_failure_at is None:
-                return False
-            elapsed = (now - state.first_failure_at).total_seconds()
-            restart_after = max(600.0, self._inactivity_threshold * self._recovery_max_attempts)
-            return elapsed >= restart_after
-        return True
+        if state.attempts >= self._recovery_max_attempts:
+            return True
+        if state.attempts <= 0:
+            return False
+        if state.first_failure_at is None:
+            return False
+        elapsed = (now - state.first_failure_at).total_seconds()
+        restart_after = max(600.0, self._inactivity_threshold * self._recovery_max_attempts)
+        return elapsed >= restart_after
 
     async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> bool:
         now = datetime.now(timezone.utc)

@@ -154,6 +154,10 @@ def _default_content() -> str:
         ),
         "STRATEGY_STATUS_CHANNEL": service_settings.status_channel,
         "STRATEGY_METRICS_CHANNEL": service_settings.metrics_channel,
+        "STRATEGY_INTENT_CHANNEL": service_settings.intent_channel,
+        "STRATEGY_AUDIT_CHANNEL": service_settings.audit_channel,
+        "STRATEGY_INTENT_TRADER_ROLES": ",".join(service_settings.intent_trader_roles),
+        "STRATEGY_INTENT_ADMIN_ROLES": ",".join(service_settings.intent_admin_roles),
         "STRATEGY_PUBLISH_STATUS_EVENTS": service_settings.publish_status_events,
         "STRATEGY_PUBLISH_METRIC_EVENTS": service_settings.publish_metric_events,
         "STRATEGY_METRICS_REFRESH_INTERVAL": service_settings.metrics_refresh_interval,
@@ -225,6 +229,37 @@ def _default_content() -> str:
         "STRATEGY_RISK_SERVICE_NAME": service_settings.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": service_settings.market_data_service_name,
         "STRATEGY_ACCOUNT_SERVICE_NAME": getattr(service_settings, "account_service_name", "account"),
+        "STRATEGY_DOM_GUARDRAILS_ENABLED": service_settings.dom_guardrails_enabled,
+        "STRATEGY_DOM_GUARDRAILS_ENTRY_ENABLED": service_settings.dom_guardrails_entry_enabled,
+        "STRATEGY_DOM_GUARDRAILS_ENTRY_TIMEZONE": service_settings.dom_guardrails_entry_timezone,
+        "STRATEGY_DOM_GUARDRAILS_ENTRY_WINDOWS": ",".join(
+            service_settings.dom_guardrails_entry_allowed_windows
+        ),
+        "STRATEGY_DOM_GUARDRAILS_MIN_ENTRY_VOL_TICKS": service_settings.dom_guardrails_entry_min_vol_ticks,
+        "STRATEGY_DOM_GUARDRAILS_MAX_SPREAD_TICKS": service_settings.dom_guardrails_entry_max_spread_ticks,
+        "STRATEGY_DOM_GUARDRAILS_MIN_TOTAL_DEPTH": service_settings.dom_guardrails_entry_min_total_depth,
+        "STRATEGY_DOM_GUARDRAILS_MANUAL_ENABLED": service_settings.dom_guardrails_manual_enabled,
+        "STRATEGY_DOM_GUARDRAILS_MANUAL_COOLDOWN_SECONDS": service_settings.dom_guardrails_manual_cooldown_seconds,
+        "STRATEGY_DOM_GUARDRAILS_POST_EXIT_COOLDOWN_SECONDS": service_settings.dom_guardrails_post_exit_cooldown_seconds,
+        "STRATEGY_DOM_GUARDRAILS_DATA_QUALITY_ENABLED": service_settings.dom_guardrails_data_quality_enabled,
+        "STRATEGY_DOM_GUARDRAILS_BLOCK_ON_DQ_RED": service_settings.dom_guardrails_block_on_data_quality_red,
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_ENABLED": service_settings.dom_guardrails_adaptive_sltp_enabled,
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_K_SL": service_settings.dom_guardrails_adaptive_sltp_k_sl,
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_MIN_SL_TICKS": service_settings.dom_guardrails_adaptive_sltp_min_sl_ticks,
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_SLTP_MAX_SL_TICKS": service_settings.dom_guardrails_adaptive_sltp_max_sl_ticks,
+        "STRATEGY_DOM_GUARDRAILS_ADAPTIVE_RR": service_settings.dom_guardrails_adaptive_rr,
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_ENABLED": service_settings.dom_guardrails_progress_enabled,
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_GRACE_SECONDS": service_settings.dom_guardrails_progress_grace_seconds,
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_MIN_TICKS": service_settings.dom_guardrails_progress_min_ticks,
+        "STRATEGY_DOM_GUARDRAILS_PROGRESS_MAX_HOLD_SECONDS": service_settings.dom_guardrails_progress_max_hold_seconds,
+        "STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_ENABLED": service_settings.dom_guardrails_partial_tp_enabled,
+        "STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_LEVELS_R": ",".join(
+            str(value) for value in service_settings.dom_guardrails_partial_tp_levels_r
+        ),
+        "STRATEGY_DOM_GUARDRAILS_PARTIAL_TP_FRACTIONS": ",".join(
+            str(value) for value in service_settings.dom_guardrails_partial_tp_fractions
+        ),
+        "STRATEGY_DOM_GUARDRAILS_INTENT_ENABLED": service_settings.dom_guardrails_intent_enabled,
         "STRATEGY_SCREENER_RESULTS_CHANNEL": service_settings.screener_results_channel,
         "STRATEGY_SCREENER_METADATA_CACHE_PATH": service_settings.screener_metadata_cache_path
         or str((Path.home() / ".cache" / "algo-trader" / "screener_metadata.json")),

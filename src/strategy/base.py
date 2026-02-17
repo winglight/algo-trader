@@ -120,6 +120,11 @@ class BaseStrategy:
         return None
 
     # ------------------------------------------------------------------
+    def reset_signals(self, reason: str) -> None:
+        """Optional hook used by guardrails to clear stale signal state."""
+        return None
+
+    # ------------------------------------------------------------------
     def start(self) -> bool:
         """Activate the strategy runtime."""
 
@@ -950,6 +955,9 @@ class StrategyManager:
     # ------------------------------------------------------------------
     def start(self, name: str, *, ignore_schedule: bool = False) -> bool:
         strategy = self.get(name)
+        is_screener = bool(getattr(strategy, "is_screener", False)) or (
+            getattr(strategy, "strategy_type", None) == "screener"
+        )
         if hasattr(strategy, "symbol"):
             symbol = getattr(strategy, "symbol")
             symbol_missing = symbol is None
@@ -968,7 +976,21 @@ class StrategyManager:
                 message = f"Cannot start '{name}': symbol is not configured"
                 self._logger.warning(message)
                 raise StrategyError(message)
-        if not ignore_schedule and not strategy.runtime_config.is_available(self._clock()):
+        runtime_symbol = getattr(strategy, "symbol", None) or getattr(
+            strategy.runtime_config, "primary_symbol", None
+        )
+        runtime_exchange = getattr(strategy, "exchange", None) or getattr(
+            strategy.runtime_config, "primary_exchange", None
+        )
+        runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
+            strategy.runtime_config, "primary_sec_type", None
+        )
+        if (not ignore_schedule) and (not is_screener) and not strategy.runtime_config.is_available(
+            self._clock(),
+            symbol=runtime_symbol,
+            exchange=runtime_exchange,
+            sec_type=runtime_sec_type,
+        ):
             message = f"Cannot start '{name}': outside configured schedule"
             self._logger.info(message)
             raise StrategyError(message)
@@ -1023,7 +1045,24 @@ class StrategyManager:
                     strategy.stop()
                     actions[name] = "stopped"
                 continue
-            should_run = strategy.runtime_config.is_available(moment)
+            is_screener = bool(getattr(strategy, "is_screener", False)) or (
+                getattr(strategy, "strategy_type", None) == "screener"
+            )
+            runtime_symbol = getattr(strategy, "symbol", None) or getattr(
+                strategy.runtime_config, "primary_symbol", None
+            )
+            runtime_exchange = getattr(strategy, "exchange", None) or getattr(
+                strategy.runtime_config, "primary_exchange", None
+            )
+            runtime_sec_type = getattr(strategy, "sec_type", None) or getattr(
+                strategy.runtime_config, "primary_sec_type", None
+            )
+            should_run = True if is_screener else strategy.runtime_config.is_available(
+                moment,
+                symbol=runtime_symbol,
+                exchange=runtime_exchange,
+                sec_type=runtime_sec_type,
+            )
             if should_run and not strategy.active:
                 try:
                     strategy.start()

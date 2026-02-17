@@ -1566,6 +1566,25 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         return orders
 
+    def reset_signals(self, reason: str) -> None:
+        self._signals.clear()
+        self._exit_dispatched = False
+        try:
+            cooldown_seconds = max(0.0, float(getattr(self, "cooldown_seconds", 0.0)))
+        except (TypeError, ValueError):
+            cooldown_seconds = 0.0
+        if cooldown_seconds > 0.0:
+            self._cooldown_until = max(self._cooldown_until, time.monotonic() + cooldown_seconds)
+            self._cooldown_notice_until = 0.0
+        self.logger.info(
+            "DOM structure signals reset",
+            extra={
+                "event": "strategy.signal.reset",
+                "reason_code": reason,
+                "strategy": self.name,
+            },
+        )
+
     # ------------------------------------------------------------------
     def _teardown_listener(self) -> None:
         pass

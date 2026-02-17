@@ -149,20 +149,34 @@ class StrategyRegistry:
 
         # Resolve primary symbol for runtime configuration
         primary_symbol: str | None = None
+        primary_exchange: str | None = None
+        primary_sec_type: str | None = None
+        params = dict(config.parameters or {})
         if isinstance(config.primary_symbol, str) and config.primary_symbol.strip():
             primary_symbol = config.primary_symbol.strip()
         else:
-            params = dict(config.parameters or {})
             for key in ("primary_symbol", "symbol", "ticker"):
                 value = params.get(key)
                 if isinstance(value, str) and value.strip():
                     primary_symbol = value.strip()
                     break
+        for key in ("primary_exchange", "exchange"):
+            value = params.get(key)
+            if isinstance(value, str) and value.strip():
+                primary_exchange = value.strip().upper()
+                break
+        for key in ("primary_sec_type", "sec_type", "sectype", "secType"):
+            value = params.get(key)
+            if isinstance(value, str) and value.strip():
+                primary_sec_type = value.strip().upper()
+                break
 
         runtime_config = StrategyRuntimeConfig(
             name=config.title,
             schedule=self._build_schedule(config.schedule),
             primary_symbol=primary_symbol,
+            primary_exchange=primary_exchange,
+            primary_sec_type=primary_sec_type,
         )
         strategy = strategy_cls(
             name=config.title,
@@ -179,7 +193,7 @@ class StrategyRegistry:
         if config.file_path:
             setattr(strategy, "file_path", config.file_path)
         if config.parameters:
-            parameters = dict(config.parameters)
+            parameters = dict(params)
             definitions = strategy.get_parameter_definitions()
             reserved_parameter_keys = {"exit_config"}
             exit_payload = None

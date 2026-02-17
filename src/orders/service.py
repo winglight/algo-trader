@@ -366,6 +366,60 @@ class OrderExecutionService:
 
         return True
 
+    def _reuse_reassignment_reason(
+        self,
+        *,
+        existing: OrderRecord,
+        target: OrderRecord,
+        identifier: str,
+        target_perm_id: str | None = None,
+    ) -> str | None:
+        """Return a reason when a conflicting IB order id can be safely reused."""
+
+        if existing.id is None or target.id is None or existing.id == target.id:
+            return None
+
+        existing_identifier = self._normalise_identifier(existing.ib_order_id)
+        if existing_identifier is None or existing_identifier != identifier:
+            return None
+
+        existing_account = self._normalize_account(existing.account)
+        target_account = self._normalize_account(target.account)
+        if existing_account and target_account and existing_account != target_account:
+            return None
+
+        existing_time = self._ensure_aware_datetime(
+            existing.order_timestamp or existing.created_at
+        )
+        target_time = self._ensure_aware_datetime(
+            target.order_timestamp or target.created_at
+        )
+        if (
+            existing_time is not None
+            and target_time is not None
+            and target_time + timedelta(seconds=5) < existing_time
+        ):
+            return None
+
+        existing_terminal = self._is_terminal_order_status(existing.status) or (
+            existing.executed_at is not None
+        )
+        if not existing_terminal:
+            return None
+
+        existing_perm = self._normalise_identifier(existing.ib_perm_id)
+        target_perm = self._normalise_identifier(target_perm_id or target.ib_perm_id)
+        if existing_perm and target_perm and existing_perm != target_perm:
+            return "perm_mismatch_reuse"
+
+        existing_symbol = self._normalize_symbol_for_match(existing.symbol)
+        target_symbol = self._normalize_symbol_for_match(target.symbol)
+        if existing_symbol and target_symbol and existing_symbol != target_symbol:
+            if target.status in {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT}:
+                return "symbol_mismatch_reuse"
+
+        return None
+
     async def _monitor_zombie_orders(self) -> None:
         """Periodically check for stuck orders that lack broker identifiers."""
         
@@ -1537,7 +1591,24 @@ class OrderExecutionService:
                         target=order,
                         identifier=ib_order_id,
                     )
+                    reuse_reason: str | None = None
+                    if not can_reassign:
+                        reuse_reason = self._reuse_reassignment_reason(
+                            existing=existing_order,
+                            target=order,
+                            identifier=ib_order_id,
+                            target_perm_id=ib_perm_id,
+                        )
+                        can_reassign = reuse_reason is not None
                     if can_reassign:
+                        if reuse_reason:
+                            LOGGER.info(
+                                "Allowing ib_order_id reuse during submit reconciliation (ib_order_id=%s from=%s to=%s reason=%s)",
+                                ib_order_id,
+                                existing_order.id,
+                                order.id,
+                                reuse_reason,
+                            )
                         try:
                             await self._repository.update_fields(
                                 existing_order.id,
@@ -1883,6 +1954,14 @@ class OrderExecutionService:
                             target=candidate,
                             identifier=identifier,
                         )
+                        reuse_reason: str | None = None
+                        if not can_reassign:
+                            reuse_reason = self._reuse_reassignment_reason(
+                                existing=record,
+                                target=candidate,
+                                identifier=identifier,
+                            )
+                            can_reassign = reuse_reason is not None
                         if not can_reassign:
                             LOGGER.warning(
                                 "Skipped ib_order_id reassignment during locate (ib_order_id=%s from=%s to=%s)",
@@ -1897,6 +1976,14 @@ class OrderExecutionService:
                             )
                             record = None
                         else:
+                            if reuse_reason:
+                                LOGGER.info(
+                                    "Allowing ib_order_id reuse during locate (ib_order_id=%s from=%s to=%s reason=%s)",
+                                    identifier,
+                                    record.id,
+                                    candidate.id,
+                                    reuse_reason,
+                                )
                             if record.id is not None:
                                 try:
                                     await self._repository.update_fields(
@@ -1979,6 +2066,14 @@ class OrderExecutionService:
                                 target=alternate,
                                 identifier=identifier,
                             )
+                            reuse_reason = None
+                            if not can_reassign:
+                                reuse_reason = self._reuse_reassignment_reason(
+                                    existing=record,
+                                    target=alternate,
+                                    identifier=identifier,
+                                )
+                                can_reassign = reuse_reason is not None
                             if not can_reassign:
                                 LOGGER.warning(
                                     "Skipped ib_order_id reassignment after symbol mismatch (ib_order_id=%s from=%s to=%s symbols=%s)",
@@ -1994,6 +2089,14 @@ class OrderExecutionService:
                                 )
                                 record = None
                             else:
+                                if reuse_reason:
+                                    LOGGER.info(
+                                        "Allowing ib_order_id reuse after symbol mismatch (ib_order_id=%s from=%s to=%s reason=%s)",
+                                        identifier,
+                                        record.id,
+                                        alternate.id,
+                                        reuse_reason,
+                                    )
                                 if record.id is not None:
                                     try:
                                         await self._repository.update_fields(
@@ -2390,12 +2493,12 @@ class OrderExecutionService:
         update: TradeUpdate,
         *,
         parent_had_prior_fill: bool = False,
-    ) -> tuple[bool, datetime | None, bool]:
+    ) -> tuple[bool, datetime | None, bool, bool]:
         if order.id is None:
-            return False, None, False
+            return False, None, False, False
         fill = self._extract_execution_fill(update)
         if fill is None:
-            return False, None, False
+            return False, None, False, False
         fill_tracked = True
         existing = await self._repository.get_fill_by_exec_id(fill.exec_id)
         if existing is not None:
@@ -2416,7 +2519,7 @@ class OrderExecutionService:
                         "orders.exec_id": fill.exec_id,
                     },
                 )
-                return False, stored_timestamp, fill_tracked
+                return False, stored_timestamp, fill_tracked, True
 
             updates: dict[str, Any] = {}
             if fill.quantity is not None and existing.quantity is None:
@@ -2451,8 +2554,50 @@ class OrderExecutionService:
                 refreshed = await self._repository.update_fill_fields(fill.exec_id, **updates)
                 if refreshed is not None:
                     stored_timestamp = self._ensure_aware_datetime(refreshed.fill_time)
-                    return True, stored_timestamp, fill_tracked
-            return False, stored_timestamp, fill_tracked
+                    return True, stored_timestamp, fill_tracked, False
+            return False, stored_timestamp, fill_tracked, False
+
+        # Guard against stale terminal orders absorbing unrelated fills when
+        # broker identifiers are reused/recycled later in the session.
+        terminal_statuses = {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+            OrderStatus.INACTIVE,
+        }
+        if order.status in terminal_statuses:
+            reference_time = (
+                self._ensure_aware_datetime(order.executed_at)
+                or self._ensure_aware_datetime(order.updated_at)
+                or self._ensure_aware_datetime(order.order_timestamp)
+                or self._ensure_aware_datetime(order.created_at)
+            )
+            existing_filled = self._safe_float(order.filled_quantity) or 0.0
+            existing_qty = self._safe_float(order.quantity)
+            age_ok = False
+            if reference_time is not None:
+                age_ok = (datetime.now(timezone.utc) - reference_time) >= timedelta(minutes=2)
+            qty_filled = (
+                existing_qty is None
+                or existing_filled >= max(existing_qty - 1e-9, 0.0)
+            )
+            if age_ok and qty_filled:
+                LOGGER.warning(
+                    "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
+                    order.id,
+                    order.status.value if isinstance(order.status, OrderStatus) else order.status,
+                    fill.exec_id,
+                    extra={
+                        "orders.id": order.id,
+                        "orders.exec_id": fill.exec_id,
+                        "orders.status": order.status.value
+                        if isinstance(order.status, OrderStatus)
+                        else order.status,
+                    },
+                )
+                return False, self._ensure_aware_datetime(fill.fill_time), False, True
+
         order_symbol = self._normalize_symbol_for_match(order.symbol)
         fill_symbol = self._normalize_symbol_for_match(fill.symbol)
         if order_symbol and fill_symbol and order_symbol != fill_symbol:
@@ -2470,7 +2615,7 @@ class OrderExecutionService:
                     await self._schedule_unmatched_retry(update)
                 except Exception:
                     LOGGER.debug("Failed to schedule retry for symbol mismatch", exc_info=True)
-                return False, self._ensure_aware_datetime(fill.fill_time), False
+                return False, self._ensure_aware_datetime(fill.fill_time), False, False
             order = alternate
         # Resolve price multiplier from contract metadata when available
         price_multiplier: float | None = None
@@ -2547,7 +2692,7 @@ class OrderExecutionService:
                         "orders.exec_id": record.exec_id,
                     },
                 )
-                return False, stored_timestamp, fill_tracked
+                return False, stored_timestamp, fill_tracked, True
             LOGGER.debug(
                 "orders.fill.duplicate",
                 extra={
@@ -2555,7 +2700,7 @@ class OrderExecutionService:
                     "orders.exec_id": fill.exec_id,
                 },
             )
-            return False, stored_timestamp, fill_tracked
+            return False, stored_timestamp, fill_tracked, False
         stored_timestamp = self._ensure_aware_datetime(stored.fill_time)
         if not created:
             LOGGER.debug(
@@ -2565,7 +2710,7 @@ class OrderExecutionService:
                     "orders.exec_id": fill.exec_id,
                 },
             )
-            return False, stored_timestamp, fill_tracked
+            return False, stored_timestamp, fill_tracked, False
         LOGGER.info(
             "orders.fill.persisted",
             extra={
@@ -2598,7 +2743,7 @@ class OrderExecutionService:
                     "Failed to refresh order metrics after fill",
                     extra={"orders.id": order.id, "exec_id": fill.exec_id},
                 )
-        return True, stored_timestamp, fill_tracked
+        return True, stored_timestamp, fill_tracked, False
 
     async def _spawn_child_order_from_fill(
         self, parent: OrderRecord, fill: OrderFillRecord, *, had_prior_fill: bool
@@ -4032,7 +4177,23 @@ class OrderExecutionService:
                     target=order,
                     identifier=incoming_ib,
                 )
+                reuse_reason: str | None = None
+                if not can_reassign:
+                    reuse_reason = self._reuse_reassignment_reason(
+                        existing=existing_order,
+                        target=order,
+                        identifier=incoming_ib,
+                    )
+                    can_reassign = reuse_reason is not None
                 if can_reassign and existing_order.id is not None:
+                    if reuse_reason:
+                        LOGGER.info(
+                            "Allowing ib_order_id reuse during update (ib_order_id=%s from=%s to=%s reason=%s)",
+                            incoming_ib,
+                            existing_order.id,
+                            order.id,
+                            reuse_reason,
+                        )
                     try:
                         await self._repository.update_fields(existing_order.id, {"ib_order_id": None})
                     except Exception:
@@ -4212,6 +4373,7 @@ class OrderExecutionService:
 
         fill_recorded = False
         fill_tracked = False
+        fill_belongs_to_other_order = False
         prior_filled_total = self._safe_float(order.filled_quantity)
         order_total_quantity = self._safe_float(order.quantity)
         tolerance = 1e-9
@@ -4228,7 +4390,12 @@ class OrderExecutionService:
         aggregated_metric_fields: set[str] = set()
         if fill_level_update and order_pk is not None and not metrics_only:
             try:
-                fill_recorded, last_fill_time, fill_tracked = await self._record_order_fill(
+                (
+                    fill_recorded,
+                    last_fill_time,
+                    fill_tracked,
+                    fill_belongs_to_other_order,
+                ) = await self._record_order_fill(
                     order,
                     update,
                     parent_had_prior_fill=parent_had_prior_fill,
@@ -4238,6 +4405,8 @@ class OrderExecutionService:
                     "Failed to record execution fill",
                     extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
                 )
+            if fill_belongs_to_other_order:
+                return order
             try:
                 aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
             except Exception:  # pragma: no cover - defensive logging

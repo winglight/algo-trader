@@ -48,6 +48,18 @@ from src.strategy.screener_ai import (
     resolve_screener_ai_config_path,
     resolve_screener_ai_log_path,
 )
+from src.llm import (
+    LlmLogStore,
+    LlmProviderConfigRepository,
+    LlmProviderConfigStore,
+    LlmPromptTemplateRepository,
+    LlmPromptTemplateStore,
+    LlmService,
+    default_prompt_templates,
+    resolve_llm_log_path,
+    resolve_llm_prompt_templates_path,
+    resolve_llm_provider_config_path,
+)
 from src.strategy.types import normalize_strategy_identifier
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.pubsub import PubSubChannel
@@ -75,6 +87,7 @@ from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
 from .stream_supervisor import StrategyStreamSupervisor
+from .strategy_command_service import StrategyCommandService
 
 __all__ = ["create_app"]
 
@@ -88,6 +101,7 @@ _ORDER_EXECUTOR_MAX_ATTEMPTS = 12
 _MARKET_DATA_DOM_REFRESH_LOCK_TIMEOUT = 10.0
 _MARKET_DATA_SEED_TIMEOUT = 10.0
 _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 5.0
+_SCHEDULE_SYNC_INTERVAL_SECONDS = 30.0
 
 
 def _resolve_market_data_subscription_timeout(value: Any) -> float:
@@ -545,6 +559,10 @@ def create_app(
         screener_ai_config_store: ScreenerAiConfigStore | None = None
         screener_ai_log_store: ScreenerAiLogStore | None = None
         screener_ai_service: ScreenerAiGenerationService | None = None
+        llm_config_store: LlmProviderConfigStore | None = None
+        llm_template_store: LlmPromptTemplateStore | None = None
+        llm_log_store: LlmLogStore | None = None
+        llm_service: LlmService | None = None
         redis_client = None
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
@@ -569,6 +587,29 @@ def create_app(
             app.state.logger = logger_handle
         
         LOGGER.warning("DEBUG_LIFESPAN: Logging setup complete")
+        LOGGER.warning(
+            "Loaded DOM guardrails settings",
+            extra={
+                "event": "strategy.guardrail.config",
+                "enabled": bool(getattr(settings, "dom_guardrails_enabled", False)),
+                "entry_enabled": bool(
+                    getattr(settings, "dom_guardrails_entry_enabled", False)
+                ),
+                "manual_enabled": bool(
+                    getattr(settings, "dom_guardrails_manual_enabled", False)
+                ),
+                "intent_enabled": bool(
+                    getattr(settings, "dom_guardrails_intent_enabled", False)
+                ),
+                "data_quality_enabled": bool(
+                    getattr(
+                        settings,
+                        "dom_guardrails_data_quality_enabled",
+                        False,
+                    )
+                ),
+            },
+        )
 
         database_engine: AsyncEngine | None = None
         if repository is None and _should_auto_configure_database(os.environ):
@@ -824,6 +865,45 @@ def create_app(
             app.state.screener_ai_service = screener_ai_service
         if watchlist_repository is not None:
             app.state.watchlist_repository = watchlist_repository
+
+        try:
+            llm_config_repository: LlmProviderConfigRepository | None = None
+            llm_template_repository: LlmPromptTemplateRepository | None = None
+            if repository is not None:
+                llm_config_repository = LlmProviderConfigRepository(
+                    repository.session_factory
+                )
+                llm_template_repository = LlmPromptTemplateRepository(
+                    repository.session_factory
+                )
+            llm_config_store = LlmProviderConfigStore(
+                resolve_llm_provider_config_path(),
+                repository=llm_config_repository,
+            )
+            llm_template_store = LlmPromptTemplateStore(
+                resolve_llm_prompt_templates_path(),
+                repository=llm_template_repository,
+                defaults=default_prompt_templates(),
+            )
+            await llm_config_store.initialize()
+            await llm_template_store.initialize()
+            llm_log_store = LlmLogStore(resolve_llm_log_path())
+            llm_service = LlmService(
+                config_store=llm_config_store,
+                template_store=llm_template_store,
+                log_store=llm_log_store,
+            )
+        except Exception:
+            LOGGER.exception("Failed to initialize unified LLM services")
+
+        if llm_config_store is not None:
+            app.state.llm_config_store = llm_config_store
+        if llm_template_store is not None:
+            app.state.llm_template_store = llm_template_store
+        if llm_log_store is not None:
+            app.state.llm_log_store = llm_log_store
+        if llm_service is not None:
+            app.state.llm_service = llm_service
 
         # Account channels for positions and account data
         account_channels = {
@@ -1119,9 +1199,37 @@ def create_app(
             await _seed_market_data_subscriptions()
             return True
 
-        async def _bootstrap_strategies() -> None:
-            if repository is None:
+        async def _apply_synchronization_actions(
+            actions: Mapping[str, str],
+            *,
+            stage: str,
+        ) -> None:
+            if runner is None or not actions:
                 return
+            for strategy_name, action in actions.items():
+                try:
+                    if action == "started":
+                        await runner.start_strategy(
+                            strategy_name, ignore_schedule=True
+                        )
+                    elif action == "stopped":
+                        await runner.stop_strategy(strategy_name)
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to %s strategy '%s' after synchronization",
+                        action,
+                        strategy_name,
+                        extra={
+                            "event": "strategy.synchronization.action_failed",
+                            "stage": stage,
+                            "strategy": strategy_name,
+                            "action": action,
+                        },
+                    )
+
+        async def _bootstrap_strategies() -> bool:
+            if repository is None:
+                return True
             try:
                 await resources.seed_brr_strategy_if_missing()
             except Exception:
@@ -1130,7 +1238,7 @@ def create_app(
                 loaded = await resources.load_persisted_strategies()
             except Exception as exc:
                 LOGGER.exception("Failed to load persisted strategies: %s", exc)
-                loaded = []
+                return False
             for strategy_id in loaded:
                 if repository is None:
                     continue
@@ -1138,7 +1246,8 @@ def create_app(
                 if record is None:
                     continue
                 config = record.to_config()
-                runner.register_config(strategy_id, config.model_dump())
+                if runner is not None:
+                    runner.register_config(strategy_id, config.model_dump())
                 if screener_service is not None:
                     screener_service.register_strategy(
                         record.id, config.screener_schedule
@@ -1148,22 +1257,26 @@ def create_app(
                     actions = resources.manager.synchronize()
                 except StrategyRegistrationError:
                     LOGGER.exception("Failed to synchronize strategies on startup")
-                else:
-                    if runner is not None and actions:
-                        for strategy_name, action in actions.items():
-                            try:
-                                if action == "started":
-                                    await runner.start_strategy(
-                                        strategy_name, ignore_schedule=True
-                                    )
-                                elif action == "stopped":
-                                    await runner.stop_strategy(strategy_name)
-                            except Exception:
-                                LOGGER.exception(
-                                    "Failed to %s strategy '%s' after synchronization",
-                                    action,
-                                    strategy_name,
-                                )
+                    return False
+                await _apply_synchronization_actions(actions, stage="startup")
+            return True
+
+        async def _bootstrap_strategies_with_retry() -> None:
+            retry_interval_cfg = settings.market_data_retry_interval_seconds
+            try:
+                retry_interval = (
+                    float(retry_interval_cfg)
+                    if retry_interval_cfg is not None
+                    else _DEFAULT_MARKET_DATA_RETRY_INTERVAL
+                )
+            except (TypeError, ValueError):
+                retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL
+            retry_interval = max(1.0, retry_interval)
+            while True:
+                bootstrapped = await _bootstrap_strategies()
+                if bootstrapped:
+                    return
+                await asyncio.sleep(retry_interval)
 
         if market_data_helper is not None:
             market_data_helper.set_base_url_resolver(
@@ -1238,7 +1351,7 @@ def create_app(
 
         if repository is not None:
             task = asyncio.create_task(
-                _bootstrap_strategies(), name="strategy-bootstrap"
+                _bootstrap_strategies_with_retry(), name="strategy-bootstrap"
             )
             background_tasks.append(task)
 
@@ -1253,6 +1366,7 @@ def create_app(
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
         app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+        app.state.strategy_command_service = None
         if market_data_helper is not None:
             app.state.market_data_bootstrapper = market_data_helper
 
@@ -1282,6 +1396,15 @@ def create_app(
         if runner is not None:
             resources.attach_market_data_handlers(runner)
             resources.attach_risk_manager_handlers(runner)
+            app.state.strategy_command_service = StrategyCommandService(
+                manager=resources.manager,
+                runner=runner,
+                order_executor=resources.order_executor,
+                publisher=resources.pubsub_channel,
+                intent_channel=getattr(settings, "intent_channel", "strategy.intent"),
+                audit_channel=getattr(settings, "audit_channel", "strategy.audit"),
+                enabled=bool(getattr(settings, "dom_guardrails_intent_enabled", True)),
+            )
         if performance_service is not None:
             performance_service.set_runtime_observer(None)
         if orders_endpoint is not None:
@@ -1477,6 +1600,39 @@ def create_app(
             if trade_signal_channel:
                 await _start_trade_signal_listener(trade_signal_channel)
 
+        async def _synchronize_strategies_with_schedule() -> None:
+            interval_cfg = getattr(
+                settings,
+                "strategy_schedule_sync_interval_seconds",
+                _SCHEDULE_SYNC_INTERVAL_SECONDS,
+            )
+            try:
+                interval = (
+                    float(interval_cfg)
+                    if interval_cfg is not None
+                    else _SCHEDULE_SYNC_INTERVAL_SECONDS
+                )
+            except (TypeError, ValueError):
+                interval = _SCHEDULE_SYNC_INTERVAL_SECONDS
+            interval = max(5.0, interval)
+            while True:
+                try:
+                    await asyncio.sleep(interval)
+                    actions = resources.manager.synchronize()
+                    await _apply_synchronization_actions(actions, stage="scheduled")
+                except asyncio.CancelledError:
+                    raise
+                except StrategyRegistrationError:
+                    LOGGER.exception("Failed to synchronize strategies in schedule loop")
+                except Exception:
+                    LOGGER.exception("Unexpected failure in schedule synchronization loop")
+
+        schedule_sync_task = asyncio.create_task(
+            _synchronize_strategies_with_schedule(),
+            name="strategy-schedule-sync",
+        )
+        background_tasks.append(schedule_sync_task)
+
         async def _retry_strategy_subscriptions() -> None:
             retry_interval = (
                 settings.market_data_retry_interval_seconds
@@ -1631,6 +1787,17 @@ def create_app(
             and settings.orders_fill_channel
             and settings.orders_status_channel
         ):
+            async def _on_manual_intervention(payload: Mapping[str, Any]) -> None:
+                if runner is None:
+                    return
+                try:
+                    runner.handle_manual_intervention(payload)
+                except Exception:
+                    LOGGER.debug(
+                        "Failed to handle manual intervention payload",
+                        exc_info=True,
+                    )
+
             pubsub = resources.pubsub_channel
             if pubsub is None:
                 pubsub = PubSubChannel(
@@ -1649,6 +1816,10 @@ def create_app(
                 strategy_repository=repository,
                 feedback_repository=resources.feedback_repository,
                 news_trade_execution_repository=news_trade_execution_repository,
+                manual_intervention_callback=_on_manual_intervention,
+                manual_detection_enabled=bool(
+                    getattr(settings, "dom_guardrails_manual_enabled", True)
+                ),
             )
             await orders_event_bridge.start()
             app.state.orders_event_bridge = orders_event_bridge

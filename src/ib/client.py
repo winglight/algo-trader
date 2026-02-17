@@ -122,6 +122,8 @@ LOGGER = logging.getLogger(__name__)
 
 CLIENT_ID_CONFLICT_CODES = {326}
 _AUTO_CLIENT_ID_RETRY_LIMIT = 15
+_COMPETING_LIVE_SESSION_ERROR_CODE = 10197
+_DISCONNECTED_LIVE_UPDATES_ERROR_CODE = 10182
 
 _MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089, 10092, 309}
 _ORDER_REJECTION_ERROR_CODES = {201}
@@ -553,6 +555,15 @@ class IBAsyncClient:
                 return True
 
         return False
+
+    @staticmethod
+    def _is_competing_live_session_error(code: int | None, message: Any) -> bool:
+        if code == _COMPETING_LIVE_SESSION_ERROR_CODE:
+            return True
+        lowered = str(message or "").lower()
+        if "competing live session" in lowered and "market data" in lowered:
+            return True
+        return "different ip address" in lowered and "trading tws session" in lowered
 
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
         """Fetch account summary information."""
@@ -1225,7 +1236,10 @@ class IBAsyncClient:
         end_value = _coerce_ib_datetime(end_datetime)
 
         async def subscribe(ib: IB) -> Any:
-            timeout = getattr(self._settings, "historical_timeout", 15.0)
+            timeout = max(
+                5.0,
+                float(getattr(self._settings, "historical_timeout", 60.0) or 60.0),
+            )
             request = self._call_async_with_timeout(
                 ib.reqHistoricalDataAsync,
                 contract,
@@ -1241,19 +1255,26 @@ class IBAsyncClient:
 
         bars: Any | None = None
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 bars = await self._run_with_ib_async(subscribe)
                 break
             except asyncio.TimeoutError as exc:
                 last_exc = exc
-                if attempt == 1:
+                if attempt == 2:
                     raise IBMarketDataError("Failed to subscribe to historical bars") from exc
+                try:
+                    await self.reconnect(reason="historical_bars_timeout")
+                except Exception:
+                    LOGGER.debug(
+                        "Reconnect attempt after historical bar timeout failed",
+                        exc_info=True,
+                    )
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
             except Exception as exc:  # pragma: no cover - network failure
                 last_exc = exc
-                if attempt == 1:
+                if attempt == 2:
                     raise IBMarketDataError("Failed to subscribe to historical bars") from exc
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
@@ -2197,11 +2218,12 @@ class IBAsyncClient:
             try:
                 # For async functions, we can call them directly since we're already in an async context
                 return await func(ib)
-            except ConnectionError as exc:
+            except (ConnectionError, asyncio.TimeoutError) as exc:
                 last_exc = exc
                 LOGGER.warning(
-                    "IB call failed due to connection error; reconnecting (attempt %s)",
+                    "IB async call failed; reconnecting (attempt %s, error=%s)",
                     attempt + 1,
+                    type(exc).__name__,
                 )
                 reason = f"async_call_failure:{getattr(func, '__name__', 'async_call')}"
                 await self.reconnect(reason=reason)
@@ -2232,6 +2254,20 @@ class IBAsyncClient:
                 LOGGER.warning("IB disconnected or data lost (code %s): %s", code, msg)
                 asyncio.create_task(
                     self._schedule_reconnect(reason=f"ib_error_{code}")
+                )
+            elif code == _DISCONNECTED_LIVE_UPDATES_ERROR_CODE:
+                LOGGER.warning("IB live update request disconnected (code %s): %s", code, msg)
+                asyncio.create_task(
+                    self._schedule_reconnect(reason=f"ib_error_{code}")
+                )
+            elif self._is_competing_live_session_error(code, msg):
+                LOGGER.error(
+                    "IB competing live session detected (code %s): %s; scheduling reconnect",
+                    code,
+                    msg,
+                )
+                asyncio.create_task(
+                    self._schedule_reconnect(reason="ib_competing_live_session")
                 )
             elif code == 1101:
                 # Connectivity restored; rely on ping loop to verify

@@ -15,7 +15,7 @@ import time
 from types import ModuleType
 from typing import Any, AsyncIterator, Iterable, Mapping, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -51,11 +51,20 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
+from src.strategy_service.strategy_command_service import StrategyCommandService
+from src.llm import (
+    LlmProviderConfig,
+    LlmPromptTemplate,
+    LlmService,
+    LlmLogEntry,
+    default_prompt_templates,
+)
 from src.common.market_data.api import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
 from src.database import StrategyFeedbackRepository
+from src.server.security import AuthenticatedUser, get_current_user
 from src.server.logs import LogReader, LogEntry
 from src.strategies.candle import CandleSubscriptionStrategy
 from src.strategies.dom import DOMSubscriptionStrategy
@@ -371,6 +380,40 @@ class ScreenerAiConfigUpdatePayload(BaseModel):
     config: ScreenerAiConfigPayload
 
 
+class LlmProviderConfigPayload(BaseModel):
+    url: str = Field(default="", description="Unified LLM API URL")
+    token: str = Field(default="", description="Unified LLM API token")
+    model: str = Field(default="gpt-4o-mini", description="Model name")
+    timeout_seconds: int = Field(default=90, ge=1, le=600, description="Request timeout")
+    is_new_session: bool = Field(default=True, description="Whether to start a new upstream session")
+
+
+class LlmProviderConfigUpdatePayload(BaseModel):
+    config: LlmProviderConfigPayload
+
+
+class LlmPromptTemplatePayload(BaseModel):
+    id: str
+    module: str
+    name: str
+    template: str
+    description: str | None = None
+    output_schema_hint: str | None = None
+    enabled: bool = True
+    updated_at: str | None = None
+
+
+class LlmPromptTemplateUpdatePayload(BaseModel):
+    templates: list[LlmPromptTemplatePayload] = Field(default_factory=list)
+
+
+class LlmRunPayload(BaseModel):
+    module: str
+    template_id: str | None = None
+    variables: dict[str, Any] = Field(default_factory=dict)
+    request_id: str | None = None
+
+
 class ScreenerAiGeneratePayload(BaseModel):
     user_input: str = Field(..., description="Natural language input from user")
     images: list[str] = Field(
@@ -418,6 +461,16 @@ def _serialize_screener_ai_config(config: ScreenerAiConfig) -> dict[str, Any]:
     }
 
 
+def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, Any]:
+    return {
+        "url": config.url,
+        "token": config.token,
+        "model": config.model,
+        "timeout_seconds": int(config.timeout_seconds),
+        "is_new_session": bool(config.is_new_session),
+    }
+
+
 def _serialize_screener_ai_log(entry: ScreenerAiLogEntry) -> dict[str, Any]:
     return {
         "id": entry.id,
@@ -431,6 +484,26 @@ def _serialize_screener_ai_log(entry: ScreenerAiLogEntry) -> dict[str, Any]:
     }
 
 
+def _serialize_llm_log(entry: LlmLogEntry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "timestamp": entry.timestamp.isoformat(),
+        "module": entry.module,
+        "template_id": entry.template_id,
+        "status": entry.status,
+        "duration_ms": entry.duration_ms,
+        "request_payload": entry.request_payload,
+        "response_payload": entry.response_payload,
+        "error": entry.error,
+        "model": entry.model,
+        "request_id": entry.request_id,
+    }
+
+
+def _serialize_llm_template(entry: LlmPromptTemplate) -> dict[str, Any]:
+    return entry.to_payload()
+
+
 async def _watchlist_snapshot_payload(
     repository: WatchlistRepository,
 ) -> dict[str, Any]:
@@ -438,8 +511,135 @@ async def _watchlist_snapshot_payload(
     return {"groups": [_serialize_watchlist_group(group) for group in groups]}
 
 
+@router.get("/llm/config", summary="Fetch unified LLM provider configuration")
+async def get_llm_provider_config(request: Request) -> dict[str, Any]:
+    store = _get_llm_config_store(request, required=True)
+    config = store.get_config()
+    return {
+        "config": _serialize_llm_provider_config(config),
+        "updated_at": store.updated_at,
+    }
+
+
+@router.put("/llm/config", summary="Update unified LLM provider configuration")
+async def update_llm_provider_config(
+    payload: LlmProviderConfigUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    store = _get_llm_config_store(request, required=True)
+    existing = store.get_config()
+    raw_token = payload.config.token.strip()
+    token = raw_token if raw_token else existing.token
+    config = LlmProviderConfig(
+        url=payload.config.url.strip(),
+        token=token,
+        model=payload.config.model.strip() or "gpt-4o-mini",
+        timeout_seconds=max(int(payload.config.timeout_seconds), 1),
+        is_new_session=bool(payload.config.is_new_session),
+    )
+    saved, updated_at = await store.save_config(config)
+    return {"config": _serialize_llm_provider_config(saved), "updated_at": updated_at}
+
+
+@router.get("/llm/templates", summary="List unified LLM prompt templates")
+async def list_llm_templates(request: Request) -> dict[str, Any]:
+    store = _get_llm_template_store(request, required=True)
+    templates = store.list_templates()
+    if not templates:
+        templates = default_prompt_templates()
+    return {
+        "templates": [_serialize_llm_template(entry) for entry in templates],
+        "updated_at": store.updated_at,
+    }
+
+
+@router.put("/llm/templates", summary="Update unified LLM prompt templates")
+async def update_llm_templates(
+    payload: LlmPromptTemplateUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    store = _get_llm_template_store(request, required=True)
+    now = datetime.now(timezone.utc).isoformat()
+    templates: list[LlmPromptTemplate] = []
+    for item in payload.templates:
+        template = LlmPromptTemplate(
+            id=item.id.strip(),
+            module=item.module.strip().lower(),
+            name=item.name.strip(),
+            template=item.template,
+            description=item.description,
+            output_schema_hint=item.output_schema_hint,
+            enabled=bool(item.enabled),
+            updated_at=item.updated_at or now,
+        )
+        templates.append(template)
+    saved, updated_at = await store.save_templates(templates)
+    return {
+        "templates": [_serialize_llm_template(entry) for entry in saved],
+        "updated_at": updated_at,
+    }
+
+
+@router.get("/llm/logs", summary="List unified LLM request logs")
+async def list_llm_logs(
+    request: Request,
+    limit: int = Query(20, ge=1, le=200),
+    day: date | None = Query(
+        None, description="Optional local date filter in YYYY-MM-DD format"
+    ),
+    module: str | None = Query(None, description="Optional module filter"),
+    template_id: str | None = Query(None, description="Optional template id filter"),
+) -> dict[str, Any]:
+    store = _get_llm_log_store(request, required=True)
+    selected_day = day or datetime.now().astimezone().date()
+    entries = store.fetch_recent(
+        limit=limit,
+        day=selected_day,
+        module=module,
+        template_id=template_id,
+    )
+    return {
+        "items": [_serialize_llm_log(entry) for entry in entries],
+        "total": len(entries),
+        "day": selected_day.isoformat(),
+    }
+
+
+@router.post("/llm/run", summary="Run a unified LLM prompt")
+async def run_llm_prompt(payload: LlmRunPayload, request: Request) -> dict[str, Any]:
+    service = _get_llm_service(request, required=True)
+    module = payload.module.strip().lower()
+    if not module:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "module is required")
+    result = await service.run(
+        module=module,
+        template_id=payload.template_id,
+        variables=payload.variables,
+        request_id=payload.request_id,
+    )
+    return {
+        "ok": result.ok,
+        "text": result.text,
+        "json": result.json_payload,
+        "error": result.error,
+        "duration_ms": result.duration_ms,
+        "model": result.model,
+        "log_id": result.log_id,
+    }
+
+
 @router.get("/screener/ai/config", summary="Fetch Screener AI configuration")
 async def get_screener_ai_config(request: Request) -> dict[str, Any]:
+    llm_store = _get_llm_config_store(request, required=False)
+    if llm_store is not None:
+        config = llm_store.get_config()
+        return {
+            "config": {
+                **_serialize_llm_provider_config(config),
+                "attach_filter_list_file": False,
+            },
+            "updated_at": llm_store.updated_at,
+        }
     store = _get_screener_ai_config_store(request, required=True)
     config = store.get_config()
     return {
@@ -453,6 +653,26 @@ async def update_screener_ai_config(
     payload: ScreenerAiConfigUpdatePayload,
     request: Request,
 ) -> dict[str, Any]:
+    llm_store = _get_llm_config_store(request, required=False)
+    if llm_store is not None:
+        existing = llm_store.get_config()
+        raw_token = payload.config.token.strip()
+        token = raw_token if raw_token else existing.token
+        config = LlmProviderConfig(
+            url=payload.config.url.strip(),
+            token=token,
+            model=payload.config.model.strip() or "gpt-4o-mini",
+            timeout_seconds=max(int(payload.config.timeout_seconds), 1),
+            is_new_session=bool(payload.config.is_new_session),
+        )
+        saved, updated_at = await llm_store.save_config(config)
+        return {
+            "config": {
+                **_serialize_llm_provider_config(saved),
+                "attach_filter_list_file": bool(payload.config.attach_filter_list_file),
+            },
+            "updated_at": updated_at,
+        }
     store = _get_screener_ai_config_store(request, required=True)
     existing = store.get_config()
     raw_token = payload.config.token.strip()
@@ -477,6 +697,19 @@ async def list_screener_ai_logs(
         None, description="Optional local date filter in YYYY-MM-DD format"
     ),
 ) -> dict[str, Any]:
+    llm_log_store = _get_llm_log_store(request, required=False)
+    if llm_log_store is not None:
+        selected_day = day or datetime.now().astimezone().date()
+        entries = llm_log_store.fetch_recent(
+            limit=limit,
+            day=selected_day,
+            module="screener",
+        )
+        return {
+            "items": [_serialize_llm_log(entry) for entry in entries],
+            "total": len(entries),
+            "day": selected_day.isoformat(),
+        }
     store = _get_screener_ai_log_store(request, required=True)
     selected_day = day or datetime.now().astimezone().date()
     entries = store.fetch_recent(limit=limit, day=selected_day)
@@ -496,6 +729,38 @@ async def generate_screener_ai_conditions(
     payload: ScreenerAiGeneratePayload,
     request: Request,
 ) -> StreamingResponse:
+    llm_service = _get_llm_service(request, required=False)
+    if llm_service is not None:
+        user_input = payload.user_input.strip()
+        if not user_input:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "User input is required")
+        metadata_payload: dict[str, Any] = {}
+        screener_service = _get_screener_service(request, required=False)
+        if screener_service is not None:
+            try:
+                metadata_payload = dict(await screener_service.get_metadata())
+            except Exception:
+                metadata_payload = {}
+
+        async def _llm_iterator() -> AsyncIterator[bytes]:
+            result = await llm_service.run(
+                module="screener",
+                variables={
+                    "user_input": user_input,
+                    "current_profile": payload.current_profile or {},
+                    "filter_definitions": metadata_payload.get("filterDefinitions", []),
+                },
+            )
+            if result.ok:
+                if result.text:
+                    yield f"{json.dumps({'type': 'delta', 'content': result.text}, ensure_ascii=False)}\n".encode("utf-8")
+                conditions = result.json_payload if isinstance(result.json_payload, Mapping) else None
+                yield f"{json.dumps({'type': 'result', 'raw_text': result.text or '', 'conditions': conditions}, ensure_ascii=False)}\n".encode("utf-8")
+            else:
+                yield f"{json.dumps({'type': 'error', 'message': result.error or 'Screener AI failed'}, ensure_ascii=False)}\n".encode("utf-8")
+
+        return StreamingResponse(_llm_iterator(), media_type="application/x-ndjson")
+
     service = _get_screener_ai_service(request, required=True)
     config_store = _get_screener_ai_config_store(request, required=True)
     user_input = payload.user_input.strip()
@@ -648,6 +913,13 @@ class StrategyModelTelemetry(BaseModel):
         default=None, serialization_alias="avgReturnRate"
     )
     win_rate: float | None = Field(default=None, serialization_alias="winRate")
+
+
+class StrategyIntentPayload(BaseModel):
+    intent: str = Field(..., description="Intent command, e.g. PAUSE_ENTRY/RESUME_ENTRY/FLATTEN")
+    params: dict[str, Any] = Field(default_factory=dict, description="Command parameters")
+    actor: dict[str, Any] = Field(default_factory=dict, description="Actor metadata for audit trail")
+    command_id: str | None = Field(default=None, description="Optional external command id")
 
 
 def _isoformat(value: datetime | None) -> str | None:
@@ -1046,6 +1318,37 @@ def _get_runtime_telemetry(request: Request) -> DomRuntimeTelemetryService | Non
     return getattr(request.app.state, "strategy_runtime_telemetry", None)
 
 
+def _get_command_service(request: Request, *, required: bool = True) -> StrategyCommandService | None:
+    service = getattr(request.app.state, "strategy_command_service", None)
+    if service is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Strategy command service unavailable"
+        )
+    return service
+
+
+def _assert_intent_authorized(
+    request: Request,
+    user: AuthenticatedUser,
+    intent: str,
+) -> None:
+    settings = getattr(request.app.state, "strategy_settings", None)
+    trader_roles = set(getattr(settings, "intent_trader_roles", ("trader", "trader_admin", "admin")))
+    admin_roles = set(getattr(settings, "intent_admin_roles", ("trader_admin", "admin")))
+    user_roles = set(user.roles or ())
+    if not user_roles.intersection(trader_roles):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role to execute strategy intents",
+        )
+    admin_only = {"FLATTEN", "LOCKOUT", "SET_COOLDOWN", "RESET"}
+    if intent in admin_only and not user_roles.intersection(admin_roles):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=f"Intent '{intent}' requires elevated role",
+        )
+
+
 def _get_repository(request: Request) -> StrategyRepository | None:
     return getattr(request.app.state, "strategy_repository", None)
 
@@ -1095,6 +1398,40 @@ def _get_screener_ai_service(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Screener AI service unavailable"
         )
+    return service
+
+
+def _get_llm_config_store(request: Request, *, required: bool = False):
+    store = getattr(request.app.state, "llm_config_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM config store unavailable"
+        )
+    return store
+
+
+def _get_llm_template_store(request: Request, *, required: bool = False):
+    store = getattr(request.app.state, "llm_template_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM template store unavailable"
+        )
+    return store
+
+
+def _get_llm_log_store(request: Request, *, required: bool = False):
+    store = getattr(request.app.state, "llm_log_store", None)
+    if store is None and required:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM log store unavailable"
+        )
+    return store
+
+
+def _get_llm_service(request: Request, *, required: bool = False) -> LlmService | None:
+    service = getattr(request.app.state, "llm_service", None)
+    if service is None and required:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "LLM service unavailable")
     return service
 
 
@@ -1354,6 +1691,76 @@ def _describe_runtime_strategy(
     return payload
 
 
+def _strategy_schedule_state(
+    strategy: BaseStrategy,
+    *,
+    moment: datetime | None = None,
+) -> dict[str, Any]:
+    if bool(getattr(strategy, "is_screener", False)) or getattr(strategy, "strategy_type", None) == "screener":
+        return {
+            "is_market_open": None,
+            "is_available_now": True,
+            "next_open_at": None,
+        }
+    runtime_config = getattr(strategy, "runtime_config", None)
+    schedule = getattr(runtime_config, "schedule", None)
+    now = moment or datetime.now(timezone.utc)
+    symbol = (
+        getattr(strategy, "symbol", None)
+        or getattr(runtime_config, "primary_symbol", None)
+    )
+    exchange = (
+        getattr(strategy, "exchange", None)
+        or getattr(runtime_config, "primary_exchange", None)
+    )
+    sec_type = (
+        getattr(strategy, "sec_type", None)
+        or getattr(runtime_config, "primary_sec_type", None)
+    )
+
+    if schedule is None:
+        return {
+            "is_market_open": None,
+            "is_available_now": None,
+            "next_open_at": None,
+        }
+
+    market_open = bool(
+        schedule.is_market_open(
+            now,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+    )
+    available_now = bool(
+        runtime_config.is_available(
+            now,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+    )
+    next_open_at: str | None = None
+    if not available_now:
+        next_active = schedule.next_active_at(
+            now,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+        if next_active is not None:
+            if next_active.tzinfo is None:
+                next_active = next_active.replace(tzinfo=timezone.utc)
+            next_open_at = next_active.astimezone(timezone.utc).isoformat()
+
+    return {
+        "is_market_open": market_open,
+        "is_available_now": available_now,
+        "next_open_at": next_open_at,
+    }
+
+
 async def _persist_registered_strategy(
     manager: StrategyManager,
     runner: StrategyRunner,
@@ -1415,7 +1822,14 @@ async def _persist_registered_strategy(
             message = str(exc)
             if not ignore_schedule and schedule.skip_weekends:
                 symbol = getattr(strategy.runtime_config, "primary_symbol", None)
-                if not schedule.is_market_open(moment, symbol=symbol):
+                exchange = getattr(strategy.runtime_config, "primary_exchange", None)
+                sec_type = getattr(strategy.runtime_config, "primary_sec_type", None)
+                if not schedule.is_market_open(
+                    moment,
+                    symbol=symbol,
+                    exchange=exchange,
+                    sec_type=sec_type,
+                ):
                     code = "auto_start_market_closed"
                     message = "当前不在交易时段，策略稍后会自动启动"
             elif not ignore_schedule and "outside configured schedule" in message:
@@ -1781,6 +2195,12 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         "active": strategy.active if strategy is not None else False,
         "enabled": strategy.enabled if strategy is not None else config_model.enabled,
     }
+    schedule_state: dict[str, Any] | None = None
+    if strategy is not None:
+        try:
+            schedule_state = _strategy_schedule_state(strategy)
+        except Exception:
+            schedule_state = None
 
     runtime_detail = {
         "id": record.id,
@@ -1790,6 +2210,8 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
         "trigger_count": config_model.trigger_count,
         "last_triggered_at": _isoformat(config_model.last_triggered_at),
     }
+    if schedule_state is not None:
+        runtime_detail["schedule_state"] = schedule_state
 
     return {
         "strategy": _describe_runtime_strategy(strategy, runtime_name, record.id),
@@ -2062,13 +2484,23 @@ async def start_strategy(
         await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
     except StrategyError as exc:
         detail = str(exc)
+        is_screener = bool(getattr(strategy, "is_screener", False)) or (
+            getattr(strategy, "strategy_type", None) == "screener"
+        )
         if not ignore_schedule:
             schedule = getattr(strategy.runtime_config, "schedule", None)
             moment = getattr(manager, "_clock", datetime.now)()
             skip_weekends = bool(getattr(schedule, "skip_weekends", False)) if schedule else False
-            if skip_weekends and schedule is not None:
+            if (not is_screener) and skip_weekends and schedule is not None:
                 symbol = getattr(strategy.runtime_config, "primary_symbol", None)
-                if not schedule.is_market_open(moment, symbol=symbol):
+                exchange = getattr(strategy.runtime_config, "primary_exchange", None)
+                sec_type = getattr(strategy.runtime_config, "primary_sec_type", None)
+                if not schedule.is_market_open(
+                    moment,
+                    symbol=symbol,
+                    exchange=exchange,
+                    sec_type=sec_type,
+                ):
                     detail = "当前不在交易时段，请稍后再试"
             elif "outside configured schedule" in detail:
                 detail = "当前不在策略允许的运行时间内，请稍后再试"
@@ -2151,6 +2583,39 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
         "message": f"Strategy '{runtime_name}' stopped successfully",
         "strategy": payload,
     }
+
+
+@router.post(
+    "/{strategy_id:int}/intent",
+    summary="Execute a strategy intent command",
+)
+async def execute_strategy_intent(
+    strategy_id: int,
+    payload: StrategyIntentPayload,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    command_service = _get_command_service(request, required=True)
+    record = await _require_strategy_record(repository, strategy_id)
+    runtime_name = record.name
+    try:
+        strategy = manager.get(runtime_name)
+    except StrategyRegistrationError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    intent = str(payload.intent or "").strip().upper()
+    _assert_intent_authorized(request, current_user, intent)
+    result = await command_service.execute(
+        strategy=strategy,
+        intent=intent,
+        params=payload.params,
+        actor={**payload.actor, "username": current_user.username, "roles": list(current_user.roles)},
+        command_id=payload.command_id,
+    )
+    response = result.as_dict()
+    response["strategy_db_id"] = strategy_id
+    return response
 
 
 @router.post(
@@ -2566,6 +3031,12 @@ async def get_strategy_runtime(
             status.HTTP_404_NOT_FOUND,
             detail=f"Strategy '{runtime_name}' is not currently running",
         )
+    schedule_state: dict[str, Any] | None = None
+    if strategy is not None:
+        try:
+            schedule_state = _strategy_schedule_state(strategy)
+        except Exception:
+            schedule_state = None
 
     runtime_snapshot: Mapping[str, Any] | None = None
     if refresh:
@@ -2659,6 +3130,38 @@ async def get_strategy_runtime(
     runtime_data.setdefault("runner_status", runner_status)
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
+    resources = _get_resources(request)
+    guardrail_snapshot: Mapping[str, Any] | None = None
+    if strategy is not None and resources is not None:
+        guardrails = getattr(resources, "guardrails", None)
+        describe_guardrails = getattr(guardrails, "describe_strategy", None)
+        if callable(describe_guardrails):
+            try:
+                payload = describe_guardrails(strategy)
+            except Exception:
+                payload = None
+            if isinstance(payload, Mapping):
+                guardrail_snapshot = dict(payload)
+                snapshot_payload["guardrail"] = guardrail_snapshot
+                summary_section = snapshot_payload.get("summary")
+                if isinstance(summary_section, Mapping):
+                    merged_summary = dict(summary_section)
+                    merged_summary["guardrail"] = guardrail_snapshot
+                    snapshot_payload["summary"] = merged_summary
+    if schedule_state is not None:
+        runtime_data["schedule_state"] = schedule_state
+        result["schedule_state"] = schedule_state
+        summary_section = snapshot_payload.get("summary")
+        if isinstance(summary_section, Mapping):
+            merged_summary = dict(summary_section)
+            if "next_open_at" not in merged_summary:
+                merged_summary["next_open_at"] = schedule_state.get("next_open_at")
+            snapshot_payload["summary"] = merged_summary
+        elif "next_open_at" in schedule_state:
+            snapshot_payload["summary"] = {
+                **summary_data,
+                "next_open_at": schedule_state.get("next_open_at"),
+            }
 
     runtime_snapshot_payload: dict[str, Any] | None = None
     if isinstance(runtime_snapshot, Mapping):

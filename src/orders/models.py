@@ -46,6 +46,8 @@ class TradeLogType(str, Enum):
 
     DAILY = "daily"
     WEEKLY = "weekly"
+    MONTHLY = "monthly"
+    YEARLY = "yearly"
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -411,6 +413,7 @@ class OrderQuery:
 
 
 
+@dataclass(slots=True)
 class TradeLogRecord(BaseModel):
     """Representation of a trade log row."""
 
@@ -438,6 +441,8 @@ class TradeLogRecord(BaseModel):
     next_mistake_to_avoid: str | None = None
     next_specific_actions: str | None = None
     weekly_affirmation: str | None = None
+    system_strategy_improvement: str | None = None
+    llm_log_id: str | None = None
 
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
         "user_id": "user_id",
@@ -464,6 +469,8 @@ class TradeLogRecord(BaseModel):
         "next_mistake_to_avoid": "next_mistake_to_avoid",
         "next_specific_actions": "next_specific_actions",
         "weekly_affirmation": "weekly_affirmation",
+        "system_strategy_improvement": "system_strategy_improvement",
+        "llm_log_id": "llm_log_id",
     }
 
     @classmethod

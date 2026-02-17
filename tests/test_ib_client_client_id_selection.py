@@ -117,3 +117,16 @@ def test_client_id_fallback_predicate_requires_conflict_signal() -> None:
         )
         is True
     )
+
+
+def test_competing_live_session_predicate_matches_code_or_message() -> None:
+    assert IBAsyncClient._is_competing_live_session_error(
+        10197, "No market data during competing live session"
+    )
+    assert IBAsyncClient._is_competing_live_session_error(
+        None, "Error 10197: No market data during competing live session"
+    )
+    assert IBAsyncClient._is_competing_live_session_error(
+        None, "Error 162: Trading TWS session is connected from a different IP address"
+    )
+    assert IBAsyncClient._is_competing_live_session_error(None, "client id already in use") is False

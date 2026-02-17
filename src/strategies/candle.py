@@ -2775,6 +2775,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         source_intervals = set(self._resolve_subscription_intervals())
         dated_candidates: list[tuple[datetime, str, Mapping[str, Any], bool]] = []
         saw_open_candidate = False
+        saw_relevant_candidate = False
         skip_reason: str | None = None
         skip_details: dict[str, Any] = {}
         for candidate in candidates:
@@ -2794,6 +2795,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         "source_intervals": list(source_intervals),
                     }
                     continue
+            saw_relevant_candidate = True
             source_seconds = _interval_seconds(interval_hint)
             if interval_hint is not None and target_token is not None:
                 if interval_hint != target_token and interval_hint not in target_intervals:
@@ -2901,6 +2903,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             dated_candidates.append((end_ts, interval_hint, candidate, candidate_is_snapshot))
 
         if not dated_candidates:
+            if saw_relevant_candidate:
+                self._mark_bar_stream_activity()
             if saw_open_candidate:
                 return
             try:
@@ -4291,6 +4295,28 @@ class CandleSubscriptionStrategy(BaseStrategy):
             # Require at least two full bars (or 120s) before declaring inactivity.
             threshold = max(threshold, interval_seconds * 2.0, 120.0)
         return threshold
+
+    # ------------------------------------------------------------------
+    def _mark_bar_stream_activity(self, *, seen_at: datetime | None = None) -> None:
+        """Mark the stream as alive when we receive relevant bar payloads."""
+        if seen_at is None:
+            seen_at = datetime.now(timezone.utc)
+        if seen_at.tzinfo is None:
+            seen_at = seen_at.replace(tzinfo=timezone.utc)
+        else:
+            seen_at = seen_at.astimezone(timezone.utc)
+        self._last_bar_received_at = seen_at
+        if self._bar_stream_missing or self._bar_stream_refresh_inflight:
+            self._bar_stream_missing = False
+            self._bar_stream_refresh_inflight = False
+            self._inactivity_recovery_next_attempt = 0.0
+            self._inactivity_recovery_backoff = 30.0
+            self._telemetry_update_phase_metrics(
+                self._PHASE_SUBSCRIPTION,
+                stream_status="active",
+                missing_stream=None,
+                last_bar_at=self._telemetry_format_value(seen_at),
+            )
 
     # ------------------------------------------------------------------
     def _restart_bar_listener(self) -> None:

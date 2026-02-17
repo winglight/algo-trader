@@ -6,7 +6,7 @@ import pytest
 
 from src.common.trade_update import TradeUpdate
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderFillRecord, OrderRecord
+from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus
 from src.orders.service import OrderExecutionService
 
 
@@ -56,10 +56,113 @@ async def test_record_order_fill_does_not_move_existing_exec_between_orders() ->
         },
     )
 
-    changed, _, tracked = await service._record_order_fill(order, update)
+    changed, _, tracked, belongs_to_other_order = await service._record_order_fill(order, update)
 
     assert changed is False
     assert tracked is True
+    assert belongs_to_other_order is True
+
+
+class _ApplyRepository(_FillRepository):
+    async def get_by_ib_order_id(self, ib_order_id: str):
+        return None
+
+    async def aggregate_fill_metrics(self, order_id: int):  # pragma: no cover - not used in this scenario
+        return None
+
+
+class _TerminalGuardRepository(_ApplyRepository):
+    async def insert_fill(self, record):  # pragma: no cover - guard
+        raise AssertionError("insert_fill should not be called for stale terminal orders")
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_ignores_state_when_fill_exec_belongs_to_other_order() -> None:
+    existing_fill = OrderFillRecord(
+        order_id=101,
+        exec_id="exec-1",
+        fill_time=datetime.now(timezone.utc),
+        quantity=1.0,
+        price=100.0,
+    )
+    service = OrderExecutionService(
+        repository=_ApplyRepository(existing_fill),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    # Avoid background flush task noise; this test validates in-memory prediction path.
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(id=202, symbol="MNQ", status=OrderStatus.SUBMITTED, quantity=1.0)
+    update = TradeUpdate(
+        ib_order_id="202",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "exec-1",
+                    "time": "20260210 12:00:00",
+                    "shares": 1,
+                    "price": 100.0,
+                    "symbol": "MNQ",
+                }
+            }
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.SUBMITTED
+    assert updated.filled_quantity in (None, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() -> None:
+    existing_fill = OrderFillRecord(
+        order_id=999,
+        exec_id="other-exec",
+        fill_time=datetime.now(timezone.utc),
+        quantity=1.0,
+        price=100.0,
+    )
+    service = OrderExecutionService(
+        repository=_TerminalGuardRepository(existing_fill),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=303,
+        symbol="MNQ",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        executed_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+        updated_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+    )
+    update = TradeUpdate(
+        ib_order_id="303",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "new-exec-for-other-order",
+                    "time": "20260217 07:00:00",
+                    "shares": 1,
+                    "price": 101.0,
+                    "symbol": "MNQ",
+                }
+            }
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.filled_quantity == 1.0
 
 
 def test_contextual_match_window_is_capped_to_hours() -> None:

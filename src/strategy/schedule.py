@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 import logging
 from typing import Iterable, List, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.common.market_data.history_chunks import is_index_future_symbol
+from src.common.market_hours import is_market_open, next_market_open
 
 __all__ = ["TimeWindow", "StrategySchedule", "StrategyRuntimeConfig"]
 
@@ -39,26 +39,6 @@ def _to_timezone(moment: datetime, tzinfo: ZoneInfo) -> datetime:
     if moment.tzinfo is None:
         return moment.replace(tzinfo=tzinfo)
     return moment.astimezone(tzinfo)
-
-
-def _is_cme_index_future_open(ny_moment: datetime) -> bool:
-    weekday = ny_moment.weekday()
-    current_time = ny_moment.time()
-    if weekday == 5:
-        return False
-    if weekday == 6:
-        return current_time >= time(18, 0)
-    if weekday == 4 and current_time >= time(17, 0):
-        return False
-    if weekday in {0, 1, 2, 3} and time(17, 0) <= current_time < time(18, 0):
-        return False
-    return True
-
-
-def _is_market_open_in_ny(ny_moment: datetime, symbol: str | None) -> bool:
-    if symbol and is_index_future_symbol(symbol):
-        return _is_cme_index_future_open(ny_moment)
-    return ny_moment.weekday() < 5
 
 
 def _coerce_time(value: time | str) -> time:
@@ -141,29 +121,91 @@ class StrategySchedule:
         self.windows.append(coerced)
         self.windows.sort(key=lambda item: item.start)
 
-    def is_active_at(self, moment: datetime, *, symbol: str | None = None) -> bool:
+    def is_active_at(
+        self,
+        moment: datetime,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        sec_type: str | None = None,
+    ) -> bool:
         """Return True if the strategy is allowed to run at *moment*."""
 
         tzinfo = self.get_tzinfo()
         moment = _to_timezone(moment, tzinfo)
         if self.skip_weekends:
-            if symbol and is_index_future_symbol(symbol):
-                ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
-                if not _is_market_open_in_ny(ny_moment, symbol):
-                    return False
-            else:
-                if moment.weekday() >= 5:
-                    return False
+            if not is_market_open(
+                _to_timezone(moment, _resolve_new_york_tzinfo()),
+                symbol=symbol,
+                exchange=exchange,
+                sec_type=sec_type,
+            ):                
+                return False
         current_time = moment.time()
         return any(window.contains(current_time) for window in self.windows)
 
-    def is_market_open(self, moment: datetime, *, symbol: str | None = None) -> bool:
+    def is_market_open(
+        self,
+        moment: datetime,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        sec_type: str | None = None,
+    ) -> bool:
         tzinfo = self.get_tzinfo()
         moment = _to_timezone(moment, tzinfo)
-        if symbol and is_index_future_symbol(symbol):
-            ny_moment = _to_timezone(moment, _resolve_new_york_tzinfo())
-            return _is_market_open_in_ny(ny_moment, symbol)
-        return moment.weekday() < 5
+        return is_market_open(
+            _to_timezone(moment, _resolve_new_york_tzinfo()),
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+
+    def next_market_open(
+        self,
+        moment: datetime,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        sec_type: str | None = None,
+    ) -> datetime:
+        tzinfo = self.get_tzinfo()
+        local_moment = _to_timezone(moment, tzinfo)
+        return next_market_open(
+            _to_timezone(local_moment, _resolve_new_york_tzinfo()),
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        )
+
+    def next_active_at(
+        self,
+        moment: datetime,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        sec_type: str | None = None,
+        lookahead: timedelta = timedelta(days=14),
+    ) -> datetime | None:
+        if self.is_active_at(
+            moment,
+            symbol=symbol,
+            exchange=exchange,
+            sec_type=sec_type,
+        ):
+            return moment
+        cursor = moment + timedelta(minutes=1)
+        deadline = moment + lookahead
+        while cursor <= deadline:
+            if self.is_active_at(
+                cursor,
+                symbol=symbol,
+                exchange=exchange,
+                sec_type=sec_type,
+            ):
+                return cursor
+            cursor += timedelta(minutes=1)
+        return None
 
     def describe(self) -> List[dict]:
         """Return a serializable description of the schedule."""
@@ -244,6 +286,8 @@ class StrategyRuntimeConfig:
     schedule: StrategySchedule = field(default_factory=StrategySchedule)
     timezone: str | None = DEFAULT_TIMEZONE
     primary_symbol: str | None = None
+    primary_exchange: str | None = None
+    primary_sec_type: str | None = None
     _tzinfo: ZoneInfo | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -255,7 +299,14 @@ class StrategyRuntimeConfig:
             self.schedule.set_timezone(self.timezone)
             self.timezone = self.schedule.timezone
 
-    def is_available(self, moment: datetime | None = None) -> bool:
+    def is_available(
+        self,
+        moment: datetime | None = None,
+        *,
+        symbol: str | None = None,
+        exchange: str | None = None,
+        sec_type: str | None = None,
+    ) -> bool:
         """Return True if the strategy may start at *moment* (default now)."""
 
         tzinfo = self.get_tzinfo()
@@ -265,7 +316,15 @@ class StrategyRuntimeConfig:
             moment = moment.replace(tzinfo=tzinfo)
         else:
             moment = moment.astimezone(tzinfo)
-        return self.schedule.is_active_at(moment, symbol=self.primary_symbol)
+        resolved_symbol = symbol if symbol is not None else self.primary_symbol
+        resolved_exchange = exchange if exchange is not None else self.primary_exchange
+        resolved_sec_type = sec_type if sec_type is not None else self.primary_sec_type
+        return self.schedule.is_active_at(
+            moment,
+            symbol=resolved_symbol,
+            exchange=resolved_exchange,
+            sec_type=resolved_sec_type,
+        )
 
     def update_schedule(
         self,
