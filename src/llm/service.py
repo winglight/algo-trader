@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -553,19 +554,25 @@ class LlmService:
         response_text: str | None = None
         json_payload: Any = None
         error_message: str | None = None
-        try:
-            response_text = await _request_chat_completion(
-                config=config,
-                prompt=prompt,
-                attachments=attachments,
-            )
-            if isinstance(response_text, str):
-                normalized_text = response_text.strip().lower()
-                if normalized_text in {"", "no response found"}:
-                    raise RuntimeError("No response found from upstream AI service")
-            json_payload = extract_json_payload(response_text)
-        except Exception as exc:  # noqa: BLE001
-            error_message = str(exc)
+        attempts = 2
+        for attempt in range(attempts):
+            try:
+                response_text = await _request_chat_completion(
+                    config=config,
+                    prompt=prompt,
+                    attachments=attachments,
+                )
+                if isinstance(response_text, str):
+                    normalized_text = response_text.strip().lower()
+                    if normalized_text in {"", "no response found"}:
+                        raise RuntimeError("No response found from upstream AI service")
+                json_payload = extract_json_payload(response_text)
+                error_message = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                error_message = str(exc)
+                if attempt < attempts - 1:
+                    await asyncio.sleep(0.5)
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         log_id = self._log_store.log_request(
