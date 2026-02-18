@@ -1949,8 +1949,15 @@ class OrderExecutionService:
     async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
         record = None
         perm_identifier = self._extract_perm_identifier(update)
+        perm_record: OrderRecord | None = None
+        if perm_identifier:
+            perm_record = await self._repository.get_by_ib_perm_id(perm_identifier)
+            if perm_record is not None:
+                record = perm_record
+        ib_identifier: str | None = None
         if update.ib_order_id is not None:
             identifier = str(update.ib_order_id)
+            ib_identifier = identifier
             record = await self._repository.get_by_ib_order_id(identifier)
             if record is not None:
                 update_client = self._normalise_identifier(update.client_order_id)
@@ -2155,8 +2162,65 @@ class OrderExecutionService:
                                 record = alternate
                     else:
                         record = None
-        if record is None and perm_identifier:
-            record = await self._repository.get_by_ib_perm_id(perm_identifier)
+        if (
+            perm_record is not None
+            and record is not None
+            and perm_record.id is not None
+            and record.id is not None
+            and perm_record.id != record.id
+        ):
+            LOGGER.warning(
+                "Prefer permId match over ib_order_id match (perm_id=%s ib_order_id=%s from=%s to=%s)",
+                perm_identifier,
+                ib_identifier,
+                record.id,
+                perm_record.id,
+                extra={
+                    "orders.perm_id": perm_identifier,
+                    "orders.ib_order_id": ib_identifier,
+                    "orders.reassigned_from": record.id,
+                    "orders.reassigned_to": perm_record.id,
+                },
+            )
+            if ib_identifier:
+                can_reassign = await self._can_reassign_ib_order_id(
+                    existing=record,
+                    target=perm_record,
+                    identifier=ib_identifier,
+                )
+                reuse_reason: str | None = None
+                if not can_reassign:
+                    reuse_reason = self._reuse_reassignment_reason(
+                        existing=record,
+                        target=perm_record,
+                        identifier=ib_identifier,
+                        target_perm_id=perm_identifier,
+                    )
+                    can_reassign = reuse_reason is not None
+                if can_reassign:
+                    try:
+                        await self._repository.update_fields(record.id, {"ib_order_id": None})
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed releasing conflicting ib_order_id %s from order %s while preferring permId %s",
+                            ib_identifier,
+                            record.id,
+                            perm_identifier,
+                        )
+                    else:
+                        try:
+                            await self._repository.update_fields(
+                                perm_record.id, {"ib_order_id": ib_identifier}
+                            )
+                        except Exception:  # pragma: no cover - defensive logging
+                            LOGGER.exception(
+                                "Failed assigning ib_order_id %s to permId-matched order %s",
+                                ib_identifier,
+                                perm_record.id,
+                            )
+            record = perm_record
+        elif record is None and perm_record is not None:
+            record = perm_record
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         if record is None:

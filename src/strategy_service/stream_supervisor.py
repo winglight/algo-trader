@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import random
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable, Mapping, Sequence
@@ -20,6 +21,7 @@ LOGGER = logging.getLogger(__name__)
 _RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 10.0
 
 _DEFAULT_API_BASE_URL = "http://localhost:8000"
+_INTERVAL_TOKEN = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -82,6 +84,27 @@ def _canonical_stream_name(value: str | None) -> str | None:
     if "tick" in lowered or "ticker" in lowered:
         return "ticker"
     return lowered
+
+
+def _interval_seconds(value: str | None) -> int | None:
+    token = _normalise_timeframe_token(value)
+    if token is None:
+        return None
+    matched = _INTERVAL_TOKEN.match(token)
+    if not matched:
+        return None
+    amount = int(matched.group(1))
+    unit = matched.group(2).lower()
+    factor = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+    }.get(unit)
+    if factor is None:
+        return None
+    return amount * factor
 
 
 @dataclass(slots=True)
@@ -176,8 +199,14 @@ class StrategyStreamSupervisor:
             )
             if not stream_data:
                 continue
+            inactivity_threshold = self._strategy_inactivity_threshold(
+                strategy, demands
+            )
             stale_streams = self._find_stale_streams(
-                expected_streams, stream_data, telemetry_snapshot
+                expected_streams,
+                stream_data,
+                telemetry_snapshot,
+                inactivity_threshold=inactivity_threshold,
             )
             if not stale_streams:
                 self._reset_state(strategy.name)
@@ -187,6 +216,7 @@ class StrategyStreamSupervisor:
                 stale_streams,
                 stream_data,
                 now=now,
+                inactivity_threshold=inactivity_threshold,
             )
 
     def _expected_streams(
@@ -228,6 +258,7 @@ class StrategyStreamSupervisor:
         demands: Iterable[StrategySubscriptionDemand],
         telemetry_snapshot: Mapping[str, Any],
     ) -> dict[str, StreamTelemetry]:
+        demand_items = tuple(demands)
         keys: list[str] = [strategy.name]
         identifier = getattr(strategy, "identifier", None)
         if identifier is not None:
@@ -236,7 +267,7 @@ class StrategyStreamSupervisor:
         interval = getattr(strategy, "interval", None) or getattr(strategy, "timeframe", None)
         if symbol and interval:
             keys.append(f"{strategy.name}:{str(symbol).strip().upper()}:{str(interval).strip()}")
-        for demand in demands:
+        for demand in demand_items:
             if demand.symbol and demand.timeframe:
                 interval_token = _normalise_timeframe_token(demand.timeframe)
                 if interval_token:
@@ -270,6 +301,24 @@ class StrategyStreamSupervisor:
             stream_map["bar"] = stream_map.pop("unknown")
         if fallback_key and "bar" not in stream_map and "unknown" in stream_map:
             stream_map["bar"] = StreamTelemetry(stream_map["unknown"].last_data_at, fallback_key)
+
+        # Candle strategies can receive frequent in-progress bars while emitting
+        # runtime telemetry data timestamps only on closed-bar dispatch. Reuse the
+        # strategy-local heartbeat to avoid false stale detection.
+        if (
+            "bar" in {stream for demand in demand_items for stream in demand.streams}
+            and (
+                "bar" not in stream_map
+                or stream_map.get("bar") is None
+                or stream_map["bar"].last_data_at is None
+            )
+        ):
+            strategy_last_bar = _parse_timestamp(
+                getattr(strategy, "_last_bar_received_at", None)
+                or getattr(strategy, "last_bar_received_at", None)
+            )
+            if strategy_last_bar is not None:
+                stream_map["bar"] = StreamTelemetry(strategy_last_bar, None)
         return stream_map
 
     def _find_stale_streams(
@@ -277,6 +326,8 @@ class StrategyStreamSupervisor:
         expected_streams: set[str],
         stream_data: Mapping[str, StreamTelemetry],
         telemetry_snapshot: Mapping[str, Any],
+        *,
+        inactivity_threshold: float,
     ) -> set[str]:
         now = datetime.now(timezone.utc)
         stale: set[str] = set()
@@ -285,12 +336,16 @@ class StrategyStreamSupervisor:
             last_at = entry.last_data_at if entry else None
             if last_at is None:
                 # Avoid flagging brand-new sessions too early
-                if not self._has_minimum_runtime(stream_data, telemetry_snapshot):
+                if not self._has_minimum_runtime(
+                    stream_data,
+                    telemetry_snapshot,
+                    inactivity_threshold=inactivity_threshold,
+                ):
                     continue
                 stale.add(stream)
                 continue
             inactive_seconds = max(0.0, (now - last_at).total_seconds())
-            if inactive_seconds >= self._inactivity_threshold:
+            if inactive_seconds >= inactivity_threshold:
                 stale.add(stream)
         return stale
 
@@ -298,6 +353,8 @@ class StrategyStreamSupervisor:
         self,
         stream_data: Mapping[str, StreamTelemetry],
         telemetry_snapshot: Mapping[str, Any],
+        *,
+        inactivity_threshold: float,
     ) -> bool:
         for entry in stream_data.values():
             if entry.telemetry_key is None:
@@ -309,11 +366,45 @@ class StrategyStreamSupervisor:
             if isinstance(summary, Mapping):
                 runtime_seconds = summary.get("runtime_seconds")
                 try:
-                    if float(runtime_seconds) < self._inactivity_threshold:
+                    if float(runtime_seconds) < inactivity_threshold:
                         return False
                 except (TypeError, ValueError):
                     continue
         return True
+
+    def _strategy_inactivity_threshold(
+        self,
+        strategy: BaseStrategy,
+        demands: Iterable[StrategySubscriptionDemand],
+    ) -> float:
+        threshold = self._inactivity_threshold
+        resolver = getattr(strategy, "_bar_inactivity_threshold_seconds", None)
+        if callable(resolver):
+            try:
+                resolved = float(resolver())
+                if resolved > 0:
+                    threshold = max(threshold, resolved)
+            except Exception:
+                LOGGER.debug(
+                    "Failed to read strategy inactivity threshold for %s",
+                    getattr(strategy, "name", "<unknown>"),
+                    exc_info=True,
+                )
+        max_interval_seconds = 0
+        for demand in demands:
+            if "bar" not in demand.streams:
+                continue
+            seconds = _interval_seconds(demand.timeframe)
+            if seconds is None:
+                continue
+            max_interval_seconds = max(max_interval_seconds, seconds)
+        if max_interval_seconds > 0:
+            threshold = max(
+                threshold,
+                float(max_interval_seconds) * 2.0,
+                120.0,
+            )
+        return threshold
 
     async def _recover_strategy(
         self,
@@ -322,6 +413,7 @@ class StrategyStreamSupervisor:
         stream_data: Mapping[str, StreamTelemetry],
         *,
         now: datetime,
+        inactivity_threshold: float,
     ) -> None:
         state = self._states.setdefault(strategy.name, RecoveryState())
         monotonic_now = asyncio.get_running_loop().time()
@@ -331,7 +423,7 @@ class StrategyStreamSupervisor:
             self._update_telemetry_metrics(strategy, state, stream_data)
             return
 
-        if self._should_restart(state, now):
+        if self._should_restart(state, now, inactivity_threshold=inactivity_threshold):
             restart_requested = await self._request_restart(strategy, state)
             if restart_requested:
                 self._update_telemetry_metrics(strategy, state, stream_data)
@@ -449,7 +541,13 @@ class StrategyStreamSupervisor:
 
         return False, "unknown_recovery_action"
 
-    def _should_restart(self, state: RecoveryState, now: datetime) -> bool:
+    def _should_restart(
+        self,
+        state: RecoveryState,
+        now: datetime,
+        *,
+        inactivity_threshold: float,
+    ) -> bool:
         if state.attempts >= self._recovery_max_attempts:
             return True
         if state.attempts <= 0:
@@ -457,7 +555,10 @@ class StrategyStreamSupervisor:
         if state.first_failure_at is None:
             return False
         elapsed = (now - state.first_failure_at).total_seconds()
-        restart_after = max(600.0, self._inactivity_threshold * self._recovery_max_attempts)
+        restart_after = max(
+            600.0,
+            inactivity_threshold * self._recovery_max_attempts,
+        )
         return elapsed >= restart_after
 
     async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> bool:

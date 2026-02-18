@@ -2528,7 +2528,11 @@ class MarketDataServiceClient:
             )
             log = LOGGER.warning if retryable else LOGGER.error
             log(
-                "Market data request error for %s %s: %s", method.upper(), path, exc
+                "Market data request error for %s %s [base_url=%s]: %s",
+                method.upper(),
+                path,
+                self._base_url or "<empty>",
+                exc,
             )
             raise MarketDataServiceUnavailable(
                 "Market data service request failed",
