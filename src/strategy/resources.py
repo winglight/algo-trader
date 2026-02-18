@@ -2676,6 +2676,61 @@ class StrategyMarketDataCoordinator:
                 message=str(exc),
             )
         except MarketDataServiceUnavailable as exc:
+            can_reuse_existing = (
+                previous_total > 0
+                and bool(previous_subscription_id)
+                and bool(desired_streams)
+                and (
+                    set(desired_streams).issubset(set(previous_active))
+                    or set(desired_streams).issubset(set(previous_counts.keys()))
+                )
+            )
+            if can_reuse_existing:
+                state.total = previous_total + 1
+                state.stream_counts.clear()
+                state.stream_counts.update(previous_counts)
+                for stream in demand.streams:
+                    state.stream_counts[stream] += 1
+                state.active_streams = previous_active or desired_streams
+                state.disabled_streams = set(desired_streams - state.active_streams)
+                state.channels.clear()
+                state.channels.update(previous_channels)
+                state.channels.update(desired_channels)
+                state.subscription_id = previous_subscription_id
+                state.subscribers = dict(subscribers_snapshot)
+                state.symbol_state = previous_symbol_state
+                state.dom_subscribers = list(previous_dom_subscribers)
+                state.ticker_subscribers = list(previous_ticker_subscribers)
+                state.bar_subscribers = list(previous_bar_subscribers)
+                timestamp = datetime.now(timezone.utc)
+                self._record_success_locked(strategy_id, timestamp)
+                self._record_subscription_status(
+                    strategy_id,
+                    symbol,
+                    timeframe,
+                    subscribed_at=timestamp,
+                )
+                LOGGER.warning(
+                    "Reused existing market data subscription %s for %s (%s) after transient unavailability: %s",
+                    previous_subscription_id,
+                    symbol,
+                    timeframe or "",
+                    exc,
+                    extra={
+                        "event": "strategy.market_data.subscription_reused",
+                        "strategy_id": strategy_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "reason": "unavailable_fallback",
+                    },
+                )
+                return StrategyMarketDataCoordinator.EnsureOutcome(
+                    success=True,
+                    cause_code="market_data/degraded_reuse",
+                    message=str(exc),
+                    subscription_id=previous_subscription_id,
+                )
+
             state.total = previous_total
             state.stream_counts.clear()
             state.stream_counts.update(previous_counts)

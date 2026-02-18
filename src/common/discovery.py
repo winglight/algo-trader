@@ -372,11 +372,23 @@ class ServiceEndpointResolver:
                 except Exception:
                     LOGGER.debug("Service discovery failed for %s", self._name, exc_info=True)
                     instance = None
-            self._current_url = build_service_url(
+            resolved_url = build_service_url(
                 instance,
                 metadata_keys=self._metadata_keys,
                 default=self._default_url,
             )
+            # Keep the last known good endpoint when discovery briefly misses.
+            # This prevents transient registry errors from flipping the resolver
+            # back to an unsuitable default URL (e.g. localhost in containers).
+            if (
+                instance is None
+                and self._current_url
+                and self._default_url
+                and self._current_url != self._default_url
+                and resolved_url == self._default_url
+            ):
+                return self._current_url
+            self._current_url = resolved_url
             return self._current_url
 
 
