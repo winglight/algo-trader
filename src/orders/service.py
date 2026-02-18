@@ -383,12 +383,34 @@ class OrderExecutionService:
         if existing_identifier is None or existing_identifier != identifier:
             return None
 
-        if target.status not in {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT}:
-            return None
-
         existing_account = self._normalize_account(existing.account)
         target_account = self._normalize_account(target.account)
         if existing_account and target_account and existing_account != target_account:
+            return None
+
+        existing_perm = self._normalise_identifier(existing.ib_perm_id)
+        target_perm = self._normalise_identifier(target_perm_id or target.ib_perm_id)
+        active_target_statuses = {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT}
+        terminal_statuses = {
+            OrderStatus.REJECTED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.FILLED,
+            OrderStatus.INACTIVE,
+        }
+        if target.status not in active_target_statuses:
+            # Filled updates can arrive before ib_order_id has been rebound to
+            # the new order; allow reassignment when permId confirms identity.
+            if not (target_perm is not None and target.status in terminal_statuses):
+                return None
+
+        existing_symbol = self._normalize_symbol_for_match(existing.symbol)
+        target_symbol = self._normalize_symbol_for_match(target.symbol)
+        if existing_symbol and target_symbol and existing_symbol != target_symbol:
+            if target.status in active_target_statuses:
+                return "symbol_mismatch_reuse"
+            return None
+        if existing.side is not None and target.side is not None and existing.side != target.side:
             return None
 
         existing_time = self._ensure_aware_datetime(
@@ -405,27 +427,31 @@ class OrderExecutionService:
             return None
         if existing_time is None or target_time is None:
             return None
-        # IB order ids are not globally unique across long horizons (e.g. gateway restart).
-        # Only allow reuse when the two records are near-simultaneous.
-        if abs((target_time - existing_time).total_seconds()) > 30:
-            return None
-
+        delta_seconds = (target_time - existing_time).total_seconds()
         existing_terminal = self._is_terminal_order_status(existing.status) or (
             existing.executed_at is not None
         )
-        if not existing_terminal:
+
+        # Standard near-simultaneous handoff path.
+        if abs(delta_seconds) <= 30:
+            if not existing_terminal:
+                return None
+            if existing_perm and target_perm and existing_perm != target_perm:
+                return "perm_mismatch_reuse"
             return None
 
-        existing_perm = self._normalise_identifier(existing.ib_perm_id)
-        target_perm = self._normalise_identifier(target_perm_id or target.ib_perm_id)
-        if existing_perm and target_perm and existing_perm != target_perm:
-            return "perm_mismatch_reuse"
-
-        existing_symbol = self._normalize_symbol_for_match(existing.symbol)
-        target_symbol = self._normalize_symbol_for_match(target.symbol)
-        if existing_symbol and target_symbol and existing_symbol != target_symbol:
-            if target.status in {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT}:
-                return "symbol_mismatch_reuse"
+        # Long-horizon IB order id recycling path: old order is terminal, and
+        # the new order has a different permId that confirms it is a new trade.
+        if (
+            delta_seconds > 30
+            and existing_terminal
+            and target_perm is not None
+            and (existing_perm is None or existing_perm != target_perm)
+            and existing_symbol
+            and target_symbol
+            and existing_symbol == target_symbol
+        ):
+            return "stale_terminal_ib_reuse_with_perm"
 
         return None
 
@@ -1976,6 +2002,7 @@ class OrderExecutionService:
                                 existing=record,
                                 target=candidate,
                                 identifier=identifier,
+                                target_perm_id=perm_identifier,
                             )
                             can_reassign = reuse_reason is not None
                         if not can_reassign:
@@ -2088,6 +2115,7 @@ class OrderExecutionService:
                                     existing=record,
                                     target=alternate,
                                     identifier=identifier,
+                                    target_perm_id=perm_identifier,
                                 )
                                 can_reassign = reuse_reason is not None
                             if not can_reassign:
@@ -2162,6 +2190,96 @@ class OrderExecutionService:
                                 record = alternate
                     else:
                         record = None
+        if (
+            record is not None
+            and record.id is not None
+            and ib_identifier
+        ):
+            context = self._extract_trade_match_context(update)
+            event_ts = self._ensure_aware_datetime(context.event_time) if context else None
+            matched_ts = self._ensure_aware_datetime(
+                record.executed_at or record.order_timestamp or record.created_at
+            )
+            if (
+                event_ts is not None
+                and matched_ts is not None
+                and abs((event_ts - matched_ts).total_seconds()) > 1800
+            ):
+                alternate = await self._match_order_by_context(update)
+                if (
+                    alternate is not None
+                    and alternate.id is not None
+                    and alternate.id != record.id
+                ):
+                    can_reassign = await self._can_reassign_ib_order_id(
+                        existing=record,
+                        target=alternate,
+                        identifier=ib_identifier,
+                    )
+                    reuse_reason: str | None = None
+                    if not can_reassign:
+                        reuse_reason = self._reuse_reassignment_reason(
+                            existing=record,
+                            target=alternate,
+                            identifier=ib_identifier,
+                            target_perm_id=perm_identifier,
+                        )
+                        can_reassign = reuse_reason is not None
+                    if not can_reassign:
+                        alternate_ts = self._ensure_aware_datetime(
+                            alternate.executed_at
+                            or alternate.order_timestamp
+                            or alternate.created_at
+                        )
+                        record_perm = self._normalise_identifier(record.ib_perm_id)
+                        alternate_perm = self._normalise_identifier(alternate.ib_perm_id)
+                        force_reassign = (
+                            alternate_ts is not None
+                            and abs((event_ts - alternate_ts).total_seconds()) <= 300
+                            and record_perm is None
+                            and (alternate_perm is not None or perm_identifier is None)
+                        )
+                        if force_reassign:
+                            can_reassign = True
+                            reuse_reason = "stale_ib_order_id_context_override"
+                    if can_reassign:
+                        LOGGER.warning(
+                            "Reassigned stale ib_order_id match to contextual order (ib_order_id=%s from=%s to=%s event_time=%s matched_time=%s)",
+                            ib_identifier,
+                            record.id,
+                            alternate.id,
+                            event_ts.isoformat(),
+                            matched_ts.isoformat(),
+                        )
+                        try:
+                            await self._repository.update_fields(
+                                record.id,
+                                {"ib_order_id": None},
+                            )
+                        except Exception:  # pragma: no cover - defensive logging
+                            LOGGER.exception(
+                                "Failed to release stale ib_order_id %s from order %s",
+                                ib_identifier,
+                                record.id,
+                            )
+                        else:
+                            try:
+                                await self._repository.update_fields(
+                                    alternate.id,
+                                    {"ib_order_id": ib_identifier},
+                                )
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed assigning ib_order_id %s to contextual order %s",
+                                    ib_identifier,
+                                    alternate.id,
+                                )
+                            else:
+                                alternate = (
+                                    await self._repository.get_by_id(alternate.id)
+                                    or alternate
+                                )
+                                record = alternate
         if (
             perm_record is not None
             and record is not None
@@ -2417,6 +2535,9 @@ class OrderExecutionService:
         if not isinstance(message, Mapping):
             return None
         candidates: list[Any] = []
+        top_level_perm = message.get("permId") or message.get("perm_id")
+        if top_level_perm not in (None, ""):
+            candidates.append({"permId": top_level_perm})
         fill_section = message.get("fill")
         if isinstance(fill_section, Mapping):
             exec_section = fill_section.get("execution")
@@ -4245,6 +4366,7 @@ class OrderExecutionService:
             event_time = event_time_raw.replace(tzinfo=timezone.utc)
         else:
             event_time = event_time_raw.astimezone(timezone.utc)
+        perm_identifier = self._extract_perm_identifier(update)
         incoming_ib = self._normalise_identifier(update.ib_order_id)
         current_ib = self._normalise_identifier(order.ib_order_id)
         if incoming_ib and incoming_ib != current_ib:
@@ -4263,6 +4385,7 @@ class OrderExecutionService:
                         existing=existing_order,
                         target=order,
                         identifier=incoming_ib,
+                        target_perm_id=perm_identifier,
                     )
                     can_reassign = reuse_reason is not None
                 if can_reassign and existing_order.id is not None:

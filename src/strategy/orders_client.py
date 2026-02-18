@@ -1294,7 +1294,11 @@ class StrategyOrderExecutor:
                 LOGGER.exception("Failed to record telemetry violation for %s", strategy.name)
 
         publisher = getattr(self, "_event_publisher", None)
-        if publisher is not None and "Projected position" not in message:
+        if (
+            publisher is not None
+            and "Projected position" not in message
+            and message != "Add-on orders are disabled while position is open"
+        ):
             try:
                 symbol = str(order.get("symbol")) if order.get("symbol") is not None else strategy.name
                 side = order.get("side")
