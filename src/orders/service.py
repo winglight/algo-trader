@@ -383,6 +383,9 @@ class OrderExecutionService:
         if existing_identifier is None or existing_identifier != identifier:
             return None
 
+        if target.status not in {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT}:
+            return None
+
         existing_account = self._normalize_account(existing.account)
         target_account = self._normalize_account(target.account)
         if existing_account and target_account and existing_account != target_account:
@@ -399,6 +402,12 @@ class OrderExecutionService:
             and target_time is not None
             and target_time + timedelta(seconds=5) < existing_time
         ):
+            return None
+        if existing_time is None or target_time is None:
+            return None
+        # IB order ids are not globally unique across long horizons (e.g. gateway restart).
+        # Only allow reuse when the two records are near-simultaneous.
+        if abs((target_time - existing_time).total_seconds()) > 30:
             return None
 
         existing_terminal = self._is_terminal_order_status(existing.status) or (

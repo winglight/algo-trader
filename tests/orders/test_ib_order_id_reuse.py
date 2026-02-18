@@ -25,7 +25,7 @@ def _order(**overrides) -> OrderRecord:
     return record
 
 
-def test_reuse_reason_allows_terminal_owner_with_perm_mismatch() -> None:
+def test_reuse_reason_rejects_terminal_owner_with_perm_mismatch_outside_reuse_window() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
     existing = _order(
@@ -48,10 +48,10 @@ def test_reuse_reason_allows_terminal_owner_with_perm_mismatch() -> None:
         identifier="14",
     )
 
-    assert reason == "perm_mismatch_reuse"
+    assert reason is None
 
 
-def test_reuse_reason_allows_terminal_owner_with_symbol_mismatch() -> None:
+def test_reuse_reason_rejects_terminal_owner_with_symbol_mismatch_outside_reuse_window() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
     existing = _order(
@@ -74,7 +74,33 @@ def test_reuse_reason_allows_terminal_owner_with_symbol_mismatch() -> None:
         identifier="99",
     )
 
-    assert reason == "symbol_mismatch_reuse"
+    assert reason is None
+
+
+def test_reuse_reason_allows_terminal_owner_with_perm_mismatch_inside_reuse_window() -> None:
+    service = _service()
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=22,
+        ib_order_id="15",
+        ib_perm_id="old-perm",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(seconds=10),
+    )
+    target = _order(
+        id=23,
+        ib_perm_id="new-perm",
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+
+    reason = service._reuse_reassignment_reason(
+        existing=existing,
+        target=target,
+        identifier="15",
+    )
+
+    assert reason == "perm_mismatch_reuse"
 
 
 def test_reuse_reason_rejects_non_terminal_existing_owner() -> None:
