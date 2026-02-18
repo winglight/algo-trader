@@ -888,6 +888,15 @@ class StrategyOrderExecutor:
         position_unavailable = False
         fallback_position_source: str | None = None
         unavailable_details: dict[str, Any] | None = None
+        risk_state_position: float | None = None
+
+        def _is_less_conservative_than_risk_state(candidate: float) -> bool:
+            if risk_state_position is None:
+                return False
+            state_abs = abs(float(risk_state_position))
+            if state_abs <= self._exit_position_epsilon:
+                return False
+            return abs(float(candidate)) + self._exit_position_epsilon < state_abs
 
         if risk_manager is not None:
             state = risk_manager.current_state(strategy_key)
@@ -905,6 +914,7 @@ class StrategyOrderExecutor:
                 realized = _coerce_float(state.get("realized_pnl"))
                 unrealized = _coerce_float(state.get("unrealized_pnl"))
                 floating_loss = _coerce_float(state.get("unrealized_pnl"))
+                risk_state_position = current_position
                 if floating_loss is not None:
                     floating_loss = min(floating_loss, 0.0)
                 loss_duration = _coerce_float(state.get("loss_duration"))
@@ -947,7 +957,7 @@ class StrategyOrderExecutor:
                     continue
                 if snapshot_value is not None:
                     try:
-                        current_position = float(snapshot_value)
+                        snapshot_position = float(snapshot_value)
                     except (TypeError, ValueError):  # pragma: no cover - defensive logging
                         LOGGER.exception(
                             "Snapshot position lookup returned non-numeric value for %s on %s",
@@ -955,6 +965,14 @@ class StrategyOrderExecutor:
                             candidate_symbol,
                         )
                         continue
+                    if _is_less_conservative_than_risk_state(snapshot_position):
+                        self.logger.warning(
+                            "Ignoring account snapshot position for %s on %s because it underestimates open exposure",
+                            strategy_name or strategy_key,
+                            candidate_symbol,
+                        )
+                        continue
+                    current_position = snapshot_position
                     position_source = "account_snapshot"
                     position_available = True
                     break
@@ -968,8 +986,13 @@ class StrategyOrderExecutor:
                 return float(result)
 
             try:
-                current_position = await _resolve_position(strategy_key, submission.symbol)
-                position_source = "position_provider"
+                provider_position = await _resolve_position(strategy_key, submission.symbol)
+                if _is_less_conservative_than_risk_state(provider_position):
+                    current_position = float(risk_state_position or 0.0)
+                    position_source = "risk_state"
+                else:
+                    current_position = provider_position
+                    position_source = "position_provider"
                 position_available = True
             except TypeError:
                 fallback_args = []
@@ -978,8 +1001,13 @@ class StrategyOrderExecutor:
                 fallback_args.append((submission.symbol,))
                 for args in fallback_args:
                     try:
-                        current_position = await _resolve_position(*args)
-                        position_source = "position_provider"
+                        provider_position = await _resolve_position(*args)
+                        if _is_less_conservative_than_risk_state(provider_position):
+                            current_position = float(risk_state_position or 0.0)
+                            position_source = "risk_state"
+                        else:
+                            current_position = provider_position
+                            position_source = "position_provider"
                         position_available = True
                         break
                     except Exception:  # pragma: no cover - defensive logging only

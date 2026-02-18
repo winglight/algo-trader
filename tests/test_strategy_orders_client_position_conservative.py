@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import pytest
+
+from src.common.orders import OrderSide
+from src.risk.strategy_manager import StrategyRiskDecision
+from src.strategy.base import BaseStrategy
+from src.strategy.orders_client import (
+    AsyncOrdersClient,
+    OrderSubmissionRequest,
+    StrategyOrderExecutor,
+)
+
+
+class _DummyRiskManager:
+    def __init__(self, net_position: float) -> None:
+        self._state = {"net_position": net_position, "realized_pnl": 0.0, "unrealized_pnl": 0.0}
+        self.last_request = None
+
+    def current_state(self, _strategy_id):
+        return dict(self._state)
+
+    def assess_order(self, _strategy_id, request):
+        self.last_request = request
+        return StrategyRiskDecision(permitted=True)
+
+
+@pytest.mark.asyncio
+async def test_risk_state_position_wins_when_snapshot_and_provider_underestimate() -> None:
+    strategy = BaseStrategy(name="Dom1")
+    strategy.identifier = 1
+    risk_manager = _DummyRiskManager(net_position=1.0)
+
+    async def _provider(_strategy_key, _symbol):
+        return 0.0
+
+    def _snapshot_lookup(_strategy_key, _symbol):
+        return 0.0
+
+    executor = StrategyOrderExecutor(
+        AsyncOrdersClient("http://127.0.0.1:8101"),
+        risk_manager=risk_manager,
+        position_provider=_provider,
+        position_snapshot_lookup=_snapshot_lookup,
+    )
+    submission = OrderSubmissionRequest(symbol="M2K", side=OrderSide.BUY, quantity=1.0)
+
+    permitted, reason = await executor._passes_risk(
+        strategy,
+        submission,
+        {"symbol": "M2K", "side": "BUY", "quantity": 1.0},
+    )
+
+    assert permitted is True
+    assert reason is None
+    assert risk_manager.last_request is not None
+    assert risk_manager.last_request.current_position == 1.0
+    assert risk_manager.last_request.position_source == "risk_state"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_position_used_when_it_is_more_conservative_than_risk_state() -> None:
+    strategy = BaseStrategy(name="Dom1")
+    strategy.identifier = 1
+    risk_manager = _DummyRiskManager(net_position=1.0)
+
+    def _snapshot_lookup(_strategy_key, _symbol):
+        return 2.0
+
+    executor = StrategyOrderExecutor(
+        AsyncOrdersClient("http://127.0.0.1:8101"),
+        risk_manager=risk_manager,
+        position_snapshot_lookup=_snapshot_lookup,
+    )
+    submission = OrderSubmissionRequest(symbol="M2K", side=OrderSide.BUY, quantity=1.0)
+
+    permitted, reason = await executor._passes_risk(
+        strategy,
+        submission,
+        {"symbol": "M2K", "side": "BUY", "quantity": 1.0},
+    )
+
+    assert permitted is True
+    assert reason is None
+    assert risk_manager.last_request is not None
+    assert risk_manager.last_request.current_position == 2.0
+    assert risk_manager.last_request.position_source == "account_snapshot"
