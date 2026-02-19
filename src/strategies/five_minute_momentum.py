@@ -265,7 +265,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "momentum_push_threshold": {
                 "type": "float",
                 "default": self.momentum_push_threshold,
-                "min": 0.0005,
+                "min": 0.0,
                 "max": 0.01,
                 "step": 0.0005,
                 "label": "Close vs EMA Push Threshold",
