@@ -27,6 +27,49 @@ class _EmptyRepository:
     pass
 
 
+class _FillReassignRepository:
+    def __init__(self, fill: OrderFillRecord, existing: OrderRecord, target: OrderRecord) -> None:
+        self._fill = fill
+        self._orders = {existing.id: existing, target.id: target}
+        self.move_calls: list[tuple[str, int]] = []
+
+    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
+        if exec_id == self._fill.exec_id:
+            return self._fill
+        return None
+
+    async def get_by_id(self, order_id: int):
+        return self._orders.get(order_id)
+
+    async def move_fill_to_order(self, exec_id: str, new_order_id: int):
+        if exec_id != self._fill.exec_id:
+            return None, None
+        previous = OrderFillRecord(
+            id=self._fill.id,
+            order_id=self._fill.order_id,
+            exec_id=self._fill.exec_id,
+            fill_time=self._fill.fill_time,
+            quantity=self._fill.quantity,
+            price=self._fill.price,
+            commission=self._fill.commission,
+            realized_pnl=self._fill.realized_pnl,
+            currency=self._fill.currency,
+            commission_currency=self._fill.commission_currency,
+            pnl_currency=self._fill.pnl_currency,
+            price_multiplier=self._fill.price_multiplier,
+            source_hash=self._fill.source_hash,
+            created_at=self._fill.created_at,
+        )
+        self._fill.order_id = new_order_id
+        self.move_calls.append((exec_id, new_order_id))
+        return previous, self._fill
+
+    async def update_fill_fields(self, exec_id: str, **_: object):
+        if exec_id == self._fill.exec_id:
+            return self._fill
+        return None
+
+
 @pytest.mark.asyncio
 async def test_record_order_fill_does_not_move_existing_exec_between_orders() -> None:
     existing_fill = OrderFillRecord(
@@ -208,3 +251,55 @@ def test_extract_execution_identifiers_only_uses_exec_id() -> None:
     identifiers = service._extract_execution_identifiers(update)
 
     assert identifiers == ("top-exec", "exec-1", "exec-2")
+
+
+@pytest.mark.asyncio
+async def test_record_order_fill_reassigns_existing_exec_when_target_has_broker_ids() -> None:
+    fill = OrderFillRecord(
+        order_id=448,
+        exec_id="exec-reassign",
+        fill_time=datetime(2026, 2, 18, 12, 15, 18, tzinfo=timezone.utc),
+        quantity=1.0,
+        price=6897.5,
+        commission=None,
+    )
+    existing = OrderRecord(
+        id=448,
+        symbol="MES",
+        status=OrderStatus.FILLED,
+        ib_order_id=None,
+        ib_perm_id=None,
+        created_at=datetime(2026, 2, 17, 14, 29, 9, tzinfo=timezone.utc),
+        executed_at=datetime(2026, 2, 18, 12, 15, 18, tzinfo=timezone.utc),
+    )
+    target = OrderRecord(
+        id=455,
+        symbol="MES",
+        status=OrderStatus.FILLED,
+        ib_order_id="13",
+        ib_perm_id="749055308",
+        created_at=datetime(2026, 2, 18, 12, 15, 17, tzinfo=timezone.utc),
+        executed_at=datetime(2026, 2, 18, 12, 15, 18, tzinfo=timezone.utc),
+    )
+    repository = _FillReassignRepository(fill, existing, target)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    async def _noop_refresh(*_: object, **__: object) -> None:
+        return None
+
+    service._refresh_order_metrics = _noop_refresh  # type: ignore[method-assign]
+
+    update = TradeUpdate(
+        ib_order_id="13",
+        message={"fill": {"execution": {"execId": "exec-reassign", "time": "20260218 12:15:18", "symbol": "MES"}}},
+    )
+
+    changed, _, tracked, belongs_to_other_order = await service._record_order_fill(target, update)
+
+    assert changed is True
+    assert tracked is True
+    assert belongs_to_other_order is False
+    assert repository.move_calls == [("exec-reassign", 455)]
