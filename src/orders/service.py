@@ -280,6 +280,20 @@ class OrderExecutionService:
         self._manual_sync_lock = asyncio.Lock()
         self._zombie_check_interval = 30.0
         self._zombie_age_threshold = 120.0
+        self._enable_local_metric_fallback = bool(
+            getattr(settings, "enable_local_metric_fallback", True)
+        )
+        self._fallback_futures_commission_per_contract = max(
+            float(
+                getattr(
+                    settings,
+                    "fallback_futures_commission_per_contract",
+                    0.62,
+                )
+                or 0.62
+            ),
+            0.0,
+        )
         max_age_seconds = max(
             float(getattr(settings, "max_unmatched_update_age_seconds", 0.0) or 0.0),
             0.0,
@@ -516,6 +530,89 @@ class OrderExecutionService:
             return "target_closer_to_fill_time"
 
         return None
+
+    def _extract_close_position_flag(self, order: OrderRecord, update: TradeUpdate) -> bool:
+        def _boolish(value: Any) -> bool | None:
+            if isinstance(value, bool):
+                return value
+            if value is None:
+                return None
+            text = str(value).strip().lower()
+            if text in {"1", "true", "yes", "on"}:
+                return True
+            if text in {"0", "false", "no", "off"}:
+                return False
+            return None
+
+        containers: list[Mapping[str, Any]] = []
+        if isinstance(update.message, Mapping):
+            containers.append(update.message)
+            metadata = update.message.get("metadata")
+            if isinstance(metadata, Mapping):
+                containers.append(metadata)
+        if isinstance(order.raw_payload, Mapping):
+            containers.append(order.raw_payload)
+            metadata = order.raw_payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                containers.append(metadata)
+        for container in containers:
+            flag = _boolish(container.get("close_position"))
+            if flag is not None:
+                return flag
+        return False
+
+    def _extract_entry_price_hint(self, order: OrderRecord, update: TradeUpdate) -> float | None:
+        candidates: list[Any] = []
+        if isinstance(update.message, Mapping):
+            candidates.extend(
+                [
+                    update.message.get("entry_price"),
+                    update.message.get("entry_price_hint"),
+                ]
+            )
+            metadata = update.message.get("metadata")
+            if isinstance(metadata, Mapping):
+                candidates.extend(
+                    [
+                        metadata.get("entry_price"),
+                        metadata.get("entry_price_hint"),
+                    ]
+                )
+        if isinstance(order.raw_payload, Mapping):
+            candidates.extend(
+                [
+                    order.raw_payload.get("entry_price"),
+                    order.raw_payload.get("entry_price_hint"),
+                ]
+            )
+            metadata = order.raw_payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                candidates.extend(
+                    [
+                        metadata.get("entry_price"),
+                        metadata.get("entry_price_hint"),
+                    ]
+                )
+        for value in candidates:
+            numeric = self._safe_float(value)
+            if numeric is not None and math.isfinite(numeric):
+                return numeric
+        return None
+
+    def _resolve_contract_multiplier(self, order: OrderRecord, update: TradeUpdate) -> float:
+        try:
+            metadata = update.message.get("contract") if isinstance(update.message, Mapping) else None
+            normalizer = PriceNormalizer()
+            ctx = normalizer.resolve(
+                order.symbol,
+                order.sec_type or "",
+                metadata if isinstance(metadata, Mapping) else None,
+            )
+            if ctx.scale and math.isfinite(float(ctx.scale)):
+                return float(ctx.scale)
+        except Exception:
+            pass
+        return 1.0
 
     async def _monitor_zombie_orders(self) -> None:
         """Periodically check for stuck orders that lack broker identifiers."""
@@ -5254,6 +5351,49 @@ class OrderExecutionService:
         if metrics_only and updates:
             allowed_metric_fields = {"commission", "realized_pnl", "unrealized_pnl", "pnl"}
             updates = {key: value for key, value in updates.items() if key in allowed_metric_fields}
+
+        if self._enable_local_metric_fallback and not metrics_only:
+            status_after = updates.get("status", order.status)
+            is_filled = status_after is OrderStatus.FILLED
+            is_future = (order.sec_type or "").strip().upper() == "FUT"
+            if is_filled and is_future:
+                filled_total = self._safe_float(
+                    updates.get("filled_quantity", order.filled_quantity)
+                )
+                if filled_total is not None and filled_total > 0:
+                    if "commission" not in updates and order.commission is None:
+                        per_contract = self._fallback_futures_commission_per_contract
+                        if per_contract > 0:
+                            updates["commission"] = per_contract * abs(filled_total)
+                    has_realized = ("realized_pnl" in updates) or (order.realized_pnl is not None)
+                    has_pnl = ("pnl" in updates) or (order.pnl is not None)
+                    if not has_realized and not has_pnl and self._extract_close_position_flag(order, update):
+                        entry_price = self._extract_entry_price_hint(order, update)
+                        exit_price = self._safe_float(
+                            updates.get(
+                                "avg_fill_price",
+                                order.avg_fill_price
+                                if order.avg_fill_price is not None
+                                else updates.get("fill_price", order.fill_price),
+                            )
+                        )
+                        if entry_price is not None and exit_price is not None:
+                            multiplier = self._resolve_contract_multiplier(order, update)
+                            side_hint = order.action or (order.side.value if order.side else "")
+                            side_text = str(side_hint).strip().upper()
+                            if side_text in {"SELL", "SLD"}:
+                                gross = (exit_price - entry_price) * abs(filled_total) * multiplier
+                            elif side_text in {"BUY", "BOT"}:
+                                gross = (entry_price - exit_price) * abs(filled_total) * multiplier
+                            else:
+                                gross = None
+                            if gross is not None and math.isfinite(gross):
+                                commission_value = self._safe_float(
+                                    updates.get("commission", order.commission)
+                                )
+                                realized = gross - (commission_value or 0.0)
+                                updates["realized_pnl"] = realized
+                                updates["pnl"] = realized
 
         if not updates:
             return order

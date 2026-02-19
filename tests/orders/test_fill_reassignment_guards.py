@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.common.trade_update import TradeUpdate
+from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus
 from src.orders.service import OrderExecutionService
@@ -25,6 +26,11 @@ class _FillRepository:
 
 class _EmptyRepository:
     pass
+
+
+class _MinimalApplyRepository:
+    async def get_by_ib_order_id(self, ib_order_id: str):
+        return None
 
 
 class _FillReassignRepository:
@@ -303,3 +309,40 @@ async def test_record_order_fill_reassigns_existing_exec_when_target_has_broker_
     assert tracked is True
     assert belongs_to_other_order is False
     assert repository.move_calls == [("exec-reassign", 455)]
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_local_metric_fallback_for_futures_close_position() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    service._resolve_contract_multiplier = lambda *_args, **_kwargs: 2.0  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=9001,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        raw_payload={"metadata": {"close_position": True, "entry_price": 25017.81}},
+    )
+    update = TradeUpdate(
+        ib_order_id="64",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=24957.25,
+        event_time=datetime.now(timezone.utc),
+        message={},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.commission == pytest.approx(0.62, abs=1e-9)
+    assert updated.realized_pnl == pytest.approx(-121.74, abs=0.02)
+    assert updated.pnl == pytest.approx(-121.74, abs=0.02)
