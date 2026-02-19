@@ -121,7 +121,7 @@ class PositionItem:
 LOGGER = logging.getLogger(__name__)
 
 CLIENT_ID_CONFLICT_CODES = {326}
-_AUTO_CLIENT_ID_RETRY_LIMIT = 15
+_AUTO_CLIENT_ID_RETRY_LIMIT = 2
 _COMPETING_LIVE_SESSION_ERROR_CODE = 10197
 _DISCONNECTED_LIVE_UPDATES_ERROR_CODE = 10182
 
@@ -300,9 +300,10 @@ class IBAsyncClient:
                 return
 
             self._settings.validate()
-            base_client_id = self._client_id
-            if base_client_id < 0:
-                base_client_id = self._settings.client_id
+            # Always anchor retries to configured base client id.
+            # Using the last successful id as the next base causes id drift
+            # and cross-service collisions (e.g. market-data drifting into orders ids).
+            base_client_id = self._settings.client_id
             candidate_queue: deque[int] = deque()
             seen_ids: set[int] = set()
 
@@ -314,6 +315,8 @@ class IBAsyncClient:
                 return True
 
             enqueue(base_client_id)
+            for fallback_client_id in self._settings.client_id_fallbacks:
+                enqueue(fallback_client_id)
 
             attempts: list[int] = []
             last_exc: Exception | None = None
