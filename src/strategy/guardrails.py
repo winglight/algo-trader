@@ -76,6 +76,7 @@ class StrategyGuardrailsConfig:
     partial_tp_enabled: bool = True
     partial_tp_levels_r: tuple[float, ...] = (1.0, 2.0)
     partial_tp_fractions: tuple[float, ...] = (0.5, 0.5)
+    manage_position_exits: bool = False
 
 
 class StrategyGuardrails:
@@ -121,7 +122,7 @@ class StrategyGuardrails:
                 self._log_block(strategy, blocked_reason, event)
                 continue
             filtered.append(order)
-        if not has_exit_order:
+        if self._config.manage_position_exits and not has_exit_order:
             synthetic_orders = self._build_position_management_orders(
                 strategy, event, state, now
             )

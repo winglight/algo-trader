@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 import pytest
 
@@ -12,6 +13,7 @@ from src.strategy_service.strategy_command_service import StrategyCommandService
 
 @dataclass
 class _DummyStrategy(BaseStrategy):
+    data_feed_mode: ClassVar[str] = "dom"
     symbol: str = "MES"
     position_value: float = 0.0
     reset_reasons: list[str] | None = None

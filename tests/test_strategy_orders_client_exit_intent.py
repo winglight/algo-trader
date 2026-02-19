@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pytest
+
+from src.strategy.base import BaseStrategy
+from src.strategy.orders_client import StrategyOrderExecutor
+
+
+class _DummyClient:
+    def __init__(self) -> None:
+        self.calls = []
+
+    async def submit_order(self, submission):
+        self.calls.append(submission)
+        return {"id": 1, "status": "Submitted"}
+
+
+@dataclass
+class _DummyStrategy(BaseStrategy):
+    use_risk_service_exit: bool = True
+
+
+@pytest.mark.asyncio
+async def test_exit_intent_delegates_to_risk_without_direct_submit() -> None:
+    strategy = _DummyStrategy(name="dom1")
+    delegated_payloads = []
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    client = _DummyClient()
+
+    async def _position_provider(_strategy_key, _symbol):
+        return 1.0
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MES",
+                "side": "SELL",
+                "quantity": 1,
+                "type": "MARKET",
+                "metadata": {"close_position": True, "exit_intent": "reverse_signal"},
+                "reason": "reverse_signal",
+            }
+        ],
+    )
+
+    assert len(delegated_payloads) == 1
+    assert delegated_payloads[0]["symbol"] == "MES"
+    assert delegated_payloads[0]["action"] == "reverse_signal"
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_exit_intent_falls_back_to_direct_submit_when_delegate_fails() -> None:
+    strategy = _DummyStrategy(name="dom1")
+
+    async def _recorder(_payload):
+        raise RuntimeError("boom")
+
+    client = _DummyClient()
+
+    async def _position_provider(_strategy_key, _symbol):
+        return 1.0
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MES",
+                "side": "SELL",
+                "quantity": 1,
+                "type": "MARKET",
+                "metadata": {"close_position": True, "exit_intent": "reverse_signal"},
+                "reason": "reverse_signal",
+            }
+        ],
+    )
+
+    assert len(client.calls) == 1

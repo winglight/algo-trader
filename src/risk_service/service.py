@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from typing import (
 
 from sqlalchemy.exc import IntegrityError
 
+from src.common.orders import OrderSide
 from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     SubscriptionEnsureResult,
@@ -140,6 +142,29 @@ class RiskPerformanceSnapshot:
     last_event_at: datetime | None
     tracked_metrics: Mapping[str, float]
     rule_metrics: Mapping[str, RulePerformance]
+
+
+@dataclass(slots=True)
+class ExitSymbolStats:
+    """Runtime counters for Exit Engine observability per symbol."""
+
+    strategy_signals_processed: int = 0
+    exit_price_updates: int = 0
+    risk_events: int = 0
+    triggered_orders: int = 0
+    intercepted_orders: int = 0
+    blocked_orders: int = 0
+
+
+@dataclass(slots=True)
+class StrategyTargetState:
+    """Latest per-strategy target position for one symbol."""
+
+    strategy_id: str
+    symbol: str
+    target_position: float
+    updated_at: datetime
+    action: str
 
 
 class RiskPerformanceTracker:
@@ -272,6 +297,17 @@ class RiskService:
             0.0, float(getattr(self.settings, "alert_dedup_seconds", 0.0) or 0.0)
         )
         self._alert_dedup_cache: dict[str, datetime] = {}
+        self._exit_symbol_stats: dict[str, ExitSymbolStats] = {}
+        self._exit_intents: deque[dict[str, Any]] = deque(
+            maxlen=max(100, self.settings.event_history_limit * 4)
+        )
+        self._exit_logs: deque[dict[str, Any]] = deque(
+            maxlen=max(100, self.settings.event_history_limit * 6)
+        )
+        self._exit_orders: deque[dict[str, Any]] = deque(
+            maxlen=max(100, self.settings.event_history_limit * 4)
+        )
+        self._strategy_targets: dict[tuple[str, str], StrategyTargetState] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -349,6 +385,357 @@ class RiskService:
         """Expose aggregated counters used for monitoring the service health."""
 
         return dict(self._subscription_metrics.snapshot())
+
+    def _stats_for_symbol(self, symbol: str | None) -> ExitSymbolStats:
+        key = self._normalize_symbol(symbol) or "UNKNOWN"
+        stats = self._exit_symbol_stats.get(key)
+        if stats is None:
+            stats = ExitSymbolStats()
+            self._exit_symbol_stats[key] = stats
+        return stats
+
+    def _append_exit_log(
+        self,
+        *,
+        symbol: str | None,
+        event: str,
+        level: str = "INFO",
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "symbol": self._normalize_symbol(symbol),
+            "event": event,
+            "level": level.upper(),
+            "details": dict(details or {}),
+        }
+        self._exit_logs.append(payload)
+
+    async def _aggregate_target_position(self, symbol: str) -> float:
+        normalized = self._normalize_symbol(symbol) or symbol
+        async with self._lock:
+            values = [
+                state.target_position
+                for (item_symbol, _), state in self._strategy_targets.items()
+                if item_symbol == normalized
+            ]
+        return float(sum(values))
+
+    async def _apply_target_position_intent(
+        self,
+        *,
+        symbol: str,
+        strategy_id: str,
+        target_position: float,
+        action: str,
+    ) -> None:
+        normalized_symbol = self._normalize_symbol(symbol) or symbol
+        async with self._lock:
+            self._strategy_targets[(normalized_symbol, strategy_id)] = StrategyTargetState(
+                strategy_id=strategy_id,
+                symbol=normalized_symbol,
+                target_position=float(target_position),
+                updated_at=datetime.now(timezone.utc),
+                action=action,
+            )
+        aggregate_target = await self._aggregate_target_position(normalized_symbol)
+        store = self._state_store
+        position = await store.get_position(normalized_symbol) if store is not None else None
+        current_position = position.quantity if position is not None else 0.0
+        if abs(current_position) <= self._exit_position_epsilon:
+            return
+
+        if math.copysign(1.0, current_position) == math.copysign(1.0, aggregate_target):
+            if abs(aggregate_target) >= abs(current_position):
+                return
+            reduce_qty = abs(current_position) - abs(aggregate_target)
+            if reduce_qty <= self._exit_position_epsilon:
+                return
+            side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
+            event = RiskEvent(
+                rule_id=f"target:{normalized_symbol}",
+                symbol=normalized_symbol,
+                message="Aggregated target requires position reduction",
+                level=RiskEventLevel.WARNING,
+                created_at=datetime.now(timezone.utc),
+                metrics={
+                    "current_position": float(current_position),
+                    "target_position": float(aggregate_target),
+                    "reduce_quantity": float(reduce_qty),
+                },
+                actions=(
+                    RiskAction(
+                        action=RiskActionType.REDUCE_POSITION,
+                        symbol=normalized_symbol,
+                        side=side,
+                        quantity=float(reduce_qty),
+                        description=f"target_reduce:{action}",
+                    ),
+                ),
+            )
+            await self._handle_events((event,))
+            return
+
+        side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
+        event = RiskEvent(
+            rule_id=f"target:{normalized_symbol}",
+            symbol=normalized_symbol,
+            message="Aggregated target requires flattening opposite exposure",
+            level=RiskEventLevel.WARNING,
+            created_at=datetime.now(timezone.utc),
+            metrics={
+                "current_position": float(current_position),
+                "target_position": float(aggregate_target),
+            },
+            actions=(
+                RiskAction(
+                    action=RiskActionType.CLOSE_POSITION,
+                    symbol=normalized_symbol,
+                    side=side,
+                    quantity=float(abs(current_position)),
+                    description=f"target_flatten:{action}",
+                ),
+            ),
+        )
+        await self._handle_events((event,))
+
+    @staticmethod
+    def _is_immediate_exit_intent(action: str) -> bool:
+        token = (action or "").strip().lower()
+        return token in {
+            "reverse_signal",
+            "reverse",
+            "close",
+            "close_position",
+            "flatten",
+            "exit",
+            "exit_now",
+        }
+
+    async def record_strategy_intent(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        symbol = self._normalize_symbol(str(payload.get("symbol") or ""))
+        strategy_id = payload.get("strategy_id")
+        action = str(payload.get("action") or payload.get("intent") or "unknown").strip()
+        strategy_token = str(strategy_id or "unknown").strip() or "unknown"
+        target_position_raw = payload.get("target_position")
+        if target_position_raw is None:
+            target_position_raw = payload.get("target")
+        target_position: float | None = None
+        if isinstance(target_position_raw, (int, float)):
+            target_position = float(target_position_raw)
+        normalised = {
+            "id": str(payload.get("id") or f"intent-{datetime.now(timezone.utc).timestamp()}"),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "symbol": symbol,
+            "strategy_id": strategy_id,
+            "action": action or "unknown",
+            "side": payload.get("side"),
+            "quantity": payload.get("quantity"),
+            "target_position": target_position,
+            "reason": payload.get("reason"),
+            "metadata": dict(payload.get("metadata") or {}),
+        }
+        async with self._lock:
+            self._exit_intents.append(normalised)
+            self._stats_for_symbol(symbol).strategy_signals_processed += 1
+        self._append_exit_log(
+            symbol=symbol,
+            event="strategy.intent.received",
+            details={
+                "strategy_id": strategy_id,
+                "action": normalised["action"],
+                "side": normalised["side"],
+                "quantity": normalised["quantity"],
+                "target_position": normalised["target_position"],
+            },
+        )
+        if symbol and target_position is not None and math.isfinite(target_position):
+            await self._apply_target_position_intent(
+                symbol=symbol,
+                strategy_id=strategy_token,
+                target_position=target_position,
+                action=action or "target_position",
+            )
+        if symbol and self._is_immediate_exit_intent(action):
+            store = self._state_store
+            position = await store.get_position(symbol) if store is not None else None
+            if position is None or abs(position.quantity) <= self._exit_position_epsilon:
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="strategy.intent.ignored",
+                    level="WARN",
+                    details={
+                        "strategy_id": strategy_id,
+                        "action": action,
+                        "reason": "position_flat_or_unavailable",
+                    },
+                )
+                return normalised
+            side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
+            event = RiskEvent(
+                rule_id=f"intent:{strategy_id or 'unknown'}:{symbol}",
+                symbol=symbol,
+                message="Strategy intent requested exit",
+                level=RiskEventLevel.WARNING,
+                created_at=datetime.now(timezone.utc),
+                metrics={
+                    "intent_action": action,
+                    "intent_quantity": float(abs(position.quantity)),
+                },
+                actions=(
+                    RiskAction(
+                        action=RiskActionType.CLOSE_POSITION,
+                        symbol=symbol,
+                        side=side,
+                        quantity=float(abs(position.quantity)),
+                        description=f"strategy_intent:{action}",
+                    ),
+                ),
+            )
+            await self._handle_events((event,))
+        return normalised
+
+    async def list_strategy_intents(
+        self,
+        *,
+        symbol: str | None = None,
+        limit: int | None = None,
+    ) -> Sequence[Mapping[str, Any]]:
+        normalized_symbol = self._normalize_symbol(symbol)
+        async with self._lock:
+            intents = list(self._exit_intents)
+        if normalized_symbol:
+            intents = [
+                item
+                for item in intents
+                if self._normalize_symbol(str(item.get("symbol") or "")) == normalized_symbol
+            ]
+        if limit is not None:
+            intents = intents[-max(1, int(limit)) :]
+        intents.reverse()
+        return tuple(intents)
+
+    async def exit_engine_summary(
+        self,
+        *,
+        symbol: str | None = None,
+        limit: int = 100,
+    ) -> Mapping[str, Any]:
+        normalized_symbol = self._normalize_symbol(symbol)
+        async with self._lock:
+            stats_map = {key: value for key, value in self._exit_symbol_stats.items()}
+            log_items = list(self._exit_logs)
+        if normalized_symbol:
+            stats_map = {
+                key: value
+                for key, value in stats_map.items()
+                if self._normalize_symbol(key) == normalized_symbol
+            }
+            log_items = [
+                item
+                for item in log_items
+                if self._normalize_symbol(str(item.get("symbol") or "")) == normalized_symbol
+            ]
+
+        active_rules = [rule for rule in self.engine.list_rules() if rule.enabled]
+        if normalized_symbol:
+            active_rules = [
+                rule
+                for rule in active_rules
+                if self._normalize_symbol(rule.symbol) == normalized_symbol
+            ]
+        symbols: list[str] = sorted(
+            {
+                self._normalize_symbol(rule.symbol) or ""
+                for rule in active_rules
+                if self._normalize_symbol(rule.symbol)
+            }
+            | {key for key in stats_map.keys() if key}
+        )
+
+        items: list[dict[str, Any]] = []
+        store = self._state_store
+        for key in symbols:
+            rule = next(
+                (
+                    item
+                    for item in active_rules
+                    if self._normalize_symbol(item.symbol) == key
+                    and (item.rule_type or "").lower() == "strategy_exit"
+                ),
+                None,
+            )
+            position = await store.get_position(key) if store is not None else None
+            price = await store.get_price(key) if store is not None else None
+            aggregate_target = await self._aggregate_target_position(key)
+            stats = stats_map.get(key) or ExitSymbolStats()
+            items.append(
+                {
+                    "symbol": key,
+                    "settings": {
+                        "rule_id": rule.id if rule is not None else None,
+                        "enabled": bool(rule.enabled) if rule is not None else False,
+                        "stop_loss_price": rule.stop_loss_price if rule is not None else None,
+                        "take_profit_price": rule.take_profit_price if rule is not None else None,
+                        "stop_loss_offset": rule.stop_loss_offset if rule is not None else None,
+                        "take_profit_offset": rule.take_profit_offset if rule is not None else None,
+                        "rule_type": rule.rule_type if rule is not None else None,
+                    },
+                    "runtime": {
+                        "position_qty": position.quantity if position is not None else 0.0,
+                        "aggregated_target_position": aggregate_target,
+                        "target_gap": (
+                            (position.quantity - aggregate_target) if position is not None else None
+                        ),
+                        "avg_cost": position.avg_cost if position is not None else None,
+                        "market_price": price.best_price() if price is not None else None,
+                        "daily_atr": (
+                            (price.daily_atr if price is not None else None)
+                            or (position.daily_atr if position is not None else None)
+                        ),
+                        "session_progress": (
+                            (price.session_progress if price is not None else None)
+                            or (position.session_progress if position is not None else None)
+                        ),
+                        "updated_at": (
+                            (price.timestamp.isoformat() if price and price.timestamp else None)
+                            or (
+                                position.updated_at.isoformat()
+                                if position and position.updated_at
+                                else None
+                            )
+                        ),
+                    },
+                    "stats": {
+                        "strategy_signals_processed": stats.strategy_signals_processed,
+                        "exit_price_updates": stats.exit_price_updates,
+                        "risk_events": stats.risk_events,
+                        "triggered_orders": stats.triggered_orders,
+                        "intercepted_orders": stats.intercepted_orders,
+                        "blocked_orders": stats.blocked_orders,
+                    },
+                }
+            )
+
+        if limit <= 0:
+            limit = 100
+        recent_logs = log_items[-limit:]
+        recent_logs.reverse()
+        recent_orders = list(self._exit_orders)[-limit:]
+        recent_orders.reverse()
+        recent_intents = await self.list_strategy_intents(
+            symbol=normalized_symbol, limit=limit
+        )
+        return {
+            "items": items,
+            "logs": recent_logs,
+            "orders": recent_orders,
+            "intents": list(recent_intents),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
         refresh_task = self._subscription_refresh_task
@@ -752,6 +1139,23 @@ class RiskService:
                             ) from exc
                     raise RiskRuleConflictError(rule.symbol, rule.id) from exc
             self.engine.upsert_rule(stored)
+            if (
+                self._normalize_symbol(stored.symbol)
+                and (stored.rule_type or "").lower() == "strategy_exit"
+            ):
+                self._stats_for_symbol(stored.symbol).exit_price_updates += 1
+                self._append_exit_log(
+                    symbol=stored.symbol,
+                    event="exit.settings.updated",
+                    details={
+                        "rule_id": stored.id,
+                        "stop_loss_price": stored.stop_loss_price,
+                        "take_profit_price": stored.take_profit_price,
+                        "stop_loss_offset": stored.stop_loss_offset,
+                        "take_profit_offset": stored.take_profit_offset,
+                        "enabled": stored.enabled,
+                    },
+                )
         self._request_market_data_refresh()
         return stored
 
@@ -982,6 +1386,19 @@ class RiskService:
 
         if not filtered:
             return
+
+        for event in filtered:
+            self._stats_for_symbol(event.symbol).risk_events += 1
+            self._append_exit_log(
+                symbol=event.symbol,
+                event="risk.event",
+                level=event.level.value,
+                details={
+                    "rule_id": event.rule_id,
+                    "message": event.message,
+                    "actions": [action.action.value for action in event.actions],
+                },
+            )
 
         metrics_snapshot: RiskPerformanceSnapshot | None = None
         async with self._lock:
@@ -1268,6 +1685,18 @@ class RiskService:
                 symbol = pending.submission.symbol
                 position = await self._state_store.get_position(symbol)
                 if position is None or abs(position.quantity) <= self._exit_position_epsilon:
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="exit.order.blocked",
+                        level="WARN",
+                        details={
+                            "rule_id": pending.event.rule_id,
+                            "reason": "position_flat_or_unavailable",
+                        },
+                    )
                     LOGGER.warning(
                         "Skipping risk close for %s; account position is flat or unavailable",
                         symbol,
@@ -1285,6 +1714,19 @@ class RiskService:
                     account=position.account if position is not None else None,
                 )
                 if not allowed:
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="exit.order.blocked",
+                        level="WARN",
+                        details={
+                            "rule_id": pending.event.rule_id,
+                            "reason": "cooldown",
+                            "dedup": dedup_source,
+                        },
+                    )
                     LOGGER.warning(
                         "Skipping risk close for %s; exit cooldown active",
                         symbol,
@@ -1298,7 +1740,7 @@ class RiskService:
                     )
                     continue
             try:
-                await client.submit_order(pending.submission)
+                response = await client.submit_order(pending.submission)
             except OrdersClientUnavailable:
                 LOGGER.warning(
                     "Orders service unavailable; will retry risk action | rule_id=%s action=%s symbol=%s quantity=%s",
@@ -1336,6 +1778,32 @@ class RiskService:
                 self._order_queue.appendleft(pending)
                 break
             else:
+                self._stats_for_symbol(pending.submission.symbol).triggered_orders += 1
+                order_id = response.get("id") if isinstance(response, Mapping) else None
+                order_status = response.get("status") if isinstance(response, Mapping) else None
+                self._exit_orders.append(
+                    {
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "symbol": pending.submission.symbol,
+                        "rule_id": pending.event.rule_id,
+                        "action": pending.action.action.value,
+                        "side": pending.submission.side.value,
+                        "quantity": pending.submission.quantity,
+                        "order_id": order_id,
+                        "status": order_status,
+                    }
+                )
+                self._append_exit_log(
+                    symbol=pending.submission.symbol,
+                    event="exit.order.submitted",
+                    details={
+                        "rule_id": pending.event.rule_id,
+                        "action": pending.action.action.value,
+                        "quantity": pending.submission.quantity,
+                        "order_id": order_id,
+                        "status": order_status,
+                    },
+                )
                 LOGGER.info(
                     "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
                     pending.event.rule_id,

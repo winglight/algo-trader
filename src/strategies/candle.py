@@ -149,7 +149,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     strategy_type: ClassVar[str] = "CandleSubscriptionStrategy"
     is_kline_strategy: ClassVar[bool] = True
     data_feed_mode: ClassVar[str] = "kline"
-    use_base_exit: ClassVar[bool] = True
+    use_base_exit: ClassVar[bool] = False
     _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
     _PHASE_AGGREGATION: ClassVar[str] = "aggregation"
     _PHASE_DISPATCH: ClassVar[str] = "dispatch"

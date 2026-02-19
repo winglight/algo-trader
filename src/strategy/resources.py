@@ -87,7 +87,12 @@ from src.common.market_data.api import (
 )
 from src.market_data.config import _coerce_supported_bar_timeframe
 from src.server.account import AccountServiceClient
-from src.server.risk import RiskServiceClient, RiskRuleCreatePayload, RiskRulePayload
+from src.server.risk import (
+    ExitIntentPayload,
+    RiskServiceClient,
+    RiskRuleCreatePayload,
+    RiskRulePayload,
+)
 from src.server.pricing import PriceNormalizer
 from src.common.orders import OrderSide
 from src.orders.models import OrderType
@@ -5361,6 +5366,13 @@ class StrategyServiceResources:
             evaluator_callable = (
                 risk_evaluator if callable(risk_evaluator) else None
             )
+            exit_intent_recorder = None
+            if self.risk_client is not None:
+                async def _record_exit_intent(payload: Mapping[str, Any]) -> None:
+                    data = ExitIntentPayload.model_validate(payload)
+                    await self.risk_client.create_exit_intent(data)
+
+                exit_intent_recorder = _record_exit_intent
             self.order_executor = StrategyOrderExecutor(
                 self.orders_client
                 if self.orders_client is not None
@@ -5380,6 +5392,7 @@ class StrategyServiceResources:
                 news_trade_execution_repository=self.news_trade_execution_repository,
                 exit_cooldown_seconds=getattr(settings, "exit_cooldown_seconds", 60.0),
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
+                exit_intent_recorder=exit_intent_recorder,
             )
         if (
             self.stop_handler is None

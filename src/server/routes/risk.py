@@ -10,6 +10,10 @@ from src.server.risk import (
     GlobalRiskSettingsPayload,
     GlobalRiskSettingsResponse,
     GlobalRiskStatusResponse,
+    ExitIntentPayload,
+    ExitIntentRecord,
+    ExitSettingsPayload,
+    ExitSummaryResponse,
     OrderEvaluationRequest,
     OrderEvaluationResponse,
     PositionEvaluationRequest,
@@ -256,6 +260,96 @@ async def list_risk_events(
     client = _get_risk_client(request)
     try:
         return await client.list_events(limit=limit)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/exit/summary",
+    response_model=ExitSummaryResponse,
+    summary="Get Exit Engine summary",
+)
+async def get_exit_summary(
+    request: Request,
+    symbol: str | None = Query(None),
+    limit: int | None = Query(100, ge=1, le=500),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ExitSummaryResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.exit_summary(symbol=symbol, limit=limit)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/exit/intents",
+    summary="List recent exit intents",
+)
+async def list_exit_intents(
+    request: Request,
+    symbol: str | None = Query(None),
+    limit: int | None = Query(100, ge=1, le=500),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        items = await client.list_exit_intents(symbol=symbol, limit=limit)
+        return {"items": list(items)}
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/exit/intents",
+    response_model=ExitIntentRecord,
+    summary="Record a strategy exit intent",
+)
+async def create_exit_intent(
+    payload: ExitIntentPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ExitIntentRecord:
+    client = _get_risk_client(request)
+    try:
+        return await client.create_exit_intent(payload)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/exit/settings",
+    summary="Upsert exit settings for one symbol",
+)
+async def upsert_exit_settings(
+    payload: ExitSettingsPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        result = await client.upsert_exit_settings(payload)
+        return {"item": result}
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
