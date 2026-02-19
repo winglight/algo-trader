@@ -175,6 +175,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._active_take_profit = None
         self._exit_dispatched = False
 
+    def _resolve_bar_source_interval(self, interval: str) -> str:
+        # Keep a single resilient upstream stream: derive all target frames from 1m.
+        _ = interval
+        return "1m"
+
     def _register_parameters(self) -> None:
         symbol_default = (self.symbol or "").upper()
         definitions: Dict[str, Dict[str, Any]] = {
