@@ -184,3 +184,27 @@ def test_contextual_match_window_is_capped_to_hours() -> None:
 
     assert windows
     assert max(windows) <= timedelta(hours=2)
+
+
+def test_extract_execution_identifiers_only_uses_exec_id() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="29",
+        message={
+            "execId": "top-exec",
+            "execution": {"execId": "exec-1", "permId": "749055353", "order_identifier": "29"},
+            "fill": {
+                "execution": {"execId": "exec-2", "permId": "749055353", "order_identifier": "29"},
+                "commissionReport": {"execId": "exec-2", "permId": "749055353"},
+            },
+            "status": {"permId": "749055353", "order_identifier": "29"},
+            "commissionReport": {"permId": "749055353"},
+        },
+    )
+
+    identifiers = service._extract_execution_identifiers(update)
+
+    assert identifiers == ("top-exec", "exec-1", "exec-2")
