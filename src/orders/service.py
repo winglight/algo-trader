@@ -455,6 +455,68 @@ class OrderExecutionService:
 
         return None
 
+    def _fill_reassignment_reason(
+        self,
+        *,
+        existing_order: OrderRecord,
+        target_order: OrderRecord,
+        fill_time: datetime | None,
+    ) -> str | None:
+        """Return a reason when an exec fill can be reassigned to another order."""
+
+        if existing_order.id is None or target_order.id is None:
+            return None
+        if existing_order.id == target_order.id:
+            return "same_order"
+
+        existing_symbol = self._normalize_symbol_for_match(existing_order.symbol)
+        target_symbol = self._normalize_symbol_for_match(target_order.symbol)
+        if existing_symbol and target_symbol and existing_symbol != target_symbol:
+            return None
+
+        if (
+            existing_order.side is not None
+            and target_order.side is not None
+            and existing_order.side != target_order.side
+        ):
+            return None
+
+        existing_account = self._normalize_account(existing_order.account)
+        target_account = self._normalize_account(target_order.account)
+        if existing_account and target_account and existing_account != target_account:
+            return None
+
+        existing_has_ids = bool(
+            self._normalise_identifier(existing_order.ib_order_id)
+            or self._normalise_identifier(existing_order.ib_perm_id)
+        )
+        target_has_ids = bool(
+            self._normalise_identifier(target_order.ib_order_id)
+            or self._normalise_identifier(target_order.ib_perm_id)
+        )
+        if target_has_ids and not existing_has_ids:
+            return "target_has_broker_ids_existing_missing"
+
+        if fill_time is None:
+            return None
+        fill_ts = self._ensure_aware_datetime(fill_time)
+        existing_time = self._ensure_aware_datetime(
+            existing_order.executed_at or existing_order.order_timestamp or existing_order.created_at
+        )
+        target_time = self._ensure_aware_datetime(
+            target_order.executed_at or target_order.order_timestamp or target_order.created_at
+        )
+        if fill_ts is None or existing_time is None or target_time is None:
+            return None
+
+        existing_delta = abs((fill_ts - existing_time).total_seconds())
+        target_delta = abs((fill_ts - target_time).total_seconds())
+        # Reassign only when the incoming order is materially closer in time.
+        if target_delta + 30.0 < existing_delta:
+            return "target_closer_to_fill_time"
+
+        return None
+
     async def _monitor_zombie_orders(self) -> None:
         """Periodically check for stuck orders that lack broker identifiers."""
         
@@ -2705,18 +2767,73 @@ class OrderExecutionService:
                 and existing.order_id is not None
                 and existing.order_id != order.id
             ):
-                LOGGER.warning(
-                    "Skipped cross-order fill reassignment for exec_id=%s (existing_order=%s incoming_order=%s)",
+                get_by_id = getattr(self._repository, "get_by_id", None)
+                existing_owner = (
+                    await get_by_id(existing.order_id)
+                    if callable(get_by_id)
+                    else None
+                )
+                reassignment_reason = (
+                    self._fill_reassignment_reason(
+                        existing_order=existing_owner,
+                        target_order=order,
+                        fill_time=fill.fill_time,
+                    )
+                    if existing_owner is not None
+                    else None
+                )
+                if reassignment_reason is None:
+                    LOGGER.warning(
+                        "Skipped cross-order fill reassignment for exec_id=%s (existing_order=%s incoming_order=%s)",
+                        fill.exec_id,
+                        existing.order_id,
+                        order.id,
+                        extra={
+                            "orders.previous_order_id": existing.order_id,
+                            "orders.new_order_id": order.id,
+                            "orders.exec_id": fill.exec_id,
+                        },
+                    )
+                    return False, stored_timestamp, fill_tracked, True
+
+                move_fill = getattr(self._repository, "move_fill_to_order", None)
+                if not callable(move_fill):
+                    LOGGER.warning(
+                        "Repository does not support fill reassignment; keeping existing owner (exec_id=%s existing_order=%s incoming_order=%s)",
+                        fill.exec_id,
+                        existing.order_id,
+                        order.id,
+                    )
+                    return False, stored_timestamp, fill_tracked, True
+
+                previous, moved = await move_fill(
                     fill.exec_id,
-                    existing.order_id,
                     order.id,
+                )
+                LOGGER.warning(
+                    "Reassigned existing fill to matched order (exec_id=%s from=%s to=%s reason=%s)",
+                    fill.exec_id,
+                    previous.order_id if previous is not None else existing.order_id,
+                    order.id,
+                    reassignment_reason,
                     extra={
-                        "orders.previous_order_id": existing.order_id,
-                        "orders.new_order_id": order.id,
                         "orders.exec_id": fill.exec_id,
+                        "orders.previous_order_id": previous.order_id if previous is not None else existing.order_id,
+                        "orders.new_order_id": order.id,
+                        "orders.reassign_reason": reassignment_reason,
                     },
                 )
-                return False, stored_timestamp, fill_tracked, True
+                if previous is not None and previous.order_id is not None:
+                    try:
+                        await self._refresh_order_metrics(previous.order_id)
+                    except Exception:
+                        LOGGER.warning(
+                            "Failed refreshing metrics for previous fill owner %s after reassignment",
+                            previous.order_id,
+                            exc_info=True,
+                        )
+                if moved is not None:
+                    stored_timestamp = self._ensure_aware_datetime(moved.fill_time) or stored_timestamp
 
             updates: dict[str, Any] = {}
             if fill.quantity is not None and existing.quantity is None:
