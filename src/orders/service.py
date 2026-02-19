@@ -3840,9 +3840,20 @@ class OrderExecutionService:
         return tuple(candidates)
 
     def _extract_execution_identifiers(self, update: TradeUpdate) -> tuple[str, ...]:
+        """Return stable execution ids used for exec-level de-dup/matching.
+
+        Intentionally excludes ``permId``/``order_identifier`` to avoid cache
+        collisions across reused broker order ids.
+        """
         keys: list[str] = []
         message = update.message if isinstance(update.message, Mapping) else None
         candidates: list[Any] = []
+        if message:
+            top_exec_id = message.get("execId")
+            if top_exec_id not in (None, "", 0):
+                text = str(top_exec_id).strip()
+                if text and text not in keys:
+                    keys.append(text)
         if message:
             execution = message.get("execution")
             if isinstance(execution, Mapping):
@@ -3862,7 +3873,7 @@ class OrderExecutionService:
             if isinstance(commission_report, Mapping):
                 candidates.append(commission_report)
         for container in candidates:
-            for field in ("execId", "permId", "order_identifier"):
+            for field in ("execId",):
                 value = container.get(field)
                 if value in (None, "", 0):
                     continue
