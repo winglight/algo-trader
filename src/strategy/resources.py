@@ -120,7 +120,7 @@ __all__ = [
 LOGGER = logging.getLogger(__name__)
 
 _MARKET_DATA_OWNER_ID = "strategy-service"
-_MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 5.0
+_MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 20.0
 
 _FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
 
@@ -205,12 +205,13 @@ def _resolve_market_data_subscription_timeout(value: Any) -> float:
 
 
 def _build_market_data_subscription_retry_policy() -> RetryPolicy:
-    # Strategy service already retries in background; keep per-attempt latency short.
+    # Market-data subscription can temporarily stall while IB reconnects.
+    # Use a small bounded retry window instead of failing on the first timeout.
     return RetryPolicy(
-        max_attempts=1,
-        initial_delay=0.0,
-        backoff_multiplier=1.0,
-        max_delay=0.0,
+        max_attempts=3,
+        initial_delay=0.5,
+        backoff_multiplier=2.0,
+        max_delay=2.0,
     )
 
 
