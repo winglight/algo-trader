@@ -1162,8 +1162,11 @@ class OrderExecutionService:
         client = await self._ensure_ib_client()
         updates: list[TradeUpdate] = []
 
+        # Manual sync with include_stale=True is expected to backfill historical
+        # fills/metrics; do not truncate candidates to a recent 24h window.
+        metrics_lookback_hours = 0.0 if include_stale else 24.0
         missing_metrics = await self._repository.list_orders_missing_trade_metrics(
-            lookback_hours=24.0
+            lookback_hours=metrics_lookback_hours
         )
         buffer = lookback if lookback is not None else timedelta(minutes=5)
         if buffer <= timedelta(0):

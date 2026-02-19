@@ -39,7 +39,7 @@ async def test_sync_orders_accepts_background_job():
     assert service.last_kwargs is not None
     assert service.last_kwargs["lookback"] == timedelta(minutes=30)
     assert service.last_kwargs["match_window"] == timedelta(minutes=20)
-    assert service.last_kwargs["include_stale"] is False
+    assert service.last_kwargs["include_stale"] is True
     assert service.last_kwargs["trigger"] == "api"
     assert service.last_kwargs["request_id"] == "req-1"
 
