@@ -4328,10 +4328,25 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _bar_inactivity_threshold_seconds(self) -> float:
         base_interval = max(10.0, float(getattr(self, "_health_check_interval", 30.0)))
         threshold = max(base_interval * 2.0, 60.0)
-        try:
-            interval_seconds = float(self._interval_delta.total_seconds())
-        except Exception:
-            interval_seconds = 0.0
+        interval_seconds = 0.0
+        # Prefer the smallest target candle interval for health checks.
+        # Some strategies subscribe to 1m source bars but only emit target bars
+        # (e.g. 5m). Using the wrong interval causes false inactivity recovery loops.
+        candidate_seconds = [
+            float(value)
+            for value in (
+                _interval_seconds(token)
+                for token in (self.intervals or [self.interval])
+            )
+            if value is not None and value > 0
+        ]
+        if candidate_seconds:
+            interval_seconds = min(candidate_seconds)
+        else:
+            try:
+                interval_seconds = float(self._interval_delta.total_seconds())
+            except Exception:
+                interval_seconds = 0.0
         if interval_seconds > 0:
             # Require at least two full bars (or 120s) before declaring inactivity.
             threshold = max(threshold, interval_seconds * 2.0, 120.0)
