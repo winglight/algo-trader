@@ -388,6 +388,7 @@ SnapshotPositionLookup = Callable[
 ]
 StrategyMetadataProvider = Callable[[BaseStrategy], Mapping[str, Any]]
 ManualInterventionCallback = Callable[[Mapping[str, Any]], Awaitable[None] | None]
+ExitIntentRecorder = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 
 
 class StrategyOrderExecutor:
@@ -408,6 +409,7 @@ class StrategyOrderExecutor:
         news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
         exit_cooldown_seconds: float = 60.0,
         exit_position_epsilon: float = 1e-4,
+        exit_intent_recorder: ExitIntentRecorder | None = None,
     ) -> None:
         self._client = client
         self._risk_manager = risk_manager
@@ -423,6 +425,7 @@ class StrategyOrderExecutor:
         self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
+        self._exit_intent_recorder = exit_intent_recorder
 
     @property
     def logger(self) -> logging.Logger:
@@ -474,6 +477,31 @@ class StrategyOrderExecutor:
                     reason=submission_reason or "invalid_submission",
                 )
                 continue
+
+            if (
+                getattr(strategy, "use_risk_service_exit", False)
+                and bool((_ensure_mapping(order.get("metadata")) or {}).get("close_position"))
+            ):
+                delegated = await self._delegate_exit_intent(
+                    strategy,
+                    order=order,
+                    submission=submission,
+                )
+                if delegated:
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="delegated",
+                        reason="risk_exit_intent",
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="delegated",
+                        order_id=None,
+                        reason="risk_exit_intent",
+                    )
+                    continue
 
             permitted, risk_reason = await self._passes_risk(strategy, submission, order)
             if not permitted:
@@ -656,6 +684,54 @@ class StrategyOrderExecutor:
                     order_id=_coerce_optional_int(response.get("id")),
                     reason=None,
                 )
+
+    async def _delegate_exit_intent(
+        self,
+        strategy: BaseStrategy,
+        *,
+        order: Mapping[str, Any],
+        submission: OrderSubmissionRequest,
+    ) -> bool:
+        recorder = self._exit_intent_recorder
+        if recorder is None:
+            return False
+        metadata = _ensure_mapping(order.get("metadata")) or {}
+        strategy_identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+        payload: dict[str, Any] = {
+            "symbol": submission.symbol,
+            "strategy_id": strategy_identifier if strategy_identifier is not None else strategy.name,
+            "action": str(metadata.get("exit_intent") or "close_position"),
+            "side": submission.side.value,
+            "quantity": float(submission.quantity),
+            "reason": order.get("reason"),
+            "metadata": dict(metadata),
+        }
+        try:
+            result = recorder(payload)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            self._logger.exception(
+                "Failed to delegate exit intent to risk service; fallback to direct order",
+                extra={
+                    "event": "strategy.exit_intent.delegate_failed",
+                    "strategy": strategy.name,
+                    "symbol": submission.symbol,
+                    "action": payload["action"],
+                },
+            )
+            return False
+        self._logger.info(
+            "Delegated exit intent to risk service",
+            extra={
+                "event": "strategy.exit_intent.delegated",
+                "strategy": strategy.name,
+                "symbol": submission.symbol,
+                "action": payload["action"],
+                "quantity": submission.quantity,
+            },
+        )
+        return True
 
     async def _record_feedback_signal(
         self,

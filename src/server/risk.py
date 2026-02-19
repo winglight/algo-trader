@@ -32,6 +32,11 @@ __all__ = [
     "PositionEvaluationResponse",
     "RiskEventsResponse",
     "RiskPerformanceSummary",
+    "ExitIntentPayload",
+    "ExitIntentRecord",
+    "ExitSettingsPayload",
+    "ExitSymbolSummary",
+    "ExitSummaryResponse",
     "RiskServiceClient",
     "RiskServiceError",
     "RiskServiceResponseError",
@@ -263,6 +268,66 @@ class RiskPerformanceSummary(BaseModel):
     )
 
 
+class ExitIntentPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str
+    strategy_id: str | int | None = None
+    action: str
+    side: str | None = None
+    quantity: float | None = None
+    target_position: float | None = None
+    reason: str | None = None
+    metadata: Mapping[str, Any] | None = None
+
+
+class ExitIntentRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    timestamp: str
+    symbol: str | None = None
+    strategy_id: str | int | None = None
+    action: str
+    side: str | None = None
+    quantity: float | None = None
+    target_position: float | None = None
+    reason: str | None = None
+    metadata: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class ExitSettingsPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str
+    enabled: bool = True
+    stop_loss_price: float | None = None
+    take_profit_price: float | None = None
+    stop_loss_offset: float | None = None
+    take_profit_offset: float | None = None
+    rule_type: str = "strategy_exit"
+    notes: str | None = None
+
+
+class ExitSymbolSummary(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str
+    settings: Mapping[str, Any] = Field(default_factory=dict)
+    runtime: Mapping[str, Any] = Field(default_factory=dict)
+    stats: Mapping[str, int] = Field(default_factory=dict)
+
+
+class ExitSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    items: Sequence[ExitSymbolSummary] = Field(default_factory=tuple)
+    logs: Sequence[Mapping[str, Any]] = Field(default_factory=tuple)
+    orders: Sequence[Mapping[str, Any]] = Field(default_factory=tuple)
+    intents: Sequence[ExitIntentRecord] = Field(default_factory=tuple)
+    timestamp: str | None = None
+
+
 class GlobalRiskSettingsPayload(BaseModel):
     """Global risk guardrails configuration shared across strategies."""
 
@@ -477,6 +542,57 @@ class RiskServiceClient:
         payload = await self._request("GET", "/risk/metrics")
         normalised = self._normalise_metrics_payload(payload)
         return RiskPerformanceSummary.model_validate(normalised)
+
+    async def exit_summary(
+        self,
+        *,
+        symbol: str | None = None,
+        limit: int | None = None,
+    ) -> ExitSummaryResponse:
+        params: dict[str, object] = {}
+        if symbol:
+            params["symbol"] = symbol
+        if limit is not None:
+            params["limit"] = limit
+        payload = await self._request("GET", "/risk/exit/summary", params=params or None)
+        return ExitSummaryResponse.model_validate(payload or {})
+
+    async def list_exit_intents(
+        self,
+        *,
+        symbol: str | None = None,
+        limit: int | None = None,
+    ) -> Sequence[ExitIntentRecord]:
+        params: dict[str, object] = {}
+        if symbol:
+            params["symbol"] = symbol
+        if limit is not None:
+            params["limit"] = limit
+        payload = await self._request("GET", "/risk/exit/intents", params=params or None)
+        if not isinstance(payload, Mapping):
+            return ()
+        items = payload.get("items")
+        if not isinstance(items, Sequence):
+            return ()
+        return tuple(
+            ExitIntentRecord.model_validate(item) for item in items if isinstance(item, Mapping)
+        )
+
+    async def create_exit_intent(self, payload: ExitIntentPayload) -> ExitIntentRecord:
+        data = await self._request(
+            "POST",
+            "/risk/exit/intents",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return ExitIntentRecord.model_validate(data or {})
+
+    async def upsert_exit_settings(self, payload: ExitSettingsPayload) -> Mapping[str, Any]:
+        data = await self._request(
+            "POST",
+            "/risk/exit/settings",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return data or {}
 
     async def get_global_settings(self) -> GlobalRiskSettingsResponse:
         payload = await self._request("GET", "/risk/global-settings")

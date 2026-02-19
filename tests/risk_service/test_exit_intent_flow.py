@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import pytest
+
+from src.orders.models import OrderSource
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService
+from src.risk_service.state import RiskStateStore
+
+
+class _DummyOrdersClient:
+    def __init__(self) -> None:
+        self.submissions = []
+
+    async def submit_order(self, submission):
+        self.submissions.append(submission)
+        return {"id": len(self.submissions), "status": "Submitted"}
+
+
+@pytest.mark.asyncio
+async def test_reverse_intent_triggers_close_order_when_position_exists() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MES",
+                    "position": 2,
+                    "avg_cost": 5000,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(exit_cooldown_seconds=0.0),
+        state_store=state_store,
+        orders_client=orders,
+    )
+
+    await service.record_strategy_intent(
+        {
+            "symbol": "MES",
+            "strategy_id": "dom-1",
+            "action": "reverse_signal",
+            "side": "SELL",
+        }
+    )
+
+    assert len(orders.submissions) == 1
+    submission = orders.submissions[0]
+    assert submission.symbol == "MES"
+    assert submission.quantity == 2.0
+    assert submission.order_source is OrderSource.RISK
+
+    summary = await service.exit_engine_summary(symbol="MES", limit=20)
+    assert summary["items"][0]["stats"]["strategy_signals_processed"] == 1
+    assert summary["items"][0]["stats"]["triggered_orders"] == 1
+    assert len(summary["orders"]) == 1
+    assert summary["orders"][0]["order_id"] == 1
+
+
+@pytest.mark.asyncio
+async def test_reverse_intent_is_intercepted_when_position_is_flat() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(exit_cooldown_seconds=0.0),
+        state_store=state_store,
+        orders_client=orders,
+    )
+
+    await service.record_strategy_intent(
+        {
+            "symbol": "MES",
+            "strategy_id": "dom-1",
+            "action": "reverse_signal",
+            "side": "SELL",
+        }
+    )
+
+    assert orders.submissions == []
+    summary = await service.exit_engine_summary(symbol="MES", limit=20)
+    assert summary["items"][0]["stats"]["strategy_signals_processed"] == 1
+    assert summary["items"][0]["stats"]["intercepted_orders"] == 1
+    assert summary["items"][0]["stats"]["blocked_orders"] == 1
+
+
+@pytest.mark.asyncio
+async def test_target_position_intent_reduces_position_to_aggregate_target() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MES",
+                    "position": 3,
+                    "avg_cost": 5000,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(exit_cooldown_seconds=0.0),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    await service.record_strategy_intent(
+        {
+            "symbol": "MES",
+            "strategy_id": "s1",
+            "action": "target_position",
+            "target_position": 1.0,
+        }
+    )
+
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].quantity == 2.0
+    summary = await service.exit_engine_summary(symbol="MES", limit=20)
+    assert summary["items"][0]["runtime"]["aggregated_target_position"] == 1.0

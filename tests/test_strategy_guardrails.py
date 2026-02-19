@@ -176,7 +176,7 @@ def test_guardrails_manual_intervention_locks_and_resets() -> None:
     assert filtered == []
 
 
-def test_guardrails_progress_no_progress_generates_exit() -> None:
+def test_guardrails_progress_no_progress_does_not_generate_exit_by_default() -> None:
     strategy = _DummyStrategy(name="dom-test")
     strategy.current_position = 1.0
     strategy.entry_price = 100.0
@@ -195,12 +195,10 @@ def test_guardrails_progress_no_progress_generates_exit() -> None:
         _event(mid_price=100.1, tick_size=0.1),
         [],
     )
-    assert len(orders) == 1
-    assert orders[0]["reason"] == "dom_guardrails_no_progress"
-    assert orders[0]["close_position"] is True
+    assert orders == []
 
 
-def test_guardrails_adaptive_sltp_generates_take_profit_exit() -> None:
+def test_guardrails_adaptive_sltp_does_not_generate_take_profit_exit_by_default() -> None:
     strategy = _DummyStrategy(name="dom-test")
     strategy.current_position = 1.0
     strategy.entry_price = 100.0
@@ -226,11 +224,10 @@ def test_guardrails_adaptive_sltp_generates_take_profit_exit() -> None:
         _event(mid_price=108.0, vol_ticks=2.0, tick_size=1.0),
         [],
     )
-    assert len(orders) == 1
-    assert orders[0]["reason"] == "dom_guardrails_exit_tp"
+    assert orders == []
 
 
-def test_guardrails_partial_tp_generates_reduce_only_order() -> None:
+def test_guardrails_partial_tp_does_not_generate_order_by_default() -> None:
     strategy = _DummyStrategy(name="dom-test")
     strategy.current_position = 2.0
     strategy.entry_price = 100.0
@@ -258,9 +255,7 @@ def test_guardrails_partial_tp_generates_reduce_only_order() -> None:
         _event(mid_price=104.0, vol_ticks=2.0, tick_size=1.0),
         [],
     )
-    assert len(orders) == 1
-    assert orders[0]["reduce_only"] is True
-    assert orders[0]["metadata"]["close_position"] is False
+    assert orders == []
 
 
 def test_guardrails_describe_strategy_reports_outside_window_without_order_flow() -> None:

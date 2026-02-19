@@ -36,6 +36,11 @@ __all__ = [
     "PositionEvaluationPayload",
     "RiskEventModel",
     "RiskPerformanceSummary",
+    "ExitIntentPayload",
+    "ExitIntentRecord",
+    "ExitSettingsPayload",
+    "ExitSymbolSummary",
+    "ExitEngineSummaryResponse",
 ]
 
 
@@ -257,6 +262,56 @@ class RiskRuleResponse(BaseModel):
 
 class RiskRuleCreatePayload(RiskRulePayload):
     """Schema used when creating a new rule via the REST API."""
+
+
+class ExitIntentPayload(BaseModel):
+    symbol: str
+    strategy_id: str | int | None = None
+    action: str
+    side: str | None = None
+    quantity: float | None = None
+    target_position: float | None = None
+    reason: str | None = None
+    metadata: Mapping[str, Any] | None = None
+
+
+class ExitIntentRecord(BaseModel):
+    id: str
+    timestamp: str
+    symbol: str | None = None
+    strategy_id: str | int | None = None
+    action: str
+    side: str | None = None
+    quantity: float | None = None
+    target_position: float | None = None
+    reason: str | None = None
+    metadata: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class ExitSettingsPayload(BaseModel):
+    symbol: str
+    enabled: bool = True
+    stop_loss_price: float | None = None
+    take_profit_price: float | None = None
+    stop_loss_offset: float | None = None
+    take_profit_offset: float | None = None
+    rule_type: str = "strategy_exit"
+    notes: str | None = None
+
+
+class ExitSymbolSummary(BaseModel):
+    symbol: str
+    settings: Mapping[str, Any]
+    runtime: Mapping[str, Any]
+    stats: Mapping[str, int]
+
+
+class ExitEngineSummaryResponse(BaseModel):
+    items: Sequence[ExitSymbolSummary] = Field(default_factory=tuple)
+    logs: Sequence[Mapping[str, Any]] = Field(default_factory=tuple)
+    orders: Sequence[Mapping[str, Any]] = Field(default_factory=tuple)
+    intents: Sequence[ExitIntentRecord] = Field(default_factory=tuple)
+    timestamp: str | None = None
 
     id: str | None = Field(
         None,
