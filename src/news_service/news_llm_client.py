@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from typing import Any, Mapping
@@ -31,16 +30,9 @@ class NewsLlmClient:
         start_time = time.perf_counter()
         error_message: str | None = None
         response_payload: Mapping[str, Any] | None = None
-        attempts = 2
         try:
-            for attempt in range(attempts):
-                try:
-                    response_payload = await self._post(payload)
-                    return response_payload
-                except Exception:
-                    if attempt >= attempts - 1:
-                        raise
-                    await asyncio.sleep(0.5)
+            response_payload = await self._post(payload)
+            return response_payload
         except Exception as exc:  # pragma: no cover - network dependency
             error_message = str(exc)
             raise
