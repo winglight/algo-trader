@@ -62,6 +62,7 @@ def _build_notes(payload: ExitSettingsPayload) -> str | None:
         "reverse_signal_confirm_ticks": payload.reverse_signal_confirm_ticks,
         "reverse_signal_max_triggers_per_window": payload.reverse_signal_max_triggers_per_window,
         "reverse_signal_window_seconds": payload.reverse_signal_window_seconds,
+        "reverse_signal_min_favorable_pnl": payload.reverse_signal_min_favorable_pnl,
     }
     normalized = {key: value for key, value in config.items() if value is not None}
     user_notes = payload.notes.strip() if isinstance(payload.notes, str) else ""
@@ -257,6 +258,19 @@ def _validate_exit_rule_payload(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号窗口秒数必须 > 0",
+            )
+    min_favorable_pnl = payload.reverse_signal_min_favorable_pnl
+    if min_favorable_pnl is None:
+        min_favorable_pnl = template_config.get("reverse_signal_min_favorable_pnl")
+    if min_favorable_pnl is not None:
+        try:
+            numeric = float(min_favorable_pnl)
+        except (TypeError, ValueError):
+            numeric = -1.0
+        if numeric < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="反向信号最小正收益阈值必须 >= 0",
             )
 
 

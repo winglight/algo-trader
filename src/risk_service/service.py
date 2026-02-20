@@ -48,7 +48,7 @@ from src.strategy.orders_client import (
     OrdersClientUnavailable,
 )
 from .config import RiskServiceSettings
-from .state import PositionState, RiskStateStore
+from .state import PositionState, RiskStateStore, compute_unrealized_pnl
 
 LOGGER = logging.getLogger(__name__)
 
@@ -706,6 +706,18 @@ class RiskService:
             reverse_signal = self._is_reverse_signal_action(action)
             store = self._state_store
             position = await store.get_position(symbol) if store is not None else None
+            price_state = await store.get_price(symbol) if store is not None else None
+            market_price = price_state.best_price() if price_state is not None else None
+            if market_price is None:
+                metadata_payload = payload.get("metadata")
+                if isinstance(metadata_payload, Mapping):
+                    market_price = (
+                        self._to_float(metadata_payload.get("market_price"))
+                        or self._to_float(metadata_payload.get("last_price"))
+                        or self._to_float(metadata_payload.get("entry_price_hint"))
+                    )
+                if market_price is None:
+                    market_price = self._to_float(payload.get("entry_price_hint"))
             if position is None or abs(position.quantity) <= self._exit_position_epsilon:
                 stats = self._stats_for_symbol(symbol)
                 stats.blocked_orders += 1
@@ -877,6 +889,37 @@ class RiskService:
                             )
                             await self.publish_exit_summary_snapshot()
                             return normalised
+                min_favorable_pnl = self._to_float(control.get("reverse_signal_min_favorable_pnl")) or 0.0
+                if min_favorable_pnl > 0:
+                    unrealized_pnl = compute_unrealized_pnl(
+                        position.quantity,
+                        position.avg_cost,
+                        market_price,
+                        symbol=symbol,
+                        price_scale=price_state.price_scale if price_state is not None else position.price_scale,
+                    )
+                    if (
+                        unrealized_pnl is not None
+                        and unrealized_pnl >= 0
+                        and unrealized_pnl + 1e-9 < min_favorable_pnl
+                    ):
+                        stats = self._stats_for_symbol(symbol)
+                        stats.blocked_orders += 1
+                        stats.intercepted_orders += 1
+                        self._append_exit_log(
+                            symbol=symbol,
+                            event="strategy.intent.ignored",
+                            level="WARN",
+                            details={
+                                "strategy_id": strategy_id,
+                                "action": action,
+                                "reason": "min_favorable_pnl_not_met",
+                                "unrealized_pnl": unrealized_pnl,
+                                "min_favorable_pnl": min_favorable_pnl,
+                            },
+                        )
+                        await self.publish_exit_summary_snapshot()
+                        return normalised
             side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
             requested_quantity = self._to_float(payload.get("quantity"))
             reduce_quantity = float(abs(position.quantity))
@@ -1261,6 +1304,9 @@ class RiskService:
                         "reverse_signal_window_seconds": candidate_config.get(
                             "reverse_signal_window_seconds"
                         ),
+                        "reverse_signal_min_favorable_pnl": candidate_config.get(
+                            "reverse_signal_min_favorable_pnl"
+                        ),
                     }
                 )
             items.append(
@@ -1298,6 +1344,9 @@ class RiskService:
                         ),
                         "reverse_signal_window_seconds": exit_config.get(
                             "reverse_signal_window_seconds"
+                        ),
+                        "reverse_signal_min_favorable_pnl": exit_config.get(
+                            "reverse_signal_min_favorable_pnl"
                         ),
                         "rules": rule_list,
                     },
