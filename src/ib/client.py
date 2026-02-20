@@ -5,6 +5,7 @@ import copy
 import inspect
 import logging
 import math
+import socket
 import sys
 import threading
 import time
@@ -121,7 +122,8 @@ class PositionItem:
 LOGGER = logging.getLogger(__name__)
 
 CLIENT_ID_CONFLICT_CODES = {326}
-_AUTO_CLIENT_ID_RETRY_LIMIT = 2
+_AUTO_CLIENT_ID_RETRY_LIMIT = 12
+_AUTO_CLIENT_ID_RANDOM_RETRY_LIMIT = 8
 _COMPETING_LIVE_SESSION_ERROR_CODE = 10197
 _DISCONNECTED_LIVE_UPDATES_ERROR_CODE = 10182
 
@@ -184,6 +186,7 @@ class IBAsyncClient:
             Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
         ] = []
         self._pending_reconnect_reason: str | None = None
+        self._connected_host: str | None = None
 
     @staticmethod
     def _call_async_with_timeout(
@@ -246,7 +249,7 @@ class IBAsyncClient:
             "connected": self._connected.is_set(),
             "connected_since": self._connected_since,
             "reconnect_reason": self._pending_reconnect_reason,
-            "host": self._settings.host,
+            "host": self._connected_host or self._settings.host,
             "port": self._settings.port,
             "client_id": self._client_id,
         }
@@ -254,7 +257,7 @@ class IBAsyncClient:
     def _notify_connection_state(self, state: str, **payload: Any) -> None:
         event: dict[str, Any] = {
             "state": state,
-            "host": self._settings.host,
+            "host": self._connected_host or self._settings.host,
             "port": self._settings.port,
             "client_id": self._client_id,
             "connected_since": self._connected_since,
@@ -268,7 +271,7 @@ class IBAsyncClient:
         log_payload = {
             "event": "ib.connection.state",
             "state": state,
-            "host": self._settings.host,
+            "host": self._connected_host or self._settings.host,
             "port": self._settings.port,
             "client_id": self._client_id,
             "reconnect_reason": reconnect_reason,
@@ -317,114 +320,142 @@ class IBAsyncClient:
             enqueue(base_client_id)
             for fallback_client_id in self._settings.client_id_fallbacks:
                 enqueue(fallback_client_id)
+            host_candidates: list[str] = [self._settings.host]
+            for fallback_host in self._settings.host_fallbacks:
+                normalized_host = str(fallback_host).strip()
+                if normalized_host and normalized_host not in host_candidates:
+                    host_candidates.append(normalized_host)
 
-            attempts: list[int] = []
+            attempts: list[tuple[str, int]] = []
             last_exc: Exception | None = None
             auto_offset = 1
+            random_retry_count = 0
 
             while candidate_queue:
                 client_id = candidate_queue.popleft()
-                attempts.append(client_id)
-                LOGGER.debug(
-                    "Attempting IB gateway connection: host=%s port=%s client_id=%s timeout=%s read_only=%s account=%s",
-                    self._settings.host,
-                    self._settings.port,
-                    client_id,
-                    self._settings.connect_timeout,
-                    self._settings.read_only,
-                    self._settings.account,
-                )
+                client_id_conflicted = False
+                for host in host_candidates:
+                    attempts.append((host, client_id))
+                    LOGGER.debug(
+                        "Attempting IB gateway connection: host=%s port=%s client_id=%s timeout=%s read_only=%s account=%s",
+                        host,
+                        self._settings.port,
+                        client_id,
+                        self._settings.connect_timeout,
+                        self._settings.read_only,
+                        self._settings.account,
+                    )
 
-                ib = self._ib_factory()
-                error_records: list[tuple[int | None, str]] = []
-                error_handler: Callable[..., None] | None = None
-                error_event = getattr(ib, "errorEvent", None)
+                    ib = self._ib_factory()
+                    error_records: list[tuple[int | None, str]] = []
+                    error_handler: Callable[..., None] | None = None
+                    error_event = getattr(ib, "errorEvent", None)
 
-                if error_event is not None:
-                    def _capture_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                    if error_event is not None:
+                        def _capture_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                            try:
+                                code_int = int(code) if code is not None else None
+                            except Exception:
+                                code_int = None
+                            error_records.append((code_int, str(message)))
+
                         try:
-                            code_int = int(code) if code is not None else None
-                        except Exception:
-                            code_int = None
-                        error_records.append((code_int, str(message)))
+                            error_event += _capture_error  # type: ignore[operator]
+                            error_handler = _capture_error
+                        except Exception:  # pragma: no cover - defensive; errorEvent may be immutable
+                            error_handler = None
 
                     try:
-                        error_event += _capture_error  # type: ignore[operator]
-                        error_handler = _capture_error
-                    except Exception:  # pragma: no cover - defensive; errorEvent may be immutable
-                        error_handler = None
+                        await ib.connectAsync(
+                            host,
+                            self._settings.port,
+                            clientId=client_id,
+                            timeout=self._settings.connect_timeout,
+                            readonly=self._settings.read_only,
+                        )
+                    except Exception as exc:  # pragma: no cover - network failure
+                        last_exc = exc
+                        if error_handler is not None and error_event is not None:
+                            with suppress(Exception):
+                                error_event -= error_handler  # type: ignore[operator]
+                        with suppress(Exception):
+                            await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
 
-                try:
-                    await ib.connectAsync(
-                        self._settings.host,
-                        self._settings.port,
-                        clientId=client_id,
-                        timeout=self._settings.connect_timeout,
-                        readonly=self._settings.read_only,
-                    )
-                except Exception as exc:  # pragma: no cover - network failure
-                    last_exc = exc
+                        if self._should_retry_with_client_id_fallback(error_records, exc):
+                            client_id_conflicted = True
+                            enqueued_alternative = False
+                            if auto_offset <= _AUTO_CLIENT_ID_RETRY_LIMIT:
+                                enqueued_alternative = enqueue(base_client_id + auto_offset)
+                                auto_offset += 1
+                            if (
+                                not enqueued_alternative
+                                and random_retry_count < _AUTO_CLIENT_ID_RANDOM_RETRY_LIMIT
+                            ):
+                                for _ in range(12):
+                                    random_candidate = random.randint(100, 9999)
+                                    if enqueue(random_candidate):
+                                        random_retry_count += 1
+                                        enqueued_alternative = True
+                                        break
+                            if candidate_queue:
+                                LOGGER.warning(
+                                    "IB client id %s appears to be in use; retrying with alternative client id %s",
+                                    client_id,
+                                    candidate_queue[0],
+                                )
+                            else:
+                                LOGGER.warning(
+                                    "IB client id %s appears to be in use but no alternative client ids are available",
+                                    client_id,
+                                )
+                            break
+
+                        if isinstance(exc, socket.gaierror):
+                            LOGGER.warning(
+                                "IB host resolution failed for %s:%s (client_id=%s); trying next host candidate",
+                                host,
+                                self._settings.port,
+                                client_id,
+                            )
+                            continue
+                        continue
+
                     if error_handler is not None and error_event is not None:
                         with suppress(Exception):
                             error_event -= error_handler  # type: ignore[operator]
-                    with suppress(Exception):
-                        await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
 
-                    if self._should_retry_with_client_id_fallback(error_records, exc):
-                        if auto_offset <= _AUTO_CLIENT_ID_RETRY_LIMIT:
-                            enqueue(base_client_id + auto_offset)
-                            auto_offset += 1
-                        if candidate_queue:
-                            LOGGER.warning(
-                                "IB client id %s appears to be in use; retrying with alternative client id %s",
-                                client_id,
-                                candidate_queue[0],
-                            )
-                        else:
-                            LOGGER.warning(
-                                "IB client id %s appears to be in use but no alternative client ids are available",
-                                client_id,
-                            )
-                        continue
+                    self._ib = ib
+                    self._loop = asyncio.get_running_loop()
+                    self._connected.set()
+                    self._connected_since = datetime.now(timezone.utc)
+                    self._client_id = client_id
+                    self._connected_host = host
+                    self._notify_connection_state("connected")
+                    self._pending_reconnect_reason = None
+                    if self._trade_update_handler is not None:
+                        self._install_order_listeners(ib)
 
-                    failure_ids = ", ".join(str(value) for value in attempts)
-                    LOGGER.exception(
-                        "IB gateway connection failed: host=%s port=%s attempted_client_ids=[%s]",
-                        self._settings.host,
+                    # Attach core listeners once connected
+                    self._install_core_listeners_once(ib)
+                    LOGGER.debug(
+                        "Connected to IB gateway: host=%s port=%s client_id=%s",
+                        host,
                         self._settings.port,
-                        failure_ids or str(client_id),
+                        client_id,
                     )
-                    raise IBConnectionError("Unable to connect to IB gateway") from exc
+                    return
 
-                if error_handler is not None and error_event is not None:
-                    with suppress(Exception):
-                        error_event -= error_handler  # type: ignore[operator]
-
-                self._ib = ib
-                self._loop = asyncio.get_running_loop()
-                self._connected.set()
-                self._connected_since = datetime.now(timezone.utc)
-                self._client_id = client_id
-                self._notify_connection_state("connected")
-                self._pending_reconnect_reason = None
-                if self._trade_update_handler is not None:
-                    self._install_order_listeners(ib)
-
-                # Attach core listeners once connected
-                self._install_core_listeners_once(ib)
-                LOGGER.debug(
-                    "Connected to IB gateway: host=%s port=%s client_id=%s",
-                    self._settings.host,
-                    self._settings.port,
-                    client_id,
-                )
-                return
+                if client_id_conflicted:
+                    continue
 
             if last_exc is not None:
-                failure_ids = ", ".join(str(value) for value in attempts) or "none"
+                failure_ids = ", ".join(
+                    f"{host}:{client_id}" for host, client_id in attempts
+                ) or "none"
                 LOGGER.exception(
-                    "IB gateway connection failed after exhausting client id candidates: host=%s port=%s attempted_client_ids=[%s]",
+                    "IB gateway connection failed after exhausting host/client candidates: host=%s host_fallbacks=%s port=%s attempted=[%s]",
                     self._settings.host,
+                    ",".join(self._settings.host_fallbacks) or "-",
                     self._settings.port,
                     failure_ids,
                 )
@@ -442,6 +473,7 @@ class IBAsyncClient:
                 self._ib = None
                 self._connected.clear()
                 self._connected_since = None
+                self._connected_host = None
                 self._notify_connection_state("disconnected", reconnect_reason=reason)
 
         if ib is not None:

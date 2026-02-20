@@ -1577,12 +1577,11 @@ class StrategyMarketDataCoordinator:
         lock_timeout: float | None = None,
     ) -> bool:
         self._capture_event_loop()
-        try:
-            if lock_timeout is not None:
-                await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
-            else:
-                await self._lock.acquire()
-        except asyncio.TimeoutError:
+        acquired = await self._acquire_coordinator_lock(
+            operation="refresh_subscription",
+            lock_timeout=lock_timeout,
+        )
+        if not acquired:
             LOGGER.warning("Failed to acquire lock for refresh_subscription within %ss", lock_timeout)
             timestamp = datetime.now(timezone.utc)
             try:
@@ -1687,12 +1686,11 @@ class StrategyMarketDataCoordinator:
 
         refreshed_all = all(result for _, result, _, _ in refresh_results)
         self._capture_event_loop()
-        try:
-            if lock_timeout is not None:
-                await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
-            else:
-                await self._lock.acquire()
-        except asyncio.TimeoutError:
+        acquired = await self._acquire_coordinator_lock(
+            operation="refresh_subscription_update",
+            lock_timeout=lock_timeout,
+        )
+        if not acquired:
             LOGGER.warning("Failed to acquire lock for refresh_subscription (update) within %ss", lock_timeout)
             return refreshed_all
 
@@ -2309,12 +2307,12 @@ class StrategyMarketDataCoordinator:
         outcome = StrategyMarketDataCoordinator.EnsureOutcome(success=True)
         self._capture_event_loop()
         lock = self._lock
-        try:
-            if lock_timeout is not None:
-                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
-            else:
-                await lock.acquire()
-        except asyncio.TimeoutError:
+        acquired = await self._acquire_coordinator_lock(
+            operation="ensure",
+            lock_timeout=lock_timeout,
+            lock=lock,
+        )
+        if not acquired:
             return StrategyMarketDataCoordinator.EnsureOutcome(
                 success=False,
                 cause_code="market_data/lock_timeout",
@@ -2377,12 +2375,12 @@ class StrategyMarketDataCoordinator:
         state_changed = False
         self._capture_event_loop()
         lock = self._lock
-        try:
-            if lock_timeout is not None:
-                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
-            else:
-                await lock.acquire()
-        except asyncio.TimeoutError:
+        acquired = await self._acquire_coordinator_lock(
+            operation="release_strategy_subscription",
+            lock_timeout=lock_timeout,
+            lock=lock,
+        )
+        if not acquired:
             LOGGER.warning(
                 "Failed to acquire lock for release_strategy_subscription within %ss",
                 lock_timeout,
@@ -2420,12 +2418,12 @@ class StrategyMarketDataCoordinator:
         missing = False
         self._capture_event_loop()
         lock = self._lock
-        try:
-            if lock_timeout is not None:
-                await asyncio.wait_for(lock.acquire(), timeout=lock_timeout)
-            else:
-                await lock.acquire()
-        except asyncio.TimeoutError:
+        acquired = await self._acquire_coordinator_lock(
+            operation="release",
+            lock_timeout=lock_timeout,
+            lock=lock,
+        )
+        if not acquired:
             LOGGER.warning(
                 "Failed to acquire lock for release of %s within %ss",
                 strategy_id,
@@ -2454,12 +2452,11 @@ class StrategyMarketDataCoordinator:
 
     async def list_symbols(self, *, lock_timeout: float | None = None) -> set[str]:
         self._capture_event_loop()
-        try:
-            if lock_timeout is not None:
-                await asyncio.wait_for(self._lock.acquire(), timeout=lock_timeout)
-            else:
-                await self._lock.acquire()
-        except asyncio.TimeoutError:
+        acquired = await self._acquire_coordinator_lock(
+            operation="list_symbols",
+            lock_timeout=lock_timeout,
+        )
+        if not acquired:
             LOGGER.warning("Failed to acquire lock for list_symbols within %ss", lock_timeout)
             return set()
         
@@ -2472,6 +2469,47 @@ class StrategyMarketDataCoordinator:
             }
         finally:
             self._lock.release()
+
+    async def _acquire_coordinator_lock(
+        self,
+        *,
+        operation: str,
+        lock_timeout: float | None,
+        lock: asyncio.Lock | _CrossLoopAsyncLock | None = None,
+    ) -> bool:
+        """Acquire coordinator lock with bounded retries to reduce transient lock starvation."""
+        target_lock = lock or self._lock
+        if lock_timeout is None:
+            await target_lock.acquire()
+            return True
+
+        timeout_seconds = max(0.001, float(lock_timeout))
+        attempts = 3
+        per_attempt_timeout = max(0.05, timeout_seconds / attempts)
+
+        for attempt in range(1, attempts + 1):
+            try:
+                await asyncio.wait_for(target_lock.acquire(), timeout=per_attempt_timeout)
+                if attempt > 1:
+                    LOGGER.info(
+                        "Recovered coordinator lock acquisition for %s on retry %s/%s",
+                        operation,
+                        attempt,
+                        attempts,
+                    )
+                return True
+            except asyncio.TimeoutError:
+                if attempt >= attempts:
+                    break
+                await asyncio.sleep(min(0.25, per_attempt_timeout))
+
+        LOGGER.warning(
+            "Coordinator lock acquisition timed out for %s after %s attempts (timeout=%.2fs)",
+            operation,
+            attempts,
+            timeout_seconds,
+        )
+        return False
 
     def set_throttles(self, throttles: Mapping[str, float | None]) -> None:
         """Update subscription throttles used for future requests."""

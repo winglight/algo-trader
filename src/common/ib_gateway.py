@@ -14,6 +14,7 @@ class IBGatewaySettings:
     """Connection configuration for the IB Gateway or Trader Workstation."""
 
     host: str = "127.0.0.1"
+    host_fallbacks: tuple[str, ...] = ()
     port: int = 4001
     client_id: int = 1
     client_id_fallbacks: tuple[int, ...] = ()
@@ -29,6 +30,18 @@ class IBGatewaySettings:
 
         if not self.host:
             raise ValueError("IB gateway host must be provided")
+        seen_hosts: set[str] = set()
+        primary_host = self.host.strip()
+        for fallback_host in self.host_fallbacks:
+            normalized_host = fallback_host.strip()
+            if not normalized_host:
+                raise ValueError("IB host fallbacks must not contain empty values")
+            lowered = normalized_host.lower()
+            if lowered == primary_host.lower() or lowered in seen_hosts:
+                raise ValueError(
+                    "IB host fallbacks must be unique and differ from the primary host"
+                )
+            seen_hosts.add(lowered)
         if self.port <= 0:
             raise ValueError("IB gateway port must be positive")
         if self.client_id < 0:
@@ -91,6 +104,17 @@ class IBGatewaySettings:
         if fallback_value:
             kwargs["client_id_fallbacks"] = _parse_client_id_fallbacks(fallback_value)
 
+        host_fallback_key = f"{prefix}HOST_FALLBACKS"
+        host_fallback_value = source.get(host_fallback_key)
+        if not host_fallback_value:
+            gateway_key = f"{prefix}GATEWAY_HOST_FALLBACKS"
+            host_fallback_value = source.get(gateway_key)
+        if host_fallback_value:
+            kwargs["host_fallbacks"] = _parse_host_fallbacks(host_fallback_value)
+        elif str(kwargs.get("host") or "").strip().lower() == "ib-gateway":
+            # Support mixed local/container deployments where `ib-gateway` DNS can be transient.
+            kwargs["host_fallbacks"] = ("host.docker.internal", "127.0.0.1")
+
         settings = cls(**kwargs)  # type: ignore[arg-type]
         settings.validate()
         return settings
@@ -122,4 +146,19 @@ def _parse_client_id_fallbacks(value: str) -> tuple[int, ...]:
         if parsed in items:
             continue
         items.append(parsed)
+    return tuple(items)
+
+
+def _parse_host_fallbacks(value: str) -> tuple[str, ...]:
+    items: list[str] = []
+    seen: set[str] = set()
+    for token in value.split(","):
+        candidate = token.strip()
+        if not candidate:
+            continue
+        lowered = candidate.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        items.append(candidate)
     return tuple(items)

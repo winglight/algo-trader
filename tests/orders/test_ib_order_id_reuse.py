@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from src.common.trade_update import TradeUpdate
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderSide, OrderStatus
 from src.orders.service import OrderExecutionService
@@ -9,6 +12,31 @@ from src.orders.service import OrderExecutionService
 
 class _DummyRepository:
     pass
+
+
+class _LocateRepository:
+    def __init__(self, existing: OrderRecord) -> None:
+        self.existing = existing
+        self.update_calls: list[tuple[int, dict[str, object]]] = []
+
+    async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
+        return self.existing
+
+    async def get_by_ib_perm_id(self, _ib_perm_id: str) -> OrderRecord | None:
+        return None
+
+    async def get_by_client_order_id(self, _client_order_id: str) -> OrderRecord | None:
+        return None
+
+    async def get_fill_by_exec_id(self, _exec_id: str):
+        return None
+
+    async def update_fields(self, order_id: int, fields: dict[str, object]):
+        self.update_calls.append((order_id, fields))
+        return self.existing
+
+    async def get_by_id(self, _order_id: int) -> OrderRecord | None:
+        return self.existing
 
 
 def _service() -> OrderExecutionService:
@@ -151,7 +179,7 @@ def test_reuse_reason_rejects_when_target_is_older_than_existing() -> None:
     assert reason is None
 
 
-def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_perm() -> None:
+def test_reuse_reason_rejects_stale_terminal_recycle_for_active_target_without_perm() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
     existing = _order(
@@ -177,4 +205,35 @@ def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_pe
         identifier="10",
     )
 
-    assert reason == "stale_terminal_ib_reuse_active_target"
+    assert reason is None
+
+
+@pytest.mark.asyncio
+async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch() -> None:
+    existing = _order(id=42, symbol="M2K", ib_order_id="7", status=OrderStatus.FILLED)
+    alternate = _order(id=165, symbol="MES", status=OrderStatus.SUBMITTED)
+    repository = _LocateRepository(existing)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    async def _context_match(_update: TradeUpdate) -> OrderRecord | None:
+        return alternate
+
+    service._match_order_by_context = _context_match  # type: ignore[method-assign]
+
+    update = TradeUpdate(
+        ib_order_id="7",
+        event_time=datetime.now(timezone.utc),
+        message={
+            "contract": {"symbol": "MES"},
+            "status": {"symbol": "MES"},
+        },
+    )
+
+    matched = await service._locate_order(update)
+
+    assert matched is not None
+    assert matched.id == 165
+    assert repository.update_calls == []

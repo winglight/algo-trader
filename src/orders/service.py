@@ -88,6 +88,7 @@ _TERMINAL_STATUSES: frozenset[OrderStatus] = frozenset(
 _FUTURE_MONTH_CODES = frozenset("FGHJKMNQUVXZ")
 
 _SIGNAL_ID_KEYS: tuple[str, ...] = ("signal_id", "signalId")
+_MYSQL_VARCHAR_191 = 191
 
 
 def _extract_signal_id(payload: Mapping[str, Any]) -> str | None:
@@ -111,6 +112,17 @@ def _matches_index_future(symbol: str | None) -> bool:
         symbol_key == root or symbol_key.startswith(root)
         for root in _INDEX_FUTURE_SYMBOLS
     )
+
+
+def _truncate_varchar(value: str | None, limit: int = _MYSQL_VARCHAR_191) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) <= limit:
+        return text
+    return text[:limit]
 
 
 __all__ = [
@@ -421,8 +433,6 @@ class OrderExecutionService:
         existing_symbol = self._normalize_symbol_for_match(existing.symbol)
         target_symbol = self._normalize_symbol_for_match(target.symbol)
         if existing_symbol and target_symbol and existing_symbol != target_symbol:
-            if target.status in active_target_statuses:
-                return "symbol_mismatch_reuse"
             return None
         side_mismatch = (
             existing.side is not None
@@ -459,32 +469,8 @@ class OrderExecutionService:
                 return "perm_mismatch_reuse"
             return None
 
-        # Long-horizon IB order id recycling path: old order is terminal, and
-        # the new order has a different permId that confirms it is a new trade.
-        if (
-            delta_seconds > 30
-            and existing_terminal
-            and target_perm is not None
-            and (existing_perm is None or existing_perm != target_perm)
-            and existing_symbol
-            and target_symbol
-            and existing_symbol == target_symbol
-        ):
-            return "stale_terminal_ib_reuse_with_perm"
-
         # Broker may recycle ib_order_id on a later order before permId is
         # observed on the new record; allow handoff to a fresh active target.
-        if (
-            delta_seconds > 30
-            and existing_terminal
-            and target.status in active_target_statuses
-            and target_perm is None
-            and existing_symbol
-            and target_symbol
-            and existing_symbol == target_symbol
-        ):
-            return "stale_terminal_ib_reuse_active_target"
-
         if side_mismatch:
             return None
 
@@ -1653,9 +1639,20 @@ class OrderExecutionService:
         if isinstance(submission.raw_payload, Mapping):
             raw_payload = dict(submission.raw_payload)
 
+        strategy_value = _truncate_varchar(submission.strategy)
+        strategy_name_value = _truncate_varchar(submission.strategy_name)
+        rule_id_value = _truncate_varchar(submission.rule_id)
+        command_id_value = _truncate_varchar(command_id)
+        client_order_id_value = _truncate_varchar(submission.client_order_id)
+        account_value = _truncate_varchar(submission.account)
+        parent_order_id_value = _truncate_varchar(submission.parent_order_id)
+        invoker_value = _truncate_varchar(submission.invoker)
+        invoker_type_value = _truncate_varchar(submission.invoker_type)
+        metrics_owner_value = _truncate_varchar(metrics_owner_id)
+
         record = OrderRecord(
-            command_id=command_id,
-            client_order_id=submission.client_order_id,
+            command_id=command_id_value,
+            client_order_id=client_order_id_value,
             symbol=submission.symbol,
             action=submission.side.value,
             side=submission.side,
@@ -1667,19 +1664,19 @@ class OrderExecutionService:
             status=OrderStatus.SUBMITTED,
             order_timestamp=now,
             order_source=submission.order_source,
-            strategy=submission.strategy,
-            strategy_name=submission.strategy_name,
-            rule_id=submission.rule_id,
-            parent_order_id=submission.parent_order_id,
+            strategy=strategy_value,
+            strategy_name=strategy_name_value,
+            rule_id=rule_id_value,
+            parent_order_id=parent_order_id_value,
             exchange=exchange,
             sec_type=sec_type,
             notes=submission.notes,
-            account=submission.account,
-            invoker=submission.invoker,
-            invoker_type=submission.invoker_type,
+            account=account_value,
+            invoker=invoker_value,
+            invoker_type=invoker_type_value,
             invoker_price=submission.invoker_price,
             raw_payload=raw_payload,
-            metrics_owner_id=metrics_owner_id,
+            metrics_owner_id=metrics_owner_value,
         )
 
         return await self._repository.create(record)
@@ -2288,90 +2285,19 @@ class OrderExecutionService:
                             )
                             record = None
                         else:
-                            can_reassign = await self._can_reassign_ib_order_id(
-                                existing=record,
-                                target=alternate,
-                                identifier=identifier,
+                            LOGGER.warning(
+                                "Skipped ib_order_id reassignment after symbol mismatch to prevent cross-order fill contamination (ib_order_id=%s from=%s to=%s symbols=%s)",
+                                identifier,
+                                record.id,
+                                alternate.id,
+                                ",".join(symbol_candidates) if symbol_candidates else None,
+                                extra={
+                                    "orders.ib_order_id": identifier,
+                                    "orders.reassigned_from": record.id,
+                                    "orders.reassigned_to": alternate.id,
+                                },
                             )
-                            reuse_reason = None
-                            if not can_reassign:
-                                reuse_reason = self._reuse_reassignment_reason(
-                                    existing=record,
-                                    target=alternate,
-                                    identifier=identifier,
-                                    target_perm_id=perm_identifier,
-                                )
-                                can_reassign = reuse_reason is not None
-                            if not can_reassign:
-                                LOGGER.warning(
-                                    "Skipped ib_order_id reassignment after symbol mismatch (ib_order_id=%s from=%s to=%s symbols=%s)",
-                                    identifier,
-                                    record.id,
-                                    alternate.id,
-                                    ",".join(symbol_candidates) if symbol_candidates else None,
-                                    extra={
-                                        "orders.ib_order_id": identifier,
-                                        "orders.reassigned_from": record.id,
-                                        "orders.reassigned_to": alternate.id,
-                                    },
-                                )
-                                record = None
-                            else:
-                                if reuse_reason:
-                                    LOGGER.info(
-                                        "Allowing ib_order_id reuse after symbol mismatch (ib_order_id=%s from=%s to=%s reason=%s)",
-                                        identifier,
-                                        record.id,
-                                        alternate.id,
-                                        reuse_reason,
-                                    )
-                                if record.id is not None:
-                                    try:
-                                        await self._repository.update_fields(
-                                            record.id,
-                                            {"ib_order_id": None},
-                                        )
-                                    except Exception:  # pragma: no cover - defensive logging
-                                        LOGGER.exception(
-                                            "Failed to release conflicting ib_order_id %s from order %s during symbol mismatch",
-                                            identifier,
-                                            record.id,
-                                            extra={
-                                                "orders.ib_order_id": identifier,
-                                                "orders.existing_order_id": record.id,
-                                            },
-                                        )
-                                if alternate.id is not None and self._normalise_identifier(alternate.ib_order_id) != identifier:
-                                    try:
-                                        await self._repository.update_fields(
-                                            alternate.id,
-                                            {"ib_order_id": identifier},
-                                        )
-                                    except Exception:  # pragma: no cover - defensive logging
-                                        LOGGER.exception(
-                                            "Failed assigning ib_order_id %s to order %s during symbol mismatch",
-                                            identifier,
-                                            alternate.id,
-                                            extra={
-                                                "orders.ib_order_id": identifier,
-                                                "orders.reassigned_to": alternate.id,
-                                            },
-                                        )
-                                    else:
-                                        alternate = await self._repository.get_by_id(alternate.id) or alternate
-                                LOGGER.warning(
-                                    "Reassigned ib_order_id %s after symbol mismatch (from=%s to=%s symbols=%s)",
-                                    identifier,
-                                    record.id,
-                                    alternate.id,
-                                    ",".join(symbol_candidates) if symbol_candidates else None,
-                                    extra={
-                                        "orders.ib_order_id": identifier,
-                                        "orders.reassigned_from": record.id,
-                                        "orders.reassigned_to": alternate.id,
-                                    },
-                                )
-                                record = alternate
+                            record = None
                     else:
                         record = None
         if (
@@ -2421,7 +2347,9 @@ class OrderExecutionService:
                             alternate_ts is not None
                             and abs((event_ts - alternate_ts).total_seconds()) <= 300
                             and record_perm is None
-                            and (alternate_perm is not None or perm_identifier is None)
+                            and alternate_perm is not None
+                            and perm_identifier is not None
+                            and alternate_perm == perm_identifier
                         )
                         if force_reassign:
                             can_reassign = True
