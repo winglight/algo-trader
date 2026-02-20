@@ -1860,7 +1860,7 @@ def create_app(
                             _MARKET_DATA_OWNER_ID,
                             symbol,
                             timeframe,
-                            source=_MARKET_DATA_OWNER_ID,
+                            source="strategy-bootstrap",
                             streams=stream_keys,
                             throttles=throttles,
                             metadata={
@@ -1984,7 +1984,7 @@ def create_app(
                             _MARKET_DATA_OWNER_ID,
                             symbol,
                             timeframe,
-                            source=_MARKET_DATA_OWNER_ID,
+                            source="strategy-bootstrap",
                         )
                         if not result.success:
                             LOGGER.warning(

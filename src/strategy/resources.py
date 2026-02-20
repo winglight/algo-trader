@@ -1113,6 +1113,8 @@ class StrategyMarketDataCoordinator:
     def _resolve_strategy_source(
         strategy_id: str | None, metadata: Mapping[str, Any] | None, fallback: str
     ) -> str:
+        owner_token = str(fallback or "").strip()
+        owner_lower = owner_token.lower()
         if metadata:
             raw = (
                 metadata.get("strategy_name")
@@ -1124,7 +1126,16 @@ class StrategyMarketDataCoordinator:
                 return raw.strip()
         if strategy_id and str(strategy_id).strip():
             return str(strategy_id).strip()
-        return fallback
+        if owner_lower == "strategy-service":
+            symbol = ""
+            if metadata:
+                raw_symbol = metadata.get("symbol")
+                if isinstance(raw_symbol, str):
+                    symbol = raw_symbol.strip().upper()
+            if symbol:
+                return f"strategy-{symbol}"
+            return "strategy-coordinator"
+        return owner_token or "strategy-coordinator"
 
     def _subscriber_matches_owner(self, entry: Any) -> bool:
         if isinstance(entry, Mapping):
@@ -1840,7 +1851,7 @@ class StrategyMarketDataCoordinator:
             except asyncio.TimeoutError:
                 LOGGER.warning("Failed to acquire lock for _refresh_subscription (metadata) within %ss", lock_timeout)
                 # Fallback to default source if lock cannot be acquired
-                source = self._owner_id
+                source = self._resolve_strategy_source(strategy_id, None, self._owner_id)
                 # Note: We continue without lock-protected metadata
             else:
                 try:

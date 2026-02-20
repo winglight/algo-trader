@@ -48,12 +48,24 @@ Environment overrides:
                               Run strategy stream probe inside service watchdog (default: 1)
   SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL
                               Strategy stream probe interval in seconds (default: 300)
+  SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_MODE
+                              Strategy stream probe restart mode: auto/api/local/docker/disabled
+                              (default: auto)
+  SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COMMAND
+                              Restart command used when strategy stream probe uses local mode
+                              (default: ./scripts/run/backend.sh restart strategy)
+  SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COOLDOWN
+                              Minimum seconds between strategy stream probe restarts
+                              (default: WATCHDOG_RESTART_COOLDOWN or 600)
+  SERVICE_WATCHDOG_STRATEGY_STREAM_POST_RESTART_GRACE
+                              Grace seconds after strategy stream probe restarts before stale checks
+                              resume (default: WATCHDOG_POST_RESTART_GRACE or 180)
   SERVICE_WATCHDOG_STARTUP_MAX_WAIT
                               Max seconds to wait for startup readiness before
                               enabling failure counting (default: 300)
   SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION
                               Require this many seconds of continuous unhealthy
-                              state before restart is allowed (default: 600)
+                              state before restart is allowed (default: 60)
   BACKEND_EXIT_RESTART_ENABLED
                               Restart a service process when it exits (default: 1)
   BACKEND_EXIT_RESTART_BASE_DELAY
@@ -1540,14 +1552,18 @@ start_service_watchdog() {
   local timeout="${SERVICE_WATCHDOG_TIMEOUT:-5}"
   local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-6}"
   local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"
-  local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-600}"
-  local min_uptime_before_restart="${SERVICE_WATCHDOG_MIN_UPTIME_BEFORE_RESTART:-600}"
-  local min_unhealthy_duration="${SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION:-600}"
+  local restart_cooldown="${SERVICE_WATCHDOG_RESTART_COOLDOWN:-180}"
+  local min_uptime_before_restart="${SERVICE_WATCHDOG_MIN_UPTIME_BEFORE_RESTART:-120}"
+  local min_unhealthy_duration="${SERVICE_WATCHDOG_MIN_UNHEALTHY_DURATION:-60}"
   local strategy_stream_enabled="${SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED:-1}"
-  local strategy_stream_interval="${SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL:-300}"
+  local strategy_stream_interval="${SERVICE_WATCHDOG_STRATEGY_STREAM_INTERVAL:-60}"
   local strategy_stream_dom_threshold="${WATCHDOG_DOM_THRESHOLD:-120}"
   local strategy_stream_bar_threshold="${WATCHDOG_BAR_THRESHOLD:-120}"
   local strategy_stream_max_failures="${WATCHDOG_MAX_FAILURES:-3}"
+  local strategy_stream_restart_mode="${SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_MODE:-auto}"
+  local strategy_stream_restart_command="${SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COMMAND:-./scripts/run/backend.sh restart strategy}"
+  local strategy_stream_restart_cooldown="${SERVICE_WATCHDOG_STRATEGY_STREAM_RESTART_COOLDOWN:-${WATCHDOG_RESTART_COOLDOWN:-600}}"
+  local strategy_stream_post_restart_grace="${SERVICE_WATCHDOG_STRATEGY_STREAM_POST_RESTART_GRACE:-${WATCHDOG_POST_RESTART_GRACE:-180}}"
   local targets="${SERVICE_WATCHDOG_SERVICES:-$(build_service_watchdog_targets)}"
   local log_file="${project_root}/logs/service_watchdog.log"
 
@@ -1570,7 +1586,11 @@ start_service_watchdog() {
     --strategy-stream-interval "$strategy_stream_interval" \
     --strategy-stream-dom-threshold "$strategy_stream_dom_threshold" \
     --strategy-stream-bar-threshold "$strategy_stream_bar_threshold" \
-    --strategy-stream-max-failures "$strategy_stream_max_failures" >>"$log_file" 2>&1 &
+    --strategy-stream-max-failures "$strategy_stream_max_failures" \
+    --strategy-stream-restart-mode "$strategy_stream_restart_mode" \
+    --strategy-stream-restart-command "$strategy_stream_restart_command" \
+    --strategy-stream-restart-cooldown "$strategy_stream_restart_cooldown" \
+    --strategy-stream-post-restart-grace "$strategy_stream_post_restart_grace" >>"$log_file" 2>&1 &
 
   local pid=$!
   if kill -0 "$pid" >/dev/null 2>&1; then
