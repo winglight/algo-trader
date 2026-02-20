@@ -4,8 +4,9 @@ from dataclasses import dataclass
 
 import pytest
 
+from src.common.orders import OrderSide
 from src.strategy.base import BaseStrategy
-from src.strategy.orders_client import StrategyOrderExecutor
+from src.strategy.orders_client import OrderSubmissionRequest, StrategyOrderExecutor
 
 
 class _DummyClient:
@@ -94,3 +95,42 @@ async def test_exit_intent_falls_back_to_direct_submit_when_delegate_fails() -> 
     )
 
     assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
+    strategy = _DummyStrategy(name="dom1")
+
+    async def _position_provider(_strategy_key, _symbol):
+        return 1.0
+
+    executor = StrategyOrderExecutor(
+        _DummyClient(),  # type: ignore[arg-type]
+        position_provider=_position_provider,
+        exit_cooldown_seconds=30.0,
+    )
+    seen: dict[str, float] = {}
+
+    async def _capture_cooldown(*, strategy_id, symbol, cooldown_seconds=None):
+        seen["cooldown"] = float(cooldown_seconds or 0.0)
+        return True, "memory"
+
+    executor._acquire_exit_cooldown = _capture_cooldown  # type: ignore[method-assign]
+
+    submission = OrderSubmissionRequest(symbol="MES", side=OrderSide.SELL, quantity=1.0)
+    permitted, reason = await executor._passes_risk(
+        strategy,
+        submission,
+        {
+            "symbol": "MES",
+            "side": "SELL",
+            "quantity": 1.0,
+            "type": "MARKET",
+            "metadata": {"close_position": True, "exit_intent": "reverse_signal"},
+            "reason": "reverse_signal",
+        },
+    )
+
+    assert permitted is True
+    assert reason is None
+    assert seen["cooldown"] == pytest.approx(180.0)

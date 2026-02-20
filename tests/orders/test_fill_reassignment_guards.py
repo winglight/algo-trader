@@ -214,6 +214,57 @@ async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() ->
     assert updated.filled_quantity == 1.0
 
 
+@pytest.mark.asyncio
+async def test_apply_trade_update_ignores_far_backfill_for_stale_terminal_order_even_without_trade_metrics() -> None:
+    existing_fill = OrderFillRecord(
+        order_id=999,
+        exec_id="other-exec",
+        fill_time=datetime.now(timezone.utc),
+        quantity=1.0,
+        price=100.0,
+    )
+    service = OrderExecutionService(
+        repository=_TerminalGuardRepository(existing_fill),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=304,
+        symbol="MNQ",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        executed_at=datetime.now(timezone.utc) - timedelta(days=1),
+        updated_at=datetime.now(timezone.utc) - timedelta(days=1),
+        commission=None,
+        realized_pnl=None,
+        pnl=None,
+    )
+    update = TradeUpdate(
+        ib_order_id="304",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "far-backfill-exec",
+                    "time": "20260220 00:28:37",
+                    "shares": 2,
+                    "price": 6882.75,
+                    "symbol": "MNQ",
+                }
+            }
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.filled_quantity == 1.0
+
+
 def test_contextual_match_window_is_capped_to_hours() -> None:
     service = OrderExecutionService(
         repository=_EmptyRepository(),  # type: ignore[arg-type]
@@ -309,6 +360,60 @@ async def test_record_order_fill_reassigns_existing_exec_when_target_has_broker_
     assert tracked is True
     assert belongs_to_other_order is False
     assert repository.move_calls == [("exec-reassign", 455)]
+
+
+@pytest.mark.asyncio
+async def test_record_order_fill_reassigns_existing_exec_when_target_has_ids_even_with_side_mismatch() -> None:
+    fill = OrderFillRecord(
+        order_id=880,
+        exec_id="exec-reassign-mismatch",
+        fill_time=datetime(2026, 2, 20, 0, 49, 0, tzinfo=timezone.utc),
+        quantity=2.0,
+        price=6886.5,
+        commission=1.24,
+    )
+    existing = OrderRecord(
+        id=880,
+        symbol="MES",
+        side=OrderSide.SELL,
+        status=OrderStatus.FILLED,
+        ib_order_id=None,
+        ib_perm_id=None,
+        created_at=datetime(2026, 2, 17, 5, 40, 58, tzinfo=timezone.utc),
+        executed_at=datetime(2026, 2, 20, 0, 49, 0, tzinfo=timezone.utc),
+    )
+    target = OrderRecord(
+        id=901,
+        symbol="MES",
+        side=OrderSide.BUY,
+        status=OrderStatus.FILLED,
+        ib_order_id="22",
+        ib_perm_id="1366840675",
+        created_at=datetime(2026, 2, 20, 0, 48, 59, tzinfo=timezone.utc),
+        executed_at=datetime(2026, 2, 20, 0, 49, 1, tzinfo=timezone.utc),
+    )
+    repository = _FillReassignRepository(fill, existing, target)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    async def _noop_refresh(*_: object, **__: object) -> None:
+        return None
+
+    service._refresh_order_metrics = _noop_refresh  # type: ignore[method-assign]
+
+    update = TradeUpdate(
+        ib_order_id="22",
+        message={"fill": {"execution": {"execId": "exec-reassign-mismatch", "time": "20260220 00:49:00", "symbol": "MES"}}},
+    )
+
+    changed, _, tracked, belongs_to_other_order = await service._record_order_fill(target, update)
+
+    assert changed is True
+    assert tracked is True
+    assert belongs_to_other_order is False
+    assert repository.move_calls == [("exec-reassign-mismatch", 901)]
 
 
 @pytest.mark.asyncio

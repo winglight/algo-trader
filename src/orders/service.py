@@ -424,8 +424,11 @@ class OrderExecutionService:
             if target.status in active_target_statuses:
                 return "symbol_mismatch_reuse"
             return None
-        if existing.side is not None and target.side is not None and existing.side != target.side:
-            return None
+        side_mismatch = (
+            existing.side is not None
+            and target.side is not None
+            and existing.side != target.side
+        )
 
         existing_time = self._ensure_aware_datetime(
             existing.order_timestamp or existing.created_at
@@ -448,6 +451,8 @@ class OrderExecutionService:
 
         # Standard near-simultaneous handoff path.
         if abs(delta_seconds) <= 30:
+            if side_mismatch:
+                return None
             if not existing_terminal:
                 return None
             if existing_perm and target_perm and existing_perm != target_perm:
@@ -466,6 +471,22 @@ class OrderExecutionService:
             and existing_symbol == target_symbol
         ):
             return "stale_terminal_ib_reuse_with_perm"
+
+        # Broker may recycle ib_order_id on a later order before permId is
+        # observed on the new record; allow handoff to a fresh active target.
+        if (
+            delta_seconds > 30
+            and existing_terminal
+            and target.status in active_target_statuses
+            and target_perm is None
+            and existing_symbol
+            and target_symbol
+            and existing_symbol == target_symbol
+        ):
+            return "stale_terminal_ib_reuse_active_target"
+
+        if side_mismatch:
+            return None
 
         return None
 
@@ -488,12 +509,11 @@ class OrderExecutionService:
         if existing_symbol and target_symbol and existing_symbol != target_symbol:
             return None
 
-        if (
+        side_mismatch = (
             existing_order.side is not None
             and target_order.side is not None
             and existing_order.side != target_order.side
-        ):
-            return None
+        )
 
         existing_account = self._normalize_account(existing_order.account)
         target_account = self._normalize_account(target_order.account)
@@ -510,6 +530,8 @@ class OrderExecutionService:
         )
         if target_has_ids and not existing_has_ids:
             return "target_has_broker_ids_existing_missing"
+        if side_mismatch:
+            return None
 
         if fill_time is None:
             return None
@@ -3000,21 +3022,30 @@ class OrderExecutionService:
                 getattr(order, field_name, None) is None
                 for field_name in ("commission", "realized_pnl", "pnl")
             )
-            if age_ok and qty_filled and not needs_trade_metric_backfill:
-                LOGGER.warning(
-                    "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
-                    order.id,
-                    order.status.value if isinstance(order.status, OrderStatus) else order.status,
-                    fill.exec_id,
-                    extra={
-                        "orders.id": order.id,
-                        "orders.exec_id": fill.exec_id,
-                        "orders.status": order.status.value
-                        if isinstance(order.status, OrderStatus)
-                        else order.status,
-                    },
-                )
-                return False, self._ensure_aware_datetime(fill.fill_time), False, True
+            if age_ok and qty_filled:
+                fill_time = self._ensure_aware_datetime(fill.fill_time)
+                allow_backfill = False
+                if needs_trade_metric_backfill:
+                    allow_backfill = (
+                        fill_time is not None
+                        and reference_time is not None
+                        and abs((fill_time - reference_time).total_seconds()) <= 300
+                    )
+                if not allow_backfill:
+                    LOGGER.warning(
+                        "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
+                        order.id,
+                        order.status.value if isinstance(order.status, OrderStatus) else order.status,
+                        fill.exec_id,
+                        extra={
+                            "orders.id": order.id,
+                            "orders.exec_id": fill.exec_id,
+                            "orders.status": order.status.value
+                            if isinstance(order.status, OrderStatus)
+                            else order.status,
+                        },
+                    )
+                    return False, self._ensure_aware_datetime(fill.fill_time), False, True
 
         order_symbol = self._normalize_symbol_for_match(order.symbol)
         fill_symbol = self._normalize_symbol_for_match(fill.symbol)

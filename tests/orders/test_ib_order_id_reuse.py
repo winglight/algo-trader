@@ -149,3 +149,32 @@ def test_reuse_reason_rejects_when_target_is_older_than_existing() -> None:
     )
 
     assert reason is None
+
+
+def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_perm() -> None:
+    service = _service()
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=85,
+        symbol="MES",
+        side=OrderSide.BUY,
+        ib_order_id="10",
+        ib_perm_id="old-perm",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(hours=12),
+    )
+    target = _order(
+        id=94,
+        symbol="MES",
+        side=OrderSide.SELL,
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+
+    reason = service._reuse_reassignment_reason(
+        existing=existing,
+        target=target,
+        identifier="10",
+    )
+
+    assert reason == "stale_terminal_ib_reuse_active_target"
