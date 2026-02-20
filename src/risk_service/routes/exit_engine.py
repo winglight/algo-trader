@@ -23,6 +23,7 @@ __all__ = ["router"]
 
 router = APIRouter(prefix="/risk/exit", tags=["exit_engine"])
 LOGGER = logging.getLogger(__name__)
+_REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
 
 
 def _extract_exit_settings_from_notes(notes: str | None) -> dict[str, object]:
@@ -54,6 +55,13 @@ def _build_notes(payload: ExitSettingsPayload) -> str | None:
         "partial_take_profits": payload.partial_take_profits,
         "stop_loss_mode": payload.stop_loss_mode,
         "take_profit_mode": payload.take_profit_mode,
+        "strategy_signal_exit_enabled": payload.strategy_signal_exit_enabled,
+        "reverse_signal_policy": payload.reverse_signal_policy,
+        "reverse_signal_min_hold_seconds": payload.reverse_signal_min_hold_seconds,
+        "reverse_signal_cooldown_seconds": payload.reverse_signal_cooldown_seconds,
+        "reverse_signal_confirm_ticks": payload.reverse_signal_confirm_ticks,
+        "reverse_signal_max_triggers_per_window": payload.reverse_signal_max_triggers_per_window,
+        "reverse_signal_window_seconds": payload.reverse_signal_window_seconds,
     }
     normalized = {key: value for key, value in config.items() if value is not None}
     user_notes = payload.notes.strip() if isinstance(payload.notes, str) else ""
@@ -162,6 +170,94 @@ def _validate_exit_rule_payload(
         _require_numeric(trailing_offset, "Trailing Offset")
     if break_even_enabled:
         _require_numeric(break_even_trigger_r, "保本触发 R")
+
+    strategy_signal_exit_enabled = (
+        payload.strategy_signal_exit_enabled
+        if payload.strategy_signal_exit_enabled is not None
+        else template_config.get("strategy_signal_exit_enabled")
+    )
+    if strategy_signal_exit_enabled is not None and not isinstance(strategy_signal_exit_enabled, bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="策略信号退出开关必须是布尔值",
+        )
+    policy = (
+        payload.reverse_signal_policy
+        if payload.reverse_signal_policy is not None
+        else template_config.get("reverse_signal_policy")
+    )
+    if policy is not None:
+        policy_token = str(policy).strip().lower()
+        if policy_token and policy_token not in _REVERSE_SIGNAL_POLICIES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"反向信号策略不合法，支持值：{', '.join(sorted(_REVERSE_SIGNAL_POLICIES))}",
+            )
+    min_hold = payload.reverse_signal_min_hold_seconds
+    if min_hold is None:
+        min_hold = template_config.get("reverse_signal_min_hold_seconds")
+    if min_hold is not None:
+        try:
+            numeric = float(min_hold)
+        except (TypeError, ValueError):
+            numeric = -1.0
+        if numeric < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="反向信号最小持仓秒数必须 >= 0",
+            )
+    cooldown = payload.reverse_signal_cooldown_seconds
+    if cooldown is None:
+        cooldown = template_config.get("reverse_signal_cooldown_seconds")
+    if cooldown is not None:
+        try:
+            numeric = float(cooldown)
+        except (TypeError, ValueError):
+            numeric = -1.0
+        if numeric < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="反向信号冷却秒数必须 >= 0",
+            )
+    confirm_ticks = payload.reverse_signal_confirm_ticks
+    if confirm_ticks is None:
+        confirm_ticks = template_config.get("reverse_signal_confirm_ticks")
+    if confirm_ticks is not None:
+        try:
+            numeric = int(confirm_ticks)
+        except (TypeError, ValueError):
+            numeric = -1
+        if numeric < 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="反向信号确认次数必须 >= 1",
+            )
+    max_triggers = payload.reverse_signal_max_triggers_per_window
+    if max_triggers is None:
+        max_triggers = template_config.get("reverse_signal_max_triggers_per_window")
+    if max_triggers is not None:
+        try:
+            numeric = int(max_triggers)
+        except (TypeError, ValueError):
+            numeric = -1
+        if numeric < 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="反向信号窗口触发上限必须 >= 1",
+            )
+    window_seconds = payload.reverse_signal_window_seconds
+    if window_seconds is None:
+        window_seconds = template_config.get("reverse_signal_window_seconds")
+    if window_seconds is not None:
+        try:
+            numeric = float(window_seconds)
+        except (TypeError, ValueError):
+            numeric = -1.0
+        if numeric <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="反向信号窗口秒数必须 > 0",
+            )
 
 
 def _template_notes(payload: ExitTemplatePayload) -> str:

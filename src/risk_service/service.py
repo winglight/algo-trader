@@ -54,6 +54,7 @@ LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 _EXIT_ENGINE_MIGRATION_REDIS_KEY = "risk:exit_engine:migration:scheme_a"
+_REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
 
 
 @dataclass(slots=True)
@@ -313,6 +314,10 @@ class RiskService:
         self._exit_engine_migration_completed = False
         self._exit_engine_migration_completed_at: str | None = None
         self._exit_summary_last_published_at: datetime | None = None
+        self._intent_confirm_cache: dict[str, tuple[int, datetime]] = {}
+        self._intent_window_cache: dict[str, deque[datetime]] = {}
+        self._intent_cooldown_cache: dict[str, datetime] = {}
+        self._strategy_entry_seen_at: dict[str, datetime] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -517,6 +522,129 @@ class RiskService:
             "exit_now",
         }
 
+    @staticmethod
+    def _extract_exit_config_from_notes(notes: str | None) -> dict[str, Any]:
+        if not isinstance(notes, str):
+            return {}
+        text = notes.strip()
+        if not text.startswith("exit_config:"):
+            return {}
+        raw = text.split(":", 1)[1].strip()
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return dict(parsed) if isinstance(parsed, dict) else {}
+
+    async def _resolve_strategy_exit_control(
+        self,
+        *,
+        symbol: str,
+        strategy_id: str,
+    ) -> dict[str, Any]:
+        normalized = self._normalize_symbol(symbol)
+        if not normalized:
+            return {}
+        async with self._lock:
+            candidates = [
+                rule
+                for rule in self.engine.list_rules()
+                if (rule.rule_type or "").strip().lower() == "strategy_exit"
+                and self._normalize_symbol(rule.symbol) == normalized
+            ]
+        if not candidates:
+            return {}
+        candidates.sort(
+            key=lambda rule: (1 if rule.enabled else 0, rule.db_id or 0),
+            reverse=True,
+        )
+        active = next((item for item in candidates if item.enabled), candidates[0])
+        config = self._extract_exit_config_from_notes(active.notes)
+        if not isinstance(config, dict):
+            return {}
+        return config
+
+    @staticmethod
+    def _to_float(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        return number
+
+    @staticmethod
+    def _to_int(value: Any) -> int | None:
+        if value is None:
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return None
+        return number
+
+    @staticmethod
+    def _is_reverse_signal_action(action: str) -> bool:
+        token = (action or "").strip().lower()
+        return token in {"reverse_signal", "reverse", "flip", "opposite_signal"}
+
+    def _strategy_entry_key(self, symbol: str, strategy_id: str) -> str:
+        return f"{self._normalize_symbol(symbol)}:{(strategy_id or 'unknown').strip() or 'unknown'}"
+
+    def _note_entry_seen(
+        self,
+        *,
+        symbol: str,
+        strategy_id: str,
+        action: str,
+    ) -> None:
+        token = (action or "").strip().lower()
+        if token in {
+            "entry",
+            "open",
+            "open_position",
+            "add",
+            "increase",
+            "buy",
+            "sell",
+        }:
+            self._strategy_entry_seen_at[self._strategy_entry_key(symbol, strategy_id)] = datetime.now(
+                timezone.utc
+            )
+
+    async def _acquire_intent_cooldown(
+        self,
+        *,
+        symbol: str,
+        strategy_id: str,
+        cooldown_seconds: float,
+    ) -> tuple[bool, str]:
+        cooldown = max(0.0, float(cooldown_seconds or 0.0))
+        if cooldown <= 0:
+            return True, "disabled"
+        key = f"risk.intent.cooldown:{(strategy_id or 'unknown').strip() or 'unknown'}:{self._normalize_symbol(symbol)}"
+        now = datetime.now(timezone.utc)
+        redis_manager = self._redis_manager
+        if redis_manager is not None:
+            try:
+                client = await redis_manager.get_client()
+                acquired = await client.set(key, now.isoformat(), nx=True, ex=max(1, int(cooldown)))
+                if acquired:
+                    return True, "redis"
+                return False, "redis"
+            except Exception:
+                pass
+        last = self._intent_cooldown_cache.get(key)
+        if last is not None and (now - last).total_seconds() < cooldown:
+            return False, "memory"
+        self._intent_cooldown_cache[key] = now
+        return True, "memory"
+
     async def record_strategy_intent(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         symbol = self._normalize_symbol(str(payload.get("symbol") or ""))
         strategy_id = payload.get("strategy_id")
@@ -543,6 +671,11 @@ class RiskService:
         async with self._lock:
             self._exit_intents.append(normalised)
             self._stats_for_symbol(symbol).strategy_signals_processed += 1
+            self._note_entry_seen(
+                symbol=symbol,
+                strategy_id=strategy_token,
+                action=action,
+            )
         self._append_exit_log(
             symbol=symbol,
             event="strategy.intent.received",
@@ -562,6 +695,15 @@ class RiskService:
                 action=action or "target_position",
             )
         if symbol and self._is_immediate_exit_intent(action):
+            control = await self._resolve_strategy_exit_control(
+                symbol=symbol,
+                strategy_id=strategy_token,
+            )
+            strategy_signal_enabled = bool(control.get("strategy_signal_exit_enabled", True))
+            policy = str(control.get("reverse_signal_policy") or "close_only").strip().lower()
+            if policy not in _REVERSE_SIGNAL_POLICIES:
+                policy = "close_only"
+            reverse_signal = self._is_reverse_signal_action(action)
             store = self._state_store
             position = await store.get_position(symbol) if store is not None else None
             if position is None or abs(position.quantity) <= self._exit_position_epsilon:
@@ -580,7 +722,181 @@ class RiskService:
                 )
                 await self.publish_exit_summary_snapshot()
                 return normalised
+            if reverse_signal and not strategy_signal_enabled:
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="strategy.intent.ignored",
+                    level="WARN",
+                    details={
+                        "strategy_id": strategy_id,
+                        "action": action,
+                        "reason": "strategy_signal_exit_disabled",
+                    },
+                )
+                await self.publish_exit_summary_snapshot()
+                return normalised
+            if reverse_signal and policy == "ignore":
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="strategy.intent.ignored",
+                    level="WARN",
+                    details={
+                        "strategy_id": strategy_id,
+                        "action": action,
+                        "reason": "policy_ignore",
+                    },
+                )
+                await self.publish_exit_summary_snapshot()
+                return normalised
+            if reverse_signal:
+                confirm_ticks = self._to_int(control.get("reverse_signal_confirm_ticks")) or 1
+                if confirm_ticks < 1:
+                    confirm_ticks = 1
+                confirm_key = f"{symbol}:{strategy_token}:{action.strip().lower()}"
+                now = datetime.now(timezone.utc)
+                async with self._lock:
+                    count, last_at = self._intent_confirm_cache.get(confirm_key, (0, now))
+                    if (now - last_at).total_seconds() > 120:
+                        count = 0
+                    count += 1
+                    self._intent_confirm_cache[confirm_key] = (count, now)
+                if count < confirm_ticks:
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="strategy.intent.ignored",
+                        level="WARN",
+                        details={
+                            "strategy_id": strategy_id,
+                            "action": action,
+                            "reason": "confirm_ticks_not_met",
+                            "confirm_count": count,
+                            "confirm_required": confirm_ticks,
+                        },
+                    )
+                    await self.publish_exit_summary_snapshot()
+                    return normalised
+
+                cooldown_seconds = self._to_float(control.get("reverse_signal_cooldown_seconds"))
+                if cooldown_seconds is None:
+                    cooldown_seconds = self._exit_cooldown_seconds
+                allowed, dedup_source = await self._acquire_intent_cooldown(
+                    symbol=symbol,
+                    strategy_id=strategy_token,
+                    cooldown_seconds=cooldown_seconds,
+                )
+                if not allowed:
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="strategy.intent.ignored",
+                        level="WARN",
+                        details={
+                            "strategy_id": strategy_id,
+                            "action": action,
+                            "reason": "cooldown",
+                            "cooldown_seconds": cooldown_seconds,
+                            "dedup_source": dedup_source,
+                        },
+                    )
+                    await self.publish_exit_summary_snapshot()
+                    return normalised
+
+                window_limit = self._to_int(control.get("reverse_signal_max_triggers_per_window"))
+                window_seconds = self._to_float(control.get("reverse_signal_window_seconds")) or 300.0
+                if window_limit is not None and window_limit > 0:
+                    window_key = f"{symbol}:{strategy_token}:reverse_window"
+                    now = datetime.now(timezone.utc)
+                    blocked_count: int | None = None
+                    async with self._lock:
+                        queue = self._intent_window_cache.get(window_key)
+                        if queue is None:
+                            queue = deque()
+                            self._intent_window_cache[window_key] = queue
+                        while queue and (now - queue[0]).total_seconds() > window_seconds:
+                            queue.popleft()
+                        if len(queue) >= window_limit:
+                            blocked_count = len(queue)
+                            queue.append(now)
+                            while queue and (now - queue[0]).total_seconds() > window_seconds:
+                                queue.popleft()
+                        else:
+                            queue.append(now)
+                    if blocked_count is not None:
+                        stats = self._stats_for_symbol(symbol)
+                        stats.blocked_orders += 1
+                        stats.intercepted_orders += 1
+                        self._append_exit_log(
+                            symbol=symbol,
+                            event="strategy.intent.ignored",
+                            level="WARN",
+                            details={
+                                "strategy_id": strategy_id,
+                                "action": action,
+                                "reason": "window_limit",
+                                "window_seconds": window_seconds,
+                                "window_limit": window_limit,
+                                "window_count": blocked_count,
+                            },
+                        )
+                        await self.publish_exit_summary_snapshot()
+                        return normalised
+
+                min_hold = self._to_float(control.get("reverse_signal_min_hold_seconds")) or 0.0
+                if min_hold > 0:
+                    entry_at = self._strategy_entry_seen_at.get(
+                        self._strategy_entry_key(symbol, strategy_token)
+                    )
+                    if entry_at is not None:
+                        held_for = (datetime.now(timezone.utc) - entry_at).total_seconds()
+                        if held_for < min_hold:
+                            stats = self._stats_for_symbol(symbol)
+                            stats.blocked_orders += 1
+                            stats.intercepted_orders += 1
+                            self._append_exit_log(
+                                symbol=symbol,
+                                event="strategy.intent.ignored",
+                                level="WARN",
+                                details={
+                                    "strategy_id": strategy_id,
+                                    "action": action,
+                                    "reason": "min_hold_not_met",
+                                    "held_for_seconds": held_for,
+                                    "min_hold_seconds": min_hold,
+                                },
+                            )
+                            await self.publish_exit_summary_snapshot()
+                            return normalised
             side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
+            requested_quantity = self._to_float(payload.get("quantity"))
+            reduce_quantity = float(abs(position.quantity))
+            action_type = RiskActionType.CLOSE_POSITION
+            if reverse_signal and policy == "reduce_only":
+                action_type = RiskActionType.REDUCE_POSITION
+                if requested_quantity is not None and requested_quantity > 0:
+                    reduce_quantity = min(float(abs(position.quantity)), requested_quantity)
+                else:
+                    reduce_quantity = max(self._exit_position_epsilon, float(abs(position.quantity)) * 0.5)
+            elif reverse_signal and policy == "reduce_then_close":
+                if requested_quantity is not None and requested_quantity > 0:
+                    reduce_quantity = min(float(abs(position.quantity)), requested_quantity)
+                    if reduce_quantity + self._exit_position_epsilon < abs(position.quantity):
+                        action_type = RiskActionType.REDUCE_POSITION
+                else:
+                    half = float(abs(position.quantity)) * 0.5
+                    if half > self._exit_position_epsilon:
+                        reduce_quantity = half
+                        action_type = RiskActionType.REDUCE_POSITION
             event = RiskEvent(
                 rule_id=f"intent:{strategy_id or 'unknown'}:{symbol}",
                 symbol=symbol,
@@ -589,14 +905,15 @@ class RiskService:
                 created_at=datetime.now(timezone.utc),
                 metrics={
                     "intent_action": action,
-                    "intent_quantity": float(abs(position.quantity)),
+                    "intent_quantity": reduce_quantity,
+                    "reverse_signal_policy": policy,
                 },
                 actions=(
                     RiskAction(
-                        action=RiskActionType.CLOSE_POSITION,
+                        action=action_type,
                         symbol=symbol,
                         side=side,
-                        quantity=float(abs(position.quantity)),
+                        quantity=reduce_quantity,
                         description=f"strategy_intent:{action}",
                     ),
                 ),
@@ -925,6 +1242,25 @@ class RiskService:
                         "break_even_enabled": candidate_config.get("break_even_enabled"),
                         "break_even_trigger_r": candidate_config.get("break_even_trigger_r"),
                         "partial_take_profits": candidate_config.get("partial_take_profits"),
+                        "strategy_signal_exit_enabled": candidate_config.get(
+                            "strategy_signal_exit_enabled"
+                        ),
+                        "reverse_signal_policy": candidate_config.get("reverse_signal_policy"),
+                        "reverse_signal_min_hold_seconds": candidate_config.get(
+                            "reverse_signal_min_hold_seconds"
+                        ),
+                        "reverse_signal_cooldown_seconds": candidate_config.get(
+                            "reverse_signal_cooldown_seconds"
+                        ),
+                        "reverse_signal_confirm_ticks": candidate_config.get(
+                            "reverse_signal_confirm_ticks"
+                        ),
+                        "reverse_signal_max_triggers_per_window": candidate_config.get(
+                            "reverse_signal_max_triggers_per_window"
+                        ),
+                        "reverse_signal_window_seconds": candidate_config.get(
+                            "reverse_signal_window_seconds"
+                        ),
                     }
                 )
             items.append(
@@ -948,6 +1284,21 @@ class RiskService:
                         "break_even_enabled": exit_config.get("break_even_enabled"),
                         "break_even_trigger_r": exit_config.get("break_even_trigger_r"),
                         "partial_take_profits": exit_config.get("partial_take_profits"),
+                        "strategy_signal_exit_enabled": exit_config.get("strategy_signal_exit_enabled"),
+                        "reverse_signal_policy": exit_config.get("reverse_signal_policy"),
+                        "reverse_signal_min_hold_seconds": exit_config.get(
+                            "reverse_signal_min_hold_seconds"
+                        ),
+                        "reverse_signal_cooldown_seconds": exit_config.get(
+                            "reverse_signal_cooldown_seconds"
+                        ),
+                        "reverse_signal_confirm_ticks": exit_config.get("reverse_signal_confirm_ticks"),
+                        "reverse_signal_max_triggers_per_window": exit_config.get(
+                            "reverse_signal_max_triggers_per_window"
+                        ),
+                        "reverse_signal_window_seconds": exit_config.get(
+                            "reverse_signal_window_seconds"
+                        ),
                         "rules": rule_list,
                     },
                     "runtime": {

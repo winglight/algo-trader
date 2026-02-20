@@ -492,6 +492,26 @@ class StrategyOrderExecutor:
                 )
                 continue
 
+            permitted, risk_reason = await self._passes_risk(strategy, submission, order)
+            if not permitted:
+                self.logger.info(
+                    "Order %d/%d for %s blocked by risk checks", index, order_count, strategy.name
+                )
+                await self._record_execution_result(
+                    strategy,
+                    order=order,
+                    submission=submission,
+                    status="rejected",
+                    reason=risk_reason or "risk_blocked",
+                )
+                await self._record_news_trade_execution(
+                    order,
+                    status="rejected",
+                    order_id=None,
+                    reason=risk_reason or "risk_blocked",
+                )
+                continue
+
             if (
                 getattr(strategy, "use_risk_service_exit", False)
                 and bool((_ensure_mapping(order.get("metadata")) or {}).get("close_position"))
@@ -516,26 +536,6 @@ class StrategyOrderExecutor:
                         reason="risk_exit_intent",
                     )
                     continue
-
-            permitted, risk_reason = await self._passes_risk(strategy, submission, order)
-            if not permitted:
-                self.logger.info(
-                    "Order %d/%d for %s blocked by risk checks", index, order_count, strategy.name
-                )
-                await self._record_execution_result(
-                    strategy,
-                    order=order,
-                    submission=submission,
-                    status="rejected",
-                    reason=risk_reason or "risk_blocked",
-                )
-                await self._record_news_trade_execution(
-                    order,
-                    status="rejected",
-                    order_id=None,
-                    reason=risk_reason or "risk_blocked",
-                )
-                continue
 
             # Ensure strategy-origin notes are informative for UI rendering
             try:
