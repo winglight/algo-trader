@@ -314,6 +314,7 @@ class ExitSettingsPayload(BaseModel):
     reverse_signal_confirm_ticks: int | None = None
     reverse_signal_max_triggers_per_window: int | None = None
     reverse_signal_window_seconds: float | None = None
+    reverse_signal_min_favorable_pnl: float | None = None
     rule_type: str = "strategy_exit"
     notes: str | None = None
 
