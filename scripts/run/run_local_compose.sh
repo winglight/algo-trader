@@ -169,6 +169,10 @@ copy_or_warn "${LOCAL_CONFIG_DIR}/market_data_service.env" "algo-trader-market-d
 wait_container "algo-trader-risk" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-risk" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/risk_service.env" "algo-trader-risk" "/app/config/risk_service.env"
+docker exec algo-trader-risk /bin/sh -lc \
+  'if [ -f /app/config/risk_service.env ]; then
+     sed -i "s|^RISK_MARKET_DATA_BASE_URL=.*|RISK_MARKET_DATA_BASE_URL=\"http://market-data-service:8102\"|" /app/config/risk_service.env;
+   fi' >/dev/null 2>&1 || true
 wait_container "algo-trader-strategy" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"

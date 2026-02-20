@@ -414,6 +414,26 @@ def create_app(
             discovery_helper = resources.service_discovery
         if discovery_helper is not None:
             app.state.service_discovery = discovery_helper
+        elif settings.service_discovery_enabled and resources.redis_manager is not None:
+            # Ensure discovery is available before building endpoint resolvers.
+            # Otherwise resolvers are constructed without discovery and stay pinned
+            # to explicit fallback URLs (for example 127.0.0.1 in docker runtime).
+            try:
+                connected = await resources.redis_manager.ensure_connected()
+            except Exception:
+                connected = False
+            if connected:
+                discovery_helper = RedisServiceDiscovery(
+                    resources.redis_manager,
+                    registry_key=settings.service_discovery_registry_key,
+                )
+                resources.service_discovery = discovery_helper
+                app.state.service_discovery = discovery_helper
+            else:
+                LOGGER.warning(
+                    "Service discovery requested but Redis is not ready during bootstrap; "
+                    "falling back to explicit service URLs"
+                )
 
         repository = resources.repository
         if repository is None:
@@ -508,6 +528,13 @@ def create_app(
 
         market_data_base_url = (
             market_data_config.base_url or settings.market_data_rest_base_url
+        )
+        LOGGER.info(
+            "Risk market-data endpoint resolved | resolved=%s explicit=%s discovered=%s discovery_enabled=%s",
+            market_data_base_url,
+            settings.market_data_rest_base_url,
+            market_data_config.instance.url if market_data_config.instance is not None else None,
+            settings.service_discovery_enabled,
         )
         market_data_channel_prefix = market_data_config.redis.channel_prefix
         if market_data_channel_prefix is None:
