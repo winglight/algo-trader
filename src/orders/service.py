@@ -1954,7 +1954,7 @@ class OrderExecutionService:
                 updates["remaining_quantity"] = candidate_remaining
         elif order.remaining_quantity is not None:
             updates["remaining_quantity"] = order.remaining_quantity
-        if avg_fill_price is not None:
+        if avg_fill_price is not None and abs(avg_fill_price) > 1e-9:
             updates["avg_fill_price"] = avg_fill_price
             updates["fill_price"] = avg_fill_price
         if filled and filled > 0 and order.executed_at is None:
@@ -3524,10 +3524,14 @@ class OrderExecutionService:
         avg_price = aggregated_metrics.get("avg_price")
         if avg_price is not None:
             rounded_price = self._round_price(avg_price)
-            if order.avg_fill_price is None:
-                updates["avg_fill_price"] = rounded_price
-            if order.fill_price is None:
-                updates["fill_price"] = rounded_price
+            rounded_price_value = self._safe_float(rounded_price)
+            if rounded_price_value is not None and abs(rounded_price_value) > tolerance:
+                existing_avg = self._safe_float(order.avg_fill_price)
+                if existing_avg is None or abs(existing_avg) <= tolerance:
+                    updates["avg_fill_price"] = rounded_price
+                existing_fill = self._safe_float(order.fill_price)
+                if existing_fill is None or abs(existing_fill) <= tolerance:
+                    updates["fill_price"] = rounded_price
 
         commission_total = aggregated_metrics.get("costs_total")
         if allow_trade_metrics and commission_total is not None:
@@ -4411,8 +4415,6 @@ class OrderExecutionService:
             "remaining_quantity",
             "status",
             "executed_at",
-            "avg_fill_price",
-            "fill_price",
         }
         tolerance = 1e-9
         for key, value in incoming.items():
@@ -5364,13 +5366,17 @@ class OrderExecutionService:
                             continue
 
         if not metrics_only and update.avg_fill_price is not None:
-            if order.avg_fill_price is None and "avg_fill_price" not in updates:
-                updates["avg_fill_price"] = update.avg_fill_price
-            if order.fill_price is None and "fill_price" not in updates:
-                updates["fill_price"] = update.avg_fill_price
+            avg_fill_candidate = self._safe_float(update.avg_fill_price)
+            if avg_fill_candidate is not None and abs(avg_fill_candidate) > 1e-9:
+                if order.avg_fill_price is None and "avg_fill_price" not in updates:
+                    updates["avg_fill_price"] = update.avg_fill_price
+                if order.fill_price is None and "fill_price" not in updates:
+                    updates["fill_price"] = update.avg_fill_price
         elif not metrics_only and update.last_fill_price is not None:
-            if order.fill_price is None and "fill_price" not in updates:
-                updates["fill_price"] = update.last_fill_price
+            last_fill_candidate = self._safe_float(update.last_fill_price)
+            if last_fill_candidate is not None and abs(last_fill_candidate) > 1e-9:
+                if order.fill_price is None and "fill_price" not in updates:
+                    updates["fill_price"] = update.last_fill_price
 
         for monetary_field in ("commission", "realized_pnl", "unrealized_pnl", "pnl"):
             if monetary_field in updates:
