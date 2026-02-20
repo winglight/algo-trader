@@ -6347,12 +6347,40 @@ class StrategyServiceResources:
                 else:
                     if not refreshed:
                         dom_refresh_success = False
+                        refresh_via_coordinator = False
+                        refresh_error: str | None = None
+                        if coordinator is not None:
+                            try:
+                                refresh_via_coordinator = await coordinator.refresh_subscription(
+                                    strategy.name,
+                                    lock_timeout=lock_timeout,
+                                )
+                            except Exception as exc:  # pragma: no cover - defensive
+                                refresh_error = str(exc)
+                            if refresh_via_coordinator:
+                                dom_refresh_success = True
+                                _emit_telemetry(
+                                    "DOM stream refresh recovered via coordinator",
+                                    level="INFO",
+                                    tone="positive",
+                                    cause_code="dom/refresh_recovered",
+                                    cause_category="market_data",
+                                )
                         _emit_telemetry(
                             "DOM service declined refresh request",
-                            level="WARN",
-                            tone="warning",
-                            cause_code="strategy/dom_refresh_rejected",
-                            cause_category="strategy",
+                            level="WARN" if dom_refresh_success else "ERROR",
+                            tone="warning" if dom_refresh_success else "negative",
+                            cause_code=(
+                                "strategy/dom_refresh_rejected"
+                                if dom_refresh_success
+                                else "strategy/dom_refresh_failed"
+                            ),
+                            cause_category="strategy" if dom_refresh_success else "market_data",
+                            extra={
+                                "coordinator_refresh_attempted": coordinator is not None,
+                                "coordinator_refresh_succeeded": refresh_via_coordinator,
+                                "coordinator_refresh_error": refresh_error,
+                            },
                         )
 
             success = dom_refresh_success and (

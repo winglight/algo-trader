@@ -303,22 +303,21 @@ class StrategyStreamSupervisor:
             stream_map["bar"] = StreamTelemetry(stream_map["unknown"].last_data_at, fallback_key)
 
         # Candle strategies can receive frequent in-progress bars while emitting
-        # runtime telemetry data timestamps only on closed-bar dispatch. Reuse the
-        # strategy-local heartbeat to avoid false stale detection.
-        if (
-            "bar" in {stream for demand in demand_items for stream in demand.streams}
-            and (
-                "bar" not in stream_map
-                or stream_map.get("bar") is None
-                or stream_map["bar"].last_data_at is None
-            )
-        ):
+        # runtime telemetry timestamps only on closed-bar dispatch. Always prefer
+        # the most recent strategy-local heartbeat to avoid false stale recovery.
+        if "bar" in {stream for demand in demand_items for stream in demand.streams}:
             strategy_last_bar = _parse_timestamp(
                 getattr(strategy, "_last_bar_received_at", None)
                 or getattr(strategy, "last_bar_received_at", None)
             )
             if strategy_last_bar is not None:
-                stream_map["bar"] = StreamTelemetry(strategy_last_bar, None)
+                bar_entry = stream_map.get("bar")
+                bar_last = bar_entry.last_data_at if bar_entry is not None else None
+                if bar_last is None or strategy_last_bar > bar_last:
+                    stream_map["bar"] = StreamTelemetry(
+                        strategy_last_bar,
+                        bar_entry.telemetry_key if bar_entry is not None else None,
+                    )
         return stream_map
 
     def _find_stale_streams(
