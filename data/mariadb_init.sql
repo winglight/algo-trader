@@ -354,7 +354,15 @@ CREATE TABLE IF NOT EXISTS risk_rules (
     trailing_stop JSON NULL DEFAULT NULL,
     auto_trailing TINYINT(1) NOT NULL DEFAULT 0,
     atr_params JSON NULL DEFAULT NULL,
+    atr_day_percentage DOUBLE NULL DEFAULT NULL,
+    session_decay DOUBLE NULL DEFAULT NULL,
     rule_type VARCHAR(64) NOT NULL DEFAULT 'fixed',
+    min_adx DOUBLE NULL DEFAULT NULL,
+    max_adx DOUBLE NULL DEFAULT NULL,
+    min_atr_ratio DOUBLE NULL DEFAULT NULL,
+    max_atr_ratio DOUBLE NULL DEFAULT NULL,
+    max_bullish_fractals DOUBLE NULL DEFAULT NULL,
+    max_bearish_fractals DOUBLE NULL DEFAULT NULL,
     notes TEXT NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -365,9 +373,9 @@ SET @idx_exists = (
     FROM INFORMATION_SCHEMA.STATISTICS
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'risk_rules'
-      AND INDEX_NAME = 'ux_risk_rules_symbol'
+      AND INDEX_NAME = 'idx_risk_rules_symbol_rule_type'
 );
-SET @sql = IF(@idx_exists = 0, 'CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol)', 'DO 0');
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_risk_rules_symbol_rule_type ON risk_rules (symbol, rule_type)', 'DO 0');
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;

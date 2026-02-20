@@ -192,8 +192,10 @@ class AppSettings:
                     docs.append(ServiceDocConfig(name="risk", openapi_url=openapi_url))
         websocket_channels.add("risk.alert")
         websocket_channels.add("risk.metric")
+        websocket_channels.add("risk.exit.summary")
         channel_mappings.setdefault("risk.alert", "risk.alert")
         channel_mappings.setdefault("risk.metric", "risk.metric")
+        channel_mappings.setdefault("risk.exit.summary", "risk.exit.summary")
 
         if self.strategy_service_url:
             base_url = self.strategy_service_url.rstrip("/")

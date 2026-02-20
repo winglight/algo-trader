@@ -12,6 +12,8 @@ from src.server.risk import (
     GlobalRiskStatusResponse,
     ExitIntentPayload,
     ExitIntentRecord,
+    ExitTemplatePayload,
+    ExitTemplateRecord,
     ExitSettingsPayload,
     ExitSummaryResponse,
     OrderEvaluationRequest,
@@ -350,6 +352,132 @@ async def upsert_exit_settings(
     try:
         result = await client.upsert_exit_settings(payload)
         return {"item": result}
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/exit/rules/{rule_id}/activate",
+    summary="Activate one exit rule and disable other rules for the same symbol",
+)
+async def activate_exit_rule(
+    rule_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        result = await client.activate_exit_rule(rule_id)
+        return {"item": result}
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/exit/migration",
+    summary="Get Exit Engine migration status",
+)
+async def get_exit_migration_status(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        return dict(await client.get_exit_migration_status())
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/exit/migration",
+    summary="Run Exit Engine migration/import",
+)
+async def run_exit_migration(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        return dict(await client.run_exit_migration())
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/exit/templates",
+    summary="List exit templates",
+)
+async def list_exit_templates(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        items = await client.list_exit_templates()
+        return {"items": list(items)}
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/exit/templates",
+    summary="Create or update exit template",
+)
+async def upsert_exit_template(
+    payload: ExitTemplatePayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        item = await client.upsert_exit_template(payload)
+        return {"item": item}
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.delete(
+    "/exit/templates/{template_id}",
+    summary="Delete exit template",
+)
+async def delete_exit_template(
+    template_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    client = _get_risk_client(request)
+    try:
+        return dict(await client.delete_exit_template(template_id))
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

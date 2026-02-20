@@ -41,6 +41,7 @@ class RiskServiceSettings:
     request_id_header: str = "X-Request-ID"
     alerts_channel: str = "risk.alert"
     metrics_channel: str = "risk.metric"
+    exit_summary_channel: str = "risk.exit.summary"
     publish_metrics: bool = True
     event_history_limit: int = 200
     performance_metric_keys: Tuple[str, ...] = ("unrealized_pnl", "realized_pnl")
@@ -161,6 +162,7 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_REQUEST_ID_HEADER": defaults.request_id_header,
         "RISK_ALERTS_CHANNEL": defaults.alerts_channel,
         "RISK_METRICS_CHANNEL": defaults.metrics_channel,
+        "RISK_EXIT_SUMMARY_CHANNEL": defaults.exit_summary_channel,
         "RISK_PUBLISH_METRICS": defaults.publish_metrics,
         "RISK_EVENT_HISTORY_LIMIT": defaults.event_history_limit,
         "RISK_PERFORMANCE_METRICS": defaults.performance_metric_keys,
@@ -339,6 +341,9 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
 
     alerts_channel = env_map.get("RISK_ALERTS_CHANNEL", defaults.alerts_channel)
     metrics_channel = env_map.get("RISK_METRICS_CHANNEL", defaults.metrics_channel)
+    exit_summary_channel = env_map.get(
+        "RISK_EXIT_SUMMARY_CHANNEL", defaults.exit_summary_channel
+    )
     publish_metrics = _coerce_bool(
         env_map.get("RISK_PUBLISH_METRICS"), default=defaults.publish_metrics
     )
@@ -502,6 +507,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         request_id_header=env_map.get("RISK_REQUEST_ID_HEADER", defaults.request_id_header),
         alerts_channel=alerts_channel,
         metrics_channel=metrics_channel,
+        exit_summary_channel=exit_summary_channel,
         publish_metrics=publish_metrics,
         event_history_limit=history_limit,
         performance_metric_keys=performance_metric_keys or defaults.performance_metric_keys,

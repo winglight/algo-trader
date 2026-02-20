@@ -226,7 +226,11 @@ class RiskRuleRepository(BaseRepository):
                 target_id = int(rule.id)
             except (TypeError, ValueError):
                 target_id = None
-        if target_id is None and rule.symbol:
+        if (
+            target_id is None
+            and rule.symbol
+            and (rule.rule_type or "").strip().lower() != "strategy_exit"
+        ):
             existing = await self.get_rule(rule.symbol)
             if existing is not None:
                 target_id = existing.db_id

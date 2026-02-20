@@ -114,6 +114,7 @@ class StrategyServiceSettings:
     account_channel_prefix: str | None = None
     account_positions_channel: str | None = "account.positions"
     exit_cooldown_seconds: float = 60.0
+    reverse_signal_min_hold_seconds: float = 180.0
     exit_position_epsilon: float = 1e-4
     dom_guardrails_enabled: bool = True
     dom_guardrails_entry_enabled: bool = True
@@ -403,6 +404,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
         "STRATEGY_ACCOUNT_POSITIONS_CHANNEL": defaults.account_positions_channel,
         "STRATEGY_EXIT_COOLDOWN_SECONDS": defaults.exit_cooldown_seconds,
+        "STRATEGY_REVERSE_SIGNAL_MIN_HOLD_SECONDS": defaults.reverse_signal_min_hold_seconds,
         "STRATEGY_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "STRATEGY_DOM_GUARDRAILS_ENABLED": defaults.dom_guardrails_enabled,
         "STRATEGY_DOM_GUARDRAILS_ENTRY_ENABLED": defaults.dom_guardrails_entry_enabled,
@@ -854,6 +856,12 @@ def load_strategy_service_settings(
     )
     if exit_cooldown_seconds is None or exit_cooldown_seconds <= 0:
         exit_cooldown_seconds = defaults.exit_cooldown_seconds
+    reverse_signal_min_hold_seconds = _coerce_optional_float(
+        env_map.get("STRATEGY_REVERSE_SIGNAL_MIN_HOLD_SECONDS"),
+        default=defaults.reverse_signal_min_hold_seconds,
+    )
+    if reverse_signal_min_hold_seconds is None or reverse_signal_min_hold_seconds < 0:
+        reverse_signal_min_hold_seconds = defaults.reverse_signal_min_hold_seconds
     exit_position_epsilon = _coerce_optional_float(
         env_map.get("STRATEGY_EXIT_POSITION_EPSILON"),
         default=defaults.exit_position_epsilon,
@@ -1142,6 +1150,7 @@ def load_strategy_service_settings(
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         exit_cooldown_seconds=exit_cooldown_seconds,
+        reverse_signal_min_hold_seconds=reverse_signal_min_hold_seconds,
         exit_position_epsilon=exit_position_epsilon,
         dom_guardrails_enabled=dom_guardrails_enabled,
         dom_guardrails_entry_enabled=dom_guardrails_entry_enabled,
