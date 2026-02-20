@@ -7,6 +7,7 @@ import logging
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
+from typing import Any, Mapping
 
 from src.risk.models import RiskRule
 from src.risk_service.service import RiskRuleConflictError
@@ -44,32 +45,64 @@ def _extract_exit_settings_from_notes(notes: str | None) -> dict[str, object]:
     return {}
 
 
-def _build_notes(payload: ExitSettingsPayload) -> str | None:
-    config = {
-        "template_id": payload.template_id,
-        "exit_mode": payload.exit_mode,
-        "trailing_enabled": payload.trailing_enabled,
-        "trailing_offset": payload.trailing_offset,
-        "break_even_enabled": payload.break_even_enabled,
-        "break_even_trigger_r": payload.break_even_trigger_r,
-        "partial_take_profits": payload.partial_take_profits,
-        "stop_loss_mode": payload.stop_loss_mode,
-        "take_profit_mode": payload.take_profit_mode,
-        "strategy_signal_exit_enabled": payload.strategy_signal_exit_enabled,
-        "reverse_signal_policy": payload.reverse_signal_policy,
-        "reverse_signal_min_hold_seconds": payload.reverse_signal_min_hold_seconds,
-        "reverse_signal_cooldown_seconds": payload.reverse_signal_cooldown_seconds,
-        "reverse_signal_confirm_ticks": payload.reverse_signal_confirm_ticks,
-        "reverse_signal_max_triggers_per_window": payload.reverse_signal_max_triggers_per_window,
-        "reverse_signal_window_seconds": payload.reverse_signal_window_seconds,
-        "reverse_signal_min_favorable_pnl": payload.reverse_signal_min_favorable_pnl,
-    }
+def _build_notes_from_config(
+    config: Mapping[str, object],
+    *,
+    user_notes: str | None,
+) -> str | None:
     normalized = {key: value for key, value in config.items() if value is not None}
-    user_notes = payload.notes.strip() if isinstance(payload.notes, str) else ""
+    note_text = user_notes.strip() if isinstance(user_notes, str) else ""
     if not normalized:
-        return user_notes or None
-    normalized["user_notes"] = user_notes or None
+        return note_text or None
+    normalized["user_notes"] = note_text or None
     return f"exit_config: {json.dumps(normalized, ensure_ascii=True)}"
+
+
+def _resolve_exit_settings_payload(
+    payload: ExitSettingsPayload,
+    *,
+    template_config: Mapping[str, object],
+) -> dict[str, object]:
+    resolved: dict[str, object] = {
+        "template_id": payload.template_id,
+        "exit_mode": payload.exit_mode if payload.exit_mode is not None else template_config.get("exit_mode"),
+        "stop_loss_mode": payload.stop_loss_mode if payload.stop_loss_mode is not None else template_config.get("stop_loss_mode"),
+        "take_profit_mode": payload.take_profit_mode if payload.take_profit_mode is not None else template_config.get("take_profit_mode"),
+        "stop_loss_price": payload.stop_loss_price if payload.stop_loss_price is not None else template_config.get("stop_loss_price"),
+        "take_profit_price": payload.take_profit_price if payload.take_profit_price is not None else template_config.get("take_profit_price"),
+        "stop_loss_offset": payload.stop_loss_offset if payload.stop_loss_offset is not None else template_config.get("stop_loss_offset"),
+        "take_profit_offset": payload.take_profit_offset if payload.take_profit_offset is not None else template_config.get("take_profit_offset"),
+        "trailing_enabled": payload.trailing_enabled if payload.trailing_enabled is not None else template_config.get("trailing_enabled"),
+        "trailing_offset": payload.trailing_offset if payload.trailing_offset is not None else template_config.get("trailing_offset"),
+        "break_even_enabled": payload.break_even_enabled if payload.break_even_enabled is not None else template_config.get("break_even_enabled"),
+        "break_even_trigger_r": payload.break_even_trigger_r if payload.break_even_trigger_r is not None else template_config.get("break_even_trigger_r"),
+        "partial_take_profits": payload.partial_take_profits if payload.partial_take_profits is not None else template_config.get("partial_take_profits"),
+        "strategy_signal_exit_enabled": payload.strategy_signal_exit_enabled
+        if payload.strategy_signal_exit_enabled is not None
+        else template_config.get("strategy_signal_exit_enabled"),
+        "reverse_signal_policy": payload.reverse_signal_policy
+        if payload.reverse_signal_policy is not None
+        else template_config.get("reverse_signal_policy"),
+        "reverse_signal_min_hold_seconds": payload.reverse_signal_min_hold_seconds
+        if payload.reverse_signal_min_hold_seconds is not None
+        else template_config.get("reverse_signal_min_hold_seconds"),
+        "reverse_signal_cooldown_seconds": payload.reverse_signal_cooldown_seconds
+        if payload.reverse_signal_cooldown_seconds is not None
+        else template_config.get("reverse_signal_cooldown_seconds"),
+        "reverse_signal_confirm_ticks": payload.reverse_signal_confirm_ticks
+        if payload.reverse_signal_confirm_ticks is not None
+        else template_config.get("reverse_signal_confirm_ticks"),
+        "reverse_signal_max_triggers_per_window": payload.reverse_signal_max_triggers_per_window
+        if payload.reverse_signal_max_triggers_per_window is not None
+        else template_config.get("reverse_signal_max_triggers_per_window"),
+        "reverse_signal_window_seconds": payload.reverse_signal_window_seconds
+        if payload.reverse_signal_window_seconds is not None
+        else template_config.get("reverse_signal_window_seconds"),
+        "reverse_signal_min_favorable_pnl": payload.reverse_signal_min_favorable_pnl
+        if payload.reverse_signal_min_favorable_pnl is not None
+        else template_config.get("reverse_signal_min_favorable_pnl"),
+    }
+    return resolved
 
 
 def _require_numeric(value: object | None, label: str) -> None:
@@ -103,47 +136,25 @@ def _validate_exit_rule_payload(
     payload: ExitSettingsPayload,
     *,
     template_config: dict[str, object],
-) -> None:
+) -> dict[str, object]:
     template_id = (payload.template_id or "").strip()
     if not template_id:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="请先选择退出模板后再保存资产应用",
         )
-
-    stop_loss_mode = payload.stop_loss_mode or template_config.get("stop_loss_mode")
-    take_profit_mode = payload.take_profit_mode or template_config.get("take_profit_mode")
-    stop_loss_price = payload.stop_loss_price
-    if stop_loss_price is None:
-        stop_loss_price = template_config.get("stop_loss_price")
-    stop_loss_offset = payload.stop_loss_offset
-    if stop_loss_offset is None:
-        stop_loss_offset = template_config.get("stop_loss_offset")
-    take_profit_price = payload.take_profit_price
-    if take_profit_price is None:
-        take_profit_price = template_config.get("take_profit_price")
-    take_profit_offset = payload.take_profit_offset
-    if take_profit_offset is None:
-        take_profit_offset = template_config.get("take_profit_offset")
-    partial_take_profits = payload.partial_take_profits
-    if partial_take_profits is None:
-        partial_take_profits = template_config.get("partial_take_profits")
-    trailing_enabled = (
-        payload.trailing_enabled
-        if payload.trailing_enabled is not None
-        else template_config.get("trailing_enabled")
-    )
-    trailing_offset = payload.trailing_offset
-    if trailing_offset is None:
-        trailing_offset = template_config.get("trailing_offset")
-    break_even_enabled = (
-        payload.break_even_enabled
-        if payload.break_even_enabled is not None
-        else template_config.get("break_even_enabled")
-    )
-    break_even_trigger_r = payload.break_even_trigger_r
-    if break_even_trigger_r is None:
-        break_even_trigger_r = template_config.get("break_even_trigger_r")
+    resolved = _resolve_exit_settings_payload(payload, template_config=template_config)
+    stop_loss_mode = resolved.get("stop_loss_mode")
+    take_profit_mode = resolved.get("take_profit_mode")
+    stop_loss_price = resolved.get("stop_loss_price")
+    stop_loss_offset = resolved.get("stop_loss_offset")
+    take_profit_price = resolved.get("take_profit_price")
+    take_profit_offset = resolved.get("take_profit_offset")
+    partial_take_profits = resolved.get("partial_take_profits")
+    trailing_enabled = resolved.get("trailing_enabled")
+    trailing_offset = resolved.get("trailing_offset")
+    break_even_enabled = resolved.get("break_even_enabled")
+    break_even_trigger_r = resolved.get("break_even_trigger_r")
 
     if stop_loss_mode == "fixed_price":
         _require_numeric(stop_loss_price, "SL 固定价格")
@@ -172,21 +183,13 @@ def _validate_exit_rule_payload(
     if break_even_enabled:
         _require_numeric(break_even_trigger_r, "保本触发 R")
 
-    strategy_signal_exit_enabled = (
-        payload.strategy_signal_exit_enabled
-        if payload.strategy_signal_exit_enabled is not None
-        else template_config.get("strategy_signal_exit_enabled")
-    )
+    strategy_signal_exit_enabled = resolved.get("strategy_signal_exit_enabled")
     if strategy_signal_exit_enabled is not None and not isinstance(strategy_signal_exit_enabled, bool):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="策略信号退出开关必须是布尔值",
         )
-    policy = (
-        payload.reverse_signal_policy
-        if payload.reverse_signal_policy is not None
-        else template_config.get("reverse_signal_policy")
-    )
+    policy = resolved.get("reverse_signal_policy")
     if policy is not None:
         policy_token = str(policy).strip().lower()
         if policy_token and policy_token not in _REVERSE_SIGNAL_POLICIES:
@@ -194,9 +197,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"反向信号策略不合法，支持值：{', '.join(sorted(_REVERSE_SIGNAL_POLICIES))}",
             )
-    min_hold = payload.reverse_signal_min_hold_seconds
-    if min_hold is None:
-        min_hold = template_config.get("reverse_signal_min_hold_seconds")
+    min_hold = resolved.get("reverse_signal_min_hold_seconds")
     if min_hold is not None:
         try:
             numeric = float(min_hold)
@@ -207,9 +208,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号最小持仓秒数必须 >= 0",
             )
-    cooldown = payload.reverse_signal_cooldown_seconds
-    if cooldown is None:
-        cooldown = template_config.get("reverse_signal_cooldown_seconds")
+    cooldown = resolved.get("reverse_signal_cooldown_seconds")
     if cooldown is not None:
         try:
             numeric = float(cooldown)
@@ -220,9 +219,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号冷却秒数必须 >= 0",
             )
-    confirm_ticks = payload.reverse_signal_confirm_ticks
-    if confirm_ticks is None:
-        confirm_ticks = template_config.get("reverse_signal_confirm_ticks")
+    confirm_ticks = resolved.get("reverse_signal_confirm_ticks")
     if confirm_ticks is not None:
         try:
             numeric = int(confirm_ticks)
@@ -233,9 +230,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号确认次数必须 >= 1",
             )
-    max_triggers = payload.reverse_signal_max_triggers_per_window
-    if max_triggers is None:
-        max_triggers = template_config.get("reverse_signal_max_triggers_per_window")
+    max_triggers = resolved.get("reverse_signal_max_triggers_per_window")
     if max_triggers is not None:
         try:
             numeric = int(max_triggers)
@@ -246,9 +241,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号窗口触发上限必须 >= 1",
             )
-    window_seconds = payload.reverse_signal_window_seconds
-    if window_seconds is None:
-        window_seconds = template_config.get("reverse_signal_window_seconds")
+    window_seconds = resolved.get("reverse_signal_window_seconds")
     if window_seconds is not None:
         try:
             numeric = float(window_seconds)
@@ -259,9 +252,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号窗口秒数必须 > 0",
             )
-    min_favorable_pnl = payload.reverse_signal_min_favorable_pnl
-    if min_favorable_pnl is None:
-        min_favorable_pnl = template_config.get("reverse_signal_min_favorable_pnl")
+    min_favorable_pnl = resolved.get("reverse_signal_min_favorable_pnl")
     if min_favorable_pnl is not None:
         try:
             numeric = float(min_favorable_pnl)
@@ -272,6 +263,7 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号最小正收益阈值必须 >= 0",
             )
+    return resolved
 
 
 def _template_notes(payload: ExitTemplatePayload) -> str:
@@ -428,7 +420,7 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
             detail=f"模板 {template_id or '-'} 不存在，请先选择有效模板",
         )
     template_config = _extract_exit_settings_from_notes(template_rule.notes)
-    _validate_exit_rule_payload(payload, template_config=template_config)
+    resolved = _validate_exit_rule_payload(payload, template_config=template_config)
 
     existing = None
     if payload.rule_id:
@@ -451,12 +443,12 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         db_id=existing.db_id if existing is not None else None,
         symbol=symbol,
         enabled=payload.enabled,
-        stop_loss_price=payload.stop_loss_price,
-        take_profit_price=payload.take_profit_price,
-        stop_loss_offset=payload.stop_loss_offset,
-        take_profit_offset=payload.take_profit_offset,
+        stop_loss_price=resolved.get("stop_loss_price"),
+        take_profit_price=resolved.get("take_profit_price"),
+        stop_loss_offset=resolved.get("stop_loss_offset"),
+        take_profit_offset=resolved.get("take_profit_offset"),
         rule_type=(payload.rule_type or "strategy_exit"),
-        notes=_build_notes(payload),
+        notes=_build_notes_from_config(resolved, user_notes=payload.notes),
     )
     try:
         stored = await service.upsert_rule(rule)
@@ -480,7 +472,8 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
             disabled_rules.append(candidate.id)
     exit_settings = _extract_exit_settings_from_notes(stored.notes)
     if not exit_settings and payload.notes:
-        exit_settings = _extract_exit_settings_from_notes(_build_notes(payload))
+        fallback_notes = _build_notes_from_config(resolved, user_notes=payload.notes)
+        exit_settings = _extract_exit_settings_from_notes(fallback_notes)
     return {
         "rule": {
             "id": stored.id,

@@ -2313,6 +2313,15 @@ class RiskService:
             rule = self.engine.get_rule(rule_id)
             if rule is None or not rule.enabled:
                 return
+            rule_type = (rule.rule_type or "").strip().lower()
+            if rule_type in {"strategy_exit", "exit_template"}:
+                LOGGER.debug(
+                    "Skip auto-disable after exit for persistent rule | rule_id=%s type=%s symbol=%s",
+                    rule_id,
+                    rule_type,
+                    rule.symbol,
+                )
+                return
             pending = replace(rule, enabled=False)
             stored = pending
             if self._repository is not None:
@@ -2349,7 +2358,26 @@ class RiskService:
     def _derive_rule_strategy_name(rule: RiskRule) -> str:
         note = (rule.notes or "").strip()
         if note:
-            return note
+            if note.startswith("exit_config:"):
+                payload = note.removeprefix("exit_config:").strip()
+                config: dict[str, Any] = {}
+                try:
+                    candidate = json.loads(payload)
+                    if isinstance(candidate, dict):
+                        config = candidate
+                except Exception:
+                    config = {}
+                template_name = str(config.get("template_name") or "").strip()
+                if template_name:
+                    return f"Exit Template: {template_name}"[:180]
+                exit_mode = str(config.get("exit_mode") or "").strip()
+                if exit_mode:
+                    mode_label = " ".join(exit_mode.replace("_", " ").split()).title()
+                    if mode_label:
+                        return f"Exit Rule: {mode_label}"[:180]
+            compact = " ".join(note.replace("\n", " ").split())
+            if compact:
+                return compact[:180]
         rule_type = (rule.rule_type or "").strip()
         if rule_type:
             cleaned = " ".join(rule_type.split("_"))
