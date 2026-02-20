@@ -199,7 +199,7 @@ class RedisDomService:
                 or str(normalized_config.metadata.get("strategy_name") or "").strip()
                 or str(normalized_config.metadata.get("strategyId") or "").strip()
                 or str(normalized_config.metadata.get("strategy_id") or "").strip()
-                or self._owner_id
+                or f"{self._owner_id}-dom"
             )
             result = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
@@ -239,7 +239,7 @@ class RedisDomService:
                 self._owner_id,
                 symbol_key,
                 None,
-                source=self._owner_id,
+                source=f"{self._owner_id}-dom",
             )
             if result.success:
                 LOGGER.info(
