@@ -423,6 +423,10 @@ class StrategyOrderExecutor:
         self._feedback_repository = feedback_repository
         self._news_trade_execution_repository = news_trade_execution_repository
         self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
+        self._reverse_signal_exit_cooldown_seconds = max(
+            self._exit_cooldown_seconds,
+            180.0,
+        )
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
         self._exit_intent_recorder = exit_intent_recorder
@@ -897,8 +901,13 @@ class StrategyOrderExecutor:
         *,
         strategy_id: StrategyIdentifier | None,
         symbol: str,
+        cooldown_seconds: float | None = None,
     ) -> tuple[bool, str]:
-        cooldown = self._exit_cooldown_seconds
+        cooldown = (
+            max(0.0, float(cooldown_seconds))
+            if cooldown_seconds is not None
+            else self._exit_cooldown_seconds
+        )
         if cooldown <= 0:
             return True, "disabled"
         key = self._exit_cooldown_key(strategy_id, symbol)
@@ -1126,6 +1135,14 @@ class StrategyOrderExecutor:
             current_position=current_position,
             position_available=position_available,
         )
+        requested_exit_intent = _get_metadata_value(order, "exit_intent")
+        if not isinstance(requested_exit_intent, str) or not requested_exit_intent.strip():
+            requested_exit_intent = order.get("reason")
+        requested_exit_intent = (
+            requested_exit_intent.strip().lower()
+            if isinstance(requested_exit_intent, str)
+            else None
+        )
         if exit_intent and position_available:
             if abs(current_position) <= self._exit_position_epsilon:
                 permitted = False
@@ -1155,15 +1172,22 @@ class StrategyOrderExecutor:
                     ],
                 }
             else:
+                cooldown_seconds = self._exit_cooldown_seconds
+                if requested_exit_intent == "reverse_signal":
+                    cooldown_seconds = max(
+                        cooldown_seconds,
+                        self._reverse_signal_exit_cooldown_seconds,
+                    )
                 allowed, dedup_source = await self._acquire_exit_cooldown(
                     strategy_id=strategy_key,
                     symbol=submission.symbol,
+                    cooldown_seconds=cooldown_seconds,
                 )
                 if not allowed:
                     permitted = False
                     reason = EXIT_COOLDOWN_MESSAGE.format(
                         symbol=submission.symbol,
-                        cooldown=self._exit_cooldown_seconds,
+                        cooldown=cooldown_seconds,
                     )
                     exit_guard_blocked = True
                     exit_guard_metadata = {
@@ -1175,7 +1199,7 @@ class StrategyOrderExecutor:
                                 "passed": False,
                                 "message": reason,
                                 "current_value": None,
-                                "threshold": self._exit_cooldown_seconds,
+                                "threshold": cooldown_seconds,
                                 "details": {
                                     "symbol": submission.symbol,
                                     "dedup": dedup_source,
@@ -1788,6 +1812,18 @@ class StrategyOrderExecutor:
         # Preserve existing notes if provided by the strategy
         existing = submission.notes
         base = str(existing).strip() if isinstance(existing, str) else ""
+        metadata = _ensure_mapping(order.get("metadata")) or {}
+        reason = order.get("reason") or metadata.get("reason")
+        reason_text = str(reason).strip().lower() if isinstance(reason, str) else ""
+        close_position_flag = bool(
+            order.get("close_position") is True
+            or metadata.get("close_position") is True
+            or order.get("reduce_only") is True
+            or metadata.get("reduce_only") is True
+        )
+
+        # Prefer explicit strategy intent flags to avoid stale-position mislabeling.
+        action = "strategy_exit" if close_position_flag or "_exit_" in reason_text else "strategy_entry"
 
         # Determine action based on current net position and side
         current_position = 0.0
@@ -1802,8 +1838,7 @@ class StrategyOrderExecutor:
                     current_position = 0.0
 
         side = submission.side
-        action = "strategy_entry"
-        if side is not None:
+        if not close_position_flag and "_exit_" not in reason_text and side is not None:
             if current_position > 0 and side == OrderSide.SELL:
                 action = "strategy_exit"
             elif current_position < 0 and side == OrderSide.BUY:
