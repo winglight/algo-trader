@@ -202,7 +202,56 @@ def test_should_restart_requires_failed_attempts_for_elapsed_window() -> None:
     stale_since = now - timedelta(hours=1)
 
     no_failed_attempts = RecoveryState(attempts=0, first_failure_at=stale_since)
-    assert supervisor._should_restart(no_failed_attempts, now) is False
+    assert (
+        supervisor._should_restart(
+            no_failed_attempts,
+            now,
+            inactivity_threshold=180.0,
+        )
+        is False
+    )
 
     with_failed_attempt = RecoveryState(attempts=1, first_failure_at=stale_since)
-    assert supervisor._should_restart(with_failed_attempt, now) is True
+    assert (
+        supervisor._should_restart(
+            with_failed_attempt,
+            now,
+            inactivity_threshold=180.0,
+        )
+        is True
+    )
+
+
+def test_collect_stream_telemetry_prefers_strategy_heartbeat_for_bar() -> None:
+    supervisor = StrategyStreamSupervisor(MagicMock(), MagicMock())
+    stale_bar = datetime.now(timezone.utc) - timedelta(minutes=20)
+    recent_bar = datetime.now(timezone.utc)
+    strategy = SimpleNamespace(
+        name="TestStrategy",
+        symbol="NQ",
+        interval="5m",
+        _last_bar_received_at=recent_bar,
+    )
+    demands = (
+        StrategySubscriptionDemand(
+            symbol="NQ",
+            timeframe="bar_5m",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+    )
+    telemetry_snapshot = {
+        "TestStrategy": {
+            "summary": {"data_label": "Candle"},
+            "data_push": {"last_data_timestamp": stale_bar.isoformat()},
+        }
+    }
+
+    stream_map = supervisor._collect_stream_telemetry(
+        strategy,
+        demands,
+        telemetry_snapshot,
+    )
+
+    assert "bar" in stream_map
+    assert stream_map["bar"].last_data_at == recent_bar
