@@ -34,6 +34,8 @@ __all__ = [
     "RiskPerformanceSummary",
     "ExitIntentPayload",
     "ExitIntentRecord",
+    "ExitTemplatePayload",
+    "ExitTemplateRecord",
     "ExitSettingsPayload",
     "ExitSymbolSummary",
     "ExitSummaryResponse",
@@ -299,14 +301,55 @@ class ExitIntentRecord(BaseModel):
 class ExitSettingsPayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    rule_id: str | None = None
     symbol: str
     enabled: bool = True
+    template_id: str | None = None
     stop_loss_price: float | None = None
     take_profit_price: float | None = None
     stop_loss_offset: float | None = None
     take_profit_offset: float | None = None
+    exit_mode: str | None = None
+    stop_loss_mode: str | None = None
+    take_profit_mode: str | None = None
+    trailing_enabled: bool | None = None
+    trailing_offset: float | None = None
+    break_even_enabled: bool | None = None
+    break_even_trigger_r: float | None = None
+    partial_take_profits: Sequence[Mapping[str, Any]] | None = None
     rule_type: str = "strategy_exit"
     notes: str | None = None
+
+
+class ExitTemplatePayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str | None = None
+    name: str
+    description: str | None = None
+    enabled: bool = True
+    exit_mode: str = "fixed_rr"
+    stop_loss_mode: str = "fixed_price"
+    take_profit_mode: str = "fixed_price"
+    stop_loss_offset: float | None = None
+    take_profit_offset: float | None = None
+    stop_loss_price: float | None = None
+    take_profit_price: float | None = None
+    trailing_enabled: bool | None = None
+    trailing_offset: float | None = None
+    break_even_enabled: bool | None = None
+    break_even_trigger_r: float | None = None
+    partial_take_profits: Sequence[Mapping[str, Any]] | None = None
+
+
+class ExitTemplateRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    name: str
+    description: str | None = None
+    enabled: bool = True
+    settings: Mapping[str, Any] = Field(default_factory=dict)
 
 
 class ExitSymbolSummary(BaseModel):
@@ -593,6 +636,56 @@ class RiskServiceClient:
             json=payload.model_dump(mode="json", exclude_none=True),
         )
         return data or {}
+
+    async def activate_exit_rule(self, rule_id: str) -> Mapping[str, Any]:
+        payload = await self._request("POST", f"/risk/exit/rules/{rule_id}/activate")
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return {}
+
+    async def get_exit_migration_status(self) -> Mapping[str, Any]:
+        payload = await self._request("GET", "/risk/exit/migration")
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return {}
+
+    async def run_exit_migration(self) -> Mapping[str, Any]:
+        payload = await self._request("POST", "/risk/exit/migration")
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return {}
+
+    async def list_exit_templates(self) -> Sequence[ExitTemplateRecord]:
+        payload = await self._request("GET", "/risk/exit/templates")
+        if not isinstance(payload, Mapping):
+            return ()
+        items = payload.get("items")
+        if not isinstance(items, Sequence):
+            return ()
+        return tuple(
+            ExitTemplateRecord.model_validate(item)
+            for item in items
+            if isinstance(item, Mapping)
+        )
+
+    async def upsert_exit_template(
+        self, payload: ExitTemplatePayload
+    ) -> ExitTemplateRecord | None:
+        data = await self._request(
+            "POST",
+            "/risk/exit/templates",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        if not isinstance(data, Mapping):
+            return None
+        item = data.get("item")
+        if not isinstance(item, Mapping):
+            return None
+        return ExitTemplateRecord.model_validate(item)
+
+    async def delete_exit_template(self, template_id: str) -> Mapping[str, Any]:
+        payload = await self._request("DELETE", f"/risk/exit/templates/{template_id}")
+        return dict(payload) if isinstance(payload, Mapping) else {}
 
     async def get_global_settings(self) -> GlobalRiskSettingsResponse:
         payload = await self._request("GET", "/risk/global-settings")

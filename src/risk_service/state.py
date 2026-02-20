@@ -189,9 +189,17 @@ class RiskStateStore:
         async with self._lock:
             return self._positions.get(symbol)
 
+    async def list_positions(self) -> tuple[PositionState, ...]:
+        async with self._lock:
+            return tuple(self._positions.values())
+
     async def get_price(self, symbol: str) -> PriceState | None:
         async with self._lock:
             return self._prices.get(symbol)
+
+    async def list_prices(self) -> tuple[PriceState, ...]:
+        async with self._lock:
+            return tuple(self._prices.values())
 
     async def clear(self) -> None:
         async with self._lock:

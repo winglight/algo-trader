@@ -49,8 +49,12 @@ __all__ = [
 
 EXIT_COOLDOWN_CODE = "exit_cooldown_active"
 EXIT_FLAT_POSITION_CODE = "exit_position_flat"
+EXIT_REVERSE_MIN_HOLD_CODE = "reverse_signal_min_hold"
 EXIT_COOLDOWN_MESSAGE = "Exit order suppressed within cooldown window ({cooldown:.0f}s) for {symbol}"
 EXIT_FLAT_POSITION_MESSAGE = "Exit order ignored because account position is flat for {symbol}"
+EXIT_REVERSE_MIN_HOLD_MESSAGE = (
+    "Reverse-signal exit suppressed until minimum hold ({min_hold:.0f}s) for {symbol}"
+)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -408,6 +412,7 @@ class StrategyOrderExecutor:
         feedback_repository: StrategyFeedbackRepository | None = None,
         news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
         exit_cooldown_seconds: float = 60.0,
+        reverse_signal_min_hold_seconds: float = 180.0,
         exit_position_epsilon: float = 1e-4,
         exit_intent_recorder: ExitIntentRecorder | None = None,
     ) -> None:
@@ -427,8 +432,13 @@ class StrategyOrderExecutor:
             self._exit_cooldown_seconds,
             180.0,
         )
+        self._reverse_signal_min_hold_seconds = max(
+            0.0,
+            float(reverse_signal_min_hold_seconds or 0.0),
+        )
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
+        self._entry_submission_cache: dict[str, datetime] = {}
         self._exit_intent_recorder = exit_intent_recorder
 
     @property
@@ -550,6 +560,20 @@ class StrategyOrderExecutor:
                     extra={key: value for key, value in order_extra.items() if value is not None},
                 )
                 response = await self._client.submit_order(submission)
+                order_metadata = _ensure_mapping(order.get("metadata")) or {}
+                reason_value = str(order.get("reason") or order_metadata.get("reason") or "").lower()
+                close_position_flag = bool(
+                    order.get("close_position") is True
+                    or order_metadata.get("close_position") is True
+                    or order.get("reduce_only") is True
+                    or order_metadata.get("reduce_only") is True
+                    or "_exit_" in reason_value
+                )
+                if not close_position_flag:
+                    await self._record_entry_submission(
+                        strategy_id=strategy_identifier,
+                        symbol=submission.symbol,
+                    )
                 await self._record_feedback_signal(strategy, submission, order, response)
             except OrdersClientError as exc:
                 strategy.logger.exception(
@@ -896,6 +920,12 @@ class StrategyOrderExecutor:
             identifier = str(strategy_id or "unknown")
         return f"strategy.exit.cooldown:{identifier}:{symbol}"
 
+    def _entry_submission_key(self, strategy_id: StrategyIdentifier | None, symbol: str) -> str:
+        identifier = normalize_strategy_identifier(strategy_id)
+        if identifier is None:
+            identifier = str(strategy_id or "unknown")
+        return f"strategy.entry.last:{identifier}:{symbol}"
+
     async def _acquire_exit_cooldown(
         self,
         *,
@@ -932,6 +962,46 @@ class StrategyOrderExecutor:
             return False, "memory"
         self._exit_cooldown_cache[key] = now
         return True, "memory"
+
+    async def _record_entry_submission(
+        self,
+        *,
+        strategy_id: StrategyIdentifier | None,
+        symbol: str,
+    ) -> None:
+        key = self._entry_submission_key(strategy_id, symbol)
+        now = datetime.now(timezone.utc)
+        self._entry_submission_cache[key] = now
+        redis_manager = self._redis_manager
+        if redis_manager is not None:
+            with suppress(Exception):
+                client = await redis_manager.get_client()
+                await client.set(key, now.isoformat())
+
+    async def _seconds_since_last_entry(
+        self,
+        *,
+        strategy_id: StrategyIdentifier | None,
+        symbol: str,
+    ) -> float | None:
+        key = self._entry_submission_key(strategy_id, symbol)
+        now = datetime.now(timezone.utc)
+        redis_manager = self._redis_manager
+        if redis_manager is not None:
+            try:
+                client = await redis_manager.get_client()
+                raw = await client.get(key)
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="ignore")
+                if isinstance(raw, str) and raw.strip():
+                    parsed = datetime.fromisoformat(raw.strip())
+                    return max(0.0, (now - parsed).total_seconds())
+            except Exception:
+                pass
+        last = self._entry_submission_cache.get(key)
+        if last is None:
+            return None
+        return max(0.0, (now - last).total_seconds())
 
     async def _passes_risk(
         self,
@@ -1213,6 +1283,47 @@ class StrategyOrderExecutor:
                             }
                         ],
                     }
+                elif (
+                    requested_exit_intent == "reverse_signal"
+                    and self._reverse_signal_min_hold_seconds > 0
+                ):
+                    held_for_seconds = await self._seconds_since_last_entry(
+                        strategy_id=strategy_key,
+                        symbol=submission.symbol,
+                    )
+                    if (
+                        held_for_seconds is not None
+                        and held_for_seconds < self._reverse_signal_min_hold_seconds
+                    ):
+                        permitted = False
+                        reason = EXIT_REVERSE_MIN_HOLD_MESSAGE.format(
+                            symbol=submission.symbol,
+                            min_hold=self._reverse_signal_min_hold_seconds,
+                        )
+                        exit_guard_blocked = True
+                        exit_guard_metadata = {
+                            "permitted": False,
+                            "reason": reason,
+                            "evaluations": [
+                                {
+                                    "code": EXIT_REVERSE_MIN_HOLD_CODE,
+                                    "passed": False,
+                                    "message": reason,
+                                    "current_value": held_for_seconds,
+                                    "threshold": self._reverse_signal_min_hold_seconds,
+                                    "details": {
+                                        "symbol": submission.symbol,
+                                        "intent": requested_exit_intent,
+                                    },
+                                }
+                            ],
+                            "violations": [
+                                {
+                                    "code": EXIT_REVERSE_MIN_HOLD_CODE,
+                                    "message": reason,
+                                }
+                            ],
+                        }
 
         if exit_guard_blocked:
             strategy_risk_metadata = exit_guard_metadata

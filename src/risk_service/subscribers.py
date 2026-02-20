@@ -105,6 +105,7 @@ class RiskDataMonitor:
                 if price is None:
                     continue
                 await self._evaluate_price(price)
+                await self._service.publish_exit_summary_snapshot()
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
@@ -133,6 +134,7 @@ class RiskDataMonitor:
                 if not positions:
                     continue
                 await self._evaluate_positions(positions)
+                await self._service.publish_exit_summary_snapshot()
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import math
 from collections import Counter, deque
@@ -20,7 +21,7 @@ from typing import (
     Sequence,
 )
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from src.common.orders import OrderSide
 from src.common.market_data.bootstrap import (
@@ -52,6 +53,7 @@ from .state import PositionState, RiskStateStore
 LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
+_EXIT_ENGINE_MIGRATION_REDIS_KEY = "risk:exit_engine:migration:scheme_a"
 
 
 @dataclass(slots=True)
@@ -308,6 +310,9 @@ class RiskService:
             maxlen=max(100, self.settings.event_history_limit * 4)
         )
         self._strategy_targets: dict[tuple[str, str], StrategyTargetState] = {}
+        self._exit_engine_migration_completed = False
+        self._exit_engine_migration_completed_at: str | None = None
+        self._exit_summary_last_published_at: datetime | None = None
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -573,6 +578,7 @@ class RiskService:
                         "reason": "position_flat_or_unavailable",
                     },
                 )
+                await self.publish_exit_summary_snapshot()
                 return normalised
             side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
             event = RiskEvent(
@@ -596,6 +602,7 @@ class RiskService:
                 ),
             )
             await self._handle_events((event,))
+        await self.publish_exit_summary_snapshot()
         return normalised
 
     async def list_strategy_intents(
@@ -617,6 +624,182 @@ class RiskService:
             intents = intents[-max(1, int(limit)) :]
         intents.reverse()
         return tuple(intents)
+
+    async def get_exit_engine_migration_status(self) -> Mapping[str, Any]:
+        completed = self._exit_engine_migration_completed
+        completed_at = self._exit_engine_migration_completed_at
+        redis_manager = self._redis_manager
+        if redis_manager is not None:
+            try:
+                client = await redis_manager.get_client()
+                raw = await client.get(_EXIT_ENGINE_MIGRATION_REDIS_KEY)
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="ignore")
+                if isinstance(raw, str) and raw.strip():
+                    completed = True
+                    completed_at = raw.strip()
+            except Exception:
+                pass
+        return {
+            "completed": bool(completed),
+            "completed_at": completed_at,
+        }
+
+    async def publish_exit_summary_snapshot(
+        self,
+        *,
+        symbol: str | None = None,
+        limit: int = 200,
+        force: bool = False,
+    ) -> None:
+        publisher = self._publisher
+        if publisher is None:
+            return
+        now = datetime.now(timezone.utc)
+        if not force and self._exit_summary_last_published_at is not None:
+            if (now - self._exit_summary_last_published_at).total_seconds() < 0.5:
+                return
+        payload = await self.exit_engine_summary(symbol=symbol, limit=limit)
+        await publisher.publish(
+            self.settings.exit_summary_channel,
+            payload,
+        )
+        self._exit_summary_last_published_at = now
+
+    async def run_exit_engine_migration(
+        self,
+        *,
+        actor: str | None = None,
+    ) -> Mapping[str, Any]:
+        migrated_symbols: list[str] = []
+        non_persisted_symbols: list[str] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._lock:
+            existing_rules = list(self.engine.list_rules())
+            existing_symbols = {
+                self._normalize_symbol(rule.symbol) or ""
+                for rule in existing_rules
+                if (rule.rule_type or "").strip().lower() == "strategy_exit"
+                and self._normalize_symbol(rule.symbol)
+            }
+            candidates = set(existing_symbols)
+            candidates.update(
+                {
+                    symbol
+                    for (symbol, _strategy_id) in self._strategy_targets.keys()
+                    if symbol
+                }
+            )
+            candidates.update({key for key in self._exit_symbol_stats.keys() if key})
+
+            store = self._state_store
+            if store is not None:
+                for position in await store.list_positions():
+                    normalized = self._normalize_symbol(position.symbol)
+                    if normalized:
+                        candidates.add(normalized)
+                for price in await store.list_prices():
+                    normalized = self._normalize_symbol(price.symbol)
+                    if normalized:
+                        candidates.add(normalized)
+
+            for raw_symbol in sorted(candidates):
+                symbol = self._normalize_symbol(raw_symbol)
+                if not symbol or symbol in existing_symbols:
+                    continue
+                try:
+                    migrated = RiskRule(
+                        id=f"{symbol}:strategy_exit",
+                        symbol=symbol,
+                        enabled=True,
+                        rule_type="strategy_exit",
+                        notes="exit_engine_migrated_default",
+                    )
+                    if self._repository is not None:
+                        try:
+                            migrated = await self._repository.upsert_rule(migrated)
+                        except IntegrityError:
+                            continue
+                        except OperationalError as exc:
+                            repaired = await self._repair_risk_rules_schema_for_legacy_insert(exc)
+                            if repaired:
+                                migrated = await self._repository.upsert_rule(migrated)
+                            else:
+                                if "Unknown column" in str(exc):
+                                    non_persisted_symbols.append(symbol)
+                                    LOGGER.warning(
+                                        "Exit migration fallback to in-memory rule due to repository schema drift",
+                                        extra={
+                                            "event": "exit.migration.schema_drift",
+                                            "symbol": symbol,
+                                            "error": str(exc),
+                                        },
+                                    )
+                                else:
+                                    raise
+                    self.engine.upsert_rule(migrated)
+                    migrated_symbols.append(symbol)
+                    existing_symbols.add(symbol)
+                except Exception:
+                    LOGGER.exception(
+                        "Exit Engine migration skipped symbol due to error",
+                        extra={"event": "exit.migration.symbol_failed", "symbol": symbol},
+                    )
+                    continue
+
+            self._exit_engine_migration_completed = True
+            self._exit_engine_migration_completed_at = now_iso
+            self._append_exit_log(
+                symbol=None,
+                event="exit.migration.completed",
+                details={
+                    "actor": actor,
+                    "migrated_symbols": list(migrated_symbols),
+                    "migrated_count": len(migrated_symbols),
+                    "non_persisted_symbols": list(non_persisted_symbols),
+                },
+            )
+        self._request_market_data_refresh()
+        await self.publish_exit_summary_snapshot(force=True)
+        redis_manager = self._redis_manager
+        if redis_manager is not None:
+            with contextlib.suppress(Exception):
+                client = await redis_manager.get_client()
+                await client.set(_EXIT_ENGINE_MIGRATION_REDIS_KEY, now_iso)
+        return {
+            "completed": True,
+            "completed_at": now_iso,
+            "migrated_symbols": migrated_symbols,
+            "migrated_count": len(migrated_symbols),
+            "non_persisted_symbols": non_persisted_symbols,
+        }
+
+    async def _repair_risk_rules_schema_for_legacy_insert(self, error: Exception) -> bool:
+        repository = self._repository
+        if repository is None:
+            return False
+        message = str(error)
+        repairs: list[str] = []
+        if "Unknown column 'atr_day_percentage'" in message:
+            repairs.append(
+                "ALTER TABLE risk_rules ADD COLUMN IF NOT EXISTS atr_day_percentage DOUBLE NULL"
+            )
+        if "Unknown column 'session_decay'" in message:
+            repairs.append(
+                "ALTER TABLE risk_rules ADD COLUMN IF NOT EXISTS session_decay DOUBLE NULL"
+            )
+        if not repairs:
+            return False
+        for sql in repairs:
+            try:
+                await repository.execute(sql)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to apply risk_rules schema repair during exit migration",
+                    extra={"event": "exit.migration.schema_repair_failed", "sql": sql},
+                )
+                return False
+        return True
 
     async def exit_engine_summary(
         self,
@@ -640,49 +823,132 @@ class RiskService:
                 if self._normalize_symbol(str(item.get("symbol") or "")) == normalized_symbol
             ]
 
-        active_rules = [rule for rule in self.engine.list_rules() if rule.enabled]
+        all_rules = list(self.engine.list_rules())
+        strategy_rules = [
+            rule
+            for rule in all_rules
+            if (rule.rule_type or "").lower() == "strategy_exit"
+        ]
         if normalized_symbol:
-            active_rules = [
+            strategy_rules = [
                 rule
-                for rule in active_rules
+                for rule in strategy_rules
                 if self._normalize_symbol(rule.symbol) == normalized_symbol
             ]
         symbols: list[str] = sorted(
             {
                 self._normalize_symbol(rule.symbol) or ""
-                for rule in active_rules
+                for rule in strategy_rules
                 if self._normalize_symbol(rule.symbol)
             }
             | {key for key in stats_map.keys() if key}
         )
+        symbols_set = set(symbols)
+        symbols_set.update(
+            {
+                symbol
+                for (symbol, _strategy_id) in self._strategy_targets.keys()
+                if symbol and (not normalized_symbol or symbol == normalized_symbol)
+            }
+        )
+        store = self._state_store
+        if store is not None:
+            for position in await store.list_positions():
+                normalized = self._normalize_symbol(position.symbol)
+                if normalized:
+                    if normalized_symbol and normalized != normalized_symbol:
+                        continue
+                    symbols_set.add(normalized)
+            for price in await store.list_prices():
+                normalized = self._normalize_symbol(price.symbol)
+                if normalized:
+                    if normalized_symbol and normalized != normalized_symbol:
+                        continue
+                    symbols_set.add(normalized)
+        symbols = sorted(symbols_set)
 
         items: list[dict[str, Any]] = []
-        store = self._state_store
         for key in symbols:
-            rule = next(
-                (
-                    item
-                    for item in active_rules
-                    if self._normalize_symbol(item.symbol) == key
-                    and (item.rule_type or "").lower() == "strategy_exit"
-                ),
-                None,
-            )
+            symbol_rules = [
+                item
+                for item in strategy_rules
+                if self._normalize_symbol(item.symbol) == key
+            ]
+            symbol_rules.sort(key=lambda candidate: (1 if candidate.enabled else 0, candidate.db_id or 0), reverse=True)
+            rule = next((candidate for candidate in symbol_rules if candidate.enabled), None)
+            if rule is None and symbol_rules:
+                rule = symbol_rules[0]
             position = await store.get_position(key) if store is not None else None
             price = await store.get_price(key) if store is not None else None
             aggregate_target = await self._aggregate_target_position(key)
             stats = stats_map.get(key) or ExitSymbolStats()
+            exit_config: dict[str, Any] = {}
+            if rule is not None and isinstance(rule.notes, str) and rule.notes.strip().startswith("exit_config:"):
+                raw = rule.notes.split(":", 1)[1].strip()
+                if raw:
+                    try:
+                        candidate = json.loads(raw)
+                        if isinstance(candidate, dict):
+                            exit_config = candidate
+                    except (TypeError, ValueError):
+                        exit_config = {}
+            rule_list: list[dict[str, Any]] = []
+            for candidate in symbol_rules:
+                candidate_config: dict[str, Any] = {}
+                if (
+                    isinstance(candidate.notes, str)
+                    and candidate.notes.strip().startswith("exit_config:")
+                ):
+                    raw = candidate.notes.split(":", 1)[1].strip()
+                    if raw:
+                        try:
+                            parsed = json.loads(raw)
+                            if isinstance(parsed, dict):
+                                candidate_config = parsed
+                        except (TypeError, ValueError):
+                            candidate_config = {}
+                rule_list.append(
+                    {
+                        "rule_id": candidate.id,
+                        "enabled": bool(candidate.enabled),
+                        "stop_loss_price": candidate.stop_loss_price,
+                        "take_profit_price": candidate.take_profit_price,
+                        "stop_loss_offset": candidate.stop_loss_offset,
+                        "take_profit_offset": candidate.take_profit_offset,
+                        "rule_type": candidate.rule_type,
+                        "exit_mode": candidate_config.get("exit_mode"),
+                        "template_id": candidate_config.get("template_id"),
+                        "stop_loss_mode": candidate_config.get("stop_loss_mode"),
+                        "take_profit_mode": candidate_config.get("take_profit_mode"),
+                        "trailing_enabled": candidate_config.get("trailing_enabled"),
+                        "trailing_offset": candidate_config.get("trailing_offset"),
+                        "break_even_enabled": candidate_config.get("break_even_enabled"),
+                        "break_even_trigger_r": candidate_config.get("break_even_trigger_r"),
+                        "partial_take_profits": candidate_config.get("partial_take_profits"),
+                    }
+                )
             items.append(
                 {
                     "symbol": key,
                     "settings": {
                         "rule_id": rule.id if rule is not None else None,
+                        "active_rule_id": rule.id if rule is not None and rule.enabled else None,
                         "enabled": bool(rule.enabled) if rule is not None else False,
                         "stop_loss_price": rule.stop_loss_price if rule is not None else None,
                         "take_profit_price": rule.take_profit_price if rule is not None else None,
                         "stop_loss_offset": rule.stop_loss_offset if rule is not None else None,
                         "take_profit_offset": rule.take_profit_offset if rule is not None else None,
                         "rule_type": rule.rule_type if rule is not None else None,
+                        "exit_mode": exit_config.get("exit_mode"),
+                        "template_id": exit_config.get("template_id"),
+                        "stop_loss_mode": exit_config.get("stop_loss_mode"),
+                        "take_profit_mode": exit_config.get("take_profit_mode"),
+                        "trailing_enabled": exit_config.get("trailing_enabled"),
+                        "trailing_offset": exit_config.get("trailing_offset"),
+                        "break_even_enabled": exit_config.get("break_even_enabled"),
+                        "break_even_trigger_r": exit_config.get("break_even_trigger_r"),
+                        "partial_take_profits": exit_config.get("partial_take_profits"),
+                        "rules": rule_list,
                     },
                     "runtime": {
                         "position_qty": position.quantity if position is not None else 0.0,
@@ -750,7 +1016,10 @@ class RiskService:
     def _normalize_symbol(self, symbol: str | None) -> str | None:
         if symbol is None:
             return None
-        cleaned = symbol.strip().upper()
+        try:
+            cleaned = str(symbol).strip().upper()
+        except Exception:
+            return None
         return cleaned or None
 
     def _normalize_timeframe(self, timeframe: str | None) -> str | None:
@@ -1118,9 +1387,15 @@ class RiskService:
     async def upsert_rule(self, rule: RiskRule) -> RiskRule:
         async with self._lock:
             if rule.symbol is not None:
+                allow_multi_per_symbol = (
+                    (rule.rule_type or "").strip().lower() == "strategy_exit"
+                )
                 for existing in self.engine.list_rules():
+                    if allow_multi_per_symbol and (existing.rule_type or "").strip().lower() == "strategy_exit":
+                        continue
                     if (
                         existing.symbol == rule.symbol
+                        and existing.id != rule.id
                         and existing.db_id is not None
                         and existing.db_id != rule.db_id
                     ):
@@ -1157,6 +1432,7 @@ class RiskService:
                     },
                 )
         self._request_market_data_refresh()
+        await self.publish_exit_summary_snapshot()
         return stored
 
     async def remove_rule(self, rule_id: str) -> None:
@@ -1165,6 +1441,7 @@ class RiskService:
                 await self._repository.delete_rule(rule_id)
             self.engine.remove_rule(rule_id)
         self._request_market_data_refresh()
+        await self.publish_exit_summary_snapshot()
 
     async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
         decision: RiskDecision
@@ -1212,6 +1489,8 @@ class RiskService:
                 if not rule.enabled:
                     continue
                 if rule.symbol is None or rule.symbol not in symbol_set:
+                    continue
+                if (rule.rule_type or "").strip().lower() == "strategy_exit":
                     continue
                 pending = replace(rule, enabled=False)
                 stored = pending
@@ -1419,6 +1698,7 @@ class RiskService:
                 )
 
         await self._dispatch_order_actions(filtered)
+        await self.publish_exit_summary_snapshot()
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
         return {

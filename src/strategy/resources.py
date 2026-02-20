@@ -5391,6 +5391,9 @@ class StrategyServiceResources:
                 feedback_repository=self.feedback_repository,
                 news_trade_execution_repository=self.news_trade_execution_repository,
                 exit_cooldown_seconds=getattr(settings, "exit_cooldown_seconds", 60.0),
+                reverse_signal_min_hold_seconds=getattr(
+                    settings, "reverse_signal_min_hold_seconds", 180.0
+                ),
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
                 exit_intent_recorder=exit_intent_recorder,
             )

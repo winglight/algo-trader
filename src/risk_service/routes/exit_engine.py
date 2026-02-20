@@ -3,18 +3,198 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+import logging
+import json
+from dataclasses import replace
+from datetime import datetime, timezone
 
 from src.risk.models import RiskRule
+from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,
     ExitIntentPayload,
     ExitIntentRecord,
+    ExitTemplatePayload,
+    ExitTemplateRecord,
     ExitSettingsPayload,
 )
 
 __all__ = ["router"]
 
 router = APIRouter(prefix="/risk/exit", tags=["exit_engine"])
+LOGGER = logging.getLogger(__name__)
+
+
+def _extract_exit_settings_from_notes(notes: str | None) -> dict[str, object]:
+    if not isinstance(notes, str) or not notes.strip():
+        return {}
+    text = notes.strip()
+    if not text.startswith("exit_config:"):
+        return {}
+    raw = text.split(":", 1)[1].strip()
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    if isinstance(payload, dict):
+        return payload
+    return {}
+
+
+def _build_notes(payload: ExitSettingsPayload) -> str | None:
+    config = {
+        "template_id": payload.template_id,
+        "exit_mode": payload.exit_mode,
+        "trailing_enabled": payload.trailing_enabled,
+        "trailing_offset": payload.trailing_offset,
+        "break_even_enabled": payload.break_even_enabled,
+        "break_even_trigger_r": payload.break_even_trigger_r,
+        "partial_take_profits": payload.partial_take_profits,
+        "stop_loss_mode": payload.stop_loss_mode,
+        "take_profit_mode": payload.take_profit_mode,
+    }
+    normalized = {key: value for key, value in config.items() if value is not None}
+    user_notes = payload.notes.strip() if isinstance(payload.notes, str) else ""
+    if not normalized:
+        return user_notes or None
+    normalized["user_notes"] = user_notes or None
+    return f"exit_config: {json.dumps(normalized, ensure_ascii=True)}"
+
+
+def _require_numeric(value: object | None, label: str) -> None:
+    if value is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{label} 不能为空",
+        )
+
+
+def _validate_partial_take_profits(value: object | None) -> None:
+    if not isinstance(value, list) or not value:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="分批止盈配置不能为空",
+        )
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"分批止盈第 {index + 1} 项格式错误",
+            )
+        if item.get("r") is None or item.get("fraction") is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"分批止盈第 {index + 1} 项缺少 r 或 fraction",
+            )
+
+
+def _validate_exit_rule_payload(
+    payload: ExitSettingsPayload,
+    *,
+    template_config: dict[str, object],
+) -> None:
+    template_id = (payload.template_id or "").strip()
+    if not template_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="请先选择退出模板后再保存资产应用",
+        )
+
+    stop_loss_mode = payload.stop_loss_mode or template_config.get("stop_loss_mode")
+    take_profit_mode = payload.take_profit_mode or template_config.get("take_profit_mode")
+    stop_loss_price = payload.stop_loss_price
+    if stop_loss_price is None:
+        stop_loss_price = template_config.get("stop_loss_price")
+    stop_loss_offset = payload.stop_loss_offset
+    if stop_loss_offset is None:
+        stop_loss_offset = template_config.get("stop_loss_offset")
+    take_profit_price = payload.take_profit_price
+    if take_profit_price is None:
+        take_profit_price = template_config.get("take_profit_price")
+    take_profit_offset = payload.take_profit_offset
+    if take_profit_offset is None:
+        take_profit_offset = template_config.get("take_profit_offset")
+    partial_take_profits = payload.partial_take_profits
+    if partial_take_profits is None:
+        partial_take_profits = template_config.get("partial_take_profits")
+    trailing_enabled = (
+        payload.trailing_enabled
+        if payload.trailing_enabled is not None
+        else template_config.get("trailing_enabled")
+    )
+    trailing_offset = payload.trailing_offset
+    if trailing_offset is None:
+        trailing_offset = template_config.get("trailing_offset")
+    break_even_enabled = (
+        payload.break_even_enabled
+        if payload.break_even_enabled is not None
+        else template_config.get("break_even_enabled")
+    )
+    break_even_trigger_r = payload.break_even_trigger_r
+    if break_even_trigger_r is None:
+        break_even_trigger_r = template_config.get("break_even_trigger_r")
+
+    if stop_loss_mode == "fixed_price":
+        _require_numeric(stop_loss_price, "SL 固定价格")
+    elif stop_loss_mode in {"offset", "atr"}:
+        _require_numeric(stop_loss_offset, "SL 偏移/ATR倍数")
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="SL 模式未配置或不合法",
+        )
+
+    if take_profit_mode == "fixed_price":
+        _require_numeric(take_profit_price, "TP 固定价格")
+    elif take_profit_mode in {"offset", "atr", "rr"}:
+        _require_numeric(take_profit_offset, "TP 偏移/RR/ATR倍数")
+    elif take_profit_mode == "partial":
+        _validate_partial_take_profits(partial_take_profits)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="TP 模式未配置或不合法",
+        )
+
+    if trailing_enabled:
+        _require_numeric(trailing_offset, "Trailing Offset")
+    if break_even_enabled:
+        _require_numeric(break_even_trigger_r, "保本触发 R")
+
+
+def _template_notes(payload: ExitTemplatePayload) -> str:
+    record = {
+        "template_name": payload.name,
+        "template_description": payload.description,
+        "exit_mode": payload.exit_mode,
+        "stop_loss_mode": payload.stop_loss_mode,
+        "take_profit_mode": payload.take_profit_mode,
+        "stop_loss_offset": payload.stop_loss_offset,
+        "take_profit_offset": payload.take_profit_offset,
+        "stop_loss_price": payload.stop_loss_price,
+        "take_profit_price": payload.take_profit_price,
+        "trailing_enabled": payload.trailing_enabled,
+        "trailing_offset": payload.trailing_offset,
+        "break_even_enabled": payload.break_even_enabled,
+        "break_even_trigger_r": payload.break_even_trigger_r,
+        "partial_take_profits": payload.partial_take_profits,
+    }
+    return f"exit_config: {json.dumps(record, ensure_ascii=True)}"
+
+
+def _extract_template_from_rule(rule: RiskRule) -> ExitTemplateRecord | None:
+    if (rule.rule_type or "").strip().lower() != "exit_template":
+        return None
+    parsed = _extract_exit_settings_from_notes(rule.notes)
+    return ExitTemplateRecord(
+        id=str(rule.id),
+        name=str(parsed.get("template_name") or rule.id),
+        description=parsed.get("template_description") if isinstance(parsed.get("template_description"), str) else None,
+        enabled=bool(rule.enabled),
+        settings=parsed,
+    )
 
 
 def _get_service(request: Request):
@@ -36,6 +216,67 @@ async def summary(
     service = _get_service(request)
     payload = await service.exit_engine_summary(symbol=symbol, limit=limit)
     return ExitEngineSummaryResponse.model_validate(payload)
+
+
+@router.get("/migration", summary="Get Exit Engine migration status")
+async def migration_status(request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    return dict(await service.get_exit_engine_migration_status())
+
+
+@router.post("/migration", summary="Run Exit Engine migration/import")
+async def run_migration(request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    try:
+        return dict(await service.run_exit_engine_migration(actor="ui"))
+    except Exception as exc:
+        LOGGER.exception("Exit Engine migration failed")
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Exit migration failed: {exc}",
+        ) from exc
+
+
+@router.get("/templates", summary="List exit templates")
+async def list_templates(request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    rules = await service.list_rules()
+    items = [
+        template
+        for template in (
+            _extract_template_from_rule(rule)
+            for rule in rules
+        )
+        if template is not None
+    ]
+    return {"items": items}
+
+
+@router.post("/templates", summary="Create or update exit template")
+async def upsert_template(payload: ExitTemplatePayload, request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    template_id = (payload.id or "").strip() or f"template:{payload.name.strip().lower().replace(' ', '_')}"
+    rule = RiskRule(
+        id=template_id,
+        symbol=None,
+        enabled=bool(payload.enabled),
+        rule_type="exit_template",
+        notes=_template_notes(payload),
+        stop_loss_offset=payload.stop_loss_offset,
+        take_profit_offset=payload.take_profit_offset,
+        stop_loss_price=payload.stop_loss_price,
+        take_profit_price=payload.take_profit_price,
+    )
+    stored = await service.upsert_rule(rule)
+    template = _extract_template_from_rule(stored)
+    return {"item": template}
+
+
+@router.delete("/templates/{template_id}", summary="Delete exit template")
+async def delete_template(template_id: str, request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    await service.remove_rule(template_id)
+    return {"deleted": True, "id": template_id}
 
 
 @router.get("/intents", summary="List recently received strategy exit intents")
@@ -60,16 +301,44 @@ async def create_intent(payload: ExitIntentPayload, request: Request) -> ExitInt
 async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dict[str, object]:
     service = _get_service(request)
     symbol = payload.symbol.strip().upper()
+    template_id = (payload.template_id or "").strip()
+    rules = await service.list_rules()
+    template_rule = next(
+        (
+            rule
+            for rule in rules
+            if rule.id == template_id
+            and (rule.rule_type or "").strip().lower() == "exit_template"
+        ),
+        None,
+    )
+    if template_rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"模板 {template_id or '-'} 不存在，请先选择有效模板",
+        )
+    template_config = _extract_exit_settings_from_notes(template_rule.notes)
+    _validate_exit_rule_payload(payload, template_config=template_config)
+
     existing = None
-    for rule in await service.list_rules():
-        if (rule.symbol or "").strip().upper() != symbol:
-            continue
-        if (rule.rule_type or "").strip().lower() == "strategy_exit":
-            existing = rule
-            break
-    rule_id = existing.id if existing is not None else f"{symbol}:strategy_exit"
+    if payload.rule_id:
+        target_id = payload.rule_id.strip()
+        existing = next((rule for rule in rules if rule.id == target_id), None)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Rule {target_id} not found",
+            )
+    else:
+        existing = None
+    rule_id = (
+        existing.id
+        if existing is not None
+        else f"{symbol}:strategy_exit:{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+    )
     rule = RiskRule(
         id=rule_id,
+        db_id=existing.db_id if existing is not None else None,
         symbol=symbol,
         enabled=payload.enabled,
         stop_loss_price=payload.stop_loss_price,
@@ -77,9 +346,31 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         stop_loss_offset=payload.stop_loss_offset,
         take_profit_offset=payload.take_profit_offset,
         rule_type=(payload.rule_type or "strategy_exit"),
-        notes=payload.notes,
+        notes=_build_notes(payload),
     )
-    stored = await service.upsert_rule(rule)
+    try:
+        stored = await service.upsert_rule(rule)
+    except RiskRuleConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    disabled_rules: list[str] = []
+    if stored.enabled:
+        for candidate in await service.list_rules():
+            if candidate.id == stored.id:
+                continue
+            if (candidate.rule_type or "").strip().lower() != "strategy_exit":
+                continue
+            if (candidate.symbol or "").strip().upper() != symbol:
+                continue
+            if not candidate.enabled:
+                continue
+            await service.upsert_rule(replace(candidate, enabled=False))
+            disabled_rules.append(candidate.id)
+    exit_settings = _extract_exit_settings_from_notes(stored.notes)
+    if not exit_settings and payload.notes:
+        exit_settings = _extract_exit_settings_from_notes(_build_notes(payload))
     return {
         "rule": {
             "id": stored.id,
@@ -91,5 +382,56 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
             "take_profit_offset": stored.take_profit_offset,
             "rule_type": stored.rule_type,
             "notes": stored.notes,
-        }
+            "exit_mode": exit_settings.get("exit_mode"),
+            "template_id": exit_settings.get("template_id"),
+            "trailing_enabled": exit_settings.get("trailing_enabled"),
+            "trailing_offset": exit_settings.get("trailing_offset"),
+            "break_even_enabled": exit_settings.get("break_even_enabled"),
+            "break_even_trigger_r": exit_settings.get("break_even_trigger_r"),
+            "partial_take_profits": exit_settings.get("partial_take_profits"),
+            "stop_loss_mode": exit_settings.get("stop_loss_mode"),
+            "take_profit_mode": exit_settings.get("take_profit_mode"),
+        },
+        "disabled_rules": disabled_rules,
+    }
+
+
+@router.post("/rules/{rule_id}/activate", summary="Activate one exit rule for its symbol and disable others")
+async def activate_rule(rule_id: str, request: Request) -> dict[str, object]:
+    service = _get_service(request)
+    target = await service.get_rule(rule_id)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Rule {rule_id} not found",
+        )
+    if (target.rule_type or "").strip().lower() != "strategy_exit":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Rule {rule_id} is not a strategy_exit rule",
+        )
+    symbol = (target.symbol or "").strip().upper()
+    if not symbol:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Rule {rule_id} has no symbol",
+        )
+    disabled_rules: list[str] = []
+    if not target.enabled:
+        target = await service.upsert_rule(replace(target, enabled=True))
+    for candidate in await service.list_rules():
+        if candidate.id == target.id:
+            continue
+        if (candidate.rule_type or "").strip().lower() != "strategy_exit":
+            continue
+        if (candidate.symbol or "").strip().upper() != symbol:
+            continue
+        if not candidate.enabled:
+            continue
+        await service.upsert_rule(replace(candidate, enabled=False))
+        disabled_rules.append(candidate.id)
+    return {
+        "activated_rule_id": target.id,
+        "symbol": symbol,
+        "disabled_rules": disabled_rules,
     }

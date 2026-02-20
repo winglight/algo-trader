@@ -38,6 +38,8 @@ __all__ = [
     "RiskPerformanceSummary",
     "ExitIntentPayload",
     "ExitIntentRecord",
+    "ExitTemplatePayload",
+    "ExitTemplateRecord",
     "ExitSettingsPayload",
     "ExitSymbolSummary",
     "ExitEngineSummaryResponse",
@@ -289,14 +291,51 @@ class ExitIntentRecord(BaseModel):
 
 
 class ExitSettingsPayload(BaseModel):
+    rule_id: str | None = None
     symbol: str
     enabled: bool = True
+    template_id: str | None = None
     stop_loss_price: float | None = None
     take_profit_price: float | None = None
     stop_loss_offset: float | None = None
     take_profit_offset: float | None = None
+    exit_mode: str | None = None
+    stop_loss_mode: str | None = None
+    take_profit_mode: str | None = None
+    trailing_enabled: bool | None = None
+    trailing_offset: float | None = None
+    break_even_enabled: bool | None = None
+    break_even_trigger_r: float | None = None
+    partial_take_profits: Sequence[Mapping[str, Any]] | None = None
     rule_type: str = "strategy_exit"
     notes: str | None = None
+
+
+class ExitTemplatePayload(BaseModel):
+    id: str | None = None
+    name: str
+    description: str | None = None
+    enabled: bool = True
+    exit_mode: str = "fixed_rr"
+    stop_loss_mode: str = "fixed_price"
+    take_profit_mode: str = "fixed_price"
+    stop_loss_offset: float | None = None
+    take_profit_offset: float | None = None
+    stop_loss_price: float | None = None
+    take_profit_price: float | None = None
+    trailing_enabled: bool | None = None
+    trailing_offset: float | None = None
+    break_even_enabled: bool | None = None
+    break_even_trigger_r: float | None = None
+    partial_take_profits: Sequence[Mapping[str, Any]] | None = None
+
+
+class ExitTemplateRecord(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    enabled: bool = True
+    settings: Mapping[str, Any] = Field(default_factory=dict)
 
 
 class ExitSymbolSummary(BaseModel):
