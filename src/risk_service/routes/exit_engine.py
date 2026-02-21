@@ -80,6 +80,12 @@ def _resolve_exit_settings_payload(
         "strategy_signal_exit_enabled": payload.strategy_signal_exit_enabled
         if payload.strategy_signal_exit_enabled is not None
         else template_config.get("strategy_signal_exit_enabled"),
+        "dom_signal_exit_enabled": payload.dom_signal_exit_enabled
+        if payload.dom_signal_exit_enabled is not None
+        else template_config.get("dom_signal_exit_enabled"),
+        "candle_signal_exit_enabled": payload.candle_signal_exit_enabled
+        if payload.candle_signal_exit_enabled is not None
+        else template_config.get("candle_signal_exit_enabled"),
         "reverse_signal_policy": payload.reverse_signal_policy
         if payload.reverse_signal_policy is not None
         else template_config.get("reverse_signal_policy"),
@@ -188,6 +194,18 @@ def _validate_exit_rule_payload(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="策略信号退出开关必须是布尔值",
+        )
+    dom_signal_exit_enabled = resolved.get("dom_signal_exit_enabled")
+    if dom_signal_exit_enabled is not None and not isinstance(dom_signal_exit_enabled, bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="DOM 策略信号退出开关必须是布尔值",
+        )
+    candle_signal_exit_enabled = resolved.get("candle_signal_exit_enabled")
+    if candle_signal_exit_enabled is not None and not isinstance(candle_signal_exit_enabled, bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Candle 策略信号退出开关必须是布尔值",
         )
     policy = resolved.get("reverse_signal_policy")
     if policy is not None:
@@ -494,6 +512,16 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
             "partial_take_profits": exit_settings.get("partial_take_profits"),
             "stop_loss_mode": exit_settings.get("stop_loss_mode"),
             "take_profit_mode": exit_settings.get("take_profit_mode"),
+            "strategy_signal_exit_enabled": exit_settings.get("strategy_signal_exit_enabled"),
+            "dom_signal_exit_enabled": exit_settings.get("dom_signal_exit_enabled"),
+            "candle_signal_exit_enabled": exit_settings.get("candle_signal_exit_enabled"),
+            "reverse_signal_policy": exit_settings.get("reverse_signal_policy"),
+            "reverse_signal_min_hold_seconds": exit_settings.get("reverse_signal_min_hold_seconds"),
+            "reverse_signal_cooldown_seconds": exit_settings.get("reverse_signal_cooldown_seconds"),
+            "reverse_signal_confirm_ticks": exit_settings.get("reverse_signal_confirm_ticks"),
+            "reverse_signal_max_triggers_per_window": exit_settings.get("reverse_signal_max_triggers_per_window"),
+            "reverse_signal_window_seconds": exit_settings.get("reverse_signal_window_seconds"),
+            "reverse_signal_min_favorable_pnl": exit_settings.get("reverse_signal_min_favorable_pnl"),
         },
         "disabled_rules": disabled_rules,
     }

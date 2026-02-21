@@ -318,6 +318,8 @@ class ExitSettingsPayload(BaseModel):
     break_even_trigger_r: float | None = None
     partial_take_profits: Sequence[Mapping[str, Any]] | None = None
     strategy_signal_exit_enabled: bool | None = None
+    dom_signal_exit_enabled: bool | None = None
+    candle_signal_exit_enabled: bool | None = None
     reverse_signal_policy: str | None = None
     reverse_signal_min_hold_seconds: float | None = None
     reverse_signal_cooldown_seconds: float | None = None
