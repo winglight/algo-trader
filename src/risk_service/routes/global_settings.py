@@ -30,22 +30,33 @@ async def get_global_settings(request: Request) -> dict[str, Any]:
 @router.post("/risk/global-settings", summary="Update global risk settings")
 async def update_global_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     cache = _get_cache(request)
+    current = await cache.load_settings()
+    if current is None:
+        current = GlobalRiskSettings(0.05, 3, 2, 1)
     try:
         single_trade = payload.get("single_trade_max_loss")
         daily_max = payload.get("daily_max_loss")
         weekend = payload.get("weekend_force_close")
         
         settings = GlobalRiskSettings(
-            max_drawdown_ratio=float(payload.get("max_drawdown_ratio", 0.05)),
-            max_loss_streak_trades=int(payload.get("max_loss_streak_trades", 3)),
-            consecutive_loss_days_threshold=int(payload.get("consecutive_loss_days_threshold", 2)),
-            halt_duration_days=int(payload.get("halt_duration_days", 1)),
-            single_trade_max_loss=float(single_trade) if single_trade is not None and str(single_trade).strip() != "" else None,
-            daily_max_loss=float(daily_max) if daily_max is not None and str(daily_max).strip() != "" else None,
-            weekend_force_close=bool(weekend) if weekend is not None else False,
+            max_drawdown_ratio=float(payload.get("max_drawdown_ratio", current.max_drawdown_ratio)),
+            max_loss_streak_trades=int(payload.get("max_loss_streak_trades", current.max_loss_streak_trades)),
+            consecutive_loss_days_threshold=int(
+                payload.get("consecutive_loss_days_threshold", current.consecutive_loss_days_threshold)
+            ),
+            halt_duration_days=int(payload.get("halt_duration_days", current.halt_duration_days)),
+            single_trade_max_loss=(
+                float(single_trade)
+                if single_trade is not None and str(single_trade).strip() != ""
+                else current.single_trade_max_loss
+            ),
+            daily_max_loss=(
+                float(daily_max) if daily_max is not None and str(daily_max).strip() != "" else current.daily_max_loss
+            ),
+            weekend_force_close=bool(weekend) if weekend is not None else current.weekend_force_close,
         )
     except Exception:
-        settings = GlobalRiskSettings(0.05, 3, 2, 1)
+        settings = current
     await cache.save_settings(settings)
     return {"settings": asdict(settings)}
 

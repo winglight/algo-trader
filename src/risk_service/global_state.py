@@ -22,6 +22,7 @@ _KEY_HALT_DAILY = "risk:global:halt:daily_active"
 _KEY_HALT_UNTIL = "risk:global:halt:until"
 _KEY_DAY_DATE = "risk:global:day:date"
 _KEY_HALT_NOTIFY = "risk:global:halt:notify"
+_KEY_WEEKEND_FORCE_CLOSE_TOKEN = "risk:global:weekend_force_close:token"
 
 
 @dataclass(slots=True)
@@ -182,6 +183,20 @@ class GlobalRiskCache:
         text = str(raw).strip()
         return text or None
 
+    async def set_weekend_force_close_token(self, token: str) -> None:
+        client = await self._client()
+        await client.set(_KEY_WEEKEND_FORCE_CLOSE_TOKEN, token)
+
+    async def get_weekend_force_close_token(self) -> str | None:
+        client = await self._client()
+        raw = await client.get(_KEY_WEEKEND_FORCE_CLOSE_TOKEN)
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="ignore")
+        text = str(raw).strip()
+        return text or None
+
 
 class GlobalRiskRuntime:
     def __init__(
@@ -200,6 +215,7 @@ class GlobalRiskRuntime:
         self._tz = ZoneInfo(settings.market_timezone or "UTC")
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown = asyncio.Event()
+        self._latest_positions: dict[str, Mapping[str, Any]] = {}
 
     async def start(self) -> None:
         if self._tasks:
@@ -300,6 +316,14 @@ class GlobalRiskRuntime:
                 positions = payload.get("positions")
                 if not isinstance(positions, list):
                     continue
+                latest: dict[str, Mapping[str, Any]] = {}
+                for pos in positions:
+                    if not isinstance(pos, Mapping):
+                        continue
+                    symbol = pos.get("symbol") or pos.get("contract", {}).get("symbol")
+                    if isinstance(symbol, str) and symbol.strip():
+                        latest[symbol.strip().upper()] = pos
+                self._latest_positions = latest
                 
                 settings = await self._cache.load_settings()
                 if not settings or settings.single_trade_max_loss is None:
@@ -322,6 +346,23 @@ class GlobalRiskRuntime:
                         await self._force_close_position(pos, "risk_single_trade_loss")
         except asyncio.CancelledError:
             raise
+
+    async def _force_close_all_cached_positions(self, reason: str) -> int:
+        if self._orders_client is None:
+            return 0
+        closed = 0
+        for pos in list(self._latest_positions.values()):
+            symbol = pos.get("symbol") or pos.get("contract", {}).get("symbol")
+            qty = pos.get("position") or pos.get("quantity")
+            try:
+                qty_val = float(qty) if qty is not None else 0.0
+            except (TypeError, ValueError):
+                continue
+            if not symbol or abs(qty_val) < 1e-9:
+                continue
+            await self._force_close_position(pos, reason)
+            closed += 1
+        return closed
 
     async def _force_close_position(self, pos: Mapping[str, Any], reason: str) -> None:
         if self._orders_client is None:
@@ -386,7 +427,11 @@ class GlobalRiskRuntime:
                 if now.weekday() == 4:
                     # Close at 15:30 local time (30 mins before 16:00 close)
                     # This assumes 16:00 close. Adjust if needed.
-                    if now.hour == 15 and now.minute >= 30:
+                    if (now.hour, now.minute) >= (15, 30):
+                        token = now.strftime("%Y-%m-%d")
+                        last_token = await self._cache.get_weekend_force_close_token()
+                        if last_token == token:
+                            continue
                         # Only trigger once per week? 
                         # We set halt until Monday.
                         
@@ -403,24 +448,8 @@ class GlobalRiskRuntime:
                         
                         if self._orders_client:
                             await self._orders_client.cancel_all(reason="weekend_force_close")
-                            # We should also close all positions.
-                            # But _orders_client doesn't have "close_all_positions".
-                            # Rely on _consume_account_positions? No, that's reactive.
-                            # We can list positions via account service? 
-                            # Currently we don't have direct access to list positions.
-                            # Assuming cancel_all stops new orders.
-                            # To close positions, we'd need to fetch them.
-                            # Risk service doesn't have direct "list_positions".
-                            # It relies on pubsub.
-                            # We can set a flag "closing_all" and use _consume_account_positions to close everything?
-                            # For now, just setting halt stops new orders. 
-                            # To close existing, we rely on strategies or manual intervention unless we add "close all" feature.
-                            # Given "Force close and stop trading", I should try to close positions.
-                            # I'll rely on the user manually closing or strategy handling it, OR
-                            # trigger a special "force_close_all" via some mechanism.
-                            # I will leave it as "Stop trading" (halt) and cancel open orders for now.
-                            # If strict "force close" is needed, I'd need to cache positions from stream.
-                            pass
+                            await self._force_close_all_cached_positions("weekend_force_close")
+                        await self._cache.set_weekend_force_close_token(token)
         except asyncio.CancelledError:
             raise
 
