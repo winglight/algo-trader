@@ -724,6 +724,11 @@ class StrategyOrderExecutor:
         if recorder is None:
             return False
         metadata = _ensure_mapping(order.get("metadata")) or {}
+        strategy_type = getattr(strategy, "strategy_type", None)
+        if isinstance(strategy_type, str) and strategy_type.strip():
+            metadata.setdefault("strategy_type", strategy_type.strip())
+        if isinstance(strategy.name, str) and strategy.name.strip():
+            metadata.setdefault("strategy_name", strategy.name.strip())
         strategy_identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
         payload: dict[str, Any] = {
             "symbol": submission.symbol,

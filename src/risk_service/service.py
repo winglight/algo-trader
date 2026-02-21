@@ -593,6 +593,31 @@ class RiskService:
         token = (action or "").strip().lower()
         return token in {"reverse_signal", "reverse", "flip", "opposite_signal"}
 
+    @staticmethod
+    def _strategy_signal_family(*, strategy_id: Any, metadata: Mapping[str, Any] | None) -> str | None:
+        def _pick_token(value: Any) -> str:
+            return str(value or "").strip().lower()
+
+        candidates: list[str] = []
+        if isinstance(metadata, Mapping):
+            candidates.extend(
+                [
+                    _pick_token(metadata.get("strategy_type")),
+                    _pick_token(metadata.get("strategyType")),
+                    _pick_token(metadata.get("strategy_name")),
+                    _pick_token(metadata.get("strategyName")),
+                ]
+            )
+        candidates.append(_pick_token(strategy_id))
+        merged = " ".join(token for token in candidates if token)
+        if not merged:
+            return None
+        if "dom" in merged:
+            return "dom"
+        if "candle" in merged:
+            return "candle"
+        return None
+
     def _strategy_entry_key(self, symbol: str, strategy_id: str) -> str:
         return f"{self._normalize_symbol(symbol)}:{(strategy_id or 'unknown').strip() or 'unknown'}"
 
@@ -700,21 +725,28 @@ class RiskService:
                 strategy_id=strategy_token,
             )
             strategy_signal_enabled = bool(control.get("strategy_signal_exit_enabled", True))
+            dom_signal_enabled = bool(control.get("dom_signal_exit_enabled", True))
+            candle_signal_enabled = bool(control.get("candle_signal_exit_enabled", True))
             policy = str(control.get("reverse_signal_policy") or "close_only").strip().lower()
             if policy not in _REVERSE_SIGNAL_POLICIES:
                 policy = "close_only"
             reverse_signal = self._is_reverse_signal_action(action)
+            metadata_payload = payload.get("metadata")
+            metadata_mapping = metadata_payload if isinstance(metadata_payload, Mapping) else None
+            signal_family = self._strategy_signal_family(
+                strategy_id=strategy_id,
+                metadata=metadata_mapping,
+            )
             store = self._state_store
             position = await store.get_position(symbol) if store is not None else None
             price_state = await store.get_price(symbol) if store is not None else None
             market_price = price_state.best_price() if price_state is not None else None
             if market_price is None:
-                metadata_payload = payload.get("metadata")
-                if isinstance(metadata_payload, Mapping):
+                if metadata_mapping is not None:
                     market_price = (
-                        self._to_float(metadata_payload.get("market_price"))
-                        or self._to_float(metadata_payload.get("last_price"))
-                        or self._to_float(metadata_payload.get("entry_price_hint"))
+                        self._to_float(metadata_mapping.get("market_price"))
+                        or self._to_float(metadata_mapping.get("last_price"))
+                        or self._to_float(metadata_mapping.get("entry_price_hint"))
                     )
                 if market_price is None:
                     market_price = self._to_float(payload.get("entry_price_hint"))
@@ -746,6 +778,41 @@ class RiskService:
                         "strategy_id": strategy_id,
                         "action": action,
                         "reason": "strategy_signal_exit_disabled",
+                        "signal_family": signal_family,
+                    },
+                )
+                await self.publish_exit_summary_snapshot()
+                return normalised
+            if reverse_signal and signal_family == "dom" and not dom_signal_enabled:
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="strategy.intent.ignored",
+                    level="WARN",
+                    details={
+                        "strategy_id": strategy_id,
+                        "action": action,
+                        "reason": "dom_signal_exit_disabled",
+                        "signal_family": signal_family,
+                    },
+                )
+                await self.publish_exit_summary_snapshot()
+                return normalised
+            if reverse_signal and signal_family == "candle" and not candle_signal_enabled:
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="strategy.intent.ignored",
+                    level="WARN",
+                    details={
+                        "strategy_id": strategy_id,
+                        "action": action,
+                        "reason": "candle_signal_exit_disabled",
+                        "signal_family": signal_family,
                     },
                 )
                 await self.publish_exit_summary_snapshot()
@@ -762,6 +829,7 @@ class RiskService:
                         "strategy_id": strategy_id,
                         "action": action,
                         "reason": "policy_ignore",
+                        "signal_family": signal_family,
                     },
                 )
                 await self.publish_exit_summary_snapshot()
@@ -950,6 +1018,7 @@ class RiskService:
                     "intent_action": action,
                     "intent_quantity": reduce_quantity,
                     "reverse_signal_policy": policy,
+                    "signal_family": signal_family or "unknown",
                 },
                 actions=(
                     RiskAction(
@@ -1288,6 +1357,12 @@ class RiskService:
                         "strategy_signal_exit_enabled": candidate_config.get(
                             "strategy_signal_exit_enabled"
                         ),
+                        "dom_signal_exit_enabled": candidate_config.get(
+                            "dom_signal_exit_enabled"
+                        ),
+                        "candle_signal_exit_enabled": candidate_config.get(
+                            "candle_signal_exit_enabled"
+                        ),
                         "reverse_signal_policy": candidate_config.get("reverse_signal_policy"),
                         "reverse_signal_min_hold_seconds": candidate_config.get(
                             "reverse_signal_min_hold_seconds"
@@ -1331,6 +1406,8 @@ class RiskService:
                         "break_even_trigger_r": exit_config.get("break_even_trigger_r"),
                         "partial_take_profits": exit_config.get("partial_take_profits"),
                         "strategy_signal_exit_enabled": exit_config.get("strategy_signal_exit_enabled"),
+                        "dom_signal_exit_enabled": exit_config.get("dom_signal_exit_enabled"),
+                        "candle_signal_exit_enabled": exit_config.get("candle_signal_exit_enabled"),
                         "reverse_signal_policy": exit_config.get("reverse_signal_policy"),
                         "reverse_signal_min_hold_seconds": exit_config.get(
                             "reverse_signal_min_hold_seconds"
