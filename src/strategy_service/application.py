@@ -1143,10 +1143,13 @@ def create_app(
                 strategy_id: str, submission: OrderSubmissionRequest
             ) -> Any:
                 raw_payload = submission.raw_payload or {}
+                current_position: float | None = None
                 try:
-                    current_position = float(raw_payload.get("current_position", 0.0) or 0.0)
+                    raw_position = raw_payload.get("current_position")
+                    if raw_position is not None:
+                        current_position = float(raw_position)
                 except (TypeError, ValueError):
-                    current_position = 0.0
+                    current_position = None
                 account_equity = raw_payload.get("account_equity")
                 if account_equity is not None:
                     try:
