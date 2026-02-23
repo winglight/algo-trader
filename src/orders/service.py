@@ -434,11 +434,6 @@ class OrderExecutionService:
         target_symbol = self._normalize_symbol_for_match(target.symbol)
         if existing_symbol and target_symbol and existing_symbol != target_symbol:
             return None
-        side_mismatch = (
-            existing.side is not None
-            and target.side is not None
-            and existing.side != target.side
-        )
 
         existing_time = self._ensure_aware_datetime(
             existing.order_timestamp or existing.created_at
@@ -461,18 +456,23 @@ class OrderExecutionService:
 
         # Standard near-simultaneous handoff path.
         if abs(delta_seconds) <= 30:
-            if side_mismatch:
-                return None
             if not existing_terminal:
                 return None
             if existing_perm and target_perm and existing_perm != target_perm:
                 return "perm_mismatch_reuse"
             return None
 
-        # Broker may recycle ib_order_id on a later order before permId is
-        # observed on the new record; allow handoff to a fresh active target.
-        if side_mismatch:
-            return None
+        # Broker can recycle orderId for a new order before permId is observed
+        # on the incoming target. Allow rebinding when the old owner is terminal
+        # and temporally older than the target.
+        if delta_seconds > 30 and existing_terminal:
+            if existing_perm and target_perm and existing_perm == target_perm:
+                return None
+            return "terminal_order_id_recycled"
+
+        # Reuse stale unfilled order identifiers in a short handoff window.
+        if 0 <= delta_seconds <= 300 and not self._order_has_trade_activity(existing):
+            return "stale_unfilled_reuse"
 
         return None
 
