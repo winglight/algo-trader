@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping, Sequence
@@ -722,16 +723,49 @@ class RiskEngine:
         stop_loss_price = rule.stop_loss_price
         take_profit_price = rule.take_profit_price
         quantity = context.quantity
+        exit_mode = None
+        stop_loss_mode = None
+        take_profit_mode = None
+        if (rule.rule_type or "").strip().lower() == "strategy_exit":
+            config = self._extract_strategy_exit_config(rule.notes)
+            if config:
+                exit_mode = self._to_text(config.get("exit_mode"))
+                stop_loss_mode = self._to_text(config.get("stop_loss_mode"))
+                take_profit_mode = self._to_text(config.get("take_profit_mode"))
+                if stop_loss_mode == "fixed_price":
+                    stop_loss_price = self._coerce_float(config.get("stop_loss_price")) or stop_loss_price
+                elif stop_loss_mode in {"offset", "atr"}:
+                    offset_loss = self._coerce_float(config.get("stop_loss_offset")) or offset_loss
+                if take_profit_mode == "fixed_price":
+                    take_profit_price = self._coerce_float(config.get("take_profit_price")) or take_profit_price
+                elif take_profit_mode in {"offset", "atr"}:
+                    offset_profit = self._coerce_float(config.get("take_profit_offset")) or offset_profit
+                elif take_profit_mode == "rr":
+                    rr = self._coerce_float(config.get("take_profit_offset"))
+                    stop_distance = None
+                    if offset_loss is not None:
+                        stop_distance = abs(float(offset_loss))
+                    elif stop_loss_price is not None:
+                        stop_distance = abs(float(context.avg_cost) - float(stop_loss_price))
+                    if rr is not None and rr > 0 and stop_distance is not None and stop_distance > 0:
+                        direction = 1.0 if quantity > 0 else -1.0
+                        take_profit_price = float(context.avg_cost) + direction * stop_distance * rr
+                        # For RR mode, TP should be derived from risk distance and RR multiplier,
+                        # not interpreted as a raw absolute offset.
+                        offset_profit = None
         tolerance = 1e-9
         try:
             logger.info(
-                "Static exits config | rule=%s symbol=%s sl_offset=%s tp_offset=%s sl_price=%s tp_price=%s",
+                "Static exits config | rule=%s symbol=%s sl_offset=%s tp_offset=%s sl_price=%s tp_price=%s exit_mode=%s sl_mode=%s tp_mode=%s",
                 rule.id,
                 context.symbol,
                 offset_loss,
                 offset_profit,
                 stop_loss_price,
                 take_profit_price,
+                exit_mode,
+                stop_loss_mode,
+                take_profit_mode,
             )
         except Exception:
             pass
@@ -1051,6 +1085,41 @@ class RiskEngine:
                         state.forced_reduction_triggered = True
                         return event
         return None
+
+    @staticmethod
+    def _extract_strategy_exit_config(notes: str | None) -> dict[str, object]:
+        if not isinstance(notes, str):
+            return {}
+        text = notes.strip()
+        if not text.startswith("exit_config:"):
+            return {}
+        raw = text.split(":", 1)[1].strip()
+        if not raw:
+            return {}
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _coerce_float(value: object | None) -> float | None:
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        return number
+
+    @staticmethod
+    def _to_text(value: object | None) -> str | None:
+        if value is None:
+            return None
+        token = str(value).strip().lower()
+        return token or None
 
     def _check_trailing_stop(
         self,

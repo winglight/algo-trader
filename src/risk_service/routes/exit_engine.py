@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from src.risk.models import RiskRule
+from src.risk.models import PositionLimit, RiskRule
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,
@@ -281,7 +281,73 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="反向信号最小正收益阈值必须 >= 0",
             )
+    if payload.max_time_span is not None:
+        if int(payload.max_time_span) < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="最大浮亏保持时间(分钟)必须 >= 0",
+            )
+    if payload.loss_limit is not None and payload.loss_limit.max_unrealized is not None:
+        if float(payload.loss_limit.max_unrealized) < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="最大浮亏金额必须 >= 0",
+            )
     return resolved
+
+
+def _normalize_position_limit_payload(
+    payload: object | None,
+) -> PositionLimit | None:
+    if payload is None:
+        return None
+    if isinstance(payload, PositionLimit):
+        return payload
+    if hasattr(payload, "to_domain") and callable(getattr(payload, "to_domain")):
+        try:
+            candidate = payload.to_domain()
+        except Exception:
+            candidate = None
+        if isinstance(candidate, PositionLimit):
+            return candidate
+    if isinstance(payload, Mapping):
+        try:
+            max_net = payload.get("max_net")
+            max_long = payload.get("max_long")
+            max_short = payload.get("max_short")
+        except Exception:
+            return None
+
+        def _to_float(value: object | None) -> float | None:
+            if value is None or value == "":
+                return None
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                return None
+            if numeric < 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="仓位限制必须 >= 0",
+                )
+            return numeric
+
+        return PositionLimit(
+            max_net=_to_float(max_net),
+            max_long=_to_float(max_long),
+            max_short=_to_float(max_short),
+        )
+    return None
+
+
+def _position_limit_to_payload(limit: PositionLimit | None) -> dict[str, float | None] | None:
+    if limit is None:
+        return None
+    return {
+        "max_net": limit.max_net,
+        "max_long": limit.max_long,
+        "max_short": limit.max_short,
+    }
 
 
 def _template_notes(payload: ExitTemplatePayload) -> str:
@@ -461,6 +527,9 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         db_id=existing.db_id if existing is not None else None,
         symbol=symbol,
         enabled=payload.enabled,
+        position_limit=_normalize_position_limit_payload(payload.position_limit),
+        loss_limit=payload.loss_limit.to_domain() if payload.loss_limit is not None else None,
+        max_time_span=payload.max_time_span,
         stop_loss_price=resolved.get("stop_loss_price"),
         take_profit_price=resolved.get("take_profit_price"),
         stop_loss_offset=resolved.get("stop_loss_offset"),
@@ -497,6 +566,16 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
             "id": stored.id,
             "symbol": stored.symbol,
             "enabled": stored.enabled,
+            "position_limit": _position_limit_to_payload(stored.position_limit),
+            "loss_limit": (
+                {
+                    "max_unrealized": stored.loss_limit.max_unrealized,
+                    "max_unrealized_pct": stored.loss_limit.max_unrealized_pct,
+                }
+                if stored.loss_limit is not None
+                else None
+            ),
+            "max_time_span": stored.max_time_span,
             "stop_loss_price": stored.stop_loss_price,
             "take_profit_price": stored.take_profit_price,
             "stop_loss_offset": stored.stop_loss_offset,

@@ -294,6 +294,9 @@ class ExitSettingsPayload(BaseModel):
     rule_id: str | None = None
     symbol: str
     enabled: bool = True
+    position_limit: PositionLimitModel | None = None
+    loss_limit: LossLimitModel | None = None
+    max_time_span: int | None = None
     template_id: str | None = None
     stop_loss_price: float | None = None
     take_profit_price: float | None = None

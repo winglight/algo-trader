@@ -1340,6 +1340,24 @@ class RiskService:
                     {
                         "rule_id": candidate.id,
                         "enabled": bool(candidate.enabled),
+                        "position_limit": (
+                            {
+                                "max_net": candidate.position_limit.max_net,
+                                "max_long": candidate.position_limit.max_long,
+                                "max_short": candidate.position_limit.max_short,
+                            }
+                            if candidate.position_limit is not None
+                            else None
+                        ),
+                        "loss_limit": (
+                            {
+                                "max_unrealized": candidate.loss_limit.max_unrealized,
+                                "max_unrealized_pct": candidate.loss_limit.max_unrealized_pct,
+                            }
+                            if candidate.loss_limit is not None
+                            else None
+                        ),
+                        "max_time_span": candidate.max_time_span,
                         "stop_loss_price": candidate.stop_loss_price,
                         "take_profit_price": candidate.take_profit_price,
                         "stop_loss_offset": candidate.stop_loss_offset,
@@ -1391,6 +1409,24 @@ class RiskService:
                         "rule_id": rule.id if rule is not None else None,
                         "active_rule_id": rule.id if rule is not None and rule.enabled else None,
                         "enabled": bool(rule.enabled) if rule is not None else False,
+                        "position_limit": (
+                            {
+                                "max_net": rule.position_limit.max_net,
+                                "max_long": rule.position_limit.max_long,
+                                "max_short": rule.position_limit.max_short,
+                            }
+                            if rule is not None and rule.position_limit is not None
+                            else None
+                        ),
+                        "loss_limit": (
+                            {
+                                "max_unrealized": rule.loss_limit.max_unrealized,
+                                "max_unrealized_pct": rule.loss_limit.max_unrealized_pct,
+                            }
+                            if rule is not None and rule.loss_limit is not None
+                            else None
+                        ),
+                        "max_time_span": rule.max_time_span if rule is not None else None,
                         "stop_loss_price": rule.stop_loss_price if rule is not None else None,
                         "take_profit_price": rule.take_profit_price if rule is not None else None,
                         "stop_loss_offset": rule.stop_loss_offset if rule is not None else None,
@@ -1543,6 +1579,16 @@ class RiskService:
             return False, "memory"
         self._exit_cooldown_cache[key] = now
         return True, "memory"
+
+    async def _release_exit_cooldown(self, *, symbol: str, account: str | None) -> None:
+        key = self._exit_cooldown_key(symbol, account)
+        if self._redis_manager is not None:
+            try:
+                client = await self._redis_manager.get_client()
+                await client.delete(key)
+            except Exception:
+                pass
+        self._exit_cooldown_cache.pop(key, None)
 
     def _collect_rule_subscription_targets(self) -> dict[tuple[str, str | None], set[str]]:
         targets: dict[tuple[str, str | None], set[str]] = {}
@@ -2466,6 +2512,7 @@ class RiskService:
     async def _process_order_queue(self, client: OrdersClient) -> None:
         for _ in range(len(self._order_queue)):
             pending = self._order_queue.popleft()
+            cooldown_account: str | None = None
             if pending.action.action is RiskActionType.CLOSE_POSITION:
                 symbol = pending.submission.symbol
                 position = await self._state_store.get_position(symbol)
@@ -2493,10 +2540,11 @@ class RiskService:
                         },
                     )
                     continue
+                cooldown_account = position.account
                 allowed, dedup_source = await self._acquire_exit_cooldown(
                     rule_id=pending.event.rule_id,
                     symbol=symbol,
-                    account=position.account if position is not None else None,
+                    account=cooldown_account,
                 )
                 if not allowed:
                     stats = self._stats_for_symbol(symbol)
@@ -2527,6 +2575,11 @@ class RiskService:
             try:
                 response = await client.submit_order(pending.submission)
             except OrdersClientUnavailable:
+                if pending.action.action is RiskActionType.CLOSE_POSITION:
+                    await self._release_exit_cooldown(
+                        symbol=pending.submission.symbol,
+                        account=cooldown_account,
+                    )
                 LOGGER.warning(
                     "Orders service unavailable; will retry risk action | rule_id=%s action=%s symbol=%s quantity=%s",
                     pending.event.rule_id,
@@ -2537,6 +2590,11 @@ class RiskService:
                 self._order_queue.appendleft(pending)
                 break
             except OrdersClientResponseError as exc:
+                if pending.action.action is RiskActionType.CLOSE_POSITION:
+                    await self._release_exit_cooldown(
+                        symbol=pending.submission.symbol,
+                        account=cooldown_account,
+                    )
                 LOGGER.error(
                     "Orders service rejected risk action | rule_id=%s action=%s symbol=%s quantity=%s status=%s detail=%s",
                     pending.event.rule_id,
@@ -2547,6 +2605,11 @@ class RiskService:
                     getattr(exc, "detail", None),
                 )
             except OrdersClientError:
+                if pending.action.action is RiskActionType.CLOSE_POSITION:
+                    await self._release_exit_cooldown(
+                        symbol=pending.submission.symbol,
+                        account=cooldown_account,
+                    )
                 LOGGER.exception(
                     "Orders client failure while submitting risk action | rule_id=%s action=%s",
                     pending.event.rule_id,
@@ -2555,6 +2618,11 @@ class RiskService:
                 self._order_queue.appendleft(pending)
                 break
             except Exception:
+                if pending.action.action is RiskActionType.CLOSE_POSITION:
+                    await self._release_exit_cooldown(
+                        symbol=pending.submission.symbol,
+                        account=cooldown_account,
+                    )
                 LOGGER.exception(
                     "Unexpected error while submitting risk action | rule_id=%s action=%s",
                     pending.event.rule_id,
