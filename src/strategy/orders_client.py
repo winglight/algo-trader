@@ -411,8 +411,6 @@ class StrategyOrderExecutor:
         redis_manager: RedisClientManager | None = None,
         feedback_repository: StrategyFeedbackRepository | None = None,
         news_trade_execution_repository: NewsTradeExecutionRepository | None = None,
-        exit_cooldown_seconds: float = 60.0,
-        reverse_signal_min_hold_seconds: float = 180.0,
         exit_position_epsilon: float = 1e-4,
         exit_intent_recorder: ExitIntentRecorder | None = None,
     ) -> None:
@@ -427,15 +425,9 @@ class StrategyOrderExecutor:
         self._redis_manager = redis_manager
         self._feedback_repository = feedback_repository
         self._news_trade_execution_repository = news_trade_execution_repository
-        self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
-        self._reverse_signal_exit_cooldown_seconds = max(
-            self._exit_cooldown_seconds,
-            180.0,
-        )
-        self._reverse_signal_min_hold_seconds = max(
-            0.0,
-            float(reverse_signal_min_hold_seconds or 0.0),
-        )
+        self._exit_cooldown_seconds = 0.0
+        self._reverse_signal_exit_cooldown_seconds = 0.0
+        self._reverse_signal_min_hold_seconds = 0.0
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
         self._entry_submission_cache: dict[str, datetime] = {}

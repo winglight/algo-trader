@@ -51,7 +51,8 @@ class GuardrailRuntimeState:
 
 @dataclass(slots=True, frozen=True)
 class StrategyGuardrailsConfig:
-    enabled: bool = True
+    dom_enabled: bool = True
+    candle_enabled: bool = False
     entry_enabled: bool = True
     entry_timezone: str = "America/New_York"
     allowed_windows: tuple[str, ...] = ("07:00-16:00",)
@@ -101,7 +102,7 @@ class StrategyGuardrails:
         event: Mapping[str, Any],
         orders: Sequence[Mapping[str, Any]],
     ) -> list[Mapping[str, Any]]:
-        if not self._config.enabled or not self._is_dom_strategy(strategy):
+        if not self._is_guardrails_enabled_for_strategy(strategy):
             return list(orders)
         now = datetime.now(timezone.utc)
         state = self._state_for(strategy)
@@ -132,7 +133,7 @@ class StrategyGuardrails:
         return filtered
 
     def describe_strategy(self, strategy: BaseStrategy) -> Mapping[str, Any] | None:
-        if not self._config.enabled or not self._is_dom_strategy(strategy):
+        if not self._is_guardrails_enabled_for_strategy(strategy):
             return None
         state = self._state_for(strategy)
         now = datetime.now(timezone.utc)
@@ -169,12 +170,27 @@ class StrategyGuardrails:
             "remaining_seconds": remaining_seconds,
         }
 
-    def _is_dom_strategy(self, strategy: BaseStrategy) -> bool:
+    def _strategy_family(self, strategy: BaseStrategy) -> str | None:
         data_mode = getattr(strategy, "data_feed_mode", None)
-        return isinstance(data_mode, str) and data_mode.lower() == "dom"
+        if not isinstance(data_mode, str):
+            return None
+        token = data_mode.strip().lower()
+        if token == "dom":
+            return "dom"
+        if token in {"kline", "candle", "bar"} or token.startswith("bar_"):
+            return "candle"
+        return None
+
+    def _is_guardrails_enabled_for_strategy(self, strategy: BaseStrategy) -> bool:
+        family = self._strategy_family(strategy)
+        if family == "dom":
+            return bool(self._config.dom_enabled)
+        if family == "candle":
+            return bool(self._config.candle_enabled)
+        return False
 
     def handle_manual_intervention(self, payload: Mapping[str, Any]) -> None:
-        if not self._config.enabled or not self._config.manual_enabled:
+        if not (self._config.dom_enabled or self._config.candle_enabled) or not self._config.manual_enabled:
             return
         strategy_identifier = normalize_strategy_identifier(payload.get("strategy_id"))
         strategy_name = payload.get("strategy_name")
@@ -210,7 +226,7 @@ class StrategyGuardrails:
             state.blocked_until = state.manual_lock_until
 
     def on_manual_intervention_for_strategy(self, strategy: BaseStrategy, reason: str) -> None:
-        if not self._config.enabled or not self._config.manual_enabled:
+        if not self._is_guardrails_enabled_for_strategy(strategy) or not self._config.manual_enabled:
             return
         now = datetime.now(timezone.utc)
         state = self._state_for(strategy)

@@ -62,6 +62,9 @@ class StrategyCommandService:
         self._audit_channel = audit_channel
         self._enabled = bool(enabled)
 
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+
     async def execute(
         self,
         *,

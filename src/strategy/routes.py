@@ -49,6 +49,7 @@ from .screener_ai import (
 from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
+from .guardrails import StrategyGuardrailsConfig
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
 from src.strategy_service.strategy_command_service import StrategyCommandService
@@ -82,6 +83,7 @@ _RISK_EVENT_NAMES = {
     "strategy.signal.risk_blocked",
 }
 _RISK_EVENT_PREFIXES = ("strategy.protective_stop.",)
+_DOM_GUARDRAILS_CONFIG_REDIS_KEY = "strategy:guardrails:config"
 
 _CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
 _CANDLE_BASE_PATH = (
@@ -392,6 +394,40 @@ class LlmProviderConfigUpdatePayload(BaseModel):
     config: LlmProviderConfigPayload
 
 
+class DomGuardrailsConfigPayload(BaseModel):
+    dom_guardrails_dom_enabled: bool = True
+    dom_guardrails_candle_enabled: bool = False
+    dom_guardrails_entry_enabled: bool = True
+    dom_guardrails_entry_timezone: str = "America/New_York"
+    dom_guardrails_entry_windows: list[str] = Field(default_factory=lambda: ["07:00-16:00"])
+    dom_guardrails_min_entry_vol_ticks: float = 0.8
+    dom_guardrails_max_spread_ticks: float = 2.0
+    dom_guardrails_min_total_depth: float = 0.0
+    dom_guardrails_manual_enabled: bool = True
+    dom_guardrails_manual_cooldown_seconds: float = 300.0
+    dom_guardrails_post_exit_cooldown_seconds: float = 30.0
+    dom_guardrails_data_quality_enabled: bool = True
+    dom_guardrails_block_on_dq_red: bool = True
+    dom_guardrails_adaptive_sltp_enabled: bool = True
+    dom_guardrails_adaptive_sltp_k_sl: float = 2.0
+    dom_guardrails_adaptive_sltp_min_sl_ticks: float = 4.0
+    dom_guardrails_adaptive_sltp_max_sl_ticks: float = 40.0
+    dom_guardrails_adaptive_rr: float = 2.0
+    dom_guardrails_progress_enabled: bool = True
+    dom_guardrails_progress_min_hold_seconds: float = 120.0
+    dom_guardrails_progress_grace_seconds: float = 30.0
+    dom_guardrails_progress_min_ticks: float = 2.0
+    dom_guardrails_progress_max_hold_seconds: float = 300.0
+    dom_guardrails_partial_tp_enabled: bool = True
+    dom_guardrails_partial_tp_levels_r: list[float] = Field(default_factory=lambda: [1.0, 2.0])
+    dom_guardrails_partial_tp_fractions: list[float] = Field(default_factory=lambda: [0.5, 0.5])
+    dom_guardrails_intent_enabled: bool = True
+
+
+class DomGuardrailsConfigUpdatePayload(BaseModel):
+    config: DomGuardrailsConfigPayload
+
+
 class LlmPromptTemplatePayload(BaseModel):
     id: str
     module: str
@@ -502,6 +538,196 @@ def _serialize_llm_log(entry: LlmLogEntry) -> dict[str, Any]:
 
 def _serialize_llm_template(entry: LlmPromptTemplate) -> dict[str, Any]:
     return entry.to_payload()
+
+
+def _default_dom_guardrails_config_payload(settings: Any) -> dict[str, Any]:
+    return {
+        "dom_guardrails_dom_enabled": True,
+        "dom_guardrails_candle_enabled": False,
+        "dom_guardrails_entry_enabled": bool(getattr(settings, "dom_guardrails_entry_enabled", True)),
+        "dom_guardrails_entry_timezone": str(
+            getattr(settings, "dom_guardrails_entry_timezone", "America/New_York")
+        ),
+        "dom_guardrails_entry_windows": list(
+            getattr(settings, "dom_guardrails_entry_allowed_windows", ("07:00-16:00",))
+        ),
+        "dom_guardrails_min_entry_vol_ticks": float(
+            getattr(settings, "dom_guardrails_entry_min_vol_ticks", 0.8)
+        ),
+        "dom_guardrails_max_spread_ticks": float(
+            getattr(settings, "dom_guardrails_entry_max_spread_ticks", 2.0)
+        ),
+        "dom_guardrails_min_total_depth": float(
+            getattr(settings, "dom_guardrails_entry_min_total_depth", 0.0)
+        ),
+        "dom_guardrails_manual_enabled": bool(
+            getattr(settings, "dom_guardrails_manual_enabled", True)
+        ),
+        "dom_guardrails_manual_cooldown_seconds": float(
+            getattr(settings, "dom_guardrails_manual_cooldown_seconds", 300.0)
+        ),
+        "dom_guardrails_post_exit_cooldown_seconds": float(
+            getattr(settings, "dom_guardrails_post_exit_cooldown_seconds", 30.0)
+        ),
+        "dom_guardrails_data_quality_enabled": bool(
+            getattr(settings, "dom_guardrails_data_quality_enabled", True)
+        ),
+        "dom_guardrails_block_on_dq_red": bool(
+            getattr(settings, "dom_guardrails_block_on_data_quality_red", True)
+        ),
+        "dom_guardrails_adaptive_sltp_enabled": bool(
+            getattr(settings, "dom_guardrails_adaptive_sltp_enabled", True)
+        ),
+        "dom_guardrails_adaptive_sltp_k_sl": float(
+            getattr(settings, "dom_guardrails_adaptive_sltp_k_sl", 2.0)
+        ),
+        "dom_guardrails_adaptive_sltp_min_sl_ticks": float(
+            getattr(settings, "dom_guardrails_adaptive_sltp_min_sl_ticks", 4.0)
+        ),
+        "dom_guardrails_adaptive_sltp_max_sl_ticks": float(
+            getattr(settings, "dom_guardrails_adaptive_sltp_max_sl_ticks", 40.0)
+        ),
+        "dom_guardrails_adaptive_rr": float(getattr(settings, "dom_guardrails_adaptive_rr", 2.0)),
+        "dom_guardrails_progress_enabled": bool(
+            getattr(settings, "dom_guardrails_progress_enabled", True)
+        ),
+        "dom_guardrails_progress_min_hold_seconds": float(
+            getattr(settings, "dom_guardrails_progress_min_hold_seconds", 120.0)
+        ),
+        "dom_guardrails_progress_grace_seconds": float(
+            getattr(settings, "dom_guardrails_progress_grace_seconds", 30.0)
+        ),
+        "dom_guardrails_progress_min_ticks": float(
+            getattr(settings, "dom_guardrails_progress_min_ticks", 2.0)
+        ),
+        "dom_guardrails_progress_max_hold_seconds": float(
+            getattr(settings, "dom_guardrails_progress_max_hold_seconds", 300.0)
+        ),
+        "dom_guardrails_partial_tp_enabled": bool(
+            getattr(settings, "dom_guardrails_partial_tp_enabled", True)
+        ),
+        "dom_guardrails_partial_tp_levels_r": list(
+            getattr(settings, "dom_guardrails_partial_tp_levels_r", (1.0, 2.0))
+        ),
+        "dom_guardrails_partial_tp_fractions": list(
+            getattr(settings, "dom_guardrails_partial_tp_fractions", (0.5, 0.5))
+        ),
+        "dom_guardrails_intent_enabled": bool(
+            getattr(settings, "dom_guardrails_intent_enabled", True)
+        ),
+    }
+
+
+def _build_dom_guardrails_runtime_config(payload: Mapping[str, Any]) -> StrategyGuardrailsConfig:
+    windows_raw = payload.get("dom_guardrails_entry_windows")
+    windows = [str(item).strip() for item in (windows_raw or []) if str(item).strip()]
+    levels_raw = payload.get("dom_guardrails_partial_tp_levels_r")
+    fractions_raw = payload.get("dom_guardrails_partial_tp_fractions")
+    levels = [float(item) for item in (levels_raw or [])]
+    fractions = [float(item) for item in (fractions_raw or [])]
+    dom_enabled_raw = payload.get("dom_guardrails_dom_enabled")
+    if dom_enabled_raw is None:
+        dom_enabled_raw = payload.get("dom_guardrails_enabled", True)
+    candle_enabled_raw = payload.get("dom_guardrails_candle_enabled", False)
+    return StrategyGuardrailsConfig(
+        dom_enabled=bool(dom_enabled_raw),
+        candle_enabled=bool(candle_enabled_raw),
+        entry_enabled=bool(payload.get("dom_guardrails_entry_enabled", True)),
+        entry_timezone=str(payload.get("dom_guardrails_entry_timezone", "America/New_York")),
+        allowed_windows=tuple(windows or ["07:00-16:00"]),
+        min_entry_vol_ticks=float(payload.get("dom_guardrails_min_entry_vol_ticks", 0.8)),
+        max_spread_ticks=float(payload.get("dom_guardrails_max_spread_ticks", 2.0)),
+        min_total_depth=float(payload.get("dom_guardrails_min_total_depth", 0.0)),
+        manual_enabled=bool(payload.get("dom_guardrails_manual_enabled", True)),
+        manual_cooldown_seconds=float(
+            payload.get("dom_guardrails_manual_cooldown_seconds", 300.0)
+        ),
+        post_exit_cooldown_seconds=float(
+            payload.get("dom_guardrails_post_exit_cooldown_seconds", 30.0)
+        ),
+        data_quality_enabled=bool(payload.get("dom_guardrails_data_quality_enabled", True)),
+        block_on_data_quality_red=bool(payload.get("dom_guardrails_block_on_dq_red", True)),
+        adaptive_sltp_enabled=bool(payload.get("dom_guardrails_adaptive_sltp_enabled", True)),
+        adaptive_sltp_k_sl=float(payload.get("dom_guardrails_adaptive_sltp_k_sl", 2.0)),
+        adaptive_sltp_min_sl_ticks=float(payload.get("dom_guardrails_adaptive_sltp_min_sl_ticks", 4.0)),
+        adaptive_sltp_max_sl_ticks=float(payload.get("dom_guardrails_adaptive_sltp_max_sl_ticks", 40.0)),
+        adaptive_rr=float(payload.get("dom_guardrails_adaptive_rr", 2.0)),
+        progress_enabled=bool(payload.get("dom_guardrails_progress_enabled", True)),
+        progress_min_hold_seconds=float(
+            payload.get("dom_guardrails_progress_min_hold_seconds", 120.0)
+        ),
+        progress_grace_seconds=float(payload.get("dom_guardrails_progress_grace_seconds", 30.0)),
+        progress_min_ticks=float(payload.get("dom_guardrails_progress_min_ticks", 2.0)),
+        progress_max_hold_seconds=float(
+            payload.get("dom_guardrails_progress_max_hold_seconds", 300.0)
+        ),
+        partial_tp_enabled=bool(payload.get("dom_guardrails_partial_tp_enabled", True)),
+        partial_tp_levels_r=tuple(levels or [1.0, 2.0]),
+        partial_tp_fractions=tuple(fractions or [0.5, 0.5]),
+    )
+
+
+@router.get("/guardrails/config", summary="Fetch DOM guardrails configuration")
+async def get_dom_guardrails_config(request: Request) -> dict[str, Any]:
+    settings = _get_settings(request)
+    config = _default_dom_guardrails_config_payload(settings)
+    updated_at: str | None = None
+    resources = _get_resources(request)
+    if resources is not None and resources.redis_manager is not None:
+        try:
+            client = await resources.redis_manager.get_client()
+            raw = await client.get(_DOM_GUARDRAILS_CONFIG_REDIS_KEY)
+            if raw:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    loaded = parsed.get("config")
+                    if isinstance(loaded, dict):
+                        config.update(loaded)
+                        if "dom_guardrails_dom_enabled" not in config and "dom_guardrails_enabled" in config:
+                            config["dom_guardrails_dom_enabled"] = bool(
+                                config.get("dom_guardrails_enabled")
+                            )
+                    ts = parsed.get("updated_at")
+                    if isinstance(ts, str) and ts.strip():
+                        updated_at = ts
+        except Exception:
+            LOGGER.exception("Failed to load DOM guardrails config from Redis")
+    return {"config": config, "updated_at": updated_at}
+
+
+@router.put("/guardrails/config", summary="Update DOM guardrails configuration")
+async def update_dom_guardrails_config(
+    payload: DomGuardrailsConfigUpdatePayload,
+    request: Request,
+) -> dict[str, Any]:
+    settings = _get_settings(request)
+    merged = _default_dom_guardrails_config_payload(settings)
+    merged.update(payload.config.model_dump())
+    runtime_config = _build_dom_guardrails_runtime_config(merged)
+    updated_at = datetime.now(timezone.utc).isoformat()
+
+    resources = _get_resources(request)
+    if resources is not None and resources.guardrails is not None:
+        resources.guardrails.set_config(runtime_config)
+
+    command_service = _get_command_service(request, required=False)
+    if command_service is not None and hasattr(command_service, "set_enabled"):
+        try:
+            command_service.set_enabled(bool(merged.get("dom_guardrails_intent_enabled", True)))
+        except Exception:
+            LOGGER.exception("Failed to apply intent-enabled flag to command service")
+
+    if resources is not None and resources.redis_manager is not None:
+        try:
+            client = await resources.redis_manager.get_client()
+            await client.set(
+                _DOM_GUARDRAILS_CONFIG_REDIS_KEY,
+                json.dumps({"config": merged, "updated_at": updated_at}, ensure_ascii=True),
+            )
+        except Exception:
+            LOGGER.exception("Failed to persist DOM guardrails config to Redis")
+
+    return {"config": merged, "updated_at": updated_at}
 
 
 async def _watchlist_snapshot_payload(

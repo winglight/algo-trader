@@ -1335,6 +1335,60 @@ async def update_llm_config(
     return dict(result)
 
 
+@router.get("/guardrails/config", summary="Fetch strategy DOM guardrails configuration")
+async def get_guardrails_config(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.get_guardrails_config()
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        payload = await _watchlist_fallback_request(
+            client, method="GET", path="/strategies/guardrails/config"
+        )
+    if not isinstance(payload, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned invalid guardrails config payload",
+        )
+    return dict(payload)
+
+
+@router.put("/guardrails/config", summary="Update strategy DOM guardrails configuration")
+async def update_guardrails_config(
+    payload: dict[str, Any],
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = dict(payload)
+    try:
+        result = await client.update_guardrails_config(body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="PUT",
+            path="/strategies/guardrails/config",
+            body=body,
+        )
+    return dict(result)
+
+
 @router.get("/llm/templates", summary="List unified LLM templates")
 async def list_llm_templates(
     request: Request,
