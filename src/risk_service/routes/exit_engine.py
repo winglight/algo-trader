@@ -77,6 +77,9 @@ def _resolve_exit_settings_payload(
         "break_even_enabled": payload.break_even_enabled if payload.break_even_enabled is not None else template_config.get("break_even_enabled"),
         "break_even_trigger_r": payload.break_even_trigger_r if payload.break_even_trigger_r is not None else template_config.get("break_even_trigger_r"),
         "partial_take_profits": payload.partial_take_profits if payload.partial_take_profits is not None else template_config.get("partial_take_profits"),
+        "exit_cooldown_seconds": payload.exit_cooldown_seconds
+        if payload.exit_cooldown_seconds is not None
+        else template_config.get("exit_cooldown_seconds"),
         "strategy_signal_exit_enabled": payload.strategy_signal_exit_enabled
         if payload.strategy_signal_exit_enabled is not None
         else template_config.get("strategy_signal_exit_enabled"),
@@ -188,6 +191,17 @@ def _validate_exit_rule_payload(
         _require_numeric(trailing_offset, "Trailing Offset")
     if break_even_enabled:
         _require_numeric(break_even_trigger_r, "保本触发 R")
+    exit_cooldown = resolved.get("exit_cooldown_seconds")
+    if exit_cooldown is not None:
+        try:
+            numeric = float(exit_cooldown)
+        except (TypeError, ValueError):
+            numeric = -1.0
+        if numeric < 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="退出冷却秒数必须 >= 0",
+            )
 
     strategy_signal_exit_enabled = resolved.get("strategy_signal_exit_enabled")
     if strategy_signal_exit_enabled is not None and not isinstance(strategy_signal_exit_enabled, bool):
@@ -589,6 +603,7 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
             "break_even_enabled": exit_settings.get("break_even_enabled"),
             "break_even_trigger_r": exit_settings.get("break_even_trigger_r"),
             "partial_take_profits": exit_settings.get("partial_take_profits"),
+            "exit_cooldown_seconds": exit_settings.get("exit_cooldown_seconds"),
             "stop_loss_mode": exit_settings.get("stop_loss_mode"),
             "take_profit_mode": exit_settings.get("take_profit_mode"),
             "strategy_signal_exit_enabled": exit_settings.get("strategy_signal_exit_enabled"),

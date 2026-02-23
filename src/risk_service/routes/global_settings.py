@@ -11,6 +11,15 @@ from src.risk_service.global_state import GlobalRiskSettings, GlobalRiskCache
 router = APIRouter(tags=["risk-global"])
 
 
+def _default_global_settings() -> GlobalRiskSettings:
+    return GlobalRiskSettings(
+        max_drawdown_ratio=0.05,
+        max_loss_streak_trades=3,
+        consecutive_loss_days_threshold=2,
+        halt_duration_days=1,
+    )
+
+
 def _get_cache(request: Request) -> GlobalRiskCache:
     manager = getattr(request.app.state, "redis_manager", None)
     if manager is None:
@@ -23,7 +32,7 @@ async def get_global_settings(request: Request) -> dict[str, Any]:
     cache = _get_cache(request)
     settings = await cache.load_settings()
     if settings is None:
-        settings = GlobalRiskSettings(0.05, 3, 2, 1)
+        settings = _default_global_settings()
     return {"settings": asdict(settings)}
 
 
@@ -32,12 +41,12 @@ async def update_global_settings(request: Request, payload: dict[str, Any]) -> d
     cache = _get_cache(request)
     current = await cache.load_settings()
     if current is None:
-        current = GlobalRiskSettings(0.05, 3, 2, 1)
+        current = _default_global_settings()
     try:
         single_trade = payload.get("single_trade_max_loss")
         daily_max = payload.get("daily_max_loss")
         weekend = payload.get("weekend_force_close")
-        
+
         settings = GlobalRiskSettings(
             max_drawdown_ratio=float(payload.get("max_drawdown_ratio", current.max_drawdown_ratio)),
             max_loss_streak_trades=int(payload.get("max_loss_streak_trades", current.max_loss_streak_trades)),
@@ -91,7 +100,7 @@ async def get_global_halt_diagnostics(request: Request) -> dict[str, Any]:
     cache = _get_cache(request)
     settings = await cache.load_settings()
     if settings is None:
-        settings = GlobalRiskSettings(0.05, 3, 2, 1)
+        settings = _default_global_settings()
     drawdown_ratio = await cache.get_drawdown_ratio()
     loss_streak_trades = await cache.get_loss_streak_trades()
     loss_streak_days = await cache.get_loss_streak_days()

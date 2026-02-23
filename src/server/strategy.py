@@ -617,6 +617,31 @@ class StrategyServiceClient:
             )
         return dict(payload)
 
+    async def get_guardrails_config(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/guardrails/config",
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def update_guardrails_config(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PUT",
+            "/strategies/guardrails/config",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
     async def list_llm_templates(self) -> Mapping[str, Any]:
         payload = await self._request(
             "GET",

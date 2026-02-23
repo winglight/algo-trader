@@ -289,9 +289,6 @@ class RiskService:
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
         self._subscription_refresh_requested = False
-        self._exit_cooldown_seconds = max(
-            0.0, float(getattr(self.settings, "exit_cooldown_seconds", 0.0) or 0.0)
-        )
         self._exit_position_epsilon = max(
             0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
         )
@@ -866,8 +863,8 @@ class RiskService:
                     return normalised
 
                 cooldown_seconds = self._to_float(control.get("reverse_signal_cooldown_seconds"))
-                if cooldown_seconds is None:
-                    cooldown_seconds = self._exit_cooldown_seconds
+                if cooldown_seconds is None or cooldown_seconds < 0:
+                    cooldown_seconds = 0.0
                 allowed, dedup_source = await self._acquire_intent_cooldown(
                     symbol=symbol,
                     strategy_id=strategy_token,
@@ -1372,6 +1369,7 @@ class RiskService:
                         "break_even_enabled": candidate_config.get("break_even_enabled"),
                         "break_even_trigger_r": candidate_config.get("break_even_trigger_r"),
                         "partial_take_profits": candidate_config.get("partial_take_profits"),
+                        "exit_cooldown_seconds": candidate_config.get("exit_cooldown_seconds"),
                         "strategy_signal_exit_enabled": candidate_config.get(
                             "strategy_signal_exit_enabled"
                         ),
@@ -1441,6 +1439,7 @@ class RiskService:
                         "break_even_enabled": exit_config.get("break_even_enabled"),
                         "break_even_trigger_r": exit_config.get("break_even_trigger_r"),
                         "partial_take_profits": exit_config.get("partial_take_profits"),
+                        "exit_cooldown_seconds": exit_config.get("exit_cooldown_seconds"),
                         "strategy_signal_exit_enabled": exit_config.get("strategy_signal_exit_enabled"),
                         "dom_signal_exit_enabled": exit_config.get("dom_signal_exit_enabled"),
                         "candle_signal_exit_enabled": exit_config.get("candle_signal_exit_enabled"),
@@ -1553,9 +1552,14 @@ class RiskService:
         return f"strategy.exit.cooldown:{normalized_account}:{normalized_symbol}"
 
     async def _acquire_exit_cooldown(
-        self, *, rule_id: str, symbol: str, account: str | None
+        self,
+        *,
+        rule_id: str,
+        symbol: str,
+        account: str | None,
+        cooldown_seconds: float | None = None,
     ) -> tuple[bool, str]:
-        cooldown = self._exit_cooldown_seconds
+        cooldown = max(0.0, float(cooldown_seconds or 0.0))
         if cooldown <= 0:
             return True, "disabled"
         key = self._exit_cooldown_key(symbol, account)
@@ -1579,6 +1583,29 @@ class RiskService:
             return False, "memory"
         self._exit_cooldown_cache[key] = now
         return True, "memory"
+
+    async def _resolve_rule_exit_cooldown_seconds(
+        self,
+        *,
+        rule_id: str,
+        symbol: str,
+    ) -> float:
+        normalized = self._normalize_symbol(symbol)
+        if not normalized:
+            return 0.0
+        async with self._lock:
+            candidates = [
+                rule
+                for rule in self.engine.list_rules()
+                if rule.id == rule_id
+                and self._normalize_symbol(rule.symbol) == normalized
+                and (rule.rule_type or "").strip().lower() == "strategy_exit"
+            ]
+        if not candidates:
+            return 0.0
+        config = self._extract_exit_config_from_notes(candidates[0].notes)
+        cooldown = self._to_float(config.get("exit_cooldown_seconds"))
+        return max(0.0, float(cooldown or 0.0))
 
     async def _release_exit_cooldown(self, *, symbol: str, account: str | None) -> None:
         key = self._exit_cooldown_key(symbol, account)
@@ -2541,10 +2568,15 @@ class RiskService:
                     )
                     continue
                 cooldown_account = position.account
+                exit_cooldown_seconds = await self._resolve_rule_exit_cooldown_seconds(
+                    rule_id=pending.event.rule_id,
+                    symbol=symbol,
+                )
                 allowed, dedup_source = await self._acquire_exit_cooldown(
                     rule_id=pending.event.rule_id,
                     symbol=symbol,
                     account=cooldown_account,
+                    cooldown_seconds=exit_cooldown_seconds,
                 )
                 if not allowed:
                     stats = self._stats_for_symbol(symbol)

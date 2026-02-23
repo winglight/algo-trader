@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -80,7 +81,11 @@ from src.strategy.orders_client import (
     OrdersEventBridge,
 )
 from src.server.account import AccountServiceClient
-from src.strategy.routes import include_routes
+from src.strategy.routes import (
+    _build_dom_guardrails_runtime_config,
+    _default_dom_guardrails_config_payload,
+    include_routes,
+)
 from src.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
@@ -92,6 +97,8 @@ from .strategy_command_service import StrategyCommandService
 __all__ = ["create_app"]
 
 LOGGER = logging.getLogger(__name__)
+
+_DOM_GUARDRAILS_CONFIG_REDIS_KEY = "strategy:guardrails:config"
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "strategy-service"
@@ -1405,6 +1412,26 @@ def create_app(
                 audit_channel=getattr(settings, "audit_channel", "strategy.audit"),
                 enabled=bool(getattr(settings, "dom_guardrails_intent_enabled", True)),
             )
+            if resources.redis_manager is not None:
+                try:
+                    redis_client = await resources.redis_manager.get_client()
+                    raw = await redis_client.get(_DOM_GUARDRAILS_CONFIG_REDIS_KEY)
+                    if raw:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            config_payload = parsed.get("config")
+                            if isinstance(config_payload, dict):
+                                merged = _default_dom_guardrails_config_payload(settings)
+                                merged.update(config_payload)
+                                if resources.guardrails is not None:
+                                    resources.guardrails.set_config(
+                                        _build_dom_guardrails_runtime_config(merged)
+                                    )
+                                app.state.strategy_command_service.set_enabled(
+                                    bool(merged.get("dom_guardrails_intent_enabled", True))
+                                )
+                except Exception:
+                    LOGGER.exception("Failed to load persisted DOM guardrails config")
         if performance_service is not None:
             performance_service.set_runtime_observer(None)
         if orders_endpoint is not None:
