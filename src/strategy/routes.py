@@ -405,22 +405,8 @@ class DomGuardrailsConfigPayload(BaseModel):
     dom_guardrails_min_total_depth: float = 0.0
     dom_guardrails_manual_enabled: bool = True
     dom_guardrails_manual_cooldown_seconds: float = 300.0
-    dom_guardrails_post_exit_cooldown_seconds: float = 30.0
     dom_guardrails_data_quality_enabled: bool = True
     dom_guardrails_block_on_dq_red: bool = True
-    dom_guardrails_adaptive_sltp_enabled: bool = True
-    dom_guardrails_adaptive_sltp_k_sl: float = 2.0
-    dom_guardrails_adaptive_sltp_min_sl_ticks: float = 4.0
-    dom_guardrails_adaptive_sltp_max_sl_ticks: float = 40.0
-    dom_guardrails_adaptive_rr: float = 2.0
-    dom_guardrails_progress_enabled: bool = True
-    dom_guardrails_progress_min_hold_seconds: float = 120.0
-    dom_guardrails_progress_grace_seconds: float = 30.0
-    dom_guardrails_progress_min_ticks: float = 2.0
-    dom_guardrails_progress_max_hold_seconds: float = 300.0
-    dom_guardrails_partial_tp_enabled: bool = True
-    dom_guardrails_partial_tp_levels_r: list[float] = Field(default_factory=lambda: [1.0, 2.0])
-    dom_guardrails_partial_tp_fractions: list[float] = Field(default_factory=lambda: [0.5, 0.5])
     dom_guardrails_intent_enabled: bool = True
 
 
@@ -566,51 +552,11 @@ def _default_dom_guardrails_config_payload(settings: Any) -> dict[str, Any]:
         "dom_guardrails_manual_cooldown_seconds": float(
             getattr(settings, "dom_guardrails_manual_cooldown_seconds", 300.0)
         ),
-        "dom_guardrails_post_exit_cooldown_seconds": float(
-            getattr(settings, "dom_guardrails_post_exit_cooldown_seconds", 30.0)
-        ),
         "dom_guardrails_data_quality_enabled": bool(
             getattr(settings, "dom_guardrails_data_quality_enabled", True)
         ),
         "dom_guardrails_block_on_dq_red": bool(
             getattr(settings, "dom_guardrails_block_on_data_quality_red", True)
-        ),
-        "dom_guardrails_adaptive_sltp_enabled": bool(
-            getattr(settings, "dom_guardrails_adaptive_sltp_enabled", True)
-        ),
-        "dom_guardrails_adaptive_sltp_k_sl": float(
-            getattr(settings, "dom_guardrails_adaptive_sltp_k_sl", 2.0)
-        ),
-        "dom_guardrails_adaptive_sltp_min_sl_ticks": float(
-            getattr(settings, "dom_guardrails_adaptive_sltp_min_sl_ticks", 4.0)
-        ),
-        "dom_guardrails_adaptive_sltp_max_sl_ticks": float(
-            getattr(settings, "dom_guardrails_adaptive_sltp_max_sl_ticks", 40.0)
-        ),
-        "dom_guardrails_adaptive_rr": float(getattr(settings, "dom_guardrails_adaptive_rr", 2.0)),
-        "dom_guardrails_progress_enabled": bool(
-            getattr(settings, "dom_guardrails_progress_enabled", True)
-        ),
-        "dom_guardrails_progress_min_hold_seconds": float(
-            getattr(settings, "dom_guardrails_progress_min_hold_seconds", 120.0)
-        ),
-        "dom_guardrails_progress_grace_seconds": float(
-            getattr(settings, "dom_guardrails_progress_grace_seconds", 30.0)
-        ),
-        "dom_guardrails_progress_min_ticks": float(
-            getattr(settings, "dom_guardrails_progress_min_ticks", 2.0)
-        ),
-        "dom_guardrails_progress_max_hold_seconds": float(
-            getattr(settings, "dom_guardrails_progress_max_hold_seconds", 300.0)
-        ),
-        "dom_guardrails_partial_tp_enabled": bool(
-            getattr(settings, "dom_guardrails_partial_tp_enabled", True)
-        ),
-        "dom_guardrails_partial_tp_levels_r": list(
-            getattr(settings, "dom_guardrails_partial_tp_levels_r", (1.0, 2.0))
-        ),
-        "dom_guardrails_partial_tp_fractions": list(
-            getattr(settings, "dom_guardrails_partial_tp_fractions", (0.5, 0.5))
         ),
         "dom_guardrails_intent_enabled": bool(
             getattr(settings, "dom_guardrails_intent_enabled", True)
@@ -621,10 +567,6 @@ def _default_dom_guardrails_config_payload(settings: Any) -> dict[str, Any]:
 def _build_dom_guardrails_runtime_config(payload: Mapping[str, Any]) -> StrategyGuardrailsConfig:
     windows_raw = payload.get("dom_guardrails_entry_windows")
     windows = [str(item).strip() for item in (windows_raw or []) if str(item).strip()]
-    levels_raw = payload.get("dom_guardrails_partial_tp_levels_r")
-    fractions_raw = payload.get("dom_guardrails_partial_tp_fractions")
-    levels = [float(item) for item in (levels_raw or [])]
-    fractions = [float(item) for item in (fractions_raw or [])]
     dom_enabled_raw = payload.get("dom_guardrails_dom_enabled")
     if dom_enabled_raw is None:
         dom_enabled_raw = payload.get("dom_guardrails_enabled", True)
@@ -642,28 +584,8 @@ def _build_dom_guardrails_runtime_config(payload: Mapping[str, Any]) -> Strategy
         manual_cooldown_seconds=float(
             payload.get("dom_guardrails_manual_cooldown_seconds", 300.0)
         ),
-        post_exit_cooldown_seconds=float(
-            payload.get("dom_guardrails_post_exit_cooldown_seconds", 30.0)
-        ),
         data_quality_enabled=bool(payload.get("dom_guardrails_data_quality_enabled", True)),
         block_on_data_quality_red=bool(payload.get("dom_guardrails_block_on_dq_red", True)),
-        adaptive_sltp_enabled=bool(payload.get("dom_guardrails_adaptive_sltp_enabled", True)),
-        adaptive_sltp_k_sl=float(payload.get("dom_guardrails_adaptive_sltp_k_sl", 2.0)),
-        adaptive_sltp_min_sl_ticks=float(payload.get("dom_guardrails_adaptive_sltp_min_sl_ticks", 4.0)),
-        adaptive_sltp_max_sl_ticks=float(payload.get("dom_guardrails_adaptive_sltp_max_sl_ticks", 40.0)),
-        adaptive_rr=float(payload.get("dom_guardrails_adaptive_rr", 2.0)),
-        progress_enabled=bool(payload.get("dom_guardrails_progress_enabled", True)),
-        progress_min_hold_seconds=float(
-            payload.get("dom_guardrails_progress_min_hold_seconds", 120.0)
-        ),
-        progress_grace_seconds=float(payload.get("dom_guardrails_progress_grace_seconds", 30.0)),
-        progress_min_ticks=float(payload.get("dom_guardrails_progress_min_ticks", 2.0)),
-        progress_max_hold_seconds=float(
-            payload.get("dom_guardrails_progress_max_hold_seconds", 300.0)
-        ),
-        partial_tp_enabled=bool(payload.get("dom_guardrails_partial_tp_enabled", True)),
-        partial_tp_levels_r=tuple(levels or [1.0, 2.0]),
-        partial_tp_fractions=tuple(fractions or [0.5, 0.5]),
     )
 
 
@@ -687,6 +609,7 @@ async def get_dom_guardrails_config(request: Request) -> dict[str, Any]:
                             config["dom_guardrails_dom_enabled"] = bool(
                                 config.get("dom_guardrails_enabled")
                             )
+                        config = DomGuardrailsConfigPayload.model_validate(config).model_dump()
                     ts = parsed.get("updated_at")
                     if isinstance(ts, str) and ts.strip():
                         updated_at = ts
@@ -703,6 +626,7 @@ async def update_dom_guardrails_config(
     settings = _get_settings(request)
     merged = _default_dom_guardrails_config_payload(settings)
     merged.update(payload.config.model_dump())
+    merged = DomGuardrailsConfigPayload.model_validate(merged).model_dump()
     runtime_config = _build_dom_guardrails_runtime_config(merged)
     updated_at = datetime.now(timezone.utc).isoformat()
 

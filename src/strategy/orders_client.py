@@ -1325,7 +1325,9 @@ class StrategyOrderExecutor:
         if exit_guard_blocked:
             strategy_risk_metadata = exit_guard_metadata
 
-        if not exit_guard_blocked and risk_manager is not None:
+        evaluator = self._risk_evaluator
+
+        if not exit_guard_blocked and evaluator is None and risk_manager is not None:
             request = StrategyOrderRequest(
                 symbol=submission.symbol,
                 side=submission.side,
@@ -1343,7 +1345,7 @@ class StrategyOrderExecutor:
             permitted = decision.permitted
             reason = decision.reason
             strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
-        elif not exit_guard_blocked and position_unavailable:
+        elif not exit_guard_blocked and evaluator is None and position_unavailable:
             reason = (
                 ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(symbol=submission.symbol)
             )
@@ -1369,15 +1371,19 @@ class StrategyOrderExecutor:
                 ],
             }
 
-        evaluator = self._risk_evaluator
         unavailable_reason: str | None = None
-        if not exit_guard_blocked and position_unavailable:
+        if not exit_guard_blocked and evaluator is None and position_unavailable:
             unavailable_reason = ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(
                 symbol=submission.symbol
             )
             if reason is None:
                 reason = unavailable_reason
-        if not exit_guard_blocked and position_unavailable and permitted:
+        if (
+            not exit_guard_blocked
+            and evaluator is None
+            and position_unavailable
+            and permitted
+        ):
             permitted = False
             if reason is None:
                 reason = unavailable_reason
@@ -1409,7 +1415,10 @@ class StrategyOrderExecutor:
                 raw_payload = {}
             elif not isinstance(raw_payload, MutableMapping):
                 raw_payload = dict(raw_payload)
-            raw_payload.setdefault("current_position", current_position)
+            if position_unavailable:
+                raw_payload["current_position"] = None
+            else:
+                raw_payload.setdefault("current_position", current_position)
             raw_payload.setdefault("position_source", position_source)
             account_equity = order.get("account_equity") or _get_metadata_value(order, "account_equity")
             if account_equity is None:
@@ -1427,6 +1436,13 @@ class StrategyOrderExecutor:
                 decision = await evaluator(str(strategy_key), submission)
             except Exception:  # pragma: no cover - network/remote error path
                 LOGGER.exception("Risk evaluation failed for %s", strategy_name or strategy_key)
+                permitted = False
+                reason = "Risk service unavailable during order evaluation"
+                risk_engine_metadata = {
+                    "permitted": False,
+                    "reason": reason,
+                    "events": [],
+                }
             else:
                 permitted = getattr(decision, "permitted", bool(decision))
                 reason = getattr(decision, "reason", reason)

@@ -205,7 +205,7 @@ class OrderEvaluationRequest(BaseModel):
     symbol: str
     side: str
     quantity: float
-    current_position: float = 0.0
+    current_position: float | None = None
     account_equity: float | None = None
 
 
