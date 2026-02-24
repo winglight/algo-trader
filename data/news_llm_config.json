@@ -8,7 +8,7 @@
       }
     ],
     "llm": {
-      "url": "https://ai.broyustudio.com",
+      "url": "https://ai.broyustudio.com/chat",
       "token": "secret-token-12345",
       "model": "",
       "timeoutSeconds": 30
