@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,3 +70,72 @@ async def test_handle_message_matches_metadata_symbol_and_notifies():
     }
     await _gather(service._handle_message(payload))
     assert received.get("symbol") == "ES"
+
+
+class _DummyBootstrapper:
+    def __init__(self) -> None:
+        self.ensure_calls: list[dict[str, object]] = []
+        self.release_calls: list[dict[str, object]] = []
+
+    async def ensure_subscription(
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        throttles,
+        *,
+        source: str,
+        streams,
+        metadata,
+    ):
+        self.ensure_calls.append(
+            {
+                "owner_id": owner_id,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "source": source,
+            }
+        )
+        return SimpleNamespace(
+            success=True,
+            subscription_id=symbol,
+            symbol_state=None,
+        )
+
+    async def release_subscription(
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        *,
+        source: str,
+    ):
+        self.release_calls.append(
+            {
+                "owner_id": owner_id,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "source": source,
+            }
+        )
+        return SimpleNamespace(success=True, attempts=1, error=None)
+
+
+@pytest.mark.asyncio
+async def test_stop_symbol_reuses_start_source_hint():
+    bootstrapper = _DummyBootstrapper()
+    service = RedisDomService(
+        DummyPubSub(),
+        channel="market.dom",
+        bootstrapper=bootstrapper,
+        owner_id="strategy-service",
+    )
+    await service.start_symbol(
+        DomSymbolConfig(symbol="ES", depth_levels=5, metadata={"strategy": "DomAlpha"})
+    )
+    await service.stop_symbol("ES")
+
+    assert bootstrapper.ensure_calls
+    assert bootstrapper.release_calls
+    assert bootstrapper.ensure_calls[0]["source"] == "DomAlpha"
+    assert bootstrapper.release_calls[0]["source"] == "DomAlpha"

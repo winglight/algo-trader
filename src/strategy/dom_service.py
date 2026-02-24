@@ -57,6 +57,7 @@ class _SymbolState:
     config: DomSymbolConfig
     subscription_id: str | None = None
     symbol_state: Mapping[str, Any] | None = None
+    source: str | None = None
 
 
 @dataclass(slots=True)
@@ -94,6 +95,16 @@ class RedisDomService:
         self._listener_task: asyncio.Task[None] | None = None
         self._symbols: MutableMapping[str, _SymbolState] = {}
         self._subscriptions: MutableMapping[str, str] = {}
+
+    def _resolve_source_hint(self, config: DomSymbolConfig) -> str:
+        metadata = config.metadata if isinstance(config.metadata, Mapping) else {}
+        return (
+            str(metadata.get("strategy") or "").strip()
+            or str(metadata.get("strategy_name") or "").strip()
+            or str(metadata.get("strategyId") or "").strip()
+            or str(metadata.get("strategy_id") or "").strip()
+            or f"{self._owner_id}-dom"
+        )
 
     @staticmethod
     def _derive_listen_channel(channel: str) -> str:
@@ -182,25 +193,20 @@ class RedisDomService:
             depth_levels=config.depth_levels,
             metadata=dict(config.metadata),
         )
+        source_hint = self._resolve_source_hint(normalized_config)
 
         async with self._lock:
             state = self._symbols.get(symbol)
             if state is None:
-                state = _SymbolState(config=normalized_config)
+                state = _SymbolState(config=normalized_config, source=source_hint)
                 self._symbols[symbol] = state
             else:
                 state.config = normalized_config
+                state.source = source_hint
 
         if self._bootstrapper is not None and state.subscription_id is None:
             throttles: dict[str, float | None] = {}
             throttles["dom"] = self._dom_throttle
-            source_hint = (
-                str(normalized_config.metadata.get("strategy") or "").strip()
-                or str(normalized_config.metadata.get("strategy_name") or "").strip()
-                or str(normalized_config.metadata.get("strategyId") or "").strip()
-                or str(normalized_config.metadata.get("strategy_id") or "").strip()
-                or f"{self._owner_id}-dom"
-            )
             result = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
                 symbol,
@@ -235,11 +241,14 @@ class RedisDomService:
                 state = None
 
         if state is not None and self._bootstrapper is not None and state.subscription_id:
+            release_source = (
+                str(state.source or "").strip() or f"{self._owner_id}-dom"
+            )
             result = await self._bootstrapper.release_subscription(
                 self._owner_id,
                 symbol_key,
                 None,
-                source=f"{self._owner_id}-dom",
+                source=release_source,
             )
             if result.success:
                 LOGGER.info(
