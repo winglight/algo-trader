@@ -11,11 +11,11 @@ from uuid import uuid4
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 
-from .llm_logs import NewsLlmLogStore
-from .news_llm import NewsLlmConfig, NewsLlmPayloadBuilder, NewsLlmPromptTemplate
-from .news_llm_client import NewsLlmClient
+from .news_llm import NEWS_LLM_MODULE, NewsLlmConfig, NewsLlmPayloadBuilder, NewsLlmPromptTemplate
 from .schemas import NewsLlmSignalEntry
 from .trade_signal_repository import NewsTradeSignalRepository
+from src.llm import LlmPromptTemplate, LlmService
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ async def generate_news_llm_signals(
     symbol: str,
     builder: NewsLlmPayloadBuilder,
     repository,
-    log_store: NewsLlmLogStore,
+    llm_service: LlmService,
     trade_signal_repository: NewsTradeSignalRepository | None,
     redis_manager: RedisClientManager | None,
     redis_channel: str | None,
@@ -44,19 +44,14 @@ async def generate_news_llm_signals(
         position_data=config.position_data,
         sample=sample,
     )
-    request_payload: dict[str, Any] = {
-        "prompt": payload.prompt,
-        "context": payload.context,
-    }
-    if config.llm.model:
-        request_payload["model"] = config.llm.model
-
-    client = NewsLlmClient(config.llm, log_store)
-    response_payload = await client.request_completion(
-        payload=request_payload,
-        prompt_template_id=prompt_id,
-        symbols=[symbol],
+    result = await llm_service.run(
+        module=NEWS_LLM_MODULE,
+        variables=payload.context,
+        template_id=prompt_id,
     )
+    if not result.ok:
+        raise RuntimeError(result.error or "LLM request failed")
+    response_payload = _normalize_llm_response_payload(result)
     signals, invalid_count = _parse_llm_signals(response_payload, symbol)
     message = _build_signal_message(signals, invalid_count)
     await _persist_trade_signals(
@@ -99,6 +94,25 @@ def _parse_llm_signals(
             continue
         results.append(signal)
     return results, invalid_count
+
+
+def _normalize_llm_response_payload(result) -> Mapping[str, Any]:
+    if isinstance(result.json_payload, Mapping):
+        return result.json_payload
+    if isinstance(result.json_payload, list):
+        return {"payload": result.json_payload}
+    if isinstance(result.text, str):
+        return {"content": result.text}
+    return {}
+
+
+def to_news_prompt_template(template: LlmPromptTemplate) -> NewsLlmPromptTemplate:
+    return NewsLlmPromptTemplate(
+        id=template.id,
+        name=template.name,
+        template=template.template,
+        updated_at=template.updated_at,
+    )
 
 
 def _extract_signal_candidates(payload: Mapping[str, Any]) -> Any | None:

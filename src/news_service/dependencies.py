@@ -18,8 +18,18 @@ from .config import NewsServiceSettings, load_settings
 from .inference.cache import PredictionCache
 from .inference.predictor import SentimentPredictor
 from .market_data import MarketDataClient
-from .llm_logs import NewsLlmLogStore, resolve_news_llm_log_path
-from .news_llm import NewsLlmConfigStore, NewsLlmPayloadBuilder
+from src.llm import (
+    LlmLogStore,
+    LlmPromptTemplate,
+    LlmPromptTemplateStore,
+    LlmProviderConfigStore,
+    LlmService,
+    default_prompt_templates,
+    resolve_llm_log_path,
+    resolve_llm_prompt_templates_path,
+    resolve_llm_provider_config_path,
+)
+from .news_llm import NEWS_LLM_MODULE, NewsLlmConfigStore, NewsLlmPayloadBuilder
 from .schemas import ModelMetadata, NewsItem
 from .trade_signal_repository import NewsTradeSignalRepository
 
@@ -131,7 +141,10 @@ class _Container:
     llm_config_store: NewsLlmConfigStore
     market_data_client: MarketDataClient | None
     llm_payload_builder: NewsLlmPayloadBuilder
-    llm_log_store: NewsLlmLogStore
+    llm_provider_config_store: LlmProviderConfigStore
+    llm_prompt_template_store: LlmPromptTemplateStore
+    llm_log_store: LlmLogStore
+    llm_service: LlmService
 
 
 @lru_cache()
@@ -155,6 +168,19 @@ def _create_container() -> _Container:
     )
     config_path = Path(__file__).resolve().parents[2] / "data" / "news_llm_config.json"
     llm_config_store = NewsLlmConfigStore(config_path)
+    news_prompts = [
+        LlmPromptTemplate(
+            id=entry.id,
+            module=NEWS_LLM_MODULE,
+            name=entry.name,
+            template=entry.template,
+            description=None,
+            output_schema_hint=None,
+            enabled=True,
+            updated_at=entry.updated_at,
+        )
+        for entry in llm_config_store.get_config().prompts
+    ]
     market_data_client = None
     if settings.market_data.url:
         market_data_client = MarketDataClient(
@@ -162,7 +188,25 @@ def _create_container() -> _Container:
             timeout_seconds=settings.market_data.timeout_seconds,
         )
     llm_payload_builder = NewsLlmPayloadBuilder(market_data_client)
-    llm_log_store = NewsLlmLogStore(resolve_news_llm_log_path())
+    llm_provider_config_store = LlmProviderConfigStore(resolve_llm_provider_config_path())
+    llm_prompt_template_store = LlmPromptTemplateStore(
+        resolve_llm_prompt_templates_path(),
+        defaults=[*default_prompt_templates(), *news_prompts],
+    )
+    existing_templates = llm_prompt_template_store.list_templates()
+    existing_news_ids = {
+        template.id for template in existing_templates if template.module == NEWS_LLM_MODULE
+    }
+    pending_news_prompts = [item for item in news_prompts if item.id not in existing_news_ids]
+    if pending_news_prompts:
+        llm_prompt_template_store._templates = [*existing_templates, *pending_news_prompts]
+        llm_prompt_template_store._persist_file()
+    llm_log_store = LlmLogStore(resolve_llm_log_path())
+    llm_service = LlmService(
+        config_store=llm_provider_config_store,
+        template_store=llm_prompt_template_store,
+        log_store=llm_log_store,
+    )
     return _Container(
         settings=settings,
         repository=repository,
@@ -174,7 +218,10 @@ def _create_container() -> _Container:
         llm_config_store=llm_config_store,
         market_data_client=market_data_client,
         llm_payload_builder=llm_payload_builder,
+        llm_provider_config_store=llm_provider_config_store,
+        llm_prompt_template_store=llm_prompt_template_store,
         llm_log_store=llm_log_store,
+        llm_service=llm_service,
     )
 
 
@@ -240,8 +287,20 @@ def get_news_llm_payload_builder_from_request(
     return get_news_llm_payload_builder()
 
 
-def get_news_llm_log_store() -> NewsLlmLogStore:
+def get_llm_provider_config_store() -> LlmProviderConfigStore:
+    return _create_container().llm_provider_config_store
+
+
+def get_llm_prompt_template_store() -> LlmPromptTemplateStore:
+    return _create_container().llm_prompt_template_store
+
+
+def get_llm_log_store() -> LlmLogStore:
     return _create_container().llm_log_store
+
+
+def get_llm_service() -> LlmService:
+    return _create_container().llm_service
 
 
 def get_trade_signal_repository(request: Request) -> NewsTradeSignalRepository | None:
@@ -257,7 +316,10 @@ PredictionCacheDependency = Depends(get_prediction_cache)
 NewsLlmConfigStoreDependency = Depends(get_news_llm_config_store)
 MarketDataClientDependency = Depends(get_market_data_client_from_request)
 NewsLlmPayloadBuilderDependency = Depends(get_news_llm_payload_builder_from_request)
-NewsLlmLogStoreDependency = Depends(get_news_llm_log_store)
+LlmProviderConfigStoreDependency = Depends(get_llm_provider_config_store)
+LlmPromptTemplateStoreDependency = Depends(get_llm_prompt_template_store)
+LlmLogStoreDependency = Depends(get_llm_log_store)
+LlmServiceDependency = Depends(get_llm_service)
 TradeSignalRepositoryDependency = Depends(get_trade_signal_repository)
 
 
@@ -274,7 +336,10 @@ __all__ = [
     "get_market_data_client_from_request",
     "get_news_llm_payload_builder",
     "get_news_llm_payload_builder_from_request",
-    "get_news_llm_log_store",
+    "get_llm_provider_config_store",
+    "get_llm_prompt_template_store",
+    "get_llm_log_store",
+    "get_llm_service",
     "get_trade_signal_repository",
     "reset_container_for_tests",
     "SettingsDependency",
@@ -286,7 +351,10 @@ __all__ = [
     "NewsLlmConfigStoreDependency",
     "MarketDataClientDependency",
     "NewsLlmPayloadBuilderDependency",
-    "NewsLlmLogStoreDependency",
+    "LlmProviderConfigStoreDependency",
+    "LlmPromptTemplateStoreDependency",
+    "LlmLogStoreDependency",
+    "LlmServiceDependency",
     "TradeSignalRepositoryDependency",
     "InMemoryNewsRepository",
 ]
