@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -120,10 +120,61 @@ class SubscriptionRequest(BaseModel):
     restart_delay_seconds: float | None = Field(None, ge=0)
     metadata: dict[str, Any] | None = None
     contract: dict[str, Any] | None = None
+    streams: Any = None
+    bar_interval: str | None = Field(
+        None, description="Legacy alias of bar_timeframe"
+    )
     source: str | None = Field(
         None,
         description="Logical source identifier folded into metadata for downstream tracking",
     )
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_legacy_stream_flags(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        payload = dict(data)
+        streams = payload.get("streams")
+        stream_keys: set[str] = set()
+        if isinstance(streams, str):
+            stream_keys.add(streams.strip().lower())
+        elif isinstance(streams, Mapping):
+            for raw_key, raw_value in streams.items():
+                key = str(raw_key).strip().lower()
+                if not key:
+                    continue
+                if isinstance(raw_value, Mapping):
+                    enabled = raw_value.get("enabled")
+                    if enabled is False:
+                        continue
+                elif raw_value is False:
+                    continue
+                stream_keys.add(key)
+        elif isinstance(streams, Sequence) and not isinstance(
+            streams, (str, bytes, bytearray)
+        ):
+            for entry in streams:
+                if isinstance(entry, str):
+                    stream_keys.add(entry.strip().lower())
+                elif isinstance(entry, Mapping):
+                    key = str(entry.get("stream") or entry.get("name") or "").strip().lower()
+                    if key:
+                        stream_keys.add(key)
+
+        if payload.get("enable_dom") is None and "dom" in stream_keys:
+            payload["enable_dom"] = True
+        if payload.get("enable_ticker") is None and "ticker" in stream_keys:
+            payload["enable_ticker"] = True
+        if payload.get("enable_bars") is None and (
+            "bar" in stream_keys or "bars" in stream_keys
+        ):
+            payload["enable_bars"] = True
+
+        if payload.get("bar_timeframe") in (None, "") and payload.get("bar_interval"):
+            payload["bar_timeframe"] = payload["bar_interval"]
+        return payload
+
     def resolve_owner_context(self) -> tuple[str | None, str | None, dict[str, Any] | None]:
         """Return normalized owner/source metadata for downstream calls."""
 
@@ -503,6 +554,43 @@ class SubscriptionStopRequest(BaseModel):
     enable_dom: bool | None = None
     enable_ticker: bool | None = None
     enable_bars: bool | None = None
+    streams: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_legacy_disable_flags(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        payload = dict(data)
+        streams = payload.get("streams")
+        stream_keys: set[str] = set()
+        if isinstance(streams, str):
+            stream_keys.add(streams.strip().lower())
+        elif isinstance(streams, Mapping):
+            for raw_key in streams.keys():
+                key = str(raw_key).strip().lower()
+                if key:
+                    stream_keys.add(key)
+        elif isinstance(streams, Sequence) and not isinstance(
+            streams, (str, bytes, bytearray)
+        ):
+            for entry in streams:
+                if isinstance(entry, str):
+                    stream_keys.add(entry.strip().lower())
+                elif isinstance(entry, Mapping):
+                    key = str(entry.get("stream") or entry.get("name") or "").strip().lower()
+                    if key:
+                        stream_keys.add(key)
+
+        if payload.get("enable_dom") is None and "dom" in stream_keys:
+            payload["enable_dom"] = False
+        if payload.get("enable_ticker") is None and "ticker" in stream_keys:
+            payload["enable_ticker"] = False
+        if payload.get("enable_bars") is None and (
+            "bar" in stream_keys or "bars" in stream_keys
+        ):
+            payload["enable_bars"] = False
+        return payload
 
     @model_validator(mode="after")
     def _ensure_stream_flags(self) -> "SubscriptionStopRequest":

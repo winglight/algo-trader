@@ -18,7 +18,7 @@ from src.strategy.resources import StrategyServiceResources, StrategySubscriptio
 from src.strategy.runner import StrategyRunner
 
 LOGGER = logging.getLogger(__name__)
-_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 20.0
+_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 120.0
 
 _DEFAULT_API_BASE_URL = "http://localhost:8000"
 _INTERVAL_TOKEN = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
