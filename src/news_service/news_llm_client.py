@@ -5,11 +5,39 @@ from __future__ import annotations
 import json
 import time
 from typing import Any, Mapping
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
 from .llm_logs import NewsLlmLogStore
 from .news_llm import NewsLlmConnectionConfig
+
+_DEFAULT_UPSTREAM_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/122.0.0.0 Safari/537.36"
+)
+
+
+def _resolve_upstream_url(raw_url: str) -> str:
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    parsed = urlsplit(text)
+    path = parsed.path.strip()
+    if not path or path == "/":
+        path = "/chat"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
+def _resolve_authorization_header(token: str) -> str | None:
+    raw = str(token or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(" ", 1)
+    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+        return f"{parts[0].strip()} {parts[1].strip()}"
+    return f"Bearer {raw}"
 
 
 class NewsLlmClient:
@@ -50,18 +78,21 @@ class NewsLlmClient:
             )
 
     async def _post(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
-        if not self._config.url:
+        target_url = _resolve_upstream_url(self._config.url)
+        if not target_url:
             raise ValueError("LLM URL is not configured")
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
+            "User-Agent": _DEFAULT_UPSTREAM_USER_AGENT,
         }
-        if self._config.token:
-            headers["Authorization"] = f"Bearer {self._config.token}"
+        authorization = _resolve_authorization_header(self._config.token)
+        if authorization:
+            headers["Authorization"] = authorization
         body = json.dumps(payload, ensure_ascii=False)
         timeout = max(float(self._config.timeout_seconds or 0), 1.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(self._config.url, content=body, headers=headers)
+            response = await client.post(target_url, content=body, headers=headers)
         response.raise_for_status()
         data = response.json()
         if isinstance(data, Mapping):
