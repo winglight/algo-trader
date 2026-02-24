@@ -2,14 +2,14 @@
   "config": {
     "symbols": [
       {
-        "symbol": "MNQ",
+        "symbol": "NQ",
         "intervalSeconds": 900,
         "enabled": true
       }
     ],
     "llm": {
       "url": "https://ai.broyustudio.com/chat",
-      "token": "secret-token-12345",
+      "token": "PJSaochL9zj5SAGE94PbUNjXzTNZlyEVYu49m6HKI",
       "model": "",
       "timeoutSeconds": 30
     },
@@ -35,5 +35,5 @@
     "marketData": null,
     "positionData": null
   },
-  "updatedAt": "2026-02-17T07:12:20.525199+00:00"
+  "updatedAt": "2026-02-24T05:13:59.320025+00:00"
 }

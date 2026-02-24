@@ -9,12 +9,16 @@ from typing import Iterable
 from src.redis_client.manager import RedisClientManager
 
 from ..dependencies import (
+    get_llm_provider_config_store,
+    get_llm_prompt_template_store,
+    get_llm_service,
     get_news_llm_config_store,
-    get_news_llm_log_store,
     get_news_llm_payload_builder,
     get_repository,
 )
-from ..news_llm_workflow import generate_news_llm_signals
+from ..news_llm import NEWS_LLM_MODULE
+from src.llm import LlmPromptTemplate
+from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
 from ..trade_signal_repository import NewsTradeSignalRepository
 
 LOGGER = logging.getLogger(__name__)
@@ -86,7 +90,9 @@ class NewsLlmScheduler:
         config_store = get_news_llm_config_store()
         builder = get_news_llm_payload_builder()
         repository = get_repository()
-        log_store = get_news_llm_log_store()
+        llm_service = get_llm_service()
+        llm_template_store = get_llm_prompt_template_store()
+        llm_config_store = get_llm_provider_config_store()
 
         while not self._stop_event.is_set():
             config = config_store.get_config()
@@ -95,7 +101,7 @@ class NewsLlmScheduler:
                 await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
                 continue
 
-            if not config.llm.url:
+            if not llm_config_store.get_config().url:
                 LOGGER.warning("LLM URL is not configured; skipping news LLM run for %s", symbol)
                 await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
                 continue
@@ -103,7 +109,32 @@ class NewsLlmScheduler:
             prompt_id = config.active_prompt_id
             prompt = None
             if prompt_id:
-                prompt = next((entry for entry in config.prompts if entry.id == prompt_id), None)
+                prompt_template = llm_template_store.find_template(NEWS_LLM_MODULE, prompt_id)
+                if prompt_template is not None:
+                    prompt = to_news_prompt_template(prompt_template)
+                elif config.prompts:
+                    llm_template_store._templates = [
+                        *llm_template_store.list_templates(),
+                        *[
+                            LlmPromptTemplate(
+                                id=entry.id,
+                                module=NEWS_LLM_MODULE,
+                                name=entry.name,
+                                template=entry.template,
+                                description=None,
+                                output_schema_hint=None,
+                                enabled=True,
+                                updated_at=entry.updated_at,
+                            )
+                            for entry in config.prompts
+                        ],
+                    ]
+                    llm_template_store._persist_file()
+                    prompt_template = llm_template_store.find_template(
+                        NEWS_LLM_MODULE, prompt_id
+                    )
+                    if prompt_template is not None:
+                        prompt = to_news_prompt_template(prompt_template)
             if prompt is None:
                 LOGGER.warning("Prompt template is not configured; skipping news LLM run for %s", symbol)
                 await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
@@ -117,7 +148,7 @@ class NewsLlmScheduler:
                     symbol=symbol,
                     builder=builder,
                     repository=repository,
-                    log_store=log_store,
+                    llm_service=llm_service,
                     trade_signal_repository=self._trade_signal_repository,
                     redis_manager=self._redis_manager,
                     redis_channel=self._trade_signal_channel,

@@ -7,19 +7,25 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from .dependencies import (
+    LlmProviderConfigStoreDependency,
+    LlmPromptTemplateStoreDependency,
+    LlmServiceDependency,
     NewsLlmConfigStoreDependency,
-    NewsLlmLogStoreDependency,
     NewsLlmPayloadBuilderDependency,
     RepositoryDependency,
     TradeSignalRepositoryDependency,
 )
 from .news_llm import (
+    NEWS_LLM_MODULE,
+    NewsLlmConfig,
     NewsLlmConfigResponse,
     NewsLlmConfigStore,
     NewsLlmConfigUpdateRequest,
+    NewsLlmConnectionConfig,
     NewsLlmPayloadBuilder,
     NewsLlmPromptTestRequest,
     NewsLlmPromptTestResult,
+    NewsLlmPromptTemplate,
 )
 from .news_llm_workflow import generate_news_llm_signals
 from .schemas import (
@@ -29,6 +35,7 @@ from .schemas import (
     NewsLlmTradeSignalsResponse,
 )
 from .trade_signal_repository import NewsTradeSignalRepository
+from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmProviderConfig, LlmProviderConfigStore, LlmService
 
 router = APIRouter(prefix="/news-llm", tags=["News LLM"])
 LOGGER = logging.getLogger(__name__)
@@ -37,17 +44,30 @@ LOGGER = logging.getLogger(__name__)
 @router.get("/config", response_model=NewsLlmConfigResponse)
 def get_llm_config(
     store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
+    llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
 ) -> NewsLlmConfigResponse:
     config = store.get_config()
-    return NewsLlmConfigResponse(config=config, updated_at=store.updated_at)
+    return NewsLlmConfigResponse(
+        config=_build_response_config(config, llm_config_store, llm_template_store),
+        updated_at=store.updated_at,
+    )
 
 
 @router.put("/config", response_model=NewsLlmConfigResponse)
-def update_llm_config(
+async def update_llm_config(
     request: NewsLlmConfigUpdateRequest,
     store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
+    llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
 ) -> NewsLlmConfigResponse:
-    return store.save_config(request.config)
+    await _save_llm_provider_config(request.config, llm_config_store)
+    await _save_llm_prompt_templates(request.config, llm_template_store)
+    sanitized = store.save_config(_sanitize_news_llm_config(request.config))
+    return NewsLlmConfigResponse(
+        config=_build_response_config(sanitized.config, llm_config_store, llm_template_store),
+        updated_at=sanitized.updated_at,
+    )
 
 
 @router.post("/generate", response_model=NewsLlmSignalResponse)
@@ -56,8 +76,10 @@ async def generate_signals(
     http_request: Request,
     store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
+    llm_service: LlmService = LlmServiceDependency,
+    llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     repository=RepositoryDependency,
-    log_store=NewsLlmLogStoreDependency,
     trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
 ) -> NewsLlmSignalResponse:
     config = store.get_config()
@@ -67,7 +89,10 @@ async def generate_signals(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Prompt template is not configured",
         )
-    prompt = next((entry for entry in config.prompts if entry.id == prompt_id), None)
+    prompt = _resolve_prompt_template(llm_template_store, prompt_id)
+    if prompt is None and config.prompts:
+        await _save_llm_prompt_templates(config, llm_template_store)
+        prompt = _resolve_prompt_template(llm_template_store, prompt_id)
     if prompt is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -86,7 +111,7 @@ async def generate_signals(
             detail="Symbol is required to generate signals",
         )
 
-    if not config.llm.url:
+    if not llm_config_store.get_config().url:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="LLM URL is not configured",
@@ -102,7 +127,7 @@ async def generate_signals(
         symbol=symbol,
         builder=builder,
         repository=repository,
-        log_store=log_store,
+        llm_service=llm_service,
         trade_signal_repository=trade_signal_repository,
         redis_manager=redis_manager,
         redis_channel=channel,
@@ -123,6 +148,7 @@ async def test_prompt(
     request: NewsLlmPromptTestRequest,
     store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     repository=RepositoryDependency,
 ) -> NewsLlmPromptTestResult:
     config = store.get_config()
@@ -132,7 +158,7 @@ async def test_prompt(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Prompt template is not configured",
         )
-    prompt = next((entry for entry in config.prompts if entry.id == prompt_id), None)
+    prompt = _resolve_prompt_template(llm_template_store, prompt_id)
     if prompt is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -229,6 +255,104 @@ def _action_to_rating(action: str | None) -> float:
     if normalized in {"sell", "short"}:
         return -1.0
     return 0.0
+
+
+def _build_response_config(
+    config: NewsLlmConfig,
+    llm_config_store: LlmProviderConfigStore,
+    llm_template_store: LlmPromptTemplateStore,
+) -> NewsLlmConfig:
+    llm_config = llm_config_store.get_config()
+    prompt_templates = [
+        _to_news_prompt_template(template)
+        for template in llm_template_store.list_templates()
+        if template.module == NEWS_LLM_MODULE
+    ]
+    if not prompt_templates and config.prompts:
+        prompt_templates = list(config.prompts)
+    active_prompt_id = config.active_prompt_id
+    if active_prompt_id and not any(entry.id == active_prompt_id for entry in prompt_templates):
+        active_prompt_id = None
+    if not active_prompt_id and prompt_templates:
+        active_prompt_id = prompt_templates[0].id
+    return config.model_copy(
+        update={
+            "llm": NewsLlmConnectionConfig(
+                url=llm_config.url,
+                token=llm_config.token,
+                model=llm_config.model,
+                timeout_seconds=llm_config.timeout_seconds,
+            ),
+            "prompts": prompt_templates,
+            "active_prompt_id": active_prompt_id,
+        }
+    )
+
+
+async def _save_llm_provider_config(
+    config: NewsLlmConfig,
+    llm_config_store: LlmProviderConfigStore,
+) -> None:
+    llm_payload = config.llm
+    llm_config = LlmProviderConfig(
+        url=llm_payload.url,
+        token=llm_payload.token,
+        model=llm_payload.model or "gpt-4o-mini",
+        timeout_seconds=llm_payload.timeout_seconds or 30,
+        is_new_session=True,
+    )
+    await llm_config_store.save_config(llm_config)
+
+
+async def _save_llm_prompt_templates(
+    config: NewsLlmConfig,
+    llm_template_store: LlmPromptTemplateStore,
+) -> None:
+    other_templates = [
+        item for item in llm_template_store.list_templates() if item.module != NEWS_LLM_MODULE
+    ]
+    news_templates = [
+        LlmPromptTemplate(
+            id=entry.id,
+            module=NEWS_LLM_MODULE,
+            name=entry.name,
+            template=entry.template,
+            description=None,
+            output_schema_hint=None,
+            enabled=True,
+            updated_at=entry.updated_at,
+        )
+        for entry in config.prompts
+    ]
+    await llm_template_store.save_templates([*other_templates, *news_templates])
+
+
+def _sanitize_news_llm_config(config: NewsLlmConfig) -> NewsLlmConfig:
+    return config.model_copy(
+        update={
+            "llm": NewsLlmConnectionConfig(),
+            "prompts": [],
+        }
+    )
+
+
+def _resolve_prompt_template(
+    llm_template_store: LlmPromptTemplateStore,
+    prompt_id: str,
+) -> NewsLlmPromptTemplate | None:
+    prompt = llm_template_store.find_template(NEWS_LLM_MODULE, prompt_id)
+    if prompt is None:
+        return None
+    return _to_news_prompt_template(prompt)
+
+
+def _to_news_prompt_template(template: LlmPromptTemplate) -> NewsLlmPromptTemplate:
+    return NewsLlmPromptTemplate(
+        id=template.id,
+        name=template.name,
+        template=template.template,
+        updated_at=template.updated_at,
+    )
 
 
 __all__ = ["router"]

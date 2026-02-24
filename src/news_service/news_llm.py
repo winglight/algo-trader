@@ -16,6 +16,8 @@ from .schemas import NewsItem
 
 LOGGER = logging.getLogger(__name__)
 
+NEWS_LLM_MODULE = "news_llm_trade"
+
 
 class NewsLlmSymbolConfig(BaseModel):
     """Represents a symbol subscription for the news LLM workflow."""
@@ -320,6 +322,7 @@ def _get_nested_value(source: Mapping[str, Any], path: str) -> Any:
 
 
 __all__ = [
+    "NEWS_LLM_MODULE",
     "NewsLlmConfig",
     "NewsLlmConfigResponse",
     "NewsLlmConfigStore",

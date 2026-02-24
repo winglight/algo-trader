@@ -153,7 +153,7 @@ function NewsLlmTradeConfigPage() {
       };
       const response = await saveNewsLlmConfig(payload);
       setConfig(response.config ?? payload);
-      setSuccess('配置已保存并写入 data 目录。');
+      setSuccess('配置已保存。');
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败');
     } finally {
@@ -178,7 +178,7 @@ function NewsLlmTradeConfigPage() {
     <div className={layoutStyles.page}>
       <PageHeader
         title="News LLM Trade"
-        description="维护新闻 LLM 交易配置、prompt 模板与本地 data JSON。"
+        description="维护订阅标的、prompt 模板与本地 data JSON。"
         actions={[
           {
             label: loading ? '刷新中…' : '刷新配置',
@@ -244,58 +244,6 @@ function NewsLlmTradeConfigPage() {
               ))}
             </div>
           )}
-        </section>
-
-        <section className={styles.panel}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <h2 className={styles.sectionTitle}>LLM 服务配置</h2>
-              <div className={styles.sectionHint}>配置调用地址、Token 与模型参数。</div>
-            </div>
-          </div>
-          <div className={styles.formGrid}>
-            <div className={styles.field}>
-              <label className={styles.label}>LLM URL</label>
-              <input
-                className={styles.input}
-                value={config.llm.url}
-                onChange={(event) => setConfig((prev) => ({ ...prev, llm: { ...prev.llm, url: event.target.value } }))}
-                placeholder="https://api.openai.com/v1/chat/completions"
-              />
-            </div>
-            <div className={styles.field}>
-              <label className={styles.label}>访问 Token</label>
-              <input
-                className={styles.input}
-                value={config.llm.token}
-                onChange={(event) => setConfig((prev) => ({ ...prev, llm: { ...prev.llm, token: event.target.value } }))}
-                placeholder="sk-..."
-              />
-            </div>
-            <div className={styles.field}>
-              <label className={styles.label}>模型名称</label>
-              <input
-                className={styles.input}
-                value={config.llm.model}
-                onChange={(event) => setConfig((prev) => ({ ...prev, llm: { ...prev.llm, model: event.target.value } }))}
-                placeholder="gpt-4o-mini"
-              />
-            </div>
-            <div className={styles.field}>
-              <label className={styles.label}>超时（秒）</label>
-              <input
-                type="number"
-                className={styles.input}
-                value={config.llm.timeoutSeconds}
-                onChange={(event) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    llm: { ...prev.llm, timeoutSeconds: Number(event.target.value) }
-                  }))
-                }
-              />
-            </div>
-          </div>
         </section>
 
         <section className={styles.panel}>
