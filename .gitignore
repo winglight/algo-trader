@@ -244,6 +244,7 @@ data/training_summaries/
 docker/tmp/
 *.tmp
 .trae
+data/*.json
 
 public/middle/data/
 reports/*
