@@ -2466,6 +2466,12 @@ class MarketDataServiceClient:
         json: Mapping[str, Any] | None = None,
         expect_mapping: bool = True,
     ) -> Any:
+        def _error_detail(exc: BaseException) -> str:
+            text = str(exc).strip()
+            if text:
+                return text
+            return exc.__class__.__name__
+
         await self._maybe_refresh_base_url()
         client = await self._ensure_client()
         target_path = path.strip()
@@ -2497,12 +2503,27 @@ class MarketDataServiceClient:
                     except Exception:
                         raise MarketDataServiceUnavailable("Event loop is closed", retryable=True)
             else:
+                LOGGER.warning(
+                    "Market data runtime request failure for %s %s [base_url=%s]: %s",
+                    method.upper(),
+                    path,
+                    self._base_url or "<empty>",
+                    _error_detail(exc),
+                )
                 raise MarketDataServiceUnavailable(
-                    "Market data service request failed", retryable=True
+                    f"Market data service request failed: {_error_detail(exc)}",
+                    retryable=True,
                 ) from exc
         except httpx.TimeoutException as exc:
+            LOGGER.warning(
+                "Market data request timed out for %s %s [base_url=%s]: %s",
+                method.upper(),
+                path,
+                self._base_url or "<empty>",
+                _error_detail(exc),
+            )
             raise MarketDataServiceUnavailable(
-                "Market data service request failed",
+                f"Market data service request timed out: {_error_detail(exc)}",
                 retryable=True,
             ) from exc
         except httpx.InvalidURL as exc:
@@ -2513,7 +2534,7 @@ class MarketDataServiceClient:
                 exc,
             )
             raise MarketDataServiceUnavailable(
-                "Market data service request failed",
+                f"Market data service request failed due to invalid URL: {exc}",
                 retryable=False,
             ) from exc
         except httpx.RequestError as exc:
@@ -2532,10 +2553,10 @@ class MarketDataServiceClient:
                 method.upper(),
                 path,
                 self._base_url or "<empty>",
-                exc,
+                _error_detail(exc),
             )
             raise MarketDataServiceUnavailable(
-                "Market data service request failed",
+                f"Market data service request failed: {_error_detail(exc)}",
                 retryable=retryable,
             ) from exc
 

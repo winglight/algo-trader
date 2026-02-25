@@ -386,13 +386,6 @@ class DomStreamHealthMixin:
             self._dom_stream_missing_logged = False
             self._dom_stream_refresh_inflight = False
             self._dom_subscription_retry_attempts = 0
-            if inactive_seconds is not None and inactive_seconds >= stale_threshold:
-                await self._force_dom_client_refresh(
-                    refresher=refresher,
-                    inactivity_seconds=inactive_seconds,
-                    stale_threshold=stale_threshold,
-                    last_snapshot_at=last_dom_at,
-                )
             return
         self._dom_subscription_active = False
         if last_rejected_at is not None:

@@ -18,7 +18,7 @@ from src.strategy.resources import StrategyServiceResources, StrategySubscriptio
 from src.strategy.runner import StrategyRunner
 
 LOGGER = logging.getLogger(__name__)
-_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 120.0
+_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 20.0
 
 _DEFAULT_API_BASE_URL = "http://localhost:8000"
 _INTERVAL_TOKEN = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
@@ -466,6 +466,17 @@ class StrategyStreamSupervisor:
         streams: set[str],
         action: str,
     ) -> tuple[bool, str | None]:
+        coordinator = self._resources.subscription_coordinator
+        ready_check = getattr(coordinator, "market_data_ready", None) if coordinator is not None else None
+        if callable(ready_check):
+            try:
+                ready, reason = await ready_check(strategy.name)
+            except Exception:
+                ready = True
+                reason = None
+            if ready is False:
+                return False, str(reason or "market_data_unavailable")
+
         if action == "listener_restart":
             invoked = await self._runner.recover_strategy_streams(
                 strategy.name, streams, reason="stream_inactivity"
@@ -475,7 +486,6 @@ class StrategyStreamSupervisor:
                 return True, None
             return False, "strategy_recovery_unavailable"
 
-        coordinator = self._resources.subscription_coordinator
         if coordinator is None:
             return False, "coordinator_unavailable"
 

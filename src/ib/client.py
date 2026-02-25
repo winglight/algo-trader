@@ -174,6 +174,7 @@ class IBAsyncClient:
         # --- Reconnect, resubscribe, and keepalive management ---
         self._error_listener: Callable[..., None] | None = None
         self._reconnecting_lock = asyncio.Lock()
+        self._reconnect_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._ping_task: asyncio.Task | None = None
         self._ping_interval = float(ping_interval)
@@ -491,18 +492,7 @@ class IBAsyncClient:
         await self._shutdown_sync_executor()
 
     async def reconnect(self, *, reason: str | None = None) -> None:
-        reconnect_reason = reason or "manual_reconnect"
-        self._pending_reconnect_reason = reconnect_reason
-        self._notify_connection_state("reconnecting", reconnect_reason=reconnect_reason)
-        LOGGER.debug(
-            "Reconnecting to IB gateway: host=%s port=%s client_id=%s reason=%s",
-            self._settings.host,
-            self._settings.port,
-            self._client_id,
-            reconnect_reason,
-        )
-        await self.disconnect(reason=reconnect_reason)
-        await self.connect()
+        await self._schedule_reconnect(reason=reason or "manual_reconnect")
 
     async def ensure_connected(self) -> IB:
         """Ensure there is an active connection, with exponential backoff if needed.
@@ -2236,11 +2226,11 @@ class IBAsyncClient:
             except ConnectionError as exc:
                 last_exc = exc
                 LOGGER.warning(
-                    "IB call failed due to connection error; reconnecting (attempt %s)",
+                    "IB call failed due to connection error; scheduling reconnect (attempt %s)",
                     attempt + 1,
                 )
                 reason = f"sync_call_failure:{getattr(func, '__name__', 'sync_call')}"
-                await self.reconnect(reason=reason)
+                await self._schedule_reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
 
@@ -2256,12 +2246,12 @@ class IBAsyncClient:
             except (ConnectionError, asyncio.TimeoutError) as exc:
                 last_exc = exc
                 LOGGER.warning(
-                    "IB async call failed; reconnecting (attempt %s, error=%s)",
+                    "IB async call failed; scheduling reconnect (attempt %s, error=%s)",
                     attempt + 1,
                     type(exc).__name__,
                 )
                 reason = f"async_call_failure:{getattr(func, '__name__', 'async_call')}"
-                await self.reconnect(reason=reason)
+                await self._schedule_reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
 
@@ -2371,12 +2361,45 @@ class IBAsyncClient:
                 await self._schedule_reconnect(reason="keepalive_ping_failed")
 
     async def _schedule_reconnect(self, *, reason: str | None = None) -> None:
-        if self._reconnecting_lock.locked():
-            return
-        async with self._reconnecting_lock:
-            reconnect_reason = reason or "scheduled_reconnect"
-            self._pending_reconnect_reason = reconnect_reason
-            self._notify_connection_state("reconnecting", reconnect_reason=reconnect_reason)
+        reconnect_reason = reason or "scheduled_reconnect"
+
+        task = self._reconnect_task
+        if task is None or task.done():
+            async with self._reconnecting_lock:
+                task = self._reconnect_task
+                if task is None or task.done():
+                    task = asyncio.create_task(
+                        self._run_reconnect(reconnect_reason),
+                        name="ib_reconnect",
+                    )
+                    self._reconnect_task = task
+        else:
+            LOGGER.debug(
+                "Reconnect already in progress; coalescing request (reason=%s current_reason=%s)",
+                reconnect_reason,
+                self._pending_reconnect_reason,
+            )
+
+        assert task is not None
+        try:
+            await asyncio.shield(task)
+        except Exception:
+            # Keep reconnect failures observable in logs but avoid cascading
+            # failures across every caller that coalesced into this task.
+            LOGGER.debug("Reconnect task ended with error", exc_info=True)
+
+    async def _run_reconnect(self, reconnect_reason: str) -> None:
+        self._pending_reconnect_reason = reconnect_reason
+        self._notify_connection_state("reconnecting", reconnect_reason=reconnect_reason)
+        LOGGER.debug(
+            "Reconnecting to IB gateway: host=%s port=%s client_id=%s reason=%s",
+            self._settings.host,
+            self._settings.port,
+            self._client_id,
+            reconnect_reason,
+        )
+
+        try:
             # Apply a small cooldown before attempting reconnect to avoid tight loops
             now = time.monotonic()
             delay = max(self._reconnect_cooldown, self._next_reconnect_allowed - now)
@@ -2389,15 +2412,20 @@ class IBAsyncClient:
             if ib is not None:
                 with suppress(Exception):
                     await self.disconnect(reason=reconnect_reason)
+
             # Use exponential backoff ensure_connected
-            try:
-                ib2 = await self.ensure_connected()
-            except Exception as exc:  # pragma: no cover - persistent failure
-                LOGGER.error("Reconnect failed: %r", exc)
-                return
+            ib2 = await self.ensure_connected()
+
             # Reinstall listeners and resubscribe
             self._install_core_listeners_once(ib2)
             await self._resubscribe_after_reconnect()
+        except Exception as exc:  # pragma: no cover - persistent failure
+            LOGGER.error("Reconnect failed: %r", exc)
+            raise
+        finally:
+            current_task = asyncio.current_task()
+            if self._reconnect_task is current_task:
+                self._reconnect_task = None
 
     # -------------------- Resubscription registry --------------------
     def add_resub_task(self, coro_factory: Callable[[], Awaitable[None]]) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import inspect
 import logging
@@ -126,6 +127,7 @@ LOGGER = logging.getLogger(__name__)
 
 _MARKET_DATA_OWNER_ID = "strategy-service"
 _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP = 20.0
+_MARKET_DATA_COORDINATOR_CALL_TIMEOUT_CAP = 12.0
 
 _FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
 
@@ -1035,6 +1037,9 @@ class StrategyMarketDataCoordinator:
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
         self._throttles = dict(throttles)
+        self._external_call_timeout_seconds = self._resolve_external_call_timeout(
+            bootstrapper
+        )
         self._strategy_targets: dict[
             str, dict[tuple[str, str | None], StrategySubscriptionDemand]
         ] = {}
@@ -1067,6 +1072,48 @@ class StrategyMarketDataCoordinator:
         ] | None = None
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._event_loop_thread: threading.Thread | None = None
+
+    @staticmethod
+    def _resolve_external_call_timeout(
+        bootstrapper: MarketDataSubscriptionBootstrapper,
+    ) -> float:
+        timeout_value: Any = None
+        client = getattr(bootstrapper, "_client", None)
+        if client is not None:
+            timeout_value = getattr(client, "_timeout", None)
+        if isinstance(timeout_value, (int, float)):
+            resolved = float(timeout_value)
+        elif timeout_value is None:
+            resolved = _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP
+        else:
+            read_timeout = getattr(timeout_value, "read", None)
+            connect_timeout = getattr(timeout_value, "connect", None)
+            candidates = [
+                value
+                for value in (read_timeout, connect_timeout)
+                if isinstance(value, (int, float))
+            ]
+            resolved = float(min(candidates)) if candidates else _MARKET_DATA_SUBSCRIPTION_TIMEOUT_CAP
+        resolved = max(1.0, resolved)
+        return min(resolved, _MARKET_DATA_COORDINATOR_CALL_TIMEOUT_CAP)
+
+    async def _run_bootstrap_call(
+        self,
+        operation: Callable[[], Awaitable[Any]],
+        *,
+        context: str,
+    ) -> Any:
+        timeout_seconds = self._external_call_timeout_seconds
+        try:
+            return await asyncio.wait_for(operation(), timeout=timeout_seconds)
+        except asyncio.TimeoutError as exc:
+            raise MarketDataServiceUnavailable(
+                (
+                    "Market data service request timed out while "
+                    f"{context} after {timeout_seconds:.1f}s"
+                ),
+                retryable=True,
+            ) from exc
 
     @property
     def health_facade(self) -> SimpleNamespace:
@@ -2682,15 +2729,18 @@ class StrategyMarketDataCoordinator:
         )
 
         try:
-            result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
-                self._owner_id,
-                symbol,
-                timeframe,
-                self._throttles,
-                source=source,
-                streams=desired_streams,
-                channels=desired_channels,
-                metadata=metadata_payload,
+            result: SubscriptionEnsureResult = await self._run_bootstrap_call(
+                lambda: self._bootstrapper.ensure_subscription(
+                    self._owner_id,
+                    symbol,
+                    timeframe,
+                    self._throttles,
+                    source=source,
+                    streams=desired_streams,
+                    channels=desired_channels,
+                    metadata=metadata_payload,
+                ),
+                context=f"ensuring subscription for {symbol} ({timeframe or 'default'})",
             )
         except MarketDataServiceResponseError as exc:
             state.total = previous_total
@@ -3052,14 +3102,17 @@ class StrategyMarketDataCoordinator:
             source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
 
             try:
-                result = await self._bootstrapper.release_subscription(
-                    self._owner_id,
-                    symbol,
-                    timeframe,
-                    source=source,
-                    streams=frozenset(),
-                    throttles=self._throttles,
-                    channels={},
+                result = await self._run_bootstrap_call(
+                    lambda: self._bootstrapper.release_subscription(
+                        self._owner_id,
+                        symbol,
+                        timeframe,
+                        source=source,
+                        streams=frozenset(),
+                        throttles=self._throttles,
+                        channels={},
+                    ),
+                    context=f"releasing subscription for {symbol} ({timeframe or 'default'})",
                 )
             except Exception:
                 _restore_state()
@@ -3094,14 +3147,17 @@ class StrategyMarketDataCoordinator:
         source = self._resolve_strategy_source(strategy_id, metadata, self._owner_id)
         
         try:
-            result = await self._bootstrapper.release_subscription(
-                self._owner_id,
-                symbol,
-                timeframe,
-                source=source,
-                streams=desired_streams,
-                throttles=self._throttles,
-                channels=desired_channels,
+            result = await self._run_bootstrap_call(
+                lambda: self._bootstrapper.release_subscription(
+                    self._owner_id,
+                    symbol,
+                    timeframe,
+                    source=source,
+                    streams=desired_streams,
+                    throttles=self._throttles,
+                    channels=desired_channels,
+                ),
+                context=f"updating subscription release for {symbol} ({timeframe or 'default'})",
             )
         except Exception:
             _restore_state()
@@ -4505,6 +4561,21 @@ class StrategyServiceResources:
                                                 if cfg_model is not None
                                                 else None
                                             )
+                                            # Do not release subscriptions for active strategies.
+                                            # Position snapshots can transiently report zero while
+                                            # an active strategy still requires market data.
+                                            strategy_obj = None
+                                            manager_ref = getattr(self._resources, "manager", None)
+                                            if manager_ref is not None:
+                                                if runtime_name:
+                                                    with contextlib.suppress(Exception):
+                                                        strategy_obj = manager_ref.get(runtime_name)
+                                                if strategy_obj is None:
+                                                    with contextlib.suppress(Exception):
+                                                        strategy_obj = manager_ref.get(str(strategy_id))
+                                            if strategy_obj is not None and getattr(strategy_obj, "active", False):
+                                                continue
+
                                             target_id = runtime_name or str(strategy_id)
                                             await coordinator.release(target_id)
                                         except Exception:

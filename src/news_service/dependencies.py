@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Mapping, MutableMapping, MutableSequence, Optional, Sequence
 from uuid import uuid4
+import re
 
 from fastapi import Depends, Request
 
@@ -61,7 +62,12 @@ class InMemoryNewsRepository:
 
     def list_news(self, *, symbol: Optional[str], limit: int) -> Sequence[NewsItem]:
         if symbol:
-            filtered = [item for item in self._news if symbol.upper() in item.symbols]
+            requested = symbol.strip().upper()
+            filtered = [
+                item
+                for item in self._news
+                if any(_symbol_matches(requested, candidate) for candidate in item.symbols)
+            ]
         else:
             filtered = list(self._news)
         return filtered[:limit]
@@ -145,6 +151,38 @@ class _Container:
     llm_prompt_template_store: LlmPromptTemplateStore
     llm_log_store: LlmLogStore
     llm_service: LlmService
+
+
+_SYMBOL_ROOT_PATTERN = re.compile(r"^[A-Z]+")
+_FUTURES_SYMBOL_PATTERN = re.compile(r"^([A-Z]+?)([FGHJKMNQUVXZ])?(\d{1,4})$")
+
+
+def _symbol_matches(requested: str, candidate: str) -> bool:
+    if not requested or not candidate:
+        return False
+    normalized_candidate = str(candidate).strip().upper()
+    if requested == normalized_candidate:
+        return True
+    requested_root = _symbol_root(requested)
+    candidate_root = _symbol_root(normalized_candidate)
+    if requested_root == candidate_root:
+        return True
+    if requested_root.startswith("M") and requested_root[1:] == candidate_root:
+        return True
+    if candidate_root.startswith("M") and candidate_root[1:] == requested_root:
+        return True
+    return False
+
+
+def _symbol_root(value: str) -> str:
+    normalized = value.strip().upper()
+    futures_match = _FUTURES_SYMBOL_PATTERN.match(normalized)
+    if futures_match:
+        return futures_match.group(1)
+    match = _SYMBOL_ROOT_PATTERN.match(normalized)
+    if not match:
+        return normalized
+    return match.group(0)
 
 
 @lru_cache()

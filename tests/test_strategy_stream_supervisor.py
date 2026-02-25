@@ -196,6 +196,27 @@ async def test_stream_supervisor_skip_restart_when_market_data_unavailable() -> 
     assert state.restart_request_failed_at is not None
 
 
+@pytest.mark.asyncio
+async def test_stream_supervisor_skips_listener_recovery_when_market_data_unavailable() -> None:
+    strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
+    telemetry = MagicMock()
+    coordinator = MagicMock()
+    coordinator.market_data_ready = AsyncMock(return_value=(False, "market_data_down"))
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+
+    runner = MagicMock()
+    runner.recover_strategy_streams = AsyncMock(return_value=True)
+    supervisor = StrategyStreamSupervisor(resources, runner)
+
+    ok, reason = await supervisor._perform_action(strategy, {"bar"}, "listener_restart")
+
+    assert ok is False
+    assert reason == "market_data_down"
+    runner.recover_strategy_streams.assert_not_awaited()
+
+
 def test_should_restart_requires_failed_attempts_for_elapsed_window() -> None:
     supervisor = StrategyStreamSupervisor(MagicMock(), MagicMock())
     now = datetime.now(timezone.utc)
