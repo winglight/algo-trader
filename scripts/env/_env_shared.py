@@ -28,6 +28,7 @@ if str(SRC_DIR) not in sys.path:
 LOGGER = logging.getLogger(__name__)
 
 _LOCALHOST_VALUES = {"127.0.0.1", "localhost", "0.0.0.0"}
+_ROOT_ENV_PROTECTED_KEYS = {"IB_CLIENT_ID"}
 
 
 def _is_docker_runtime() -> bool:
@@ -546,6 +547,8 @@ def apply_overrides(target: dict[str, str], overrides: Mapping[str, str]) -> Non
 def apply_root_env_overrides(target: dict[str, str]) -> None:
     project_env = _load_env_file(ROOT_DIR / ".env", keep_quotes=True)
     for key in tuple(target.keys()):
+        if key in _ROOT_ENV_PROTECTED_KEYS:
+            continue
         candidate = project_env.get(key)
         if candidate is not None and candidate != "":
             quote = _infer_quote_style(target.get(key))
@@ -556,6 +559,8 @@ def apply_root_env_overrides(target: dict[str, str]) -> None:
             )
 
     for key in tuple(target.keys()):
+        if key in _ROOT_ENV_PROTECTED_KEYS:
+            continue
         env_value = _value_from_environ(key)
         if env_value is not None and env_value != "":
             quote = _infer_quote_style(target.get(key))
