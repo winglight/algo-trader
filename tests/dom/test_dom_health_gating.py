@@ -18,6 +18,11 @@ class Facade:
         return False
 
 
+class ActiveFacade(Facade):
+    async def ensure_stream_active(self, name: str, stream: str):
+        return True
+
+
 @pytest.mark.asyncio
 async def test_health_check_skips_refresh_on_recent_filtered():
     s = DOMSubscriptionStrategy(name="Dom1")
@@ -30,6 +35,28 @@ async def test_health_check_skips_refresh_on_recent_filtered():
     s._market_data_subscription_health = facade
     await s._verify_dom_stream_health()
     assert facade.refresh_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_health_check_does_not_force_restart_when_stream_active():
+    s = DOMSubscriptionStrategy(name="Dom1")
+    s.symbol = "ES"
+    s.active = True
+    s.enabled = True
+    s.dom_stream_health_check_interval = 30.0
+    s._last_dom_snapshot_at = datetime(2026, 2, 24, 0, 0, tzinfo=timezone.utc)
+    facade = ActiveFacade()
+    s._market_data_subscription_health = facade
+
+    called = False
+
+    async def _sentinel_force_refresh(**_: object) -> None:
+        nonlocal called
+        called = True
+
+    s._force_dom_client_refresh = _sentinel_force_refresh  # type: ignore[method-assign]
+    await s._verify_dom_stream_health()
+    assert called is False
 
 
 @pytest.mark.asyncio

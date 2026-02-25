@@ -205,3 +205,50 @@ async def test_position_events_update_risk_and_exit(monkeypatch):
     _, synced_strategy = sync_exit.await_args.args
     assert synced_strategy is strategy
     assert resources._position_subscriber_last_message_at is not None
+
+
+@pytest.mark.asyncio
+async def test_zero_position_does_not_release_active_strategy_subscription():
+    strategy = _DummyStrategy("demo-strategy", "s-1", "ES")
+    resources = StrategyServiceResources()
+    resources._settings = SimpleNamespace(
+        account_positions_channel="positions",
+        redis_positions_channel=None,
+        account_channel_prefix="",
+        market_timezone="UTC",
+    )
+    resources.manager = _DummyManager(strategy)
+    resources.pubsub_channel = _FakePubSub(
+        [
+            {
+                "positions": [
+                    {
+                        "symbol": "ES",
+                        "position": 0,
+                    }
+                ]
+            }
+        ]
+    )
+    resources.risk_manager = _DummyRiskManager()
+    resources._strategies_by_symbol = {"ES": {1}}
+    resources.subscription_coordinator = SimpleNamespace(release=AsyncMock())
+
+    config = StrategyConfigModel(
+        id=1,
+        strategy_type="demo",
+        title=strategy.name,
+        description=None,
+        enabled=True,
+        parameters={},
+        primary_symbol="ES",
+    )
+    resources._strategy_configs[strategy.name] = config
+    resources._index_strategy_config(config)
+    resources._record_strategy_identity(strategy.name, config.id)
+
+    resources.position_subscriber = resources._create_position_subscriber()
+    await resources.start_position_subscriber()
+    await asyncio.wait_for(resources.position_subscriber._listener_task, timeout=1)
+
+    resources.subscription_coordinator.release.assert_not_awaited()

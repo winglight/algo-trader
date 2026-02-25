@@ -4995,7 +4995,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
                 is_active = None
         recovery_triggered = False
-        if inactive_seconds is not None and inactive_seconds >= threshold_seconds:
+        # Only run heavy inactivity recovery when coordinator explicitly reports
+        # the stream as inactive. If coordinator reports active, avoid churning
+        # subscription teardown/rebuild cycles on temporary sparse bar updates.
+        if (
+            is_active is False
+            and inactive_seconds is not None
+            and inactive_seconds >= threshold_seconds
+        ):
             recovery_triggered = await self._recover_from_bar_inactivity(
                 inactive_seconds=inactive_seconds,
                 threshold_seconds=threshold_seconds,
