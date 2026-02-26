@@ -328,7 +328,7 @@
 ### C. 数据库与表结构
 
 1. 新建回测数据库：`algo_trader_backtest`
-2. 复用策略相关表 DDL（来源 `public/mariadb_init.sql`）：
+2. 复用策略相关表 DDL（来源 `data/mariadb_init.sql`，发布副本为 `public/mariadb_init.sql`）：
    - `strategies`
    - `strategy_risk_settings`
    - 与策略运行依赖的必要关联表

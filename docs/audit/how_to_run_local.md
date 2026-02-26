@@ -23,11 +23,20 @@ python scripts/env/generate_audit_service_env.py --overwrite
 ./scripts/run/backend.sh restart
 ```
 
+Docker 方式（含 collector）：
+
+```bash
+docker compose -f docker/docker-compose.yml up -d audit-service service-watchdog
+```
+
+说明：`audit-service` 容器启动时会检查 `config/audit_service.env`，缺失时自动生成。
+
 ## 3. 健康检查
 
 ```bash
 curl -sS http://127.0.0.1:8109/healthz
 curl -sS http://127.0.0.1:8110/watchdog/collect/healthz
+curl -sS http://127.0.0.1:8109/audit/collector/stats
 ```
 
 ## 4. 最小验收
@@ -45,3 +54,12 @@ curl -sS 'http://127.0.0.1:8109/audit/issues'
 
 - watchdog collector 队列：`logs/service_watchdog.collector.queue.jsonl`
 - audit service：`logs/audit_service/*`
+
+## 6. 页面操作指引（主前端 Audit 页）
+
+1. 打开 `http://127.0.0.1:5173`，进入 `Audit 分析` 页面。
+2. 使用顶部日期范围控件（默认当天）选择 `开始日期/结束日期`，点击“刷新数据”。
+3. 在 `Watchdog Collector` 卡片核对：
+   - `采集接口调用数`
+   - `接收事件 / 转发成功 / 转发失败 / 队列长度`
+4. 如漏斗为 0 且调用数持续增长，优先检查 `audit-service` 与 `watchdog` 连通和 `AUDIT_SERVICE_URL` 配置。

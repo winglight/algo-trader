@@ -1,7 +1,6 @@
 import pytest
 from unittest.mock import MagicMock, AsyncMock
-from fastapi import Request, HTTPException, status
-from starlette.datastructures import State
+from fastapi import Request, status
 from fastapi.responses import JSONResponse
 import json
 
@@ -54,14 +53,16 @@ async def test_resync_strategy_subscription_re_ensure_success():
         }
     )
     
-    # ensure returns success
-    mock_ensure_outcome = MagicMock()
-    mock_ensure_outcome.success = True
-    mock_coordinator.ensure = AsyncMock(return_value=mock_ensure_outcome)
+    # ensure_targets returns success
+    mock_coordinator.ensure_targets = AsyncMock(return_value=True)
 
-    # Setup derive_subscription_target
-    mock_demand = MagicMock(spec=StrategySubscriptionDemand)
-    mock_resources.derive_subscription_target.return_value = mock_demand
+    # Setup derive_subscription_targets
+    mock_primary_demand = MagicMock(spec=StrategySubscriptionDemand)
+    mock_secondary_demand = MagicMock(spec=StrategySubscriptionDemand)
+    mock_resources.derive_subscription_targets.return_value = (
+        mock_primary_demand,
+        mock_secondary_demand,
+    )
     
     # Setup _strategy_metadata_payload (private method access in routes)
     mock_resources._strategy_metadata_payload.return_value = {}
@@ -76,8 +77,12 @@ async def test_resync_strategy_subscription_re_ensure_success():
     mock_repository.get_record.assert_called_once_with(strategy_id)
     mock_coordinator.refresh_subscription_async.assert_called_once_with(strategy_name, timeout=2.0)
     mock_manager.get.assert_called_once_with(strategy_name)
-    mock_resources.derive_subscription_target.assert_called_once_with(mock_strategy)
-    mock_coordinator.ensure.assert_called_once()
+    mock_resources.derive_subscription_targets.assert_called_once_with(mock_strategy)
+    mock_coordinator.ensure_targets.assert_called_once_with(
+        strategy_name,
+        (mock_primary_demand, mock_secondary_demand),
+        metadata={},
+    )
 
 @pytest.mark.asyncio
 async def test_resync_strategy_subscription_re_ensure_failure():
@@ -118,14 +123,11 @@ async def test_resync_strategy_subscription_re_ensure_failure():
         }
     )
     
-    # ensure returns failure
-    mock_ensure_outcome = MagicMock()
-    mock_ensure_outcome.success = False
-    mock_ensure_outcome.message = "Ensure failed reason"
-    mock_coordinator.ensure = AsyncMock(return_value=mock_ensure_outcome)
+    # ensure_targets returns failure
+    mock_coordinator.ensure_targets = AsyncMock(return_value=False)
 
     mock_demand = MagicMock(spec=StrategySubscriptionDemand)
-    mock_resources.derive_subscription_target.return_value = mock_demand
+    mock_resources.derive_subscription_targets.return_value = (mock_demand,)
     mock_resources._strategy_metadata_payload.return_value = {}
 
     # Execute
@@ -137,7 +139,7 @@ async def test_resync_strategy_subscription_re_ensure_failure():
     content = json.loads(response.body)
     assert content["refreshed"] is False
     assert "Subscription coordinator declined refresh request" in content["message"]
-    assert "Ensure failed: Ensure failed reason" in content["message"]
+    assert "Ensure failed: subscription_reensure_failed" in content["message"]
 
 
 @pytest.mark.asyncio

@@ -75,3 +75,10 @@ SELECT COUNT(*) FROM algo_trader_backtest.backtest_orders;
 ./scripts/run/frontend_backtest.sh dev
 # open http://127.0.0.1:5188
 ```
+
+## 8. 页面操作指引（Backtest Frontend）
+
+1. 打开 `http://127.0.0.1:5188`，在运行面板填写策略名、symbols、周期、bar 数。
+2. 点击 `Run Backtest` 发起任务，确认返回 `run_id`。
+3. 在 `Runs` 列表选择目标 run，查看事件流与报告摘要。
+4. 在 `Compare` 区域输入多个 `run_id` 做指标对比，确认 best/worst 标记正确。

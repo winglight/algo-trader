@@ -225,6 +225,7 @@ class EventCollector:
 
         self._accepted = 0
         self._dropped = 0
+        self._request_count = 0
         self._forwarded = 0
         self._forward_failures = 0
         self._last_forward_at: str | None = None
@@ -370,6 +371,7 @@ class EventCollector:
         accepted = 0
         dropped = 0
         with self._lock:
+            self._request_count += 1
             for event in events:
                 normalised = self._normalise_event(event)
                 if normalised is None:
@@ -424,6 +426,7 @@ class EventCollector:
         with self._lock:
             return {
                 "queue_size": len(self._queue),
+                "request_count": self._request_count,
                 "accepted": self._accepted,
                 "dropped": self._dropped,
                 "forwarded": self._forwarded,

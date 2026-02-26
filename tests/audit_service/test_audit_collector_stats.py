@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from src.audit_service import api as audit_api
+from src.audit_service.application import create_app
+
+
+def test_collector_stats_endpoint_unconfigured() -> None:
+    app = create_app()
+    app.state.audit_collector_url = None
+
+    with TestClient(app) as client:
+        response = client.get("/audit/collector/stats")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["available"] is False
+        assert "configured" in (payload.get("detail") or "")
+
+
+def test_collector_stats_endpoint_success(monkeypatch) -> None:
+    monkeypatch.setenv("AUDIT_COLLECTOR_URL", "http://collector.test:8110")
+    monkeypatch.setenv("AUDIT_COLLECTOR_TIMEOUT_SECONDS", "1.5")
+    app = create_app()
+    def _fake_fetch(url: str, timeout_seconds: float) -> dict[str, object]:
+        assert timeout_seconds > 0
+        if url.endswith("/watchdog/collect/stats"):
+            return {
+                "request_count": 8,
+                "accepted": 64,
+                "dropped": 2,
+                "forwarded": 60,
+                "forward_failures": 1,
+                "queue_size": 3,
+                "restored": 4,
+                "last_forward_at": "2026-02-26T13:00:00Z",
+                "audit_ingest_url": "http://audit-service:8109/audit/events/ingest",
+            }
+        if url.endswith("/watchdog/collect/healthz"):
+            return {
+                "collector_enabled": True,
+            }
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(audit_api, "_fetch_json", _fake_fetch)
+
+    with TestClient(app) as client:
+        response = client.get("/audit/collector/stats")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["available"] is True
+        assert payload["collector_url"] == "http://collector.test:8110"
+        assert payload["request_count"] == 8
+        assert payload["accepted"] == 64
+        assert payload["forwarded"] == 60
+        assert payload["queue_size"] == 3
+        assert payload["collector_enabled"] is True

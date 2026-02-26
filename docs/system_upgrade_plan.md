@@ -62,7 +62,7 @@
 - `src/audit_service/analysis.py`：漏斗计算、异常规则（例如：订阅成功但 5 分钟内无 push、push 有但策略无 receive、signal 有但没有 order、order 有但 fill 为 0 等）；
 - `src/audit_service/ai.py`：调用现有统一 LLM 模块 `src/llm/service.py`，新增 audit 专用 prompt 模板（module 例如 `ops_audit` / `audit_review`），并把聚合后的统计数据与关键样本（错误摘要、代表性事件）打包发送到 AI。现有 LLM 模块已支持“模板存储在 config 表 + 文件兜底 + 请求日志落盘”。fileciteturn79file9L1-L1
 
-数据库变更（建议追加到 `public/mariadb_init.sql` 或单独 migration）：
+数据库变更（建议追加到 `data/mariadb_init.sql`，再同步到 `public/mariadb_init.sql`，或单独 migration）：
 
 - `audit_events`：核心事件表（只存关键事件）
 - `audit_rollups_daily`：按天按策略/阶段聚合的统计表（可由定时任务生成）
