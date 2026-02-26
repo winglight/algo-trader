@@ -18,6 +18,8 @@ class AuditServiceSettings:
     events_retention_limit: int = 200000
     max_ingest_batch: int = 1000
     ai_report_max_events: int = 5000
+    collector_url: str | None = None
+    collector_timeout_seconds: float = 2.0
 
 
 def _coerce_int(value: str | None, default: int) -> int:
@@ -33,10 +35,28 @@ def _coerce_int(value: str | None, default: int) -> int:
     return parsed if parsed > 0 else default
 
 
+def _coerce_float(value: str | None, default: float) -> float:
+    if value is None:
+        return default
+    text = value.strip()
+    if not text:
+        return default
+    try:
+        parsed = float(text)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
 def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditServiceSettings:
     env_map = dict(env or {})
     env_map.update(os.environ)
     defaults = AuditServiceSettings()
+    collector_url = (
+        env_map.get("AUDIT_COLLECTOR_URL")
+        or env_map.get("SERVICE_WATCHDOG_COLLECTOR_URL")
+        or ""
+    ).strip()
     return AuditServiceSettings(
         app_name=env_map.get("AUDIT_APP_NAME", defaults.app_name),
         version=env_map.get("AUDIT_APP_VERSION", defaults.version),
@@ -52,5 +72,10 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         ),
         ai_report_max_events=_coerce_int(
             env_map.get("AUDIT_AI_REPORT_MAX_EVENTS"), defaults.ai_report_max_events
+        ),
+        collector_url=collector_url or None,
+        collector_timeout_seconds=_coerce_float(
+            env_map.get("AUDIT_COLLECTOR_TIMEOUT_SECONDS"),
+            defaults.collector_timeout_seconds,
         ),
     )

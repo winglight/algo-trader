@@ -16,9 +16,12 @@ COPY config/*.env.example ./config/
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
 
+COPY docker/start_audit_service.sh ./docker/start_audit_service.sh
+RUN chmod +x ./docker/start_audit_service.sh
+
 ENV PYTHONPATH=/app/src \
     LOG_DIR=/app/logs
 
 EXPOSE 8109
 
-CMD ["uvicorn", "src.audit_service.main:app", "--host", "0.0.0.0", "--port", "8109"]
+CMD ["./docker/start_audit_service.sh"]

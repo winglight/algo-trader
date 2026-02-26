@@ -90,3 +90,19 @@ class AuditAiReport(BaseModel):
 class AuditAiReportsResponse(BaseModel):
     items: list[AuditAiReport] = Field(default_factory=list)
     total: int
+
+
+class AuditCollectorStatsResponse(BaseModel):
+    available: bool
+    collector_url: str | None = None
+    request_count: int = 0
+    accepted: int = 0
+    dropped: int = 0
+    forwarded: int = 0
+    forward_failures: int = 0
+    queue_size: int = 0
+    restored: int = 0
+    last_forward_at: str | None = None
+    collector_enabled: bool | None = None
+    audit_ingest_url: str | None = None
+    detail: str | None = None
