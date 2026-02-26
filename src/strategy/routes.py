@@ -13,7 +13,7 @@ from importlib import import_module
 from pathlib import Path
 import time
 from types import ModuleType
-from typing import Any, AsyncIterator, Iterable, Mapping, Optional
+from typing import Any, AsyncIterator, Iterable, Mapping, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -1911,6 +1911,324 @@ def _strategy_schedule_state(
     }
 
 
+def _normalise_strategy_key(value: Any) -> str | None:
+    normalised = normalize_strategy_identifier(value)
+    if normalised is not None:
+        return str(normalised)
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _canonical_symbol(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    token = value.strip().upper()
+    return token or None
+
+
+def _canonical_timeframe(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    token = value.strip().lower()
+    if not token:
+        return None
+    if token.startswith("bar_"):
+        token = token[4:]
+    return token or None
+
+
+def _resolve_mapping_entry(
+    payload: Mapping[str, Any] | None, candidates: Sequence[str]
+) -> tuple[str | None, Mapping[str, Any] | None]:
+    if not isinstance(payload, Mapping):
+        return None, None
+    for candidate in candidates:
+        if candidate in payload and isinstance(payload.get(candidate), Mapping):
+            return candidate, payload.get(candidate)  # type: ignore[return-value]
+    for raw_key, raw_value in payload.items():
+        if not isinstance(raw_value, Mapping):
+            continue
+        normalised_key = _normalise_strategy_key(raw_key)
+        if normalised_key and normalised_key in candidates:
+            return str(raw_key), raw_value
+    return None, None
+
+
+def _normalise_target_streams(value: Any) -> list[str]:
+    if isinstance(value, str):
+        token = value.strip().lower()
+        return [token] if token else []
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        streams: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                item = str(item)
+            token = item.strip().lower()
+            if token and token not in streams:
+                streams.append(token)
+        return streams
+    return []
+
+
+def _normalise_subscription_entries(value: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    entries: list[Mapping[str, Any]] = []
+    for item in value:
+        if isinstance(item, Mapping):
+            entries.append(item)
+    return entries
+
+
+def _build_runtime_market_data_view(
+    resources: StrategyServiceResources | None,
+    *,
+    record: StrategyRecord,
+    runtime_name: str,
+    strategy: BaseStrategy | None,
+) -> dict[str, Any] | None:
+    if resources is None:
+        return None
+    try:
+        snapshot = resources.get_latest_market_data_snapshot()
+    except Exception:
+        LOGGER.debug("Failed to fetch market-data snapshot from resources", exc_info=True)
+        return None
+    if not isinstance(snapshot, Mapping):
+        return None
+
+    candidate_keys: list[str] = []
+    for raw in (
+        record.id,
+        record.name,
+        runtime_name,
+        getattr(record, "title", None),
+        getattr(strategy, "identifier", None) if strategy is not None else None,
+        getattr(strategy, "name", None) if strategy is not None else None,
+    ):
+        key = _normalise_strategy_key(raw)
+        if key and key not in candidate_keys:
+            candidate_keys.append(key)
+    if not candidate_keys:
+        return None
+
+    strategies_payload = snapshot.get("strategies")
+    resolved_key, strategy_snapshot = _resolve_mapping_entry(
+        strategies_payload if isinstance(strategies_payload, Mapping) else None,
+        candidate_keys,
+    )
+    if strategy_snapshot is None:
+        return {
+            "strategy_id": record.id,
+            "name": runtime_name,
+            "resolved_key": candidate_keys[0],
+            "updated_at": snapshot.get("timestamp"),
+            "targets": [],
+            "health": {},
+        }
+
+    health_payload = snapshot.get("health")
+    _, health_snapshot = _resolve_mapping_entry(
+        health_payload if isinstance(health_payload, Mapping) else None,
+        candidate_keys,
+    )
+    health_snapshot = dict(health_snapshot or {})
+    missing_streams = _normalise_target_streams(health_snapshot.get("missing_streams"))
+
+    telemetry_payload = snapshot.get("telemetry")
+    _, telemetry_snapshot = _resolve_mapping_entry(
+        telemetry_payload if isinstance(telemetry_payload, Mapping) else None,
+        candidate_keys,
+    )
+    telemetry_snapshot = dict(telemetry_snapshot or {})
+    data_pushes = telemetry_snapshot.get("data_pushes")
+    data_push_mapping = (
+        dict(data_pushes) if isinstance(data_pushes, Mapping) else {}
+    )
+    data_push_fallback = (
+        dict(telemetry_snapshot.get("data_push"))
+        if isinstance(telemetry_snapshot.get("data_push"), Mapping)
+        else {}
+    )
+
+    subscription_entries = _normalise_subscription_entries(snapshot.get("subscriptions"))
+
+    raw_targets = strategy_snapshot.get("targets")
+    targets_payload: list[Mapping[str, Any]] = []
+    if isinstance(raw_targets, list):
+        for item in raw_targets:
+            if isinstance(item, Mapping):
+                targets_payload.append(item)
+    if not targets_payload:
+        fallback_targets: list[dict[str, Any]] = []
+        primary_symbol = strategy_snapshot.get("primary_symbol") or strategy_snapshot.get("symbol")
+        primary_timeframe = strategy_snapshot.get("primary_timeframe") or strategy_snapshot.get(
+            "timeframe"
+        )
+        if primary_symbol is not None:
+            fallback_targets.append(
+                {
+                    "role": "primary",
+                    "symbol": primary_symbol,
+                    "timeframe": primary_timeframe,
+                    "streams": strategy_snapshot.get("streams"),
+                    "channels": strategy_snapshot.get("channels"),
+                    "active": strategy_snapshot.get("active"),
+                }
+            )
+        secondary_symbol = strategy_snapshot.get("secondary_symbol")
+        secondary_timeframe = strategy_snapshot.get("secondary_timeframe")
+        if secondary_symbol is not None:
+            fallback_targets.append(
+                {
+                    "role": "secondary",
+                    "symbol": secondary_symbol,
+                    "timeframe": secondary_timeframe,
+                    "streams": ["bar"],
+                    "channels": {},
+                    "active": strategy_snapshot.get("active"),
+                }
+            )
+        targets_payload = fallback_targets
+
+    now_utc = datetime.now(timezone.utc)
+    targets: list[dict[str, Any]] = []
+    for index, target_entry in enumerate(targets_payload):
+        role_value = target_entry.get("role")
+        role = (
+            role_value.strip().lower()
+            if isinstance(role_value, str) and role_value.strip()
+            else ("primary" if index == 0 else f"secondary_{index}")
+        )
+        symbol = _canonical_symbol(target_entry.get("symbol"))
+        timeframe_raw = target_entry.get("timeframe")
+        timeframe = timeframe_raw.strip() if isinstance(timeframe_raw, str) else (
+            str(timeframe_raw) if timeframe_raw is not None else None
+        )
+        timeframe_key = _canonical_timeframe(timeframe)
+        streams = _normalise_target_streams(target_entry.get("streams"))
+        channels = (
+            dict(target_entry.get("channels"))
+            if isinstance(target_entry.get("channels"), Mapping)
+            else {}
+        )
+        active = bool(target_entry.get("active", True))
+
+        matched_subscription: Mapping[str, Any] | None = None
+        for subscription in subscription_entries:
+            subscription_symbol = _canonical_symbol(subscription.get("symbol"))
+            if symbol and subscription_symbol and symbol != subscription_symbol:
+                continue
+            subscription_timeframe = _canonical_timeframe(
+                subscription.get("timeframe") or subscription.get("interval")
+            )
+            if timeframe_key and subscription_timeframe and timeframe_key != subscription_timeframe:
+                continue
+            matched_subscription = subscription
+            break
+
+        symbol_data_push: Mapping[str, Any] | None = None
+        if symbol:
+            push_candidate = data_push_mapping.get(symbol)
+            if isinstance(push_candidate, Mapping):
+                symbol_data_push = push_candidate
+            else:
+                for push_entry in data_push_mapping.values():
+                    if not isinstance(push_entry, Mapping):
+                        continue
+                    push_symbol = _canonical_symbol(push_entry.get("symbol"))
+                    if push_symbol == symbol:
+                        symbol_data_push = push_entry
+                        break
+        if symbol_data_push is None and data_push_fallback:
+            fallback_symbol = _canonical_symbol(data_push_fallback.get("symbol"))
+            if symbol is None or fallback_symbol == symbol:
+                symbol_data_push = data_push_fallback
+
+        refreshed_at = None
+        last_data_timestamp = None
+        if isinstance(symbol_data_push, Mapping):
+            refreshed_at = (
+                symbol_data_push.get("last_event_timestamp")
+                or symbol_data_push.get("status_cause_at")
+                or symbol_data_push.get("last_data_timestamp")
+            )
+            last_data_timestamp = symbol_data_push.get("last_data_timestamp")
+
+        subscribed_at = None
+        subscription_id = None
+        subscription_streams: list[str] = []
+        if isinstance(matched_subscription, Mapping):
+            subscribed_at = (
+                matched_subscription.get("started_at")
+                or matched_subscription.get("subscribed_at")
+                or matched_subscription.get("created_at")
+            )
+            if refreshed_at is None:
+                refreshed_at = (
+                    matched_subscription.get("refreshed_at")
+                    or matched_subscription.get("updated_at")
+                )
+            subscription_id = matched_subscription.get("subscription_id")
+            subscription_streams = _normalise_target_streams(
+                matched_subscription.get("streams")
+            )
+
+        if refreshed_at is None:
+            refreshed_at = health_snapshot.get("last_refresh_at")
+
+        staleness_seconds: float | None = None
+        for timestamp_value in (last_data_timestamp, refreshed_at):
+            parsed = _parse_iso_timestamp(timestamp_value)
+            if parsed is None:
+                continue
+            staleness_seconds = max(0.0, (now_utc - parsed).total_seconds())
+            break
+
+        unresolved_streams = [
+            stream
+            for stream in streams
+            if stream in missing_streams
+        ] if streams else list(missing_streams)
+
+        targets.append(
+            {
+                "role": role,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "streams": streams,
+                "channels": channels,
+                "active": active,
+                "subscription_id": subscription_id,
+                "subscription_streams": subscription_streams,
+                "subscribed_at": subscribed_at,
+                "refreshed_at": refreshed_at,
+                "last_data_timestamp": last_data_timestamp,
+                "staleness_seconds": staleness_seconds,
+                "missing_streams": unresolved_streams,
+                "last_failure_reason": health_snapshot.get("last_failure_reason"),
+            }
+        )
+
+    return {
+        "strategy_id": record.id,
+        "name": runtime_name,
+        "resolved_key": resolved_key or candidate_keys[0],
+        "updated_at": snapshot.get("timestamp"),
+        "targets": targets,
+        "health": health_snapshot,
+    }
+
+
 async def _persist_registered_strategy(
     manager: StrategyManager,
     runner: StrategyRunner,
@@ -3281,6 +3599,19 @@ async def get_strategy_runtime(
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
     resources = _get_resources(request)
+    market_data_view = _build_runtime_market_data_view(
+        resources,
+        record=record,
+        runtime_name=runtime_name,
+        strategy=strategy,
+    )
+    if market_data_view is not None:
+        runtime_data["market_data"] = market_data_view
+        result["market_data"] = market_data_view
+        targets_payload = market_data_view.get("targets")
+        if isinstance(targets_payload, list):
+            snapshot_payload.setdefault("targets", targets_payload)
+        snapshot_payload.setdefault("market_data", market_data_view)
     guardrail_snapshot: Mapping[str, Any] | None = None
     if strategy is not None and resources is not None:
         guardrails = getattr(resources, "guardrails", None)
@@ -3343,6 +3674,73 @@ async def get_strategy_runtime(
         result["runtime_snapshot"] = runtime_snapshot_payload
 
     return result
+
+
+@router.get(
+    "/market-data/snapshot",
+    summary="Fetch strategy market-data subscription snapshot",
+)
+async def get_market_data_snapshot(request: Request) -> dict[str, Any]:
+    resources = _get_resources(request)
+    if resources is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy resources unavailable",
+        )
+    snapshot = resources.get_latest_market_data_snapshot()
+    if not isinstance(snapshot, Mapping):
+        return {
+            "updated_at": None,
+            "timestamp": None,
+            "subscriptions": [],
+            "strategies": {},
+            "health": {},
+            "metrics": {},
+        }
+    payload = dict(snapshot)
+    payload.setdefault("updated_at", payload.get("timestamp"))
+    return payload
+
+
+@router.get(
+    "/{strategy_id:int}/market-data/targets",
+    summary="Fetch runtime market-data targets for strategy",
+)
+async def get_strategy_market_data_targets(
+    strategy_id: int,
+    request: Request,
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    manager = _get_manager(request)
+    resources = _get_resources(request)
+    if resources is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy resources unavailable",
+        )
+
+    record = await _require_strategy_record(repository, strategy_id)
+    runtime_name = record.name
+    try:
+        strategy = manager.get(runtime_name)
+    except StrategyRegistrationError:
+        strategy = None
+
+    payload = _build_runtime_market_data_view(
+        resources,
+        record=record,
+        runtime_name=runtime_name,
+        strategy=strategy,
+    )
+    if payload is None:
+        return {
+            "strategy_id": strategy_id,
+            "name": runtime_name,
+            "updated_at": None,
+            "targets": [],
+            "health": {},
+        }
+    return payload
 
 
 @router.get("/{strategy_id:int}/performance", summary="Fetch strategy performance summary")

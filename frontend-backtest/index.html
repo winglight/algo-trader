@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Algo Trader Backtest Console</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="layout">
+      <header class="hero">
+        <h1>Backtest Console</h1>
+        <p>独立回测前端，面向 backtest-service。</p>
+      </header>
+
+      <section class="panel">
+        <h2>连接设置</h2>
+        <div class="form-grid">
+          <label>
+            API Base URL
+            <input id="apiBase" type="text" value="http://127.0.0.1:8108" />
+          </label>
+          <button id="pingBtn" type="button">健康检查</button>
+        </div>
+        <pre id="pingResult" class="output"></pre>
+      </section>
+
+      <section class="panel">
+        <h2>启动回测</h2>
+        <form id="runForm" class="form-grid">
+          <label>
+            策略名
+            <input name="strategy_name" type="text" value="PairMnqNvda" required />
+          </label>
+          <label>
+            Symbols(逗号分隔)
+            <input name="symbols" type="text" value="MNQ,NVDA" required />
+          </label>
+          <label>
+            Timeframe
+            <input name="timeframe" type="text" value="1m" />
+          </label>
+          <label>
+            Bar Count
+            <input name="bar_count" type="number" min="10" max="5000" value="240" />
+          </label>
+          <label>
+            Exit Profile
+            <input name="exit_profile" type="text" value="fixed_rr" />
+          </label>
+          <button type="submit">启动</button>
+        </form>
+        <pre id="runResult" class="output"></pre>
+      </section>
+
+      <section class="panel">
+        <div class="toolbar">
+          <h2>运行列表</h2>
+          <button id="refreshRunsBtn" type="button">刷新</button>
+          <button id="compareBtn" type="button">对比选中 Run</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>选择</th>
+              <th>Run ID</th>
+              <th>策略</th>
+              <th>Symbols</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="runsBody"></tbody>
+        </table>
+      </section>
+
+      <section class="grid-two">
+        <section class="panel">
+          <h2>报告</h2>
+          <pre id="reportResult" class="output"></pre>
+        </section>
+        <section class="panel">
+          <h2>事件</h2>
+          <pre id="eventsResult" class="output"></pre>
+        </section>
+      </section>
+
+      <section class="panel">
+        <h2>对比结果</h2>
+        <pre id="compareResult" class="output"></pre>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

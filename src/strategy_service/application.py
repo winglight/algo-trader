@@ -18,6 +18,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_middleware import install_audit_http_middleware
 from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     RetryPolicy,
@@ -490,6 +492,7 @@ def create_app(
     """Create and configure the Strategy FastAPI application."""
 
     settings = settings or load_strategy_service_settings()
+    audit_reporter = build_audit_reporter_from_env(os.environ, service="strategy")
     provided_resources = resources
     resources = resources or StrategyServiceResources()
 
@@ -592,6 +595,9 @@ def create_app(
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
+        if audit_reporter is not None:
+            await audit_reporter.start()
+        app.state.audit_reporter = audit_reporter
         
         LOGGER.warning("DEBUG_LIFESPAN: Logging setup complete")
         LOGGER.warning(
@@ -2064,6 +2070,9 @@ def create_app(
                 await resources.redis_manager.close()
             if resources.orders_client is not None:
                 await resources.orders_client.aclose()
+            if audit_reporter is not None:
+                await audit_reporter.aclose()
+            app.state.audit_reporter = None
 
     app = FastAPI(
         title=settings.app_name,
@@ -2079,6 +2088,7 @@ def create_app(
     app.state.resources = resources
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
+    install_audit_http_middleware(app, service="strategy", reporter=audit_reporter)
 
     # Configure CORS: when '*' is used together with credentials, browsers may reject
     # responses that include 'Access-Control-Allow-Origin: *' and 'Allow-Credentials: true'.

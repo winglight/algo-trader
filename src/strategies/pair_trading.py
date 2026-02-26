@@ -6,6 +6,11 @@ from statistics import mean
 from typing import Any, Deque, Mapping
 
 from src.common.market_data.aggregation import normalize_interval_token
+from src.common.symbols import (
+    build_symbol_aliases,
+    normalize_symbol_token,
+    symbols_match,
+)
 from src.common.orders import OrderSide
 from src.strategies.templates import StrategySignal, StrategyTemplate
 
@@ -101,8 +106,10 @@ class PairTradingStrategy(StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        self.symbol = (self.symbol or "MNQ").upper()
-        self.symbol2 = (self.symbol2 or "NVDA").upper()
+        self.symbol = normalize_symbol_token(self.symbol or "MNQ") or "MNQ"
+        self.symbol2 = normalize_symbol_token(self.symbol2 or "NVDA") or "NVDA"
+        self._primary_aliases = set(build_symbol_aliases(self.symbol))
+        self._secondary_aliases = set(build_symbol_aliases(self.symbol2))
         if not getattr(self, "interval", None):
             self.interval = "1m"
         if not getattr(self, "interval2", None):
@@ -253,6 +260,42 @@ class PairTradingStrategy(StrategyTemplate):
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to set telemetry phase status")
 
+    def _emit_pair_event(
+        self,
+        event: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload = dict(details or {})
+        payload.setdefault("event", event)
+        self._telemetry_log_event(event, details=payload, level=level, tone=tone)
+        log_level = str(level or "INFO").strip().upper()
+        logger_method = getattr(self.logger, log_level.lower(), self.logger.info)
+        try:
+            logger_method(
+                event,
+                extra={
+                    "event": event,
+                    "pair_symbol": self.symbol,
+                    "pair_symbol_secondary": self.symbol2,
+                    **payload,
+                },
+            )
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to emit pair strategy event")
+
+    def _resolve_event_symbol(self, raw_symbol: str) -> tuple[str | None, str | None]:
+        normalized = normalize_symbol_token(raw_symbol)
+        if not normalized:
+            return None, None
+        if normalized in self._primary_aliases or symbols_match(normalized, self.symbol):
+            return self.symbol, "primary"
+        if normalized in self._secondary_aliases or symbols_match(normalized, self.symbol2):
+            return self.symbol2, "secondary"
+        return normalized, None
+
     def _telemetry_update_phase_metrics(
         self,
         phase: str,
@@ -279,18 +322,76 @@ class PairTradingStrategy(StrategyTemplate):
             self.logger.exception("Failed to update telemetry metrics")
 
     async def on_market_event(self, event: Mapping[str, Any]) -> None:
-        bar, symbol, interval = self._extract_bar_payload(event)
-        if bar is None or symbol is None:
+        bar, raw_symbol, interval = self._extract_bar_payload(event)
+        if bar is None:
+            self._emit_pair_event(
+                "pair.market_event.ignored",
+                level="WARNING",
+                tone="warning",
+                details={"reason": "unknown_event_type"},
+            )
             return
 
-        symbol = symbol.upper()
-        if symbol not in {self.symbol, self.symbol2}:
+        if raw_symbol is None:
+            self._emit_pair_event(
+                "pair.market_event.ignored",
+                level="WARNING",
+                tone="warning",
+                details={"reason": "missing_symbol"},
+            )
+            return
+        symbol, leg = self._resolve_event_symbol(raw_symbol)
+        self._emit_pair_event(
+            "pair.market_event.received",
+            details={
+                "raw_symbol": raw_symbol,
+                "normalized_symbol": symbol,
+                "matched_leg": leg,
+                "interval": interval,
+            },
+        )
+        if symbol is None or leg is None:
+            self._emit_pair_event(
+                "pair.market_event.ignored",
+                level="WARNING",
+                tone="warning",
+                details={
+                    "reason": "symbol_mismatch",
+                    "raw_symbol": raw_symbol,
+                    "normalized_symbol": symbol,
+                    "interval": interval,
+                },
+            )
             return
         if not self._interval_allowed(symbol, interval):
+            self._emit_pair_event(
+                "pair.market_event.ignored",
+                level="WARNING",
+                tone="warning",
+                details={
+                    "reason": "interval_disallowed",
+                    "symbol": symbol,
+                    "interval": interval,
+                    "allowed_primary": list(self.intervals or [self.interval]),
+                    "allowed_secondary": list(self.intervals2 or [self.interval2]),
+                },
+            )
             return
 
         open_price, close_price = self._extract_bar_prices(bar)
         if open_price is None or close_price is None:
+            self._emit_pair_event(
+                "pair.market_event.ignored",
+                level="WARNING",
+                tone="warning",
+                details={
+                    "reason": "missing_price",
+                    "symbol": symbol,
+                    "interval": interval,
+                    "open": bar.get("open"),
+                    "close": bar.get("close"),
+                },
+            )
             return
 
         phase_details = self._telemetry_details(interval=interval)
@@ -328,6 +429,19 @@ class PairTradingStrategy(StrategyTemplate):
         self._telemetry_log_event("Pair trading bar received", details=bar_details)
 
         if self.symbol not in self._latest_bars or self.symbol2 not in self._latest_bars:
+            self._emit_pair_event(
+                "pair.market_event.waiting_for_peer",
+                level="INFO",
+                tone="warning",
+                details={
+                    "received_symbol": symbol,
+                    "interval": interval,
+                    "has_primary": self.symbol in self._latest_bars,
+                    "has_secondary": self.symbol2 in self._latest_bars,
+                    "primary_last_ts": self._latest_bars.get(self.symbol, {}).get("timestamp"),
+                    "secondary_last_ts": self._latest_bars.get(self.symbol2, {}).get("timestamp"),
+                },
+            )
             return
 
         primary = self._latest_bars[self.symbol]
@@ -359,6 +473,17 @@ class PairTradingStrategy(StrategyTemplate):
             },
         )
         self._telemetry_log_event("Pair trading spread computed", details=spread_details)
+        self._emit_pair_event(
+            "pair.spread.computed",
+            details={
+                "interval": interval,
+                "spread": spread,
+                "primary_return": primary_return,
+                "secondary_return": secondary_return,
+                "history_size": len(self._spread_history),
+                "lookback": self.lookback,
+            },
+        )
         self._telemetry_log_processing_step(
             step="spread_history_ready",
             metric=len(self._spread_history),
@@ -492,7 +617,7 @@ class PairTradingStrategy(StrategyTemplate):
             or event.get("timeframe")
         )
         if isinstance(symbol, str):
-            symbol = symbol.strip().upper() or None
+            symbol = symbol.strip() or None
         else:
             symbol = None
         interval_token = normalize_interval_token(interval) if interval else None
@@ -565,6 +690,20 @@ class PairTradingStrategy(StrategyTemplate):
             },
         )
         if self.produce_signal(signal):
+            self._emit_pair_event(
+                "pair.signal.generated",
+                level="INFO",
+                tone="success",
+                details={
+                    "side": side,
+                    "quantity": quantity,
+                    "reason": "pair-spread-entry",
+                    "spread": spread,
+                    "average_spread": average_spread,
+                    "deviation": deviation,
+                    "threshold": float(getattr(self, "spread_threshold", 0.0) or 0.0),
+                },
+            )
             self.logger.info(
                 "Pair trading entry signal",
                 extra={
@@ -597,6 +736,28 @@ class PairTradingStrategy(StrategyTemplate):
                 status_reason="Entry order signal queued",
                 status_details=details,
             )
+            self._emit_pair_event(
+                "pair.order.submitted",
+                level="INFO",
+                tone="success",
+                details={
+                    "side": side,
+                    "quantity": quantity,
+                    "reason": "pair-spread-entry",
+                },
+            )
+            return
+        self._emit_pair_event(
+            "pair.order.blocked_by_risk",
+            level="WARNING",
+            tone="warning",
+            details={
+                "side": side,
+                "quantity": quantity,
+                "reason": "pair-spread-entry",
+                "blocked_by": "signal_guard",
+            },
+        )
 
     def _enqueue_exit_signal(
         self,
@@ -641,6 +802,19 @@ class PairTradingStrategy(StrategyTemplate):
             },
         )
         if self.produce_signal(signal, is_exit_like=True):
+            self._emit_pair_event(
+                "pair.signal.generated",
+                level="INFO",
+                tone="success",
+                details={
+                    "side": side,
+                    "quantity": max(1, int(abs(self._position))),
+                    "reason": "pair-spread-exit",
+                    "spread": spread,
+                    "average_spread": average_spread,
+                    "deviation": deviation,
+                },
+            )
             self.logger.info(
                 "Pair trading exit signal",
                 extra={
@@ -671,6 +845,28 @@ class PairTradingStrategy(StrategyTemplate):
                 status_reason="Exit order signal queued",
                 status_details=details,
             )
+            self._emit_pair_event(
+                "pair.order.submitted",
+                level="INFO",
+                tone="success",
+                details={
+                    "side": side,
+                    "quantity": max(1, int(abs(self._position))),
+                    "reason": "pair-spread-exit",
+                },
+            )
+            return
+        self._emit_pair_event(
+            "pair.order.blocked_by_risk",
+            level="WARNING",
+            tone="warning",
+            details={
+                "side": side,
+                "quantity": max(1, int(abs(self._position))),
+                "reason": "pair-spread-exit",
+                "blocked_by": "signal_guard",
+            },
+        )
 
     def _enqueue_reduce_signal(
         self,
@@ -715,6 +911,19 @@ class PairTradingStrategy(StrategyTemplate):
             },
         )
         if self.produce_signal(signal, is_exit_like=True):
+            self._emit_pair_event(
+                "pair.signal.generated",
+                level="INFO",
+                tone="success",
+                details={
+                    "side": side,
+                    "quantity": reduce_quantity,
+                    "reason": "pair-spread-reduce",
+                    "spread": spread,
+                    "average_spread": average_spread,
+                    "deviation": deviation,
+                },
+            )
             self.logger.info(
                 "Pair trading reduce signal",
                 extra={
@@ -746,5 +955,26 @@ class PairTradingStrategy(StrategyTemplate):
                 status_reason="Reduce order signal queued",
                 status_details=details,
             )
+            self._emit_pair_event(
+                "pair.order.submitted",
+                level="INFO",
+                tone="success",
+                details={
+                    "side": side,
+                    "quantity": reduce_quantity,
+                    "reason": "pair-spread-reduce",
+                },
+            )
             return True
+        self._emit_pair_event(
+            "pair.order.blocked_by_risk",
+            level="WARNING",
+            tone="warning",
+            details={
+                "side": side,
+                "quantity": reduce_quantity,
+                "reason": "pair-spread-reduce",
+                "blocked_by": "signal_guard",
+            },
+        )
         return False

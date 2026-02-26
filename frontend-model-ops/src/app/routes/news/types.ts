@@ -55,6 +55,7 @@ export interface NewsOverviewResponse {
   top_headlines: NewsHeadlineSummary[];
   recent_signals: SentimentSignalSummary[];
   pending_training_jobs: number;
+  label_distribution?: { label: string; count: number; ratio: number }[];
 }
 
 export interface PredictionSignal {
@@ -83,4 +84,58 @@ export interface CreatedTrainingJob {
   notes?: string | null;
   hyperparameters?: Record<string, unknown> | null;
   source: string;
+}
+
+export interface NewsSourceRuntimeStatus {
+  last_run_at?: string | null;
+  last_success_at?: string | null;
+  last_error?: string | null;
+  last_error_class?: string | null;
+  last_items_count: number;
+  last_ingested_count: number;
+  last_latency_ms: number;
+  avg_latency_ms: number;
+  total_runs: number;
+  total_errors: number;
+  empty_runs: number;
+  healthy: boolean;
+}
+
+export interface NewsSourceConfig {
+  source_id: string;
+  type: string;
+  enabled: boolean;
+  schedule: Record<string, unknown>;
+  params: Record<string, unknown>;
+  runtime_status: NewsSourceRuntimeStatus;
+  interval_seconds: number;
+  name?: string | null;
+}
+
+export interface NewsSourcesResponse {
+  sources: NewsSourceConfig[];
+}
+
+export interface NewsSourceTestSample {
+  source: string;
+  title: string;
+  summary: string;
+  symbols: string[];
+  sentiment: number;
+  published_at: string;
+}
+
+export interface NewsSourceTestResponse {
+  source_id: string;
+  source_type: string;
+  status: 'success' | 'empty' | 'error';
+  message: string;
+  fetched_count: number;
+  ingested_count: number;
+  latency_ms: number;
+  error_class?: string | null;
+  error_message?: string | null;
+  diagnostics: Record<string, unknown>;
+  runtime_status: NewsSourceRuntimeStatus;
+  samples: NewsSourceTestSample[];
 }

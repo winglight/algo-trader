@@ -32,6 +32,7 @@ from src.llm import (
 )
 from .news_llm import NEWS_LLM_MODULE, NewsLlmConfigStore, NewsLlmPayloadBuilder
 from .schemas import ModelMetadata, NewsItem
+from .sources import NewsSourceRegistry
 from .trade_signal_repository import NewsTradeSignalRepository
 
 
@@ -151,6 +152,7 @@ class _Container:
     llm_prompt_template_store: LlmPromptTemplateStore
     llm_log_store: LlmLogStore
     llm_service: LlmService
+    source_registry: NewsSourceRegistry
 
 
 _SYMBOL_ROOT_PATTERN = re.compile(r"^[A-Z]+")
@@ -191,6 +193,7 @@ def _create_container() -> _Container:
     backend = InMemorySignalBackend()
     repository = InMemoryNewsRepository(settings.default_model_version)
     ingestor = NewsIngestor(repository, settings.ingestion)
+    source_registry = NewsSourceRegistry(ingestor, settings.ingestion.sources)
     model_root = Path(settings.model_registry_path)
     model_root.mkdir(parents=True, exist_ok=True)
 
@@ -260,6 +263,7 @@ def _create_container() -> _Container:
         llm_prompt_template_store=llm_prompt_template_store,
         llm_log_store=llm_log_store,
         llm_service=llm_service,
+        source_registry=source_registry,
     )
 
 
@@ -341,6 +345,10 @@ def get_llm_service() -> LlmService:
     return _create_container().llm_service
 
 
+def get_source_registry() -> NewsSourceRegistry:
+    return _create_container().source_registry
+
+
 def get_trade_signal_repository(request: Request) -> NewsTradeSignalRepository | None:
     return getattr(request.app.state, "trade_signal_repository", None)
 
@@ -358,6 +366,7 @@ LlmProviderConfigStoreDependency = Depends(get_llm_provider_config_store)
 LlmPromptTemplateStoreDependency = Depends(get_llm_prompt_template_store)
 LlmLogStoreDependency = Depends(get_llm_log_store)
 LlmServiceDependency = Depends(get_llm_service)
+SourceRegistryDependency = Depends(get_source_registry)
 TradeSignalRepositoryDependency = Depends(get_trade_signal_repository)
 
 
@@ -378,6 +387,7 @@ __all__ = [
     "get_llm_prompt_template_store",
     "get_llm_log_store",
     "get_llm_service",
+    "get_source_registry",
     "get_trade_signal_repository",
     "reset_container_for_tests",
     "SettingsDependency",
@@ -393,6 +403,7 @@ __all__ = [
     "LlmPromptTemplateStoreDependency",
     "LlmLogStoreDependency",
     "LlmServiceDependency",
+    "SourceRegistryDependency",
     "TradeSignalRepositoryDependency",
     "InMemoryNewsRepository",
 ]

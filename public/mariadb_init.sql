@@ -596,3 +596,177 @@ CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     CONSTRAINT uq_strategy_risk_settings_strategy_ref_id UNIQUE KEY (strategy_ref_id),
     CONSTRAINT fk_strategy_risk_settings_strategy FOREIGN KEY (strategy_ref_id) REFERENCES strategies (id)
 );
+
+-- =========================================================
+-- Audit service tables (main/live schema)
+-- =========================================================
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    event_id VARCHAR(64) NOT NULL,
+    event_time DATETIME NOT NULL,
+    event_name VARCHAR(191) NOT NULL,
+    service VARCHAR(64) NOT NULL,
+    stage VARCHAR(64) NOT NULL,
+    level VARCHAR(16) NOT NULL DEFAULT 'info',
+    correlation_id VARCHAR(128) NULL,
+    strategy_id VARCHAR(128) NULL,
+    symbols_json JSON NULL,
+    client_id VARCHAR(128) NULL,
+    session_id VARCHAR(128) NULL,
+    params_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_audit_events_event_id UNIQUE KEY (event_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_rollups_daily (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    rollup_date DATE NOT NULL,
+    service VARCHAR(64) NOT NULL,
+    stage VARCHAR(64) NOT NULL,
+    strategy_id VARCHAR(128) NULL,
+    total_events INT NOT NULL DEFAULT 0,
+    error_events INT NOT NULL DEFAULT 0,
+    warn_events INT NOT NULL DEFAULT 0,
+    conversion_rate DOUBLE NULL,
+    metrics_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS audit_issues (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    issue_key VARCHAR(191) NOT NULL,
+    issue_type VARCHAR(64) NOT NULL,
+    severity VARCHAR(16) NOT NULL DEFAULT 'warn',
+    stage VARCHAR(64) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'open',
+    title VARCHAR(255) NOT NULL,
+    description TEXT NULL,
+    strategy_id VARCHAR(128) NULL,
+    correlation_id VARCHAR(128) NULL,
+    payload_json JSON NULL,
+    detected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    resolved_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_audit_issues_issue_key UNIQUE KEY (issue_key)
+);
+
+CREATE TABLE IF NOT EXISTS audit_ai_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    report_id VARCHAR(64) NOT NULL,
+    from_time DATETIME NULL,
+    to_time DATETIME NULL,
+    strategy_id VARCHAR(128) NULL,
+    summary TEXT NULL,
+    suggestions_json JSON NULL,
+    payload_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_audit_ai_reports_report_id UNIQUE KEY (report_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_config_changes (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    service VARCHAR(64) NOT NULL,
+    config_key VARCHAR(191) NOT NULL,
+    old_value_json JSON NULL,
+    new_value_json JSON NULL,
+    changed_by VARCHAR(128) NULL,
+    changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    correlation_id VARCHAR(128) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- =========================================================
+-- Backtest isolated schema and tables
+-- =========================================================
+
+CREATE DATABASE IF NOT EXISTS algo_trader_backtest CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+SET @live_schema := DATABASE();
+SET @copy_strategies_sql := CONCAT(
+    'CREATE TABLE IF NOT EXISTS algo_trader_backtest.strategies LIKE ',
+    @live_schema,
+    '.strategies'
+);
+PREPARE stmt FROM @copy_strategies_sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @copy_risk_sql := CONCAT(
+    'CREATE TABLE IF NOT EXISTS algo_trader_backtest.strategy_risk_settings LIKE ',
+    @live_schema,
+    '.strategy_risk_settings'
+);
+PREPARE stmt FROM @copy_risk_sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL,
+    strategy_id BIGINT UNSIGNED NULL,
+    strategy_name VARCHAR(191) NOT NULL,
+    symbols_json JSON NULL,
+    timeframe VARCHAR(32) NULL,
+    start_time DATETIME NULL,
+    end_time DATETIME NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'running',
+    config_json JSON NULL,
+    report_json JSON NULL,
+    started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_backtest_runs_run_id UNIQUE KEY (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_run_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL,
+    event_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    stage VARCHAR(64) NOT NULL,
+    event_name VARCHAR(128) NOT NULL,
+    level VARCHAR(16) NOT NULL DEFAULT 'info',
+    message TEXT NULL,
+    payload_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_orders (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(64) NULL,
+    order_id VARCHAR(64) NULL,
+    symbol VARCHAR(32) NOT NULL,
+    side VARCHAR(16) NOT NULL,
+    quantity DECIMAL(18,6) NOT NULL,
+    order_type VARCHAR(16) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    filled_quantity DECIMAL(18,6) NOT NULL DEFAULT 0,
+    avg_fill_price DECIMAL(18,6) NULL,
+    strategy_name VARCHAR(191) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_fills (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(64) NULL,
+    backtest_order_id BIGINT UNSIGNED NULL,
+    symbol VARCHAR(32) NOT NULL,
+    side VARCHAR(16) NOT NULL,
+    quantity DECIMAL(18,6) NOT NULL,
+    fill_price DECIMAL(18,6) NOT NULL,
+    fill_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL,
+    report_json JSON NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_backtest_reports_run_id UNIQUE KEY (run_id)
+);

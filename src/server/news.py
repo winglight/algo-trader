@@ -38,6 +38,13 @@ __all__ = [
     "NewsLlmLogsResponse",
     "NewsLlmSignalEntry",
     "NewsLlmSignalsResponse",
+    "NewsSourceRuntimeStatusPayload",
+    "NewsSourcePayload",
+    "NewsSourcesResponsePayload",
+    "NewsSourcesUpdateRequestPayload",
+    "NewsSourceTestRequestPayload",
+    "NewsSourceTestSamplePayload",
+    "NewsSourceTestResponsePayload",
 ]
 
 
@@ -242,6 +249,119 @@ class NewsOverviewResponse(BaseModel):
     label_distribution: Sequence[LabelDistributionEntry] = Field(
         default_factory=list, alias="label_distribution"
     )
+
+
+class NewsSourceRuntimeStatusPayload(BaseModel):
+    """Runtime status snapshot for one source."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    last_run_at: str | None = Field(default=None, alias="last_run_at")
+    last_success_at: str | None = Field(default=None, alias="last_success_at")
+    last_error: str | None = Field(default=None, alias="last_error")
+    last_error_class: str | None = Field(default=None, alias="last_error_class")
+    last_items_count: int = Field(default=0, alias="last_items_count")
+    last_ingested_count: int = Field(default=0, alias="last_ingested_count")
+    last_latency_ms: float = Field(default=0.0, alias="last_latency_ms")
+    avg_latency_ms: float = Field(default=0.0, alias="avg_latency_ms")
+    total_runs: int = Field(default=0, alias="total_runs")
+    total_errors: int = Field(default=0, alias="total_errors")
+    empty_runs: int = Field(default=0, alias="empty_runs")
+    healthy: bool = True
+
+
+class NewsSourcePayload(BaseModel):
+    """Managed source configuration payload."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    source_id: str = Field(alias="source_id")
+    type: str = "mock"
+    enabled: bool = True
+    schedule: Mapping[str, Any] = Field(default_factory=dict)
+    params: Mapping[str, Any] = Field(default_factory=dict)
+    runtime_status: NewsSourceRuntimeStatusPayload = Field(
+        default_factory=NewsSourceRuntimeStatusPayload,
+        alias="runtime_status",
+    )
+    interval_seconds: int = Field(default=300, alias="interval_seconds")
+    name: str | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(by_alias=True, exclude_none=True)
+        payload["runtime_status"] = self.runtime_status.model_dump(
+            by_alias=True, exclude_none=True
+        )
+        return payload
+
+
+class NewsSourcesResponsePayload(BaseModel):
+    """Response returned when listing managed news sources."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    sources: Sequence[NewsSourcePayload] = Field(default_factory=list)
+
+
+class NewsSourcesUpdateRequestPayload(BaseModel):
+    """Request payload used to update news source configuration."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    sources: Sequence[NewsSourcePayload] = Field(default_factory=list)
+
+    def to_payload(self) -> dict[str, Any]:
+        return {"sources": [item.to_payload() for item in self.sources]}
+
+
+class NewsSourceTestRequestPayload(BaseModel):
+    """Request payload used to execute one source test run."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    source_id: str = Field(alias="source_id")
+    params: Mapping[str, Any] = Field(default_factory=dict)
+    limit: int = 5
+    ingest: bool = False
+    sample_size: int = Field(default=5, alias="sample_size")
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+class NewsSourceTestSamplePayload(BaseModel):
+    """Sample headline returned by source testing API."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    source: str
+    title: str
+    summary: str
+    symbols: Sequence[str] = Field(default_factory=list)
+    sentiment: float = 0.0
+    published_at: str = Field(alias="published_at")
+
+
+class NewsSourceTestResponsePayload(BaseModel):
+    """Response payload returned after source test execution."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    source_id: str = Field(alias="source_id")
+    source_type: str = Field(alias="source_type")
+    status: str
+    message: str
+    fetched_count: int = Field(default=0, alias="fetched_count")
+    ingested_count: int = Field(default=0, alias="ingested_count")
+    latency_ms: float = Field(default=0.0, alias="latency_ms")
+    error_class: str | None = Field(default=None, alias="error_class")
+    error_message: str | None = Field(default=None, alias="error_message")
+    diagnostics: Mapping[str, Any] = Field(default_factory=dict)
+    runtime_status: NewsSourceRuntimeStatusPayload = Field(
+        default_factory=NewsSourceRuntimeStatusPayload,
+        alias="runtime_status",
+    )
+    samples: Sequence[NewsSourceTestSamplePayload] = Field(default_factory=list)
 
 
 class NewsLlmSymbolConfig(BaseModel):
@@ -502,6 +622,26 @@ class NewsServiceClient:
     async def get_overview(self) -> NewsOverviewResponse:
         response = await self._request("GET", "/news-service/news/overview")
         return NewsOverviewResponse.model_validate(response)
+
+    async def list_sources(self) -> NewsSourcesResponsePayload:
+        response = await self._request("GET", "/news-service/news/sources")
+        return NewsSourcesResponsePayload.model_validate(response)
+
+    async def update_sources(
+        self, payload: NewsSourcesUpdateRequestPayload
+    ) -> NewsSourcesResponsePayload:
+        response = await self._request(
+            "PUT", "/news-service/news/sources", json=payload.to_payload()
+        )
+        return NewsSourcesResponsePayload.model_validate(response)
+
+    async def test_source(
+        self, payload: NewsSourceTestRequestPayload
+    ) -> NewsSourceTestResponsePayload:
+        response = await self._request(
+            "POST", "/news-service/news/sources/test", json=payload.to_payload()
+        )
+        return NewsSourceTestResponsePayload.model_validate(response)
 
     async def get_news_llm_config(self) -> NewsLlmConfigResponse:
         response = await self._request("GET", "/news-service/news-llm/config")
