@@ -349,6 +349,15 @@ def _synchronise_url_hosts_in_file(path: pathlib.Path) -> None:
     content = path.read_text(encoding="utf-8")
     changed = False
 
+    def _upsert_env_key(raw: str, key: str, value: str) -> tuple[str, bool]:
+        pattern = rf"^\s*{re.escape(key)}\s*=.*$"
+        replacement = f"{key}={value}"
+        updated, count = re.subn(pattern, replacement, raw, flags=re.MULTILINE)
+        if count > 0:
+            return updated, updated != raw
+        suffix = "" if raw.endswith("\n") else "\n"
+        return f"{raw}{suffix}{replacement}\n", True
+
     if redis_url:
         new_host, new_port = _extract_host_port(redis_url)
         def _sub_redis(m: re.Match[str]) -> str:
@@ -370,20 +379,12 @@ def _synchronise_url_hosts_in_file(path: pathlib.Path) -> None:
             changed = True
 
     if ib_host is not None:
-        def _sub_ib_host(_: re.Match[str]) -> str:
-            return f"IB_GATEWAY_HOST={ib_host}"
-        new_content = re.sub(r"^IB_GATEWAY_HOST=.*$", _sub_ib_host, content, flags=re.MULTILINE)
-        if new_content != content:
-            content = new_content
-            changed = True
+        content, upserted = _upsert_env_key(content, "IB_GATEWAY_HOST", ib_host)
+        changed = changed or upserted
 
     if ib_port is not None:
-        def _sub_ib_port(_: re.Match[str]) -> str:
-            return f"IB_GATEWAY_PORT={ib_port}"
-        new_content = re.sub(r"^IB_GATEWAY_PORT=.*$", _sub_ib_port, content, flags=re.MULTILINE)
-        if new_content != content:
-            content = new_content
-            changed = True
+        content, upserted = _upsert_env_key(content, "IB_GATEWAY_PORT", ib_port)
+        changed = changed or upserted
 
     if changed:
         path.write_text(content, encoding="utf-8")
