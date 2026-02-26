@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+
+ARG BASE_IMAGE=algo-trader/base:latest
+FROM ${BASE_IMAGE} AS runtime
+
+WORKDIR /app
+
+COPY src/__init__.py ./src/__init__.py
+COPY src/backtest_service ./src/backtest_service
+COPY src/common ./src/common
+COPY src/app_logging ./src/app_logging
+COPY src/data_layer ./src/data_layer
+COPY src/database ./src/database
+COPY src/redis_client ./src/redis_client
+COPY src/queue_manager ./src/queue_manager
+
+RUN mkdir -p ./config
+COPY config/backtest_service.env.example ./config/backtest_service.env.example
+COPY .env.example ./.env.example
+COPY public/mariadb_backtest_init.sql ./public/mariadb_backtest_init.sql
+
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
+ENV PYTHONPATH=/app
+
+EXPOSE 8108
+
+CMD ["uvicorn", "src.backtest_service.main:app", "--host", "0.0.0.0", "--port", "8108"]

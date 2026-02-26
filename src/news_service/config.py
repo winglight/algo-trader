@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
@@ -19,9 +19,18 @@ except ImportError:  # pragma: no cover
 class SourceSettings:
     """Definition of an individual news ingestion source."""
 
-    name: str
+    source_id: str
+    type: str = "mock"
+    schedule: Mapping[str, object] = field(default_factory=dict)
+    params: Mapping[str, object] = field(default_factory=dict)
+    runtime_status: Mapping[str, object] = field(default_factory=dict)
     interval_seconds: int = 300
     enabled: bool = True
+    name: str | None = None
+
+    @property
+    def source_name(self) -> str:
+        return self.name or self.source_id
 
 
 @dataclass(frozen=True)
@@ -30,7 +39,11 @@ class IngestionSettings:
 
     cache_path: str = "data/cache/news"
     batch_size: int = 50
-    sources: tuple[SourceSettings, ...] = (SourceSettings(name="mock-feed"),)
+    sources: tuple[SourceSettings, ...] = (SourceSettings(source_id="mock-feed"),)
+    crawler_enabled: bool = True
+    crawler_headless: bool = True
+    request_timeout_seconds: float = 8.0
+    max_concurrency: int = 4
 
     def enabled_sources(self) -> Iterable[SourceSettings]:
         """Return the subset of configured sources that are enabled."""
@@ -191,12 +204,72 @@ def _build_settings_from_mapping(
             except (TypeError, ValueError):
                 return default
 
+    def _coerce_mapping(value: object) -> Mapping[str, object]:
+        if not isinstance(value, Mapping):
+            return {}
+        normalized: dict[str, object] = {}
+        for key, item in value.items():
+            text = str(key).strip()
+            if not text:
+                continue
+            normalized[text] = item
+        return normalized
+
+    def _parse_source_settings(
+        raw: Mapping[str, object],
+        *,
+        default_interval: int,
+        default_enabled: bool,
+    ) -> SourceSettings:
+        source_id = str(
+            raw.get("source_id")
+            or raw.get("sourceId")
+            or raw.get("id")
+            or raw.get("name")
+            or "source"
+        ).strip()
+        if not source_id:
+            source_id = "source"
+        interval_seconds = _coerce_int(raw.get("interval_seconds"), default_interval)
+        enabled = _coerce_bool(raw.get("enabled"), default_enabled)
+        source_type = str(raw.get("type") or "mock").strip().lower() or "mock"
+
+        schedule = dict(_coerce_mapping(raw.get("schedule")))
+        if "interval_seconds" not in schedule and "intervalSeconds" not in schedule:
+            schedule["interval_seconds"] = interval_seconds
+
+        params = dict(_coerce_mapping(raw.get("params")))
+
+        runtime_status = _coerce_mapping(
+            raw.get("runtime_status", raw.get("runtimeStatus"))
+        )
+
+        name = raw.get("name")
+        normalized_name = str(name).strip() if name is not None else None
+        if normalized_name == "":
+            normalized_name = None
+
+        return SourceSettings(
+            source_id=source_id,
+            type=source_type,
+            enabled=enabled,
+            schedule=schedule,
+            params=params,
+            runtime_status=runtime_status,
+            interval_seconds=interval_seconds,
+            name=normalized_name or source_id,
+        )
+
     env_sources_json = _env("NEWS_SERVICE_SOURCES_JSON")
     env_sources = _env("NEWS_SERVICE_SOURCES")
     env_cache_path = _env("NEWS_SERVICE_CACHE_PATH")
     env_batch_size = env_map.get("NEWS_SERVICE_BATCH_SIZE")
     env_source_interval = env_map.get("NEWS_SERVICE_SOURCE_INTERVAL_SECONDS")
     env_source_enabled = env_map.get("NEWS_SERVICE_SOURCE_ENABLED")
+    env_source_crawler_enabled = env_map.get("NEWS_SOURCE_CRAWLER_ENABLED")
+    env_source_crawler_headless = env_map.get("NEWS_SOURCE_CRAWLER_HEADLESS")
+    env_source_request_timeout = env_map.get("NEWS_SOURCE_REQUEST_TIMEOUT")
+    env_source_max_concurrency = env_map.get("NEWS_SOURCE_MAX_CONCURRENCY")
 
     sources: list[SourceSettings] = []
     if env_sources_json:
@@ -209,10 +282,9 @@ def _build_settings_from_mapping(
         for raw in parsed_sources:
             if not isinstance(raw, Mapping):
                 continue
-            name = str(raw.get("name", "source"))
-            interval = _coerce_int(raw.get("interval_seconds"), 300)
-            enabled = _coerce_bool(raw.get("enabled"), True)
-            sources.append(SourceSettings(name=name, interval_seconds=interval, enabled=enabled))
+            sources.append(
+                _parse_source_settings(raw, default_interval=300, default_enabled=True)
+            )
     elif env_sources:
         default_interval = _coerce_int(env_source_interval, 300)
         default_enabled = _coerce_bool(env_source_enabled, True)
@@ -221,24 +293,47 @@ def _build_settings_from_mapping(
                 continue
             sources.append(
                 SourceSettings(
+                    source_id=name,
                     name=name,
+                    type="mock",
                     interval_seconds=default_interval,
                     enabled=default_enabled,
+                    schedule={"interval_seconds": default_interval},
                 )
             )
     elif isinstance(sources_section, Iterable):
         for raw in sources_section:
             if not isinstance(raw, Mapping):
                 continue
-            name = str(raw.get("name", "source"))
             interval = _coerce_int(raw.get("interval_seconds"), 300)
             enabled = _coerce_bool(raw.get("enabled"), True)
-            sources.append(SourceSettings(name=name, interval_seconds=interval, enabled=enabled))
+            sources.append(
+                _parse_source_settings(raw, default_interval=interval, default_enabled=enabled)
+            )
 
     ingestion_settings = IngestionSettings(
         cache_path=env_cache_path or str(ingestion_section.get("cache_path", "data/cache/news")),
         batch_size=_coerce_int(env_batch_size, _coerce_int(ingestion_section.get("batch_size"), 50)),
         sources=tuple(sources) if sources else IngestionSettings().sources,
+        crawler_enabled=_coerce_bool(
+            env_source_crawler_enabled,
+            _coerce_bool(ingestion_section.get("crawler_enabled"), True),
+        ),
+        crawler_headless=_coerce_bool(
+            env_source_crawler_headless,
+            _coerce_bool(ingestion_section.get("crawler_headless"), True),
+        ),
+        request_timeout_seconds=_coerce_float(
+            env_source_request_timeout,
+            _coerce_float(ingestion_section.get("request_timeout_seconds"), 8.0),
+        ),
+        max_concurrency=max(
+            1,
+            _coerce_int(
+                env_source_max_concurrency,
+                _coerce_int(ingestion_section.get("max_concurrency"), 4),
+            ),
+        ),
     )
 
     env_signal_channel = _env("NEWS_SERVICE_SIGNAL_CHANNEL")

@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
+
+WORKDIR /app
+
+COPY src/__init__.py ./src/__init__.py
+COPY src/config.py ./src/config.py
+COPY src/audit_service ./src/audit_service
+COPY src/common ./src/common
+COPY src/app_logging ./src/app_logging
+
+RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/*.env.example ./config/
+
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
+ENV PYTHONPATH=/app/src \
+    LOG_DIR=/app/logs
+
+EXPOSE 8109
+
+CMD ["uvicorn", "src.audit_service.main:app", "--host", "0.0.0.0", "--port", "8109"]

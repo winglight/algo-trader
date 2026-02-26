@@ -39,12 +39,18 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.news-service
+      args:
+        INSTALL_NEWS_CRAWLER_DEPS: "1"
     image: algo-trader/news-service:integration
     container_name: algo-trader-news-service
     environment:
       - NEWS_SERVICE_SERVICE_REGISTRY_RESTART_MODE=docker
       - NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-news-service
       - NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
+      - NEWS_SOURCE_CRAWLER_ENABLED=true
+      - NEWS_SOURCE_CRAWLER_HEADLESS=true
+      - NEWS_SOURCE_REQUEST_TIMEOUT=10
+      - NEWS_SOURCE_MAX_CONCURRENCY=6
     ports:
       - "8102:8102"
     volumes:

@@ -2466,6 +2466,97 @@ async def update_strategy_schedule(
 
 
 @router.get(
+    "/market-data/snapshot",
+    summary="Fetch strategy market data snapshot",
+)
+async def get_strategy_market_data_snapshot(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.get_market_data_snapshot()
+        return dict(payload)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    resp = await hc.get("/strategies/market-data/snapshot")
+                    if resp.status_code >= 400:
+                        raise HTTPException(status_code=resp.status_code, detail=None)
+                    payload = resp.json()
+                    if isinstance(payload, Mapping):
+                        return dict(payload)
+                    return {"payload": payload}
+            except Exception as req_exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Strategy market-data snapshot fallback failed",
+                ) from req_exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy client unavailable",
+        ) from exc
+
+
+@router.get(
+    "/{strategy_id}/market-data/targets",
+    summary="Fetch strategy market data targets",
+)
+async def get_strategy_market_data_targets(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        payload = await client.get_market_data_targets(strategy_id)
+        return dict(payload)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    except AttributeError as exc:
+        base_url = getattr(client, "_base_url", None)
+        timeout_val = getattr(client, "_timeout", None)
+        if isinstance(base_url, str) and base_url.strip():
+            try:
+                import httpx
+
+                async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
+                    resp = await hc.get(f"/strategies/{strategy_id}/market-data/targets")
+                    if resp.status_code >= 400:
+                        raise HTTPException(status_code=resp.status_code, detail=None)
+                    payload = resp.json()
+                    if isinstance(payload, Mapping):
+                        return dict(payload)
+                    return {"payload": payload}
+            except Exception as req_exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Strategy market-data targets fallback failed",
+                ) from req_exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy client unavailable",
+        ) from exc
+
+
+@router.get(
     "/{strategy_id}/runtime",
     summary="Fetch strategy runtime snapshot",
 )

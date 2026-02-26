@@ -15,6 +15,8 @@ from fastapi.responses import RedirectResponse
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_middleware import install_audit_http_middleware
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -241,6 +243,7 @@ def create_app(
 
     env_map: dict[str, str] = dict(env or {})
     env_map.update(os.environ)
+    audit_reporter = build_audit_reporter_from_env(env_map, service="news")
 
     logging_config = build_logging_config(
         module_name="news_service",
@@ -261,6 +264,7 @@ def create_app(
         docs_url=APP_DOCS_URL,
         openapi_url=APP_OPENAPI_URL,
     )
+    install_audit_http_middleware(app, service="news", reporter=audit_reporter)
 
     @app.get("/swagger", include_in_schema=False)
     async def swagger_redirect() -> RedirectResponse:
@@ -289,6 +293,9 @@ def create_app(
     async def lifespan(application: FastAPI):
         logger_handle = setup_logging(logging_config)
         application.state.logger = logger_handle
+        if audit_reporter is not None:
+            await audit_reporter.start()
+        application.state.audit_reporter = audit_reporter
 
         settings = load_settings()
         application.state.settings = settings
@@ -404,6 +411,9 @@ def create_app(
                 await database_engine.dispose()
                 application.state.trade_signal_repository = None  # type: ignore[attr-defined]
                 application.state.database_engine = None  # type: ignore[attr-defined]
+            if audit_reporter is not None:
+                await audit_reporter.aclose()
+            application.state.audit_reporter = None  # type: ignore[attr-defined]
             application.state.logger = None  # type: ignore[attr-defined]
 
     app.router.lifespan_context = lifespan

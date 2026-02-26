@@ -15,6 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_middleware import install_audit_http_middleware
 from src.common.ib_gateway import IBGatewaySettings
 from src.common.service_config import (
     ServiceConfigMetadata,
@@ -250,6 +252,7 @@ def create_app(
     baseline_env = load_market_data_example_defaults()
     env_map: dict[str, str] = dict(baseline_env)
     env_map.update(os.environ)
+    audit_reporter = build_audit_reporter_from_env(env_map, service="market_data")
 
     if settings is None:
         settings = load_market_data_api_settings(env_map)
@@ -277,6 +280,9 @@ def create_app(
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
+        if audit_reporter is not None:
+            await audit_reporter.start()
+        app.state.audit_reporter = audit_reporter
 
         market_settings = resources.market_data_service_settings or load_market_data_settings(env_map)
         resources.market_data_service_settings = market_settings
@@ -423,6 +429,9 @@ def create_app(
                 close = getattr(logger_handle, "close", None)
                 if callable(close):
                     close()
+            if audit_reporter is not None:
+                await audit_reporter.aclose()
+            app.state.audit_reporter = None
 
             LOGGER.info("Market Data service shutdown complete")
 
@@ -440,6 +449,7 @@ def create_app(
     app.state.resources = resources
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
+    install_audit_http_middleware(app, service="market_data", reporter=audit_reporter)
 
     if settings.cors_enabled:
         allow_origins = settings.cors_allow_origins or ("*",)

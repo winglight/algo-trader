@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from src.news_service.application import create_app
+from src.news_service.config import load_settings
+from src.news_service.dependencies import reset_container_for_tests
+
+
+def _reset_news_state() -> None:
+    load_settings.cache_clear()
+    reset_container_for_tests()
+
+
+def test_crawler_source_test_pipeline_ingests_records(monkeypatch, tmp_path: Path) -> None:
+    list_url = "https://example.com/news"
+    detail_url = "https://example.com/news/1"
+    sources = [
+        {
+            "source_id": "crawler-main",
+            "type": "web_crawler",
+            "enabled": True,
+            "params": {
+                "list_urls": [list_url],
+                "symbols_mapping": {"NASDAQ": ["NQ", "MNQ"]},
+                "mock_pages": {
+                    list_url: f"<html><body><a href='{detail_url}'>headline</a></body></html>",
+                    detail_url: "<html><head><title>NASDAQ futures rally</title></head><body><p>NQ and MNQ move higher.</p></body></html>",
+                },
+            },
+        }
+    ]
+
+    monkeypatch.setenv("NEWS_SERVICE_SOURCES_JSON", json.dumps(sources))
+    monkeypatch.setenv("NEWS_SERVICE_AUTO_CONFIGURE_REDIS", "0")
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
+    _reset_news_state()
+
+    app = create_app(env={"NEWS_SERVICE_AUTO_CONFIGURE_REDIS": "0"})
+
+    with TestClient(app) as client:
+        test_response = client.post(
+            "/news-service/news/sources/test",
+            json={
+                "source_id": "crawler-main",
+                "ingest": True,
+                "limit": 5,
+                "sample_size": 3,
+            },
+        )
+        assert test_response.status_code == 200
+        payload = test_response.json()
+        assert payload["status"] == "success"
+        assert payload["fetched_count"] >= 1
+        assert payload["ingested_count"] >= 1
+        assert payload["samples"]
+        assert "NASDAQ futures rally" in payload["samples"][0]["title"]
+
+        list_response = client.get("/news-service/news", params={"symbol": "NQ", "limit": 20})
+        assert list_response.status_code == 200
+        news_payload = list_response.json()
+        assert news_payload["total"] >= 1
+
+    fetch_log = tmp_path / "news_fetch_requests.log"
+    assert fetch_log.exists()
+    content = fetch_log.read_text(encoding="utf-8")
+    assert detail_url in content
+
+    _reset_news_state()

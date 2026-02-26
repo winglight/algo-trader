@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Iterable, Mapping, MutableSequence, Sequence
+from typing import Any, Iterable, Mapping, MutableMapping, MutableSequence, Sequence
 from uuid import uuid4
 
-from src.news_service.config import IngestionSettings
+from src.news_service.config import IngestionSettings, SourceSettings
 
 
 @dataclass(frozen=True)
@@ -28,17 +28,108 @@ class NewsIngestor:
     def __init__(self, repository: "NewsRepository", settings: IngestionSettings) -> None:
         self._repository = repository
         self._settings = settings
+        self._source_settings: tuple[SourceSettings, ...] = tuple(settings.sources)
+        self._source_runtime: dict[str, MutableMapping[str, Any]] = {
+            source.source_id: dict(source.runtime_status) for source in self._source_settings
+        }
+        self._source_by_id: dict[str, SourceSettings] = {}
+        self._source_aliases: dict[str, str] = {}
+        self._enabled_source_ids: set[str] = set()
+        self._refresh_source_index()
 
     @property
     def sources(self) -> tuple[str, ...]:
-        """Return the names of enabled sources."""
+        """Return source identifiers that are currently enabled."""
 
-        return tuple(source.name for source in self._settings.enabled_sources())
+        return tuple(source.source_id for source in self._source_settings if source.enabled)
+
+    @property
+    def source_settings(self) -> tuple[SourceSettings, ...]:
+        return self._source_settings
+
+    def set_sources(self, sources: Sequence[SourceSettings]) -> None:
+        """Replace source definitions at runtime."""
+
+        merged_runtime: dict[str, MutableMapping[str, Any]] = {}
+        for source in sources:
+            runtime = dict(source.runtime_status)
+            existing = self._source_runtime.get(source.source_id)
+            if existing:
+                runtime = {**runtime, **existing}
+            merged_runtime[source.source_id] = runtime
+
+        self._source_settings = tuple(sources)
+        self._source_runtime = merged_runtime
+        self._refresh_source_index()
+
+    def resolve_source_id(self, source: str) -> str | None:
+        token = str(source or "").strip()
+        if not token:
+            return None
+        if token in self._source_by_id:
+            return token
+        return self._source_aliases.get(token.lower())
+
+    def get_source_runtime(self, source_id: str) -> Mapping[str, Any]:
+        resolved = self.resolve_source_id(source_id) or source_id
+        return dict(self._source_runtime.get(resolved, {}))
+
+    def list_source_runtime(self) -> Mapping[str, Mapping[str, Any]]:
+        return {key: dict(value) for key, value in self._source_runtime.items()}
+
+    def report_source_runtime(
+        self,
+        source_id: str,
+        *,
+        run_at: datetime,
+        success: bool,
+        fetched_count: int,
+        ingested_count: int,
+        latency_ms: float,
+        error_class: str | None = None,
+        error_message: str | None = None,
+    ) -> Mapping[str, Any]:
+        resolved = self.resolve_source_id(source_id) or source_id
+        runtime = self._source_runtime.setdefault(resolved, {})
+
+        total_runs = _coerce_int(runtime.get("total_runs"), 0) + 1
+        total_errors = _coerce_int(runtime.get("total_errors"), 0)
+        empty_runs = _coerce_int(runtime.get("empty_runs"), 0)
+
+        if not success:
+            total_errors += 1
+        if fetched_count <= 0:
+            empty_runs += 1
+
+        previous_avg = _coerce_float(runtime.get("avg_latency_ms"), 0.0)
+        avg_latency = ((previous_avg * (total_runs - 1)) + float(latency_ms)) / total_runs
+
+        runtime.update(
+            {
+                "last_run_at": run_at.astimezone(UTC).isoformat(),
+                "last_items_count": int(fetched_count),
+                "last_ingested_count": int(ingested_count),
+                "last_latency_ms": round(float(latency_ms), 3),
+                "avg_latency_ms": round(avg_latency, 3),
+                "total_runs": total_runs,
+                "total_errors": total_errors,
+                "empty_runs": empty_runs,
+                "healthy": bool(success),
+                "last_error_class": error_class,
+                "last_error": error_message,
+            }
+        )
+        if success:
+            runtime["last_success_at"] = run_at.astimezone(UTC).isoformat()
+        return dict(runtime)
 
     def ingest_batch(self, source: str, records: Iterable[Mapping[str, object] | RawNewsRecord]) -> MutableSequence[Mapping[str, object]]:
         """Ingest a batch of records coming from the specified source."""
 
-        if source not in self.sources:
+        resolved_source = self.resolve_source_id(source)
+        if resolved_source is None:
+            return []
+        if resolved_source not in self._enabled_source_ids:
             return []
 
         normalised: list[Mapping[str, object]] = []
@@ -48,7 +139,7 @@ class NewsIngestor:
             if index >= limit:
                 break
 
-            payload = self._coerce_record(source, record)
+            payload = self._coerce_record(resolved_source, record)
             if payload is None:
                 continue
             normalised.append(payload)
@@ -57,6 +148,19 @@ class NewsIngestor:
             self._repository.add_news_items(normalised)
 
         return normalised
+
+    def _refresh_source_index(self) -> None:
+        self._source_by_id = {source.source_id: source for source in self._source_settings}
+        self._source_aliases = {}
+        self._enabled_source_ids = {
+            source.source_id for source in self._source_settings if source.enabled
+        }
+        for source in self._source_settings:
+            aliases = {source.source_id, source.source_name}
+            for alias in aliases:
+                token = str(alias or "").strip()
+                if token:
+                    self._source_aliases[token.lower()] = source.source_id
 
     def _coerce_record(
         self,
@@ -118,6 +222,20 @@ class NewsRepository:
 
     def add_news_items(self, items: Sequence[Mapping[str, object]]) -> None:  # pragma: no cover - interface definition only.
         raise NotImplementedError
+
+
+def _coerce_int(value: object, default: int) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_float(value: object, default: float) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
 
 
 __all__ = ["NewsIngestor", "RawNewsRecord", "NewsRepository"]

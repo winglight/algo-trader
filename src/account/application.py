@@ -14,6 +14,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_middleware import install_audit_http_middleware
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -259,6 +261,7 @@ def create_app(
     baseline_env = load_account_example_defaults()
     env_map: dict[str, str] = dict(baseline_env)
     env_map.update(os.environ)
+    audit_reporter = build_audit_reporter_from_env(env_map, service="account")
 
     if settings is None:
         settings = load_account_settings(env_map)
@@ -316,6 +319,9 @@ def create_app(
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
             app.state.logger = logger
+        if audit_reporter is not None:
+            await audit_reporter.start()
+        app.state.audit_reporter = audit_reporter
 
         redis_client = None
         registrar: ServiceRegistrar | None = None
@@ -533,6 +539,9 @@ def create_app(
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
                     await dispose()
+            if audit_reporter is not None:
+                await audit_reporter.aclose()
+            app.state.audit_reporter = None
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
 
@@ -556,6 +565,7 @@ def create_app(
     app.state.account_service = account_service
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
+    install_audit_http_middleware(app, service="account", reporter=audit_reporter)
 
     if settings.cors_enabled:
         app.add_middleware(

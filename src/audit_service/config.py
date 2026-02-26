@@ -1,0 +1,56 @@
+"""Configuration helpers for the audit service."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Mapping
+
+
+@dataclass(frozen=True)
+class AuditServiceSettings:
+    app_name: str = "Audit Service"
+    version: str = "0.1.0"
+    docs_url: str | None = "/docs"
+    redoc_url: str | None = "/docs"
+    openapi_url: str | None = "/openapi.json"
+    api_prefix: str = ""
+    events_retention_limit: int = 200000
+    max_ingest_batch: int = 1000
+    ai_report_max_events: int = 5000
+
+
+def _coerce_int(value: str | None, default: int) -> int:
+    if value is None:
+        return default
+    text = value.strip()
+    if not text:
+        return default
+    try:
+        parsed = int(text)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditServiceSettings:
+    env_map = dict(env or {})
+    env_map.update(os.environ)
+    defaults = AuditServiceSettings()
+    return AuditServiceSettings(
+        app_name=env_map.get("AUDIT_APP_NAME", defaults.app_name),
+        version=env_map.get("AUDIT_APP_VERSION", defaults.version),
+        docs_url=env_map.get("AUDIT_DOCS_URL", defaults.docs_url),
+        redoc_url=env_map.get("AUDIT_REDOC_URL", defaults.redoc_url),
+        openapi_url=env_map.get("AUDIT_OPENAPI_URL", defaults.openapi_url),
+        api_prefix=env_map.get("AUDIT_API_PREFIX", defaults.api_prefix),
+        events_retention_limit=_coerce_int(
+            env_map.get("AUDIT_EVENTS_RETENTION_LIMIT"), defaults.events_retention_limit
+        ),
+        max_ingest_batch=_coerce_int(
+            env_map.get("AUDIT_MAX_INGEST_BATCH"), defaults.max_ingest_batch
+        ),
+        ai_report_max_events=_coerce_int(
+            env_map.get("AUDIT_AI_REPORT_MAX_EVENTS"), defaults.ai_report_max_events
+        ),
+    )

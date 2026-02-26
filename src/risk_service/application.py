@@ -15,6 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_middleware import install_audit_http_middleware
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.service_config import (
@@ -280,6 +282,7 @@ def create_app(
     baseline_env = load_risk_example_defaults()
     env_map: dict[str, str] = dict(baseline_env)
     env_map.update(os.environ)
+    audit_reporter = build_audit_reporter_from_env(env_map, service="risk")
 
     if settings is None:
         settings = load_risk_service_settings(env_map)
@@ -332,6 +335,9 @@ def create_app(
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
             app.state.logger = logger
+        if audit_reporter is not None:
+            await audit_reporter.start()
+        app.state.audit_reporter = audit_reporter
 
         redis_client = None
         registrar: ServiceRegistrar | None = None
@@ -845,6 +851,9 @@ def create_app(
                 await orders_client.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
+            if audit_reporter is not None:
+                await audit_reporter.aclose()
+            app.state.audit_reporter = None
             if logger is not None:
                 close = getattr(logger, "close", None)
                 if callable(close):
@@ -864,6 +873,7 @@ def create_app(
     app.state.resources = resources
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
+    install_audit_http_middleware(app, service="risk", reporter=audit_reporter)
 
     if settings.cors_enabled:
         app.add_middleware(

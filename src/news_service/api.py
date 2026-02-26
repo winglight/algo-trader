@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from .config import load_settings
+from .config import SourceSettings, load_settings
 from .dependencies import (
     IngestorDependency,
     RepositoryDependency,
     SignalPublisherDependency,
+    SourceRegistryDependency,
 )
 from .inference.router import router as inference_router
 from .news_llm_router import router as news_llm_router
@@ -24,6 +25,13 @@ from .schemas import (
     NewsQuery,
     NewsQueryResponse,
     NewsSeedRequest,
+    NewsSourceConfig,
+    NewsSourceRuntimeStatus,
+    NewsSourcesResponse,
+    NewsSourcesUpdateRequest,
+    NewsSourceTestRequest,
+    NewsSourceTestResponse,
+    NewsSourceTestSample,
     SentimentSignalSummary,
     LabelDistributionEntry,
     SymbolHeatEntry,
@@ -31,6 +39,7 @@ from .schemas import (
     TrainJobResponse,
 )
 from .background.ingestor import RawNewsRecord
+from .sources import NewsSourceRegistry
 
 _SETTINGS = load_settings()
 router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
@@ -135,6 +144,32 @@ def _parse_datetime(value: object) -> datetime | None:
     return None
 
 
+def _to_source_config(source: SourceSettings) -> NewsSourceConfig:
+    return NewsSourceConfig(
+        source_id=source.source_id,
+        type=source.type,
+        enabled=source.enabled,
+        schedule=dict(source.schedule),
+        params=dict(source.params),
+        runtime_status=NewsSourceRuntimeStatus.model_validate(dict(source.runtime_status)),
+        interval_seconds=source.interval_seconds,
+        name=source.source_name,
+    )
+
+
+def _to_source_settings(payload: NewsSourceConfig) -> SourceSettings:
+    return SourceSettings(
+        source_id=payload.source_id,
+        type=payload.type,
+        enabled=payload.enabled,
+        schedule=dict(payload.schedule),
+        params=dict(payload.params),
+        runtime_status=payload.runtime_status.model_dump(),
+        interval_seconds=payload.interval_seconds,
+        name=payload.name or payload.source_id,
+    )
+
+
 @router.get("/news/overview", response_model=NewsOverviewResponse)
 def get_overview(
     repository=RepositoryDependency,
@@ -236,6 +271,70 @@ def get_overview(
         recent_signals=recent_signals,
         pending_training_jobs=len(repository.iter_training_jobs()),
         label_distribution=label_distribution,
+    )
+
+
+@router.get("/news/sources", response_model=NewsSourcesResponse)
+def list_sources(source_registry: NewsSourceRegistry = SourceRegistryDependency) -> NewsSourcesResponse:
+    sources = [_to_source_config(source) for source in source_registry.list_sources()]
+    return NewsSourcesResponse(sources=sources)
+
+
+@router.put("/news/sources", response_model=NewsSourcesResponse)
+def update_sources(
+    request: NewsSourcesUpdateRequest,
+    source_registry: NewsSourceRegistry = SourceRegistryDependency,
+) -> NewsSourcesResponse:
+    settings = tuple(_to_source_settings(source) for source in request.sources)
+    updated = source_registry.update_sources(settings)
+    return NewsSourcesResponse(sources=[_to_source_config(source) for source in updated])
+
+
+@router.post("/news/sources/test", response_model=NewsSourceTestResponse)
+async def test_source(
+    request: NewsSourceTestRequest,
+    http_request: Request,
+    source_registry: NewsSourceRegistry = SourceRegistryDependency,
+) -> NewsSourceTestResponse:
+    reporter = getattr(http_request.app.state, "audit_reporter", None)
+    try:
+        result = await source_registry.test_source(
+            source_id=request.source_id,
+            overrides=request.params,
+            limit=request.limit,
+            ingest=request.ingest,
+            sample_size=request.sample_size,
+            audit_reporter=reporter,
+        )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source not found: {request.source_id}",
+        ) from exc
+
+    return NewsSourceTestResponse(
+        source_id=result.source_id,
+        source_type=result.source_type,
+        status=result.status,
+        message=result.message,
+        fetched_count=result.fetched_count,
+        ingested_count=result.ingested_count,
+        latency_ms=result.latency_ms,
+        error_class=result.error_class,
+        error_message=result.error_message,
+        diagnostics=dict(result.diagnostics),
+        runtime_status=NewsSourceRuntimeStatus.model_validate(dict(result.runtime_status)),
+        samples=[
+            NewsSourceTestSample(
+                source=item.source,
+                title=item.title,
+                summary=item.summary,
+                symbols=list(item.symbols),
+                sentiment=item.sentiment,
+                published_at=item.published_at,
+            )
+            for item in result.sample_records
+        ],
     )
 
 

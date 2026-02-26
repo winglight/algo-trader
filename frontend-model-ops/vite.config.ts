@@ -20,11 +20,11 @@ export default defineConfig({
     proxy: {
       '/ai-model-ops': {
         // Direct to AI Model Ops backend for local development
-        target: 'http://localhost:8106',
+        target: 'http://127.0.0.1:8106',
         changeOrigin: true
       },
       '/news-service': {
-        target: 'http://localhost:8107',
+        target: 'http://127.0.0.1:8107',
         changeOrigin: true
       }
     }

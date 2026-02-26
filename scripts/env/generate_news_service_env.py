@@ -31,7 +31,7 @@ def _default_content() -> str:
     config: dict[str, str] = dict(template_values)
 
     settings = NewsServiceSettings()
-    sources = ",".join(source.name for source in settings.ingestion.sources if source.enabled)
+    sources = ",".join(source.source_name for source in settings.ingestion.sources if source.enabled)
     computed = {
         "NEWS_SERVICE_NAMESPACE": settings.namespace,
         "NEWS_SERVICE_API_PREFIX": settings.api_prefix,

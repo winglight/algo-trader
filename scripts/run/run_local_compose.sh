@@ -84,6 +84,7 @@ generate_service_envs() {
   local pybin="python3"
   command -v "$pybin" >/dev/null 2>&1 || pybin=python
   "$pybin" "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
+    generate_audit_service_env.py \
     generate_account_env.py \
     generate_orders_env.py \
     generate_market_data_env.py \
@@ -92,6 +93,7 @@ generate_service_envs() {
     generate_optimizer_env.py || true
   mkdir -p "${LOCAL_CONFIG_DIR}"
   local examples=(
+    audit_service.env
     account_service.env
     orders_service.env
     market_data_service.env
@@ -176,6 +178,9 @@ docker exec algo-trader-risk /bin/sh -lc \
 wait_container "algo-trader-strategy" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"
+wait_container "algo-trader-audit" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-audit" "/app/.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/audit_service.env" "algo-trader-audit" "/app/config/audit_service.env"
 
 echo "Starting containers"
 docker compose -f "$COMPOSE_BASE" start

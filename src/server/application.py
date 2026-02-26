@@ -93,6 +93,8 @@ from .market_subscriptions import (
     MARKET_SYMBOL_TOPICS,
     parse_market_topic,
 )
+from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_middleware import install_audit_http_middleware
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs
@@ -578,6 +580,7 @@ def create_app(
     """Create and configure the FastAPI application."""
 
     ensure_server_env_loaded()
+    audit_reporter = build_audit_reporter_from_env(os.environ, service="api")
     provided_resources = resources
     resources = resources or AppResources()
     if resources.ai_model_ops_event_store is None:
@@ -869,6 +872,9 @@ def create_app(
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
             app.state.logger = logger
+        if audit_reporter is not None:
+            await audit_reporter.start()
+        app.state.audit_reporter = audit_reporter
 
         if resources.redis_manager is not None:
             try:
@@ -1341,6 +1347,9 @@ def create_app(
             dispatcher = getattr(app.state, "notification_dispatcher", None)
             if dispatcher is not None:
                 await dispatcher.aclose()
+            if audit_reporter is not None:
+                await audit_reporter.aclose()
+            app.state.audit_reporter = None
 
     app = FastAPI(
         title=settings.app_name,
@@ -2536,6 +2545,7 @@ def create_app(
     )
 
     app.add_middleware(RequestIdMiddleware)
+    install_audit_http_middleware(app, service="api", reporter=audit_reporter)
     if not settings.allow_anonymous_access:
         app.add_middleware(
             AuthMiddleware,

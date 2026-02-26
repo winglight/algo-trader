@@ -15,6 +15,10 @@ from src.server.news import (
     NewsOverviewResponse,
     NewsQueryParams,
     NewsQueryResponse,
+    NewsSourceTestRequestPayload,
+    NewsSourceTestResponsePayload,
+    NewsSourcesResponsePayload,
+    NewsSourcesUpdateRequestPayload,
     NewsServiceClient,
     NewsServiceResponseError,
     NewsServiceUnavailable,
@@ -200,6 +204,68 @@ async def get_overview(
     client = _get_client(request)
     try:
         return await client.get_overview()
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/news/sources",
+    response_model=NewsSourcesResponsePayload,
+    summary="List managed news sources",
+)
+async def list_sources(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsSourcesResponsePayload:
+    client = _get_client(request)
+    try:
+        return await client.list_sources()
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.put(
+    "/news/sources",
+    response_model=NewsSourcesResponsePayload,
+    summary="Update managed news sources",
+)
+async def update_sources(
+    payload: NewsSourcesUpdateRequestPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsSourcesResponsePayload:
+    client = _get_client(request)
+    try:
+        return await client.update_sources(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.post(
+    "/news/sources/test",
+    response_model=NewsSourceTestResponsePayload,
+    summary="Run news source diagnostic test",
+)
+async def test_source(
+    payload: NewsSourceTestRequestPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsSourceTestResponsePayload:
+    client = _get_client(request)
+    try:
+        return await client.test_source(payload)
     except NewsServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)

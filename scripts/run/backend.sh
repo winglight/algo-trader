@@ -20,6 +20,8 @@ Commands:
   optimizer             Run only the optimizer service
   ai-model-ops          Run only the AI Model Ops service (alias: ai_model_ops)
   news                  Run only the News service (alias: news_service)
+  audit                 Run only the Audit service (alias: audit_service)
+  backtest              Run only the Backtest service (alias: backtest_service)
   -h, --help            Show this help message
 
 Options:
@@ -38,6 +40,8 @@ Environment overrides:
   BACKEND_<SERVICE>_ENV       Override env file for a specific service
   BACKEND_AI_MODEL_OPS_PORT   Override port for the AI Model Ops service (default: 8106)
   BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
+  BACKEND_AUDIT_PORT          Override port for the Audit service (default: 8109)
+  BACKEND_BACKTEST_PORT       Override port for the Backtest service (default: 8108)
   BACKEND_WATCHDOG_ENABLED    Enable watchdog stack (default: 1)
   STRATEGY_WATCHDOG_ENABLED   Enable standalone strategy watchdog (default: 1)
   STRATEGY_WATCHDOG_STANDALONE
@@ -84,7 +88,7 @@ Environment overrides:
                               name|health_url|restart_command;...
 
 <SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
-RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS. Example: BACKEND_ACCOUNT_PORT=8200.
+RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS, AUDIT, BACKTEST. Example: BACKEND_ACCOUNT_PORT=8200.
 USAGE
 }
 
@@ -120,6 +124,8 @@ SERVICE_ORDER=(
   optimizer
   ai_model_ops
   news
+  audit
+  backtest
   api
 )
 
@@ -148,6 +154,8 @@ display_name_to_service_key() {
     "Optimizer Service") echo "optimizer" ;;
     "AI Model Ops Service") echo "ai_model_ops" ;;
     "News Service") echo "news" ;;
+    "Audit Service") echo "audit" ;;
+    "Backtest Service") echo "backtest" ;;
     "Strategy Watchdog") echo "strategy_watchdog" ;;
     "Service Watchdog") echo "service_watchdog" ;;
     *) echo "" ;;
@@ -202,7 +210,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news) return 0 ;;
+    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|backtest) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -332,6 +340,8 @@ get_service_module() {
     optimizer) echo "src.optimizer_service.application:create_app" ;;
     ai_model_ops) echo "src.ai_model_ops.main:create_app" ;;
     news) echo "src.news_service.main:create_app" ;;
+    audit) echo "src.audit_service.main:create_app" ;;
+    backtest) echo "src.backtest_service.main:create_app" ;;
     *) return 1 ;;
   esac
 }
@@ -347,6 +357,8 @@ get_service_default_port() {
     optimizer) echo 8105 ;;
     ai_model_ops) echo 8106 ;;
     news) echo 8107 ;;
+    audit) echo 8109 ;;
+    backtest) echo 8108 ;;
     *) return 1 ;;
   esac
 }
@@ -362,6 +374,8 @@ get_service_display_name() {
     optimizer) echo "Optimizer Service" ;;
     ai_model_ops) echo "AI Model Ops Service" ;;
     news) echo "News Service" ;;
+    audit) echo "Audit Service" ;;
+    backtest) echo "Backtest Service" ;;
     *) echo "$1" ;;
   esac
 }
@@ -377,6 +391,8 @@ get_service_default_env() {
     optimizer) echo "${project_root}/config/optimizer_service.env" ;;
     ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env" ;;
     news) echo "${project_root}/config/news_service.env" ;;
+    audit) echo "${project_root}/config/audit_service.env" ;;
+    backtest) echo "${project_root}/config/backtest_service.env" ;;
     *) return 1 ;;
   esac
 }
@@ -392,6 +408,8 @@ get_service_fallback_env() {
     optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
     ai_model_ops) echo "${project_root}/config/ai_model_ops_service.env.example" ;;
     news) echo "${project_root}/config/news_service.env.example" ;;
+    audit) echo "${project_root}/config/audit_service.env.example" ;;
+    backtest) echo "${project_root}/config/backtest_service.env.example" ;;
     *) return 1 ;;
   esac
 }
@@ -417,6 +435,8 @@ get_service_default_log() {
     optimizer) log_path="${project_root}/logs/optimizer_service/optimizer_service.log" ;;
     ai_model_ops) log_path="${project_root}/logs/ai_model_ops_service/ai_model_ops_service.log" ;;
     news) log_path="${project_root}/logs/news_service/news_service.log" ;;
+    audit) log_path="${project_root}/logs/audit_service/audit_service.log" ;;
+    backtest) log_path="${project_root}/logs/backtest_service/backtest_service.log" ;;
     *) return 1 ;;
   esac
   if is_truthy "${BACKEND_LOG_DATE_SUFFIX:-}"; then
@@ -617,6 +637,10 @@ apply_service_runtime_defaults() {
     ai_model_ops)
       ;;
     news)
+      ;;
+    audit)
+      ;;
+    backtest)
       ;;
   esac
 }
@@ -1281,6 +1305,12 @@ run_service() {
       news)
         "$PYTHON_BIN" ./scripts/env/generate_news_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
+      audit)
+        "$PYTHON_BIN" ./scripts/env/generate_audit_service_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
+      backtest)
+        "$PYTHON_BIN" ./scripts/env/generate_backtest_service_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
     esac
   }
   if [ "$key" != "api" ]; then
@@ -1433,7 +1463,7 @@ start_services_in_background() {
 start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     case "$key" in
-      api|account|orders|market_data|risk|strategy)
+      api|account|orders|market_data|risk|strategy|audit)
         if [ "$#" -gt 0 ]; then
           if ! run_service "$key" background "$@"; then
             warn "Failed to start $(get_service_display_name "$key"); continuing startup"
@@ -1456,6 +1486,7 @@ start_main_services_in_background() {
     market_data
     account
     strategy
+    audit
     orders
     risk
     api
@@ -1481,12 +1512,14 @@ build_service_watchdog_targets() {
   local market_data_port
   local risk_port
   local strategy_port
+  local audit_port
   api_port="$(get_service_port "api")"
   account_port="$(get_service_port "account")"
   orders_port="$(get_service_port "orders")"
   market_data_port="$(get_service_port "market_data")"
   risk_port="$(get_service_port "risk")"
   strategy_port="$(get_service_port "strategy")"
+  audit_port="$(get_service_port "audit")"
 
   printf '%s' \
 "api|http://127.0.0.1:${api_port}/healthz|./scripts/run/backend.sh restart api;\
@@ -1494,7 +1527,8 @@ account|http://127.0.0.1:${account_port}/healthz|./scripts/run/backend.sh restar
 orders|http://127.0.0.1:${orders_port}/healthz|./scripts/run/backend.sh restart orders;\
 market_data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.sh restart market_data;\
 risk|http://127.0.0.1:${risk_port}/healthz|./scripts/run/backend.sh restart risk;\
-strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy"
+strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy;\
+audit|http://127.0.0.1:${audit_port}/healthz|./scripts/run/backend.sh restart audit"
 }
 
 start_strategy_watchdog() {
@@ -1920,6 +1954,12 @@ case "$command" in
   news_service)
     command="news"
     ;;
+  audit_service)
+    command="audit"
+    ;;
+  backtest_service)
+    command="backtest"
+    ;;
 esac
 
 if [ "$command" = "stop" ]; then
@@ -1952,7 +1992,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|backtest)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2013,7 +2053,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|backtest)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
@@ -2039,6 +2079,12 @@ case "$command" in
     ;;
   ai-model-ops)
     run_service "ai_model_ops" foreground "$@"
+    ;;
+  audit-service)
+    run_service "audit" foreground "$@"
+    ;;
+  backtest-service)
+    run_service "backtest" foreground "$@"
     ;;
   *)
     echo "Unknown command: $command" >&2

@@ -5,6 +5,8 @@ FROM ${BASE_IMAGE} AS runtime
 
 WORKDIR /app
 
+ARG INSTALL_NEWS_CRAWLER_DEPS=0
+
 # Copy only required source code
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
@@ -23,6 +25,11 @@ COPY config/*.env.example ./config/
 
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
+
+RUN if [ "${INSTALL_NEWS_CRAWLER_DEPS}" = "1" ]; then \
+      pip install --no-cache-dir playwright && \
+      python -m playwright install --with-deps chromium; \
+    fi
 
 ENV PYTHONPATH=/app
 

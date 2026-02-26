@@ -11,9 +11,13 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
+import uuid
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib import error as urllib_error
@@ -74,6 +78,14 @@ def _state_path() -> Path:
         return Path(override).expanduser()
     root = Path(__file__).resolve().parents[1]
     return (root / DEFAULT_STATE_PATH).resolve()
+
+
+def _collector_queue_path() -> Path:
+    override = os.getenv("SERVICE_WATCHDOG_COLLECTOR_QUEUE_PATH")
+    if override:
+        return Path(override).expanduser()
+    root = Path(__file__).resolve().parents[1]
+    return (root / "logs/service_watchdog.collector.queue.jsonl").resolve()
 
 
 def _load_state() -> dict[str, Any]:
@@ -187,6 +199,417 @@ class HealthResult:
     latency_ms: float | None
 
 
+@dataclass(frozen=True)
+class CollectorConfig:
+    enabled: bool
+    host: str
+    port: int
+    max_buffer: int
+    flush_batch_size: int
+    forward_timeout: float
+    audit_service_url: str
+    queue_path: str
+    auth_token: str | None = None
+
+
+class EventCollector:
+    """HTTP collector embedded in service watchdog."""
+
+    def __init__(self, config: CollectorConfig) -> None:
+        self._config = config
+        self._lock = threading.Lock()
+        self._queue: deque[dict[str, Any]] = deque()
+        self._queue_path = Path(config.queue_path).expanduser()
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+        self._accepted = 0
+        self._dropped = 0
+        self._forwarded = 0
+        self._forward_failures = 0
+        self._last_forward_at: str | None = None
+        self._restored = 0
+        self._last_persist_error: str | None = None
+
+        self._restore_queue_from_disk()
+
+    @property
+    def enabled(self) -> bool:
+        return self._config.enabled
+
+    @property
+    def audit_endpoint(self) -> str:
+        return self._config.audit_service_url.rstrip("/") + "/audit/events/ingest"
+
+    @property
+    def auth_token(self) -> str | None:
+        return self._config.auth_token
+
+    @property
+    def flush_batch_size(self) -> int:
+        return self._config.flush_batch_size
+
+    @property
+    def forward_timeout(self) -> float:
+        return self._config.forward_timeout
+
+    def start(self) -> None:
+        if not self._config.enabled or self._server is not None:
+            return
+
+        collector = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def _send_json(self, status_code: int, payload: Mapping[str, Any]) -> None:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status_code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _read_json_body(self) -> Any:
+                raw_len = self.headers.get("Content-Length", "0")
+                try:
+                    content_length = int(raw_len)
+                except ValueError:
+                    content_length = 0
+                if content_length <= 0:
+                    return None
+                data = self.rfile.read(content_length)
+                if not data:
+                    return None
+                try:
+                    return json.loads(data.decode("utf-8"))
+                except Exception:
+                    return None
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/watchdog/collect/healthz":
+                    self._send_json(
+                        200,
+                        {
+                            "status": "ok",
+                            "collector_enabled": collector.enabled,
+                            "audit_ingest_url": collector.audit_endpoint,
+                            "timestamp": _utc_now().isoformat(),
+                        },
+                    )
+                    return
+                if self.path == "/watchdog/collect/stats":
+                    self._send_json(200, collector.stats())
+                    return
+                self._send_json(404, {"detail": "not found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path != "/watchdog/collect/events":
+                    self._send_json(404, {"detail": "not found"})
+                    return
+                payload = self._read_json_body()
+                events = collector._extract_events(payload)
+                accepted, dropped = collector.enqueue_many(events)
+                self._send_json(
+                    200,
+                    {
+                        "accepted": accepted,
+                        "dropped": dropped,
+                        "queued": collector.queue_size(),
+                    },
+                )
+
+            def log_message(self, fmt: str, *args: Any) -> None:  # pragma: no cover
+                # Keep watchdog output concise.
+                return
+
+        self._server = ThreadingHTTPServer((self._config.host, self._config.port), _Handler)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            name="service-watchdog-collector",
+            daemon=True,
+        )
+        self._thread.start()
+        _log(
+            f"collector started at http://{self._config.host}:{self._config.port} "
+            f"(max_buffer={self._config.max_buffer}, batch={self._config.flush_batch_size})"
+        )
+
+    def stop(self) -> None:
+        server = self._server
+        self._server = None
+        if server is None:
+            return
+        try:
+            server.shutdown()
+        except Exception:
+            pass
+        try:
+            server.server_close()
+        except Exception:
+            pass
+        thread = self._thread
+        self._thread = None
+        if thread is not None:
+            thread.join(timeout=1.0)
+
+    def _extract_events(self, payload: Any) -> list[dict[str, Any]]:
+        if payload is None:
+            return []
+        if isinstance(payload, Mapping):
+            if isinstance(payload.get("events"), Sequence) and not isinstance(
+                payload.get("events"), (str, bytes, bytearray)
+            ):
+                events = payload.get("events") or []
+                return [dict(item) for item in events if isinstance(item, Mapping)]
+            # Allow single object body for convenience.
+            return [dict(payload)]
+        if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
+            return [dict(item) for item in payload if isinstance(item, Mapping)]
+        return []
+
+    def enqueue_many(self, events: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
+        accepted = 0
+        dropped = 0
+        with self._lock:
+            for event in events:
+                normalised = self._normalise_event(event)
+                if normalised is None:
+                    dropped += 1
+                    self._dropped += 1
+                    continue
+                if len(self._queue) >= self._config.max_buffer:
+                    dropped += 1
+                    self._dropped += 1
+                    continue
+                self._queue.append(normalised)
+                accepted += 1
+                self._accepted += 1
+            self._persist_queue_locked()
+        return accepted, dropped
+
+    def requeue_front(self, events: Sequence[Mapping[str, Any]]) -> None:
+        if not events:
+            return
+        with self._lock:
+            for event in reversed(list(events)):
+                if len(self._queue) >= self._config.max_buffer:
+                    self._dropped += 1
+                    continue
+                self._queue.appendleft(dict(event))
+            self._persist_queue_locked()
+
+    def queue_size(self) -> int:
+        with self._lock:
+            return len(self._queue)
+
+    def dequeue_batch(self, batch_size: int) -> list[dict[str, Any]]:
+        size = max(1, int(batch_size))
+        with self._lock:
+            drained: list[dict[str, Any]] = []
+            while self._queue and len(drained) < size:
+                drained.append(self._queue.popleft())
+            if drained:
+                self._persist_queue_locked()
+            return drained
+
+    def mark_forward_success(self, count: int) -> None:
+        with self._lock:
+            self._forwarded += max(0, int(count))
+            self._last_forward_at = _utc_now().isoformat()
+
+    def mark_forward_failure(self) -> None:
+        with self._lock:
+            self._forward_failures += 1
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "queue_size": len(self._queue),
+                "accepted": self._accepted,
+                "dropped": self._dropped,
+                "forwarded": self._forwarded,
+                "forward_failures": self._forward_failures,
+                "last_forward_at": self._last_forward_at,
+                "restored": self._restored,
+                "queue_path": str(self._queue_path),
+                "last_persist_error": self._last_persist_error,
+                "audit_ingest_url": self.audit_endpoint,
+            }
+
+    def _restore_queue_from_disk(self) -> None:
+        path = self._queue_path
+        if not path.exists():
+            return
+        restored = 0
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    payload = json.loads(text)
+                except Exception:
+                    continue
+                if not isinstance(payload, Mapping):
+                    continue
+                event = self._normalise_event(payload)
+                if event is None:
+                    continue
+                if len(self._queue) >= self._config.max_buffer:
+                    self._dropped += 1
+                    break
+                self._queue.append(event)
+                restored += 1
+        except Exception as exc:
+            self._last_persist_error = str(exc)
+            return
+        self._restored = restored
+
+    def _persist_queue_locked(self) -> None:
+        try:
+            self._queue_path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [json.dumps(item, ensure_ascii=False) for item in self._queue]
+            content = "\n".join(lines)
+            if content:
+                content += "\n"
+            self._queue_path.write_text(content, encoding="utf-8")
+            self._last_persist_error = None
+        except Exception as exc:
+            self._last_persist_error = str(exc)
+
+    @staticmethod
+    def _normalise_event(event: Mapping[str, Any]) -> dict[str, Any] | None:
+        event_name = str(event.get("event_name") or "").strip()
+        if not event_name:
+            event_name = "watchdog.event"
+        service = str(event.get("service") or "").strip() or "unknown"
+        stage = str(event.get("stage") or "").strip() or "infra"
+
+        event_id = str(event.get("event_id") or "").strip() or str(uuid.uuid4())
+        event_time = str(event.get("event_time") or "").strip() or _utc_now().isoformat()
+        level = str(event.get("level") or "").strip().lower() or "info"
+
+        params_value = event.get("params")
+        if isinstance(params_value, Mapping):
+            params = dict(params_value)
+        else:
+            params = {}
+
+        symbols_value = event.get("symbols")
+        if isinstance(symbols_value, Sequence) and not isinstance(
+            symbols_value, (str, bytes, bytearray)
+        ):
+            symbols = [str(item) for item in symbols_value if str(item).strip()]
+        else:
+            symbols = []
+
+        return {
+            "event_id": event_id,
+            "event_name": event_name,
+            "event_time": event_time,
+            "service": service,
+            "stage": stage,
+            "level": level,
+            "correlation_id": event.get("correlation_id"),
+            "strategy_id": event.get("strategy_id"),
+            "symbols": symbols,
+            "client_id": event.get("client_id"),
+            "session_id": event.get("session_id"),
+            "params": params,
+        }
+
+
+def _normalise_collector_url(url: str | None) -> str:
+    text = (url or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = f"http://{text}"
+    return text.rstrip("/")
+
+
+def _build_collector_config_from_env(env: Mapping[str, str]) -> CollectorConfig:
+    enabled = _env_truthy(env.get("SERVICE_WATCHDOG_COLLECTOR_ENABLED"))
+    host = (env.get("SERVICE_WATCHDOG_COLLECTOR_HOST") or "0.0.0.0").strip() or "0.0.0.0"
+    port_raw = env.get("SERVICE_WATCHDOG_COLLECTOR_PORT") or "8110"
+    max_buffer_raw = env.get("SERVICE_WATCHDOG_COLLECTOR_MAX_BUFFER") or "20000"
+    batch_raw = env.get("SERVICE_WATCHDOG_COLLECTOR_FLUSH_BATCH_SIZE") or "500"
+    timeout_raw = env.get("SERVICE_WATCHDOG_COLLECTOR_FORWARD_TIMEOUT") or "3.0"
+
+    try:
+        port = max(1, int(port_raw))
+    except ValueError:
+        port = 8110
+    try:
+        max_buffer = max(100, int(max_buffer_raw))
+    except ValueError:
+        max_buffer = 20000
+    try:
+        flush_batch_size = max(1, int(batch_raw))
+    except ValueError:
+        flush_batch_size = 500
+    try:
+        forward_timeout = max(0.2, float(timeout_raw))
+    except ValueError:
+        forward_timeout = 3.0
+
+    audit_service_url = _normalise_collector_url(
+        env.get("AUDIT_SERVICE_URL") or env.get("SERVICE_WATCHDOG_AUDIT_URL")
+    )
+    queue_path = (env.get("SERVICE_WATCHDOG_COLLECTOR_QUEUE_PATH") or "").strip()
+    if not queue_path:
+        queue_path = str(_collector_queue_path())
+    if not audit_service_url:
+        enabled = False
+
+    auth_token = (env.get("AUDIT_COLLECTOR_TOKEN") or "").strip() or None
+    return CollectorConfig(
+        enabled=enabled,
+        host=host,
+        port=port,
+        max_buffer=max_buffer,
+        flush_batch_size=flush_batch_size,
+        forward_timeout=forward_timeout,
+        audit_service_url=audit_service_url,
+        queue_path=queue_path,
+        auth_token=auth_token,
+    )
+
+
+async def _flush_collector_events(collector: EventCollector) -> None:
+    events = collector.dequeue_batch(collector.flush_batch_size)
+    if not events:
+        return
+
+    url = collector.audit_endpoint
+    token = collector.auth_token
+    timeout = collector.forward_timeout
+    payload = {"events": events}
+
+    def _forward() -> None:
+        request = urllib_request.Request(
+            url,
+            method="POST",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                **({"Authorization": f"Bearer {token}"} if token else {}),
+            },
+        )
+        with urllib_request.urlopen(request, timeout=timeout) as response:
+            status_code = getattr(response, "status", response.getcode())
+            response.read()
+        if int(status_code) >= 400:
+            raise RuntimeError(f"audit ingest status={status_code}")
+
+    try:
+        await asyncio.to_thread(_forward)
+        collector.mark_forward_success(len(events))
+    except Exception as exc:
+        collector.mark_forward_failure()
+        collector.requeue_front(events)
+        _log(f"collector forward failed ({exc}); requeued {len(events)} events")
+
+
 def _restore_states(
     states_payload: Any,
     *,
@@ -228,10 +651,10 @@ async def _run_strategy_stream_probe(
     dom_threshold: float,
     bar_threshold: float,
     max_failures: int,
-    restart_mode: str,
-    restart_command: str | None,
-    restart_cooldown: float,
-    post_restart_grace: float,
+    restart_mode: str = "disabled",
+    restart_command: str | None = None,
+    restart_cooldown: float = 0.0,
+    post_restart_grace: float = 0.0,
 ) -> None:
     global _strategy_stream_watchdog_import_reported
     if not enabled:
@@ -937,6 +1360,64 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         help="Grace period after strategy stream probe restart where stale checks are skipped.",
     )
+    parser.add_argument(
+        "--collector-enabled",
+        type=str,
+        default=os.getenv("SERVICE_WATCHDOG_COLLECTOR_ENABLED", "0"),
+        help="Enable embedded collector HTTP API (default: 0).",
+    )
+    parser.add_argument(
+        "--collector-host",
+        type=str,
+        default=os.getenv("SERVICE_WATCHDOG_COLLECTOR_HOST", "0.0.0.0"),
+        help="Collector bind host.",
+    )
+    parser.add_argument(
+        "--collector-port",
+        type=int,
+        default=int(os.getenv("SERVICE_WATCHDOG_COLLECTOR_PORT", "8110")),
+        help="Collector bind port.",
+    )
+    parser.add_argument(
+        "--collector-max-buffer",
+        type=int,
+        default=int(os.getenv("SERVICE_WATCHDOG_COLLECTOR_MAX_BUFFER", "20000")),
+        help="Collector in-memory queue limit.",
+    )
+    parser.add_argument(
+        "--collector-flush-batch-size",
+        type=int,
+        default=int(os.getenv("SERVICE_WATCHDOG_COLLECTOR_FLUSH_BATCH_SIZE", "500")),
+        help="Max events forwarded to audit-service per flush.",
+    )
+    parser.add_argument(
+        "--collector-forward-timeout",
+        type=float,
+        default=float(os.getenv("SERVICE_WATCHDOG_COLLECTOR_FORWARD_TIMEOUT", "3.0")),
+        help="HTTP timeout for forwarding events to audit-service.",
+    )
+    parser.add_argument(
+        "--collector-queue-path",
+        type=str,
+        default=os.getenv("SERVICE_WATCHDOG_COLLECTOR_QUEUE_PATH", str(_collector_queue_path())),
+        help="Persistent queue file path for collector buffered events.",
+    )
+    parser.add_argument(
+        "--audit-service-url",
+        type=str,
+        default=(
+            os.getenv("AUDIT_SERVICE_URL")
+            or os.getenv("SERVICE_WATCHDOG_AUDIT_URL")
+            or ""
+        ),
+        help="Base URL of audit-service (e.g. http://127.0.0.1:8109).",
+    )
+    parser.add_argument(
+        "--collector-auth-token",
+        type=str,
+        default=os.getenv("AUDIT_COLLECTOR_TOKEN", ""),
+        help="Optional bearer token for audit ingest.",
+    )
     args = parser.parse_args(argv)
 
     targets = _parse_services(args.services)
@@ -969,6 +1450,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     interval = float(args.interval)
     startup_delay = max(0.0, float(args.startup_delay))
     startup_max_wait = max(0.0, float(args.startup_max_wait))
+    collector_enabled = _env_truthy(str(args.collector_enabled))
+    collector_audit_url = _normalise_collector_url(str(args.audit_service_url))
+    collector_auth_token = str(args.collector_auth_token).strip() or None
+    if collector_enabled and not collector_audit_url:
+        _log("collector disabled because --audit-service-url is empty")
+        collector_enabled = False
+    collector_config = CollectorConfig(
+        enabled=collector_enabled,
+        host=str(args.collector_host).strip() or "0.0.0.0",
+        port=max(1, int(args.collector_port)),
+        max_buffer=max(100, int(args.collector_max_buffer)),
+        flush_batch_size=max(1, int(args.collector_flush_batch_size)),
+        forward_timeout=max(0.2, float(args.collector_forward_timeout)),
+        audit_service_url=collector_audit_url,
+        queue_path=str(args.collector_queue_path).strip() or str(_collector_queue_path()),
+        auth_token=collector_auth_token,
+    )
+    collector: EventCollector | None = EventCollector(collector_config) if collector_config.enabled else None
 
     loaded = _load_state()
     states, reset_count = _restore_states(loaded.get("services"), reset_failures=True)
@@ -989,6 +1488,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"restart_mode={strategy_stream_restart_mode}, "
             f"restart_cooldown={strategy_stream_restart_cooldown:.1f}s)"
         )
+    if collector is not None:
+        collector.start()
 
     async def _loop() -> None:
         next_strategy_stream_probe_at: float = 0.0
@@ -1041,6 +1542,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         post_restart_grace=strategy_stream_post_restart_grace,
                     )
                     next_strategy_stream_probe_at = now_monotonic + strategy_stream_interval
+            if collector is not None:
+                await _flush_collector_events(collector)
             _save_state(
                 {
                     "updated_at": _utc_now().isoformat(),
@@ -1066,7 +1569,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "strategy_stream_restart_command": strategy_stream_restart_command,
                         "strategy_stream_restart_cooldown": strategy_stream_restart_cooldown,
                         "strategy_stream_post_restart_grace": strategy_stream_post_restart_grace,
+                        "collector_enabled": collector is not None and collector.enabled,
+                        "collector_host": collector_config.host,
+                        "collector_port": collector_config.port,
+                        "collector_audit_url": collector_config.audit_service_url,
+                        "collector_queue_path": collector_config.queue_path,
                     },
+                    "collector": collector.stats() if collector is not None else None,
                 }
             )
             if interval <= 0:
@@ -1078,6 +1587,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except KeyboardInterrupt:
         return 1
+    finally:
+        if collector is not None:
+            collector.stop()
 
 
 if __name__ == "__main__":

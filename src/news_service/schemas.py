@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List, Mapping, Optional
+from typing import Any, List, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -201,6 +201,86 @@ class NewsOverviewResponse(BaseModel):
         default_factory=list,
         description="Distribution of aggregated sentiment labels",
     )
+
+
+class NewsSourceRuntimeStatus(BaseModel):
+    """Runtime status snapshot for one source."""
+
+    last_run_at: Optional[str] = None
+    last_success_at: Optional[str] = None
+    last_error: Optional[str] = None
+    last_error_class: Optional[str] = None
+    last_items_count: int = 0
+    last_ingested_count: int = 0
+    last_latency_ms: float = 0.0
+    avg_latency_ms: float = 0.0
+    total_runs: int = 0
+    total_errors: int = 0
+    empty_runs: int = 0
+    healthy: bool = True
+
+
+class NewsSourceConfig(BaseModel):
+    """Managed news source definition."""
+
+    source_id: str = Field(min_length=1)
+    type: str = Field(default="mock")
+    enabled: bool = True
+    schedule: Mapping[str, Any] = Field(default_factory=dict)
+    params: Mapping[str, Any] = Field(default_factory=dict)
+    runtime_status: NewsSourceRuntimeStatus = Field(default_factory=NewsSourceRuntimeStatus)
+    interval_seconds: int = Field(default=300, ge=1)
+    name: Optional[str] = None
+
+
+class NewsSourcesResponse(BaseModel):
+    """Response returned when listing managed sources."""
+
+    sources: list[NewsSourceConfig] = Field(default_factory=list)
+
+
+class NewsSourcesUpdateRequest(BaseModel):
+    """Request payload used to replace managed source definitions."""
+
+    sources: list[NewsSourceConfig] = Field(default_factory=list)
+
+
+class NewsSourceTestRequest(BaseModel):
+    """Request payload used to run one source test execution."""
+
+    source_id: str = Field(min_length=1)
+    params: Mapping[str, Any] = Field(default_factory=dict)
+    limit: int = Field(default=5, ge=1, le=200)
+    ingest: bool = False
+    sample_size: int = Field(default=5, ge=1, le=20)
+
+
+class NewsSourceTestSample(BaseModel):
+    """Sample headline extracted from one source test run."""
+
+    source: str
+    title: str
+    summary: str
+    symbols: list[str] = Field(default_factory=list)
+    sentiment: float
+    published_at: datetime
+
+
+class NewsSourceTestResponse(BaseModel):
+    """Response payload returned by source test API."""
+
+    source_id: str
+    source_type: str
+    status: str
+    message: str
+    fetched_count: int = 0
+    ingested_count: int = 0
+    latency_ms: float = 0.0
+    error_class: Optional[str] = None
+    error_message: Optional[str] = None
+    diagnostics: Mapping[str, Any] = Field(default_factory=dict)
+    runtime_status: NewsSourceRuntimeStatus = Field(default_factory=NewsSourceRuntimeStatus)
+    samples: list[NewsSourceTestSample] = Field(default_factory=list)
 
 
 class NewsLlmLogEntryResponse(BaseModel):

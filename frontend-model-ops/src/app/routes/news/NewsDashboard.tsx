@@ -4,14 +4,25 @@ import TrainingJobsPanel, { DisplayJob } from './components/TrainingJobsPanel';
 import ModelRegistryPanel from './components/ModelRegistryPanel';
 import InferencePlayground from './components/InferencePlayground';
 import FusionInsightsPanel from './components/FusionInsightsPanel';
+import SourcesPanel from './components/SourcesPanel';
+import IbDiagnosticsPanel from './components/IbDiagnosticsPanel';
 import { newsClient } from '../../../services/api/client';
-import type { CreatedTrainingJob, NewsOverviewResponse, ModelMetadata } from './types';
+import { fetchNewsSources } from '../../../services/newsService';
+import type {
+  CreatedTrainingJob,
+  ModelMetadata,
+  NewsOverviewResponse,
+  NewsSourceConfig
+} from './types';
 import styles from './NewsDashboard.module.css';
 
 function NewsDashboard() {
   const [overview, setOverview] = useState<NewsOverviewResponse | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [trainingJobs, setTrainingJobs] = useState<DisplayJob[]>([]);
+  const [sources, setSources] = useState<NewsSourceConfig[]>([]);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [sourcesLoading, setSourcesLoading] = useState(false);
   const timersRef = useRef<Map<string, number[]>>(new Map());
 
   const pendingCount = overview?.pending_training_jobs ?? 0;
@@ -30,6 +41,24 @@ function NewsDashboard() {
   useEffect(() => {
     void refreshOverview();
   }, [refreshOverview]);
+
+  const refreshSources = useCallback(async () => {
+    setSourcesLoading(true);
+    try {
+      const response = await fetchNewsSources();
+      setSources(response.sources ?? []);
+      setSourcesError(null);
+    } catch (loadError) {
+      console.warn('Failed to load news sources', loadError);
+      setSourcesError('Unable to load source diagnostics from /news-service/news/sources.');
+    } finally {
+      setSourcesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSources();
+  }, [refreshSources]);
 
   useEffect(
     () => () => {
@@ -103,6 +132,14 @@ function NewsDashboard() {
           <InferencePlayground overview={overview} onRefreshOverview={refreshOverview} />
         </div>
         <div className={styles.secondaryColumn}>
+          <SourcesPanel
+            sources={sources}
+            loading={sourcesLoading}
+            error={sourcesError}
+            onRefresh={refreshSources}
+            onSourcesUpdated={setSources}
+          />
+          <IbDiagnosticsPanel sources={sources} />
           <TrainingJobsPanel
             jobs={trainingJobs}
             onJobCreated={handleJobCreated}
@@ -118,7 +155,18 @@ function NewsDashboard() {
         </div>
       </div>
     ),
-    [handleJobCreated, handleModelActivated, overview, pendingCount, refreshOverview, trainingJobs]
+    [
+      handleJobCreated,
+      handleModelActivated,
+      overview,
+      pendingCount,
+      refreshOverview,
+      refreshSources,
+      sources,
+      sourcesError,
+      sourcesLoading,
+      trainingJobs
+    ]
   );
 
   return (

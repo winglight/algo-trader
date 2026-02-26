@@ -1325,6 +1325,31 @@ class StrategyServiceClient:
             )
         return payload
 
+    async def get_market_data_snapshot(self) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            "/strategies/market-data/snapshot",
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def get_market_data_targets(
+        self,
+        strategy_id: StrategyIdentifier,
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/market-data/targets",
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
     async def update_summary(
         self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
     ) -> Mapping[str, Any]:
