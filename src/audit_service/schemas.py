@@ -49,6 +49,37 @@ class AuditFunnelResponse(BaseModel):
     stages: list[AuditFunnelStage]
 
 
+class AuditStageRouteMetric(BaseModel):
+    service: str
+    route: str
+    total: int
+
+
+class AuditSubscriptionFanout(BaseModel):
+    available: bool
+    strategy_count: int = 0
+    unique_symbol_count: int = 0
+    subscription_links: int = 0
+    avg_strategies_per_symbol: float | None = None
+    max_symbol: str | None = None
+    max_symbol_strategies: int = 0
+    detail: str | None = None
+
+
+class AuditFunnelExplainResponse(BaseModel):
+    from_time: datetime | None = Field(default=None, alias="from")
+    to_time: datetime | None = Field(default=None, alias="to")
+    strategy_total: int
+    market_data_total: int
+    strategy_vs_market_ratio: float | None = None
+    strategy_unique_routes: int = 0
+    market_data_unique_routes: int = 0
+    strategy_top_routes: list[AuditStageRouteMetric] = Field(default_factory=list)
+    market_data_top_routes: list[AuditStageRouteMetric] = Field(default_factory=list)
+    subscription_fanout: AuditSubscriptionFanout | None = None
+    insight: str | None = None
+
+
 class AuditIssue(BaseModel):
     id: str
     detected_at: datetime

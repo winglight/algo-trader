@@ -20,6 +20,8 @@ class AuditServiceSettings:
     ai_report_max_events: int = 5000
     collector_url: str | None = None
     collector_timeout_seconds: float = 2.0
+    api_service_url: str | None = None
+    api_timeout_seconds: float = 2.0
 
 
 def _coerce_int(value: str | None, default: int) -> int:
@@ -57,6 +59,11 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         or env_map.get("SERVICE_WATCHDOG_COLLECTOR_URL")
         or ""
     ).strip()
+    api_service_url = (
+        env_map.get("AUDIT_API_SERVICE_URL")
+        or env_map.get("API_SERVICE_URL")
+        or ""
+    ).strip()
     return AuditServiceSettings(
         app_name=env_map.get("AUDIT_APP_NAME", defaults.app_name),
         version=env_map.get("AUDIT_APP_VERSION", defaults.version),
@@ -77,5 +84,10 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         collector_timeout_seconds=_coerce_float(
             env_map.get("AUDIT_COLLECTOR_TIMEOUT_SECONDS"),
             defaults.collector_timeout_seconds,
+        ),
+        api_service_url=api_service_url or None,
+        api_timeout_seconds=_coerce_float(
+            env_map.get("AUDIT_API_TIMEOUT_SECONDS"),
+            defaults.api_timeout_seconds,
         ),
     )
