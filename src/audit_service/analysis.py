@@ -8,13 +8,47 @@ from typing import Iterable
 from .schemas import AuditEvent, AuditIssue
 
 
+_NON_ACTIONABLE_EVENT_NAMES = {
+    "strategy.signal.waiting",
+    "strategy.candle.payload_skipped",
+    "strategy.candle.subscription_configured",
+    "strategy.risk.mapping_missing",
+    "strategy.risk.ready",
+    "strategy.risk.loss_threshold_unset",
+    "strategy.guardrail.config",
+    "strategy.market_data.subscription_reused",
+    "market_data.subscription.healthy",
+}
+
+_NON_ACTIONABLE_WARNING_MESSAGES = (
+    "waiting for higher timeframe trend confirmation",
+    "skipped bar payload after validation",
+    "unified candle subscription configured",
+    "debug_lifespan:",
+)
+
+
 def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
     issues: list[AuditIssue] = []
     for event in events:
         if event.level.lower() not in {"error", "warn"}:
             continue
+        if not _is_actionable_issue(event):
+            continue
         severity = "high" if event.level.lower() == "error" else "medium"
         title = f"{event.service}::{event.event_name}"
+        route = str(event.params.get("route") or "").strip() if isinstance(event.params, dict) else ""
+        request_id = None
+        caller_service = None
+        if isinstance(event.params, dict):
+            candidate = event.params.get("request_id")
+            if isinstance(candidate, str) and candidate.strip() and candidate.strip() != "-":
+                request_id = candidate.strip()
+            caller = event.params.get("caller_service")
+            if isinstance(caller, str) and caller.strip():
+                caller_service = caller.strip()
+        category, recommendation, fix_steps = _classify_issue(event)
+        signature = f"{event.stage}|{event.service}|{event.event_name}|{route or '-'}"
         issue = AuditIssue(
             id=f"issue:{event.event_id}",
             detected_at=event.event_time,
@@ -26,11 +60,119 @@ def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
             details={
                 "service": event.service,
                 "level": event.level,
+                "event_name": event.event_name,
+                "signature": signature,
+                "strategy_id": event.strategy_id,
+                "symbols": list(event.symbols or []),
+                "correlation_id": event.correlation_id,
+                "request_id": request_id,
+                "upstream_event_id": event.upstream_event_id,
+                "caller_service": caller_service,
+                "category": category,
                 "params": dict(event.params),
+                "recommendation": recommendation,
+                "fix_steps": fix_steps,
             },
         )
         issues.append(issue)
     return issues
+
+
+def _is_actionable_issue(event: AuditEvent) -> bool:
+    name = (event.event_name or "").strip().lower()
+    if name in _NON_ACTIONABLE_EVENT_NAMES:
+        return False
+    params = event.params if isinstance(event.params, dict) else {}
+    message = str(params.get("message") or "").strip().lower()
+    if message.startswith("debug_"):
+        return False
+    if "refreshing orders endpoint" in message or "orders endpoint refreshed" in message:
+        return False
+    if event.level.lower() == "warn" and any(token in message for token in _NON_ACTIONABLE_WARNING_MESSAGES):
+        return False
+    return True
+
+
+def _classify_issue(event: AuditEvent) -> tuple[str, str, list[str]]:
+    name = (event.event_name or "").lower()
+    stage = (event.stage or "").lower()
+    params = event.params if isinstance(event.params, dict) else {}
+    if "http.request" in name:
+        status_code = params.get("status_code")
+        route = params.get("route")
+        method = params.get("method")
+        failure_category = params.get("failure_category")
+        category = "http_request_failure"
+        recommendation = (
+            f"接口调用异常：{method or 'UNKNOWN'} {route or '(unknown)'} status={status_code or '-'}。"
+            "优先检查调用方重试策略、依赖服务可用性与超时配置。"
+        )
+        return category, recommendation, [
+            "确认下游服务健康状态与启动时序（healthz、依赖 DB/Redis）。",
+            "检查请求超时、连接池与重试策略，避免雪崩重试。",
+            f"若 failure_category={failure_category or 'unknown'}，按该类别执行专项排查。",
+        ]
+    if name == "log.warning":
+        message = str(params.get("message") or "").strip().lower()
+        if "strategy.client.retry" in message or "strategy.client.unavailable" in message:
+            return (
+                "service_connectivity",
+                "服务间通信不稳定，建议优先排查目标服务可用性与重试风暴。",
+                [
+                    "检查目标服务健康状态与启动顺序，确认 DNS/服务名可解析。",
+                    "核对重试次数和退避时间，避免短周期高频重试。",
+                    "确认网络与容器组连通性，必要时增加熔断与降级策略。",
+                ],
+            )
+    if "subscription" in name or stage == "market_data_pipeline":
+        return (
+            "market_data_pipeline",
+            "行情订阅/刷新链路异常，需确认订阅是否建立、推流是否新鲜、以及 recovery 是否成功。",
+            [
+                "核对 market_data 服务与 IB 连接状态，确认订阅 start/stop 响应。",
+                "检查 stale_streams 与 inactivity_threshold，确认是否存在推流中断。",
+                "结合上游事件链路定位是订阅失败、刷新超时还是策略未注册导致。",
+            ],
+        )
+    if "order" in name or stage == "order_pipeline":
+        return (
+            "order_pipeline",
+            "订单链路异常，需确认从创建到成交的状态推进是否中断。",
+            [
+                "检查订单参数（symbol/side/qty/price）与风控结果是否一致。",
+                "核对 broker 回执状态：submitted/accepted/filled/rejected。",
+                "若拒单，按 rejection reason 分类修复策略参数或交易时段配置。",
+            ],
+        )
+    if "risk" in name or stage == "risk_pipeline":
+        return (
+            "risk_pipeline",
+            "风控链路异常，建议先确认规则命中条件和阈值配置是否符合策略预期。",
+            [
+                "检查 risk rule 与策略参数映射是否缺失或过期。",
+                "核对 projected_position、max_position、add_on_guard 等关键阈值。",
+                "确认风控服务响应时延与可用性，避免误判为策略异常。",
+            ],
+        )
+    if "log.error" in name:
+        return (
+            "service_error",
+            "服务内部错误日志，建议优先定位异常堆栈并验证依赖可用性。",
+            [
+                "查看异常堆栈首个业务文件位置，确认触发参数。",
+                "核对外部依赖（DB/Redis/HTTP 服务）连通性与超时。",
+                "修复后回放最近 30 分钟同类请求验证是否复发。",
+            ],
+        )
+    return (
+        "generic",
+        "需结合事件参数与上下游链路判断是否真实异常。",
+        [
+            "先确认该事件是否在预期流程内（启动期/恢复期常见）。",
+            "若非预期，按 stage 排查上游输入与下游执行结果。",
+            "修复后观察同签名事件在 30 分钟窗口内是否下降。",
+        ],
+    )
 
 
 def format_ai_summary(

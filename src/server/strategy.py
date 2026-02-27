@@ -16,6 +16,10 @@ import logging
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+try:
+    from app_logging.context import ContextRequestIdManager
+except Exception:  # pragma: no cover
+    from src.app_logging.context import ContextRequestIdManager
 
 StrategyIdentifier = int | str
 
@@ -416,6 +420,7 @@ class StrategyServiceClient:
         self._unavailable_until = 0.0
         self._unavailable_base_backoff = max(0.5, self._retry_backoff)
         self._unavailable_backoff = self._unavailable_base_backoff
+        self._request_id_manager = ContextRequestIdManager()
         self._unavailable_max_backoff = 30.0
 
     async def aclose(self) -> None:
@@ -1661,6 +1666,12 @@ class StrategyServiceClient:
             request_kwargs["json"] = json
         if timeout is not None:
             request_kwargs["timeout"] = timeout
+        request_headers = dict(request_kwargs.get("headers") or {})
+        request_id = self._request_id_manager.get_request_id()
+        if request_id and "X-Request-ID" not in request_headers:
+            request_headers["X-Request-ID"] = request_id
+        if request_headers:
+            request_kwargs["headers"] = request_headers
         try:
             json_keys = list(json.keys())[:10] if isinstance(json, Mapping) else None
             LOGGER.debug(

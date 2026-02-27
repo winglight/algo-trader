@@ -18,6 +18,7 @@ class AuditEvent(BaseModel):
     stage: str = Field(..., min_length=1)
     level: str = Field(default="info")
     correlation_id: str | None = None
+    upstream_event_id: str | None = None
     strategy_id: str | None = None
     symbols: list[str] = Field(default_factory=list)
     client_id: str | None = None
@@ -36,10 +37,16 @@ class AuditIngestResponse(BaseModel):
 
 
 class AuditFunnelStage(BaseModel):
+    class EventMetric(BaseModel):
+        event_name: str
+        total: int
+        errors: int
+
     stage: str
     total: int
     errors: int
     conversion_rate: float | None = None
+    events: list[EventMetric] = Field(default_factory=list)
 
 
 class AuditFunnelResponse(BaseModel):
@@ -101,6 +108,16 @@ class AuditIssueResolveResponse(BaseModel):
     issue: AuditIssue
 
 
+class AuditIssueBulkResolveResponse(BaseModel):
+    items: list[AuditIssue] = Field(default_factory=list)
+    total: int = 0
+
+
+class AuditEventListResponse(BaseModel):
+    items: list[AuditEvent] = Field(default_factory=list)
+    total: int
+
+
 class AuditAiAnalyzeRequest(BaseModel):
     from_time: datetime | None = Field(default=None, alias="from")
     to_time: datetime | None = Field(default=None, alias="to")
@@ -136,4 +153,34 @@ class AuditCollectorStatsResponse(BaseModel):
     last_forward_at: str | None = None
     collector_enabled: bool | None = None
     audit_ingest_url: str | None = None
+    recent_forward_failures: list[dict[str, Any]] = Field(default_factory=list)
     detail: str | None = None
+
+
+class AuditToolDefinition(BaseModel):
+    id: str
+    title: str
+    description: str
+    category: str = "diagnostics"
+    default_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditToolListResponse(BaseModel):
+    items: list[AuditToolDefinition] = Field(default_factory=list)
+    total: int = 0
+
+
+class AuditToolRunRequest(BaseModel):
+    tool_id: str = Field(..., min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditToolRunResponse(BaseModel):
+    tool_id: str
+    status: str
+    success: bool
+    started_at: datetime
+    finished_at: datetime
+    summary: str
+    output_lines: list[str] = Field(default_factory=list)
+    result: dict[str, Any] = Field(default_factory=dict)

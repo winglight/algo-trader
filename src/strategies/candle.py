@@ -2942,28 +2942,35 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         or (bar_payload or payload).get("timeframe")
                         or (bar_payload or payload).get("bar_size")
                     )
-                    self.logger.warning(
+                    runtime_details = {
+                        "event": "strategy.candle.payload_skipped",
+                        "strategy": self.name,
+                        "symbol": self.symbol,
+                        "incoming_interval": str(interval_hint) if interval_hint is not None else None,
+                        "incoming_topic": (
+                            payload.get("stream_topic")
+                            if isinstance(payload, Mapping)
+                            else None
+                        )
+                        or (
+                            bar_payload.get("stream_topic")
+                            if isinstance(bar_payload, Mapping)
+                            else None
+                        ),
+                        "target_intervals": list(self.intervals or []),
+                        "source_intervals": self._resolve_subscription_intervals(),
+                        "skip_reason": skip_reason,
+                        "skip_details": skip_details or None,
+                    }
+                    self._telemetry_log(
                         "Skipped bar payload after validation",
-                        extra={
-                            "event": "strategy.candle.payload_skipped",
-                            "strategy": self.name,
-                            "symbol": self.symbol,
-                            "incoming_interval": str(interval_hint) if interval_hint is not None else None,
-                            "incoming_topic": (
-                                payload.get("stream_topic")
-                                if isinstance(payload, Mapping)
-                                else None
-                            )
-                            or (
-                                bar_payload.get("stream_topic")
-                                if isinstance(bar_payload, Mapping)
-                                else None
-                            ),
-                            "target_intervals": list(self.intervals or []),
-                            "source_intervals": self._resolve_subscription_intervals(),
-                            "skip_reason": skip_reason,
-                            "skip_details": skip_details or None,
-                        },
+                        level="INFO",
+                        tone="neutral",
+                        details=runtime_details,
+                    )
+                    self.logger.info(
+                        "Skipped bar payload after validation",
+                        extra=runtime_details,
                     )
             except Exception:
                 pass

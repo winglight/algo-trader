@@ -11,6 +11,60 @@ from typing import Iterable
 from .analysis import detect_issues, format_ai_summary
 from .schemas import AuditAiReport, AuditEvent, AuditFunnelResponse, AuditFunnelStage, AuditIssue
 
+_STAGE_ORDER = [
+    "infra",
+    "broker_connectivity",
+    "market_data_pipeline",
+    "strategy_pipeline",
+    "risk_pipeline",
+    "order_pipeline",
+    "performance",
+    "news",
+]
+
+
+def _extract_correlation_id(event: AuditEvent) -> str | None:
+    correlation = (event.correlation_id or "").strip()
+    if correlation:
+        return correlation
+    params = event.params if isinstance(event.params, dict) else {}
+    request_id = params.get("request_id")
+    if isinstance(request_id, str):
+        token = request_id.strip()
+        if token and token != "-":
+            return token
+    return None
+
+
+def _extract_upstream_event_id(event: AuditEvent) -> str | None:
+    upstream = (event.upstream_event_id or "").strip()
+    if upstream:
+        return upstream
+    params = event.params if isinstance(event.params, dict) else {}
+    candidate = params.get("upstream_event_id")
+    if isinstance(candidate, str):
+        token = candidate.strip()
+        if token:
+            return token
+    return None
+
+
+def _canonical_stage(stage: str | None) -> str:
+    token = (stage or "").strip().lower()
+    if token in {"market_data", "market"}:
+        return "market_data_pipeline"
+    if token == "strategy":
+        return "strategy_pipeline"
+    if token == "risk":
+        return "risk_pipeline"
+    if token == "order":
+        return "order_pipeline"
+    if token == "broker":
+        return "broker_connectivity"
+    if token in _STAGE_ORDER:
+        return token
+    return "infra"
+
 
 class AuditRepository:
     def __init__(self, *, retention_limit: int = 200000) -> None:
@@ -32,6 +86,9 @@ class AuditRepository:
             existing_ids = {event.event_id for event in self._events}
             new_events: list[AuditEvent] = []
             for event in event_list:
+                event.stage = _canonical_stage(event.stage)
+                event.correlation_id = _extract_correlation_id(event)
+                event.upstream_event_id = _extract_upstream_event_id(event)
                 if event.event_id in existing_ids:
                     dropped += 1
                     continue
@@ -62,16 +119,16 @@ class AuditRepository:
         events = await self.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
         stage_total = Counter(event.stage for event in events)
         stage_errors = Counter(event.stage for event in events if event.level.lower() in {"error", "warn"})
+        stage_event_totals: dict[str, Counter[str]] = {}
+        stage_event_errors: dict[str, Counter[str]] = {}
+        for event in events:
+            stage = _canonical_stage(event.stage)
+            event_name = (event.event_name or "").strip() or "unknown_event"
+            stage_event_totals.setdefault(stage, Counter())[event_name] += 1
+            if event.level.lower() in {"error", "warn"}:
+                stage_event_errors.setdefault(stage, Counter())[event_name] += 1
 
-        ordered_stages = [
-            "infra",
-            "market_data",
-            "strategy",
-            "risk",
-            "order",
-            "performance",
-            "news",
-        ]
+        ordered_stages = list(_STAGE_ORDER)
         stage_models: list[AuditFunnelStage] = []
         previous_total: int | None = None
         for stage in ordered_stages:
@@ -81,12 +138,24 @@ class AuditRepository:
             if previous_total and previous_total > 0:
                 conversion = round(total / previous_total, 6)
             previous_total = total
+            event_metrics: list[AuditFunnelStage.EventMetric] = []
+            event_counter = stage_event_totals.get(stage, Counter())
+            event_error_counter = stage_event_errors.get(stage, Counter())
+            for event_name, count in event_counter.most_common(8):
+                event_metrics.append(
+                    AuditFunnelStage.EventMetric(
+                        event_name=event_name,
+                        total=int(count),
+                        errors=int(event_error_counter.get(event_name, 0)),
+                    )
+                )
             stage_models.append(
                 AuditFunnelStage(
                     stage=stage,
                     total=total,
                     errors=errors,
                     conversion_rate=conversion,
+                    events=event_metrics,
                 )
             )
 
@@ -111,6 +180,7 @@ class AuditRepository:
 
         filtered: list[AuditEvent] = []
         for event in events:
+            event.stage = _canonical_stage(event.stage)
             if from_time and event.event_time < from_time:
                 continue
             if to_time and event.event_time > to_time:
@@ -118,6 +188,43 @@ class AuditRepository:
             if strategy_id and event.strategy_id != strategy_id:
                 continue
             filtered.append(event)
+        return filtered
+
+    async def list_events(
+        self,
+        *,
+        from_time: datetime | None,
+        to_time: datetime | None,
+        strategy_id: str | None,
+        correlation_id: str | None = None,
+        stage: str | None = None,
+        event_name: str | None = None,
+        event_id: str | None = None,
+        upstream_event_id: str | None = None,
+        limit: int = 200,
+    ) -> list[AuditEvent]:
+        events = await self.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
+        correlation = (correlation_id or "").strip()
+        stage_filter = _canonical_stage(stage) if stage else None
+        event_filter = (event_name or "").strip()
+        event_id_filter = (event_id or "").strip()
+        upstream_filter = (upstream_event_id or "").strip()
+        filtered: list[AuditEvent] = []
+        for event in events:
+            if correlation and (event.correlation_id or "").strip() != correlation:
+                continue
+            if stage_filter and event.stage != stage_filter:
+                continue
+            if event_filter and event.event_name != event_filter:
+                continue
+            if event_id_filter and (event.event_id or "").strip() != event_id_filter:
+                continue
+            if upstream_filter and (event.upstream_event_id or "").strip() != upstream_filter:
+                continue
+            filtered.append(event)
+        filtered.sort(key=lambda item: item.event_time, reverse=False)
+        if limit > 0:
+            return filtered[:limit]
         return filtered
 
     async def list_issues(
@@ -152,6 +259,29 @@ class AuditRepository:
             issue.resolved_at = datetime.utcnow()
             self._issues[issue_id] = issue
             return issue
+
+    async def resolve_all_issues(
+        self,
+        *,
+        status: str | None = "open",
+        severity: str | None = None,
+        stage: str | None = None,
+    ) -> list[AuditIssue]:
+        async with self._lock:
+            issues = list(self._issues.values())
+            resolved: list[AuditIssue] = []
+            for issue in issues:
+                if status and issue.status != status:
+                    continue
+                if severity and issue.severity != severity:
+                    continue
+                if stage and issue.stage != stage:
+                    continue
+                issue.status = "resolved"
+                issue.resolved_at = datetime.utcnow()
+                self._issues[issue.id] = issue
+                resolved.append(issue)
+            return resolved
 
     async def create_ai_report(
         self,

@@ -1468,6 +1468,42 @@ def _get_runtime_telemetry(request: Request) -> DomRuntimeTelemetryService | Non
     return getattr(request.app.state, "strategy_runtime_telemetry", None)
 
 
+def _emit_audit_event(
+    request: Request,
+    *,
+    event_name: str,
+    stage: str,
+    level: str = "info",
+    strategy_id: str | int | None = None,
+    symbols: Sequence[str] | None = None,
+    params: Mapping[str, Any] | None = None,
+) -> None:
+    reporter = getattr(request.app.state, "audit_reporter", None)
+    if reporter is None or not getattr(reporter, "enabled", False):
+        return
+    try:
+        request_id = getattr(request.state, "request_id", None)
+        correlation_id = (
+            request.headers.get("x-request-id")
+            or request.headers.get("x-correlation-id")
+            or (str(request_id) if request_id else None)
+        )
+        reporter.emit_nowait(
+            event_name=event_name,
+            stage=stage,
+            level=level,
+            correlation_id=correlation_id,
+            strategy_id=(str(strategy_id) if strategy_id is not None else None),
+            symbols=list(symbols or []),
+            params={
+                "request_id": str(request_id) if request_id else None,
+                **dict(params or {}),
+            },
+        )
+    except Exception:
+        LOGGER.debug("Failed to emit strategy audit event '%s'", event_name, exc_info=True)
+
+
 def _get_command_service(request: Request, *, required: bool = True) -> StrategyCommandService | None:
     service = getattr(request.app.state, "strategy_command_service", None)
     if service is None and required:
@@ -2061,6 +2097,23 @@ def _build_runtime_market_data_view(
     )
 
     subscription_entries = _normalise_subscription_entries(snapshot.get("subscriptions"))
+    candidate_strategy_tokens = {
+        token for token in (
+            _normalise_strategy_key(record.id),
+            _normalise_strategy_key(record.name),
+            _normalise_strategy_key(runtime_name),
+            _normalise_strategy_key(resolved_key),
+        ) if token
+    }
+    relevant_subscriptions: list[Mapping[str, Any]] = []
+    for subscription in subscription_entries:
+        strategy_ids = subscription.get("strategy_ids")
+        if isinstance(strategy_ids, Sequence) and not isinstance(strategy_ids, (str, bytes, bytearray)):
+            normalized_ids = {
+                key for key in (_normalise_strategy_key(item) for item in strategy_ids) if key
+            }
+            if candidate_strategy_tokens.intersection(normalized_ids):
+                relevant_subscriptions.append(subscription)
 
     raw_targets = strategy_snapshot.get("targets")
     targets_payload: list[Mapping[str, Any]] = []
@@ -2099,6 +2152,127 @@ def _build_runtime_market_data_view(
                 }
             )
         targets_payload = fallback_targets
+
+    # Ensure configured pair symbols are still visible even when coordinator
+    # currently tracks only a partial set due transient ensure failures.
+    existing_target_keys: set[tuple[str, str | None]] = set()
+    for item in targets_payload:
+        if not isinstance(item, Mapping):
+            continue
+        existing_target_keys.add(
+            (
+                _canonical_symbol(item.get("symbol")) or "",
+                _canonical_timeframe(item.get("timeframe")),
+            )
+        )
+
+    record_primary_symbol = getattr(record, "primary_symbol", None)
+    if not isinstance(record_primary_symbol, str) or not record_primary_symbol.strip():
+        fallback_symbol = getattr(record, "symbol", None)
+        record_primary_symbol = fallback_symbol if isinstance(fallback_symbol, str) else None
+    record_secondary_symbol = getattr(record, "secondary_symbol", None)
+    if not isinstance(record_secondary_symbol, str):
+        record_secondary_symbol = None
+
+    record_primary_timeframe = getattr(record, "bar_timeframe", None)
+    if not isinstance(record_primary_timeframe, str) or not record_primary_timeframe.strip():
+        fallback_primary_tf = getattr(record, "timeframe", None)
+        record_primary_timeframe = (
+            fallback_primary_tf
+            if isinstance(fallback_primary_tf, str) and fallback_primary_tf.strip()
+            else "bar_1m"
+        )
+    record_secondary_timeframe = getattr(record, "bar_timeframe2", None)
+    if not isinstance(record_secondary_timeframe, str) or not record_secondary_timeframe.strip():
+        fallback_secondary_tf = getattr(record, "timeframe2", None)
+        record_secondary_timeframe = (
+            fallback_secondary_tf
+            if isinstance(fallback_secondary_tf, str) and fallback_secondary_tf.strip()
+            else "bar_1m"
+        )
+
+    configured_targets: list[tuple[str | None, str | None, str]] = [
+        (
+            _canonical_symbol(record_primary_symbol),
+            _canonical_timeframe(record_primary_timeframe),
+            "primary",
+        ),
+        (
+            _canonical_symbol(record_secondary_symbol),
+            _canonical_timeframe(record_secondary_timeframe),
+            "secondary",
+        ),
+    ]
+    for symbol_value, timeframe_value, role_value in configured_targets:
+        if not symbol_value:
+            continue
+        key = (symbol_value, timeframe_value)
+        if key in existing_target_keys:
+            continue
+        targets_payload.append(
+            {
+                "role": role_value,
+                "symbol": symbol_value,
+                "timeframe": timeframe_value,
+                "streams": ["bar"],
+                "channels": {},
+                "active": True,
+                "expected_only": True,
+            }
+        )
+        existing_target_keys.add(key)
+
+    telemetry_subscriptions = telemetry_snapshot.get("subscriptions")
+    if isinstance(telemetry_subscriptions, Sequence) and not isinstance(
+        telemetry_subscriptions, (str, bytes, bytearray)
+    ):
+        for index, item in enumerate(telemetry_subscriptions):
+            if not isinstance(item, Mapping):
+                continue
+            symbol_value = _canonical_symbol(item.get("symbol"))
+            if not symbol_value:
+                continue
+            timeframe_value = _canonical_timeframe(
+                item.get("interval") or item.get("timeframe")
+            )
+            key = (symbol_value, timeframe_value)
+            if key in existing_target_keys:
+                continue
+            targets_payload.append(
+                {
+                    "role": f"telemetry_{index}",
+                    "symbol": symbol_value,
+                    "timeframe": timeframe_value,
+                    "streams": ["bar"],
+                    "channels": {},
+                    "active": True,
+                    "expected_only": True,
+                }
+            )
+            existing_target_keys.add(key)
+
+    if relevant_subscriptions:
+        for subscription in relevant_subscriptions:
+            sub_symbol = _canonical_symbol(subscription.get("symbol"))
+            if not sub_symbol:
+                continue
+            sub_timeframe = _canonical_timeframe(
+                subscription.get("timeframe") or subscription.get("interval")
+            )
+            key = (sub_symbol, sub_timeframe)
+            if key in existing_target_keys:
+                continue
+            targets_payload.append(
+                {
+                    "role": f"inferred_{len(targets_payload)}",
+                    "symbol": sub_symbol,
+                    "timeframe": sub_timeframe,
+                    "streams": subscription.get("streams"),
+                    "channels": subscription.get("channels"),
+                    "active": True,
+                }
+            )
+            existing_target_keys.add(key)
 
     now_utc = datetime.now(timezone.utc)
     targets: list[dict[str, Any]] = []
@@ -2216,6 +2390,33 @@ def _build_runtime_market_data_view(
                 "staleness_seconds": staleness_seconds,
                 "missing_streams": unresolved_streams,
                 "last_failure_reason": health_snapshot.get("last_failure_reason"),
+                "expected_only": bool(target_entry.get("expected_only")),
+            }
+        )
+
+    subscriptions_view: list[dict[str, Any]] = []
+    for subscription in (relevant_subscriptions or subscription_entries):
+        symbol = _canonical_symbol(subscription.get("symbol"))
+        if symbol is None:
+            continue
+        timeframe = _canonical_timeframe(
+            subscription.get("timeframe") or subscription.get("interval")
+        )
+        streams = _normalise_target_streams(subscription.get("streams"))
+        strategy_ids = subscription.get("strategy_ids")
+        subscriptions_view.append(
+            {
+                "subscription_id": subscription.get("subscription_id"),
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "streams": streams,
+                "started_at": subscription.get("started_at") or subscription.get("subscribed_at"),
+                "ref_count": subscription.get("ref_count"),
+                "strategy_ids": (
+                    [str(item) for item in strategy_ids]
+                    if isinstance(strategy_ids, Sequence) and not isinstance(strategy_ids, (str, bytes, bytearray))
+                    else []
+                ),
             }
         )
 
@@ -2225,6 +2426,7 @@ def _build_runtime_market_data_view(
         "resolved_key": resolved_key or candidate_keys[0],
         "updated_at": snapshot.get("timestamp"),
         "targets": targets,
+        "subscriptions": subscriptions_view,
         "health": health_snapshot,
     }
 
@@ -3112,6 +3314,15 @@ async def resync_strategy_subscription(
         )
     except Exception as exc:
         message = f"Failed to trigger subscription refresh for '{record.name}': {exc}"
+        _emit_audit_event(
+            request,
+            event_name="market_data.subscription.resync_failed",
+            stage="market_data_pipeline",
+            level="error",
+            strategy_id=record.id,
+            symbols=[record.primary_symbol] if isinstance(record.primary_symbol, str) else [],
+            params={"reason": "market_data_refresh_failed", "error": str(exc)},
+        )
         return JSONResponse(
             status_code=status.HTTP_502_BAD_GATEWAY,
             content={
@@ -3138,6 +3349,15 @@ async def resync_strategy_subscription(
                 "strategy": record.name,
                 "reason": reason,
             },
+        )
+        _emit_audit_event(
+            request,
+            event_name="market_data.subscription.resync_pending",
+            stage="market_data_pipeline",
+            level="warn",
+            strategy_id=record.id,
+            symbols=[record.primary_symbol] if isinstance(record.primary_symbol, str) else [],
+            params={"reason": reason},
         )
         return JSONResponse(
             status_code=status.HTTP_202_ACCEPTED,
@@ -3188,6 +3408,14 @@ async def resync_strategy_subscription(
             ensure_error = str(exc)
 
         if re_ensured:
+            _emit_audit_event(
+                request,
+                event_name="market_data.subscription.reensure_success",
+                stage="market_data_pipeline",
+                strategy_id=record.id,
+                symbols=[record.primary_symbol] if isinstance(record.primary_symbol, str) else [],
+                params={"reason": reason},
+            )
             return {
                 "strategy_id": record.id,
                 "strategy": record.name,
@@ -3201,6 +3429,15 @@ async def resync_strategy_subscription(
         message = "Subscription coordinator declined refresh request"
         if ensure_error:
             message = f"{message} (Ensure failed: {ensure_error})"
+        _emit_audit_event(
+            request,
+            event_name="market_data.subscription.reensure_failed",
+            stage="market_data_pipeline",
+            level="error",
+            strategy_id=record.id,
+            symbols=[record.primary_symbol] if isinstance(record.primary_symbol, str) else [],
+            params={"reason": reason or ensure_error or "market_data_refresh_failed", "ensure_error": ensure_error},
+        )
 
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -3215,6 +3452,14 @@ async def resync_strategy_subscription(
             },
         )
 
+    _emit_audit_event(
+        request,
+        event_name="market_data.subscription.resync_triggered",
+        stage="market_data_pipeline",
+        strategy_id=record.id,
+        symbols=[record.primary_symbol] if isinstance(record.primary_symbol, str) else [],
+        params={"reason": reason},
+    )
     return {
         "strategy_id": record.id,
         "strategy": record.name,
@@ -3375,6 +3620,24 @@ async def update_parameters(
                     break
         if mapping:
             response_parameters["exit_config"] = mapping
+
+    _emit_audit_event(
+        request,
+        event_name="strategy.parameters.updated",
+        stage="strategy_pipeline",
+        level="info",
+        strategy_id=record.id,
+        symbols=[
+            item for item in (record.primary_symbol, getattr(record, "secondary_symbol", None))
+            if isinstance(item, str) and item.strip()
+        ],
+        params={
+            "runtime_name": runtime_name,
+            "parameter_keys": sorted(response_parameters.keys()),
+            "parameter_count": len(response_parameters),
+            "has_exit_config_update": bool(exit_updates),
+        },
+    )
 
     return {
         "message": f"Parameters updated for strategy '{runtime_name}'",
@@ -4147,10 +4410,10 @@ async def save_strategy_risk_settings(
     settings = payload.to_model(strategy_id)
     saved_record = await risk_repository.save(settings)
     saved_settings = saved_record.to_model()
-    payload: dict[str, Any] = {"risk_settings": None}
+    response_payload: dict[str, Any] = {"risk_settings": None}
     serialised = _serialize_risk_settings(saved_settings)
     if serialised is not None:
-        payload["risk_settings"] = serialised
+        response_payload["risk_settings"] = serialised
     resources = _get_resources(request)
     if resources is not None and resources.risk_manager is not None:
         resources.risk_manager.register_strategy(_record_to_risk_config(saved_record))
@@ -4158,7 +4421,20 @@ async def save_strategy_risk_settings(
             resources._refresh_risk_symbol_index()
         except Exception:
             LOGGER.debug("Failed to refresh risk symbol index after settings save", exc_info=True)
-    return payload
+    _emit_audit_event(
+        request,
+        event_name="risk.settings.updated",
+        stage="risk_pipeline",
+        strategy_id=strategy_id,
+        params={
+            "max_position": serialised.get("max_position") if isinstance(serialised, Mapping) else None,
+            "loss_threshold": serialised.get("loss_threshold") if isinstance(serialised, Mapping) else None,
+            "loss_duration_minutes": serialised.get("loss_duration_minutes")
+            if isinstance(serialised, Mapping)
+            else None,
+        },
+    )
+    return response_payload
 
 
 def _log_timezone() -> timezone:

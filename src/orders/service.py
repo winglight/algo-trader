@@ -2937,6 +2937,27 @@ class OrderExecutionService:
                 or self._ensure_aware_datetime(order.order_timestamp)
                 or self._ensure_aware_datetime(order.created_at)
             )
+            order_ib_id = self._normalise_identifier(order.ib_order_id)
+            update_ib_id = self._normalise_identifier(update.ib_order_id)
+            order_perm_id = self._normalise_identifier(order.ib_perm_id)
+            update_perm_id = self._normalise_identifier(
+                self._extract_perm_identifier(update)
+            )
+            order_client_id = self._normalise_identifier(order.client_order_id)
+            update_client_id = self._normalise_identifier(update.client_order_id)
+            strong_identifier_match = any(
+                (
+                    order_ib_id is not None
+                    and update_ib_id is not None
+                    and order_ib_id == update_ib_id,
+                    order_perm_id is not None
+                    and update_perm_id is not None
+                    and order_perm_id == update_perm_id,
+                    order_client_id is not None
+                    and update_client_id is not None
+                    and order_client_id == update_client_id,
+                )
+            )
             existing_filled = self._safe_float(order.filled_quantity) or 0.0
             existing_qty = self._safe_float(order.quantity)
             age_ok = False
@@ -2952,13 +2973,14 @@ class OrderExecutionService:
             )
             if age_ok and qty_filled:
                 fill_time = self._ensure_aware_datetime(fill.fill_time)
-                allow_backfill = False
-                if needs_trade_metric_backfill:
-                    allow_backfill = (
-                        fill_time is not None
-                        and reference_time is not None
-                        and abs((fill_time - reference_time).total_seconds()) <= 300
-                    )
+                near_reference_time = (
+                    fill_time is not None
+                    and reference_time is not None
+                    and abs((fill_time - reference_time).total_seconds()) <= 300
+                )
+                allow_backfill = bool(near_reference_time or strong_identifier_match)
+                if not allow_backfill and needs_trade_metric_backfill:
+                    allow_backfill = near_reference_time
                 if not allow_backfill:
                     LOGGER.warning(
                         "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",

@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable, Mapping, Sequence
@@ -148,6 +149,9 @@ class StrategyStreamSupervisor:
         self._restart_url = restart_url
         self._restart_timeout = max(1.0, float(restart_timeout))
         self._states: dict[str, RecoveryState] = {}
+        self._last_stream_health: dict[str, tuple[bool, tuple[str, ...]]] = {}
+        self._recovery_correlation_ids: dict[str, str] = {}
+        self._last_stale_event_ids: dict[str, str] = {}
         self._stop_event = asyncio.Event()
 
     def stop(self) -> None:
@@ -209,8 +213,20 @@ class StrategyStreamSupervisor:
                 inactivity_threshold=inactivity_threshold,
             )
             if not stale_streams:
+                self._emit_subscription_health_event(
+                    strategy,
+                    stale_streams=set(),
+                    expected_streams=expected_streams,
+                    inactivity_threshold=inactivity_threshold,
+                )
                 self._reset_state(strategy.name)
                 continue
+            self._emit_subscription_health_event(
+                strategy,
+                stale_streams=stale_streams,
+                expected_streams=expected_streams,
+                inactivity_threshold=inactivity_threshold,
+            )
             await self._recover_strategy(
                 strategy,
                 stale_streams,
@@ -218,6 +234,58 @@ class StrategyStreamSupervisor:
                 now=now,
                 inactivity_threshold=inactivity_threshold,
             )
+
+    def _emit_subscription_health_event(
+        self,
+        strategy: BaseStrategy,
+        *,
+        stale_streams: set[str],
+        expected_streams: set[str],
+        inactivity_threshold: float,
+    ) -> None:
+        reporter = getattr(self._resources, "audit_reporter", None)
+        if reporter is None or not getattr(reporter, "enabled", False):
+            return
+        is_stale = bool(stale_streams)
+        stale_tuple = tuple(sorted(stale_streams))
+        previous = self._last_stream_health.get(strategy.name)
+        current = (is_stale, stale_tuple)
+        if previous == current:
+            return
+        self._last_stream_health[strategy.name] = current
+        symbols: list[str] = []
+        for raw in (
+            getattr(strategy, "symbol", None),
+            getattr(strategy, "symbol2", None),
+            getattr(strategy, "secondary_symbol", None),
+        ):
+            if isinstance(raw, str) and raw.strip():
+                token = raw.strip().upper()
+                if token not in symbols:
+                    symbols.append(token)
+        correlation_id = self._ensure_recovery_correlation_id(strategy.name)
+        event_id = reporter.emit_nowait(
+            event_name=(
+                "market_data.subscription.stale"
+                if is_stale
+                else "market_data.subscription.healthy"
+            ),
+            stage="market_data_pipeline",
+            level="warn" if is_stale else "info",
+            correlation_id=correlation_id,
+            strategy_id=strategy.name,
+            symbols=symbols,
+            params={
+                "stale_streams": list(stale_tuple),
+                "expected_streams": sorted(expected_streams),
+                "inactivity_threshold_seconds": round(float(inactivity_threshold), 3),
+            },
+        )
+        if is_stale and event_id:
+            self._last_stale_event_ids[strategy.name] = event_id
+        if not is_stale:
+            self._last_stale_event_ids.pop(strategy.name, None)
+            self._recovery_correlation_ids.pop(strategy.name, None)
 
     def _expected_streams(
         self,
@@ -475,6 +543,12 @@ class StrategyStreamSupervisor:
                 ready = True
                 reason = None
             if ready is False:
+                self._log_recovery_event(
+                    strategy,
+                    f"{action}_skipped",
+                    streams,
+                    str(reason or "market_data_unavailable"),
+                )
                 return False, str(reason or "market_data_unavailable")
 
         if action == "listener_restart":
@@ -513,7 +587,8 @@ class StrategyStreamSupervisor:
             success = True
             lock_failure = False
             for demand in demands:
-                # Drop and rebuild this strategy's target so recovery performs a real re-subscribe.
+                # Best-effort release before ensure. If the target is already missing,
+                # release may return False; we still need to ensure it back.
                 try:
                     released = await coordinator.release_strategy_subscription(
                         strategy.name,
@@ -521,11 +596,20 @@ class StrategyStreamSupervisor:
                         lock_timeout=_RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
                     )
                     if not released:
-                        success = False
-                        lock_failure = True
-                        continue
+                        LOGGER.debug(
+                            "Recovery release returned false for %s (%s, %s); proceeding with ensure",
+                            strategy.name,
+                            demand.symbol,
+                            demand.timeframe,
+                        )
                 except Exception:
-                    success = False
+                    LOGGER.debug(
+                        "Recovery release failed for %s (%s, %s); proceeding with ensure",
+                        strategy.name,
+                        demand.symbol,
+                        demand.timeframe,
+                        exc_info=True,
+                    )
                 try:
                     outcome = await coordinator.ensure(
                         strategy.name,
@@ -652,6 +736,46 @@ class StrategyStreamSupervisor:
             telemetry.log_event(strategy.name, message, level="WARN", tone="warning", details=details)
         except Exception:
             LOGGER.debug("Failed to log recovery event to telemetry", exc_info=True)
+        reporter = getattr(self._resources, "audit_reporter", None)
+        if reporter is not None and getattr(reporter, "enabled", False):
+            stage_name = "market_data_pipeline"
+            reason_text = (reason or "").lower()
+            if "gateway" in reason_text or "broker" in reason_text or "ib" in reason_text:
+                stage_name = "broker_connectivity"
+            symbols: list[str] = []
+            for raw in (
+                getattr(strategy, "symbol", None),
+                getattr(strategy, "symbol2", None),
+                getattr(strategy, "secondary_symbol", None),
+            ):
+                if isinstance(raw, str) and raw.strip():
+                    symbol = raw.strip().upper()
+                    if symbol not in symbols:
+                        symbols.append(symbol)
+            correlation_id = self._ensure_recovery_correlation_id(strategy.name)
+            upstream_event_id = self._last_stale_event_ids.get(strategy.name)
+            try:
+                reporter.emit_nowait(
+                    event_name=(
+                        "strategy.stream.recovery_failed"
+                        if reason
+                        else "strategy.stream.recovery_action"
+                    ),
+                    stage=stage_name,
+                    level="error" if reason else "info",
+                    correlation_id=correlation_id,
+                    upstream_event_id=upstream_event_id,
+                    strategy_id=strategy.name,
+                    symbols=symbols,
+                    params={
+                        "strategy_name": strategy.name,
+                        "action": action,
+                        "streams": sorted(streams),
+                        "reason": reason,
+                    },
+                )
+            except Exception:
+                LOGGER.debug("Failed to emit recovery event to audit collector", exc_info=True)
 
     def _update_telemetry_metrics(
         self,
@@ -686,6 +810,15 @@ class StrategyStreamSupervisor:
 
     def _reset_state(self, strategy_name: str) -> None:
         state = self._states.get(strategy_name)
-        if state is None:
-            return
-        self._states.pop(strategy_name, None)
+        if state is not None:
+            self._states.pop(strategy_name, None)
+        self._recovery_correlation_ids.pop(strategy_name, None)
+        self._last_stale_event_ids.pop(strategy_name, None)
+
+    def _ensure_recovery_correlation_id(self, strategy_name: str) -> str:
+        current = self._recovery_correlation_ids.get(strategy_name)
+        if current:
+            return current
+        generated = f"stream-recovery:{strategy_name}:{uuid.uuid4().hex[:12]}"
+        self._recovery_correlation_ids[strategy_name] = generated
+        return generated

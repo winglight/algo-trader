@@ -11,4 +11,12 @@ if [[ ! -f "config/audit_service.env" ]]; then
   fi
 fi
 
+# Align with other services: load service-specific env file if present.
+if [[ -f "config/audit_service.env" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source config/audit_service.env
+  set +a
+fi
+
 exec uvicorn src.audit_service.main:app --host 0.0.0.0 --port 8109

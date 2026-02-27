@@ -192,6 +192,31 @@ def _handle_response_error(exc: OrderServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+def _emit_audit_event(
+    request: Request,
+    *,
+    event_name: str,
+    level: str = "info",
+    strategy_id: str | None = None,
+    symbols: list[str] | None = None,
+    params: dict[str, Any] | None = None,
+) -> None:
+    reporter = getattr(request.app.state, "audit_reporter", None)
+    if reporter is None or not getattr(reporter, "enabled", False):
+        return
+    try:
+        reporter.emit_nowait(
+            event_name=event_name,
+            stage="order_pipeline",
+            level=level,
+            strategy_id=strategy_id,
+            symbols=list(symbols or []),
+            params=dict(params or {}),
+        )
+    except Exception:
+        LOGGER.debug("Failed to emit orders audit event '%s'", event_name, exc_info=True)
+
+
 async def _get_account_client(request: Request):
     client, warning = await _resolve_account_client(request)
     if client is None:
@@ -387,7 +412,8 @@ async def submit_order(
 ) -> OrderResponse:
     client = _get_orders_client(request)
     try:
-        record = await client.submit_order(_normalise_submission_payload(payload.model_dump()))
+        normalized_payload = _normalise_submission_payload(payload.model_dump())
+        record = await client.submit_order(normalized_payload)
     except OrderServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -395,6 +421,17 @@ async def submit_order(
         ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    _emit_audit_event(
+        request,
+        event_name="order.created",
+        symbols=[str(record.symbol).upper()] if getattr(record, "symbol", None) else [],
+        params={
+            "order_id": record.id,
+            "status": record.status,
+            "order_type": normalized_payload.get("order_type"),
+            "side": normalized_payload.get("side"),
+        },
+    )
     return OrderResponse(order=record)
 
 
@@ -499,6 +536,12 @@ async def cancel_order(
         ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    _emit_audit_event(
+        request,
+        event_name="order.cancelled",
+        symbols=[str(record.symbol).upper()] if getattr(record, "symbol", None) else [],
+        params={"order_id": record.id, "status": record.status, "reason": reason},
+    )
     return OrderResponse(order=record)
 
 
@@ -527,6 +570,12 @@ async def cancel_order_alias(
         ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    _emit_audit_event(
+        request,
+        event_name="order.cancelled",
+        symbols=[str(record.symbol).upper()] if getattr(record, "symbol", None) else [],
+        params={"order_id": record.id, "status": record.status, "reason": payload.reason},
+    )
     return OrderResponse(order=record)
 
 
@@ -579,13 +628,20 @@ async def sync_orders(
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
-    return {
+    payload = {
         "accepted": bool(result.accepted),
         "job_id": result.job_id,
         "started": bool(result.started),
         "status": result.status,
         "received_at": result.received_at.isoformat(),
     }
+    _emit_audit_event(
+        request,
+        event_name="order.sync.requested",
+        level="info" if payload["accepted"] else "warn",
+        params=dict(payload),
+    )
+    return payload
 
 
 compat_router.include_router(router)

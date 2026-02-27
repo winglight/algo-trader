@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
@@ -495,6 +496,7 @@ def create_app(
     audit_reporter = build_audit_reporter_from_env(os.environ, service="strategy")
     provided_resources = resources
     resources = resources or StrategyServiceResources()
+    resources.audit_reporter = audit_reporter
 
     helper_created = False
     pubsub_kwargs = _pubsub_kwargs(settings)
@@ -597,6 +599,7 @@ def create_app(
             app.state.logger = logger_handle
         if audit_reporter is not None:
             await audit_reporter.start()
+            install_audit_log_handler(audit_reporter, service="strategy")
         app.state.audit_reporter = audit_reporter
         
         LOGGER.warning("DEBUG_LIFESPAN: Logging setup complete")

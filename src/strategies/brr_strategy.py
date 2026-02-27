@@ -731,7 +731,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             try:
                 tag = f"trend_bias_missing.{timeframe}"
                 if self._should_log_waiting(tag, candle):
-                    self.logger.warning(
+                    self.logger.info(
                         "BRR waiting for higher timeframe trend confirmation",
                         extra={
                             "event": "strategy.signal.waiting",

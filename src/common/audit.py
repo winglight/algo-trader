@@ -75,35 +75,42 @@ class AuditEventReporter:
     def emit_nowait(
         self,
         *,
+        event_id: str | None = None,
         event_name: str,
         stage: str,
         level: str = "info",
         correlation_id: str | None = None,
+        upstream_event_id: str | None = None,
         strategy_id: str | None = None,
         symbols: Sequence[str] | None = None,
         client_id: str | None = None,
         session_id: str | None = None,
         params: Mapping[str, Any] | None = None,
-    ) -> None:
+    ) -> str | None:
         if not self._enabled:
-            return
+            return None
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            return
+            return None
 
         if len(self._pending) >= self._max_pending_tasks:
             self._dropped_count += 1
-            return
+            return None
+
+        resolved_event_id = str(event_id).strip() if event_id is not None else ""
+        if not resolved_event_id:
+            resolved_event_id = str(uuid.uuid4())
 
         payload = {
-            "event_id": str(uuid.uuid4()),
+            "event_id": resolved_event_id,
             "event_name": event_name,
             "event_time": _utc_now_iso(),
             "service": self._service,
             "stage": stage,
             "level": level,
             "correlation_id": correlation_id,
+            "upstream_event_id": upstream_event_id,
             "strategy_id": strategy_id,
             "symbols": list(symbols or []),
             "client_id": client_id,
@@ -113,6 +120,7 @@ class AuditEventReporter:
         task = loop.create_task(self._post_event(payload))
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
+        return resolved_event_id
 
     async def _post_event(self, payload: Mapping[str, Any]) -> None:
         if not self._enabled:
