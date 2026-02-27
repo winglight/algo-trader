@@ -10,6 +10,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from .pricing import PriceNormalizer
+try:
+    from app_logging.context import ContextRequestIdManager
+except Exception:  # pragma: no cover
+    from src.app_logging.context import ContextRequestIdManager
 
 __all__ = [
     "GlobalRiskHaltDiagnosticsResponse",
@@ -505,6 +509,7 @@ class RiskServiceClient:
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._request_id_manager = ContextRequestIdManager()
         self._normalizer = price_normalizer or PriceNormalizer()
 
     async def aclose(self) -> None:
@@ -746,7 +751,17 @@ class RiskServiceClient:
     ) -> Mapping[str, Any] | None:
         client = await self._ensure_client()
         try:
-            response = await client.request(method, path, params=params, json=json)
+            request_headers: dict[str, str] = {}
+            request_id = self._request_id_manager.get_request_id()
+            if request_id:
+                request_headers["X-Request-ID"] = request_id
+            response = await client.request(
+                method,
+                path,
+                params=params,
+                json=json,
+                headers=request_headers or None,
+            )
         except httpx.RequestError as exc:
             raise RiskServiceUnavailable("Risk service request failed") from exc
 

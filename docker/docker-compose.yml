@@ -141,6 +141,7 @@ services:
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       API_SERVICE_URL: http://backend:8000
+    command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
     networks:
       default:

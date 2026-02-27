@@ -72,6 +72,7 @@ from src.data_layer import (
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.database import StrategyFeedbackRepository
+from src.common.audit import AuditEventReporter
 
 from src.strategies.predictive_strategy import FusionConfig
 from src.common.market_data.bootstrap import (
@@ -3336,6 +3337,7 @@ class _CachedPositionEntry:
     loss_duration: float = 0.0
     loss_started_at: datetime | None = None
     avg_entry_price: float | None = None
+    observed_at: datetime | None = None
 
 
 def _extract_account_snapshot_quantities(
@@ -3445,6 +3447,7 @@ class StrategyServiceResources:
     data_layer_manager: DataSourceManagerProtocol | None = None
     logging_config: LoggingConfig | None = None
     runtime_telemetry: DomRuntimeTelemetryService | None = None
+    audit_reporter: AuditEventReporter | None = None
     market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
     subscription_coordinator: StrategyMarketDataCoordinator | None = None
     subscription_metrics: SubscriptionHealthMetrics = field(
@@ -4045,12 +4048,14 @@ class StrategyServiceResources:
             for key, value in self._account_snapshot_cache.items()
             if ":" not in key
         ]
+        observed_at = datetime.now(timezone.utc)
         for symbol_key, quantity in base_items:
             entry = self._position_cache.get(symbol_key)
             if entry is None or not isinstance(entry, _CachedPositionEntry):
                 entry = _CachedPositionEntry()
                 self._position_cache[symbol_key] = entry
             entry.position = quantity
+            entry.observed_at = observed_at
             for strategy_id in self._strategies_for_symbol(symbol_key):
                 alias_key = self._snapshot_alias_key(strategy_id, symbol_key)
                 if alias_key is None:
@@ -4065,12 +4070,14 @@ class StrategyServiceResources:
         if not quantities:
             return
 
+        observed_at = datetime.now(timezone.utc)
         for symbol_key, quantity in quantities.items():
             entry = self._position_cache.get(symbol_key)
             if entry is None or not isinstance(entry, _CachedPositionEntry):
                 entry = _CachedPositionEntry()
                 self._position_cache[symbol_key] = entry
             entry.position = quantity
+            entry.observed_at = observed_at
             self._account_snapshot_cache[symbol_key] = quantity
 
         self._synchronise_snapshot_aliases()
@@ -4165,6 +4172,7 @@ class StrategyServiceResources:
 
         cache = self._position_cache
         client = self.account_client
+        cache_max_age_seconds = 5.0
 
         def _update_entry(
             key: str,
@@ -4189,6 +4197,7 @@ class StrategyServiceResources:
                     pass
             elif abs(position) < 1e-9:
                 entry.avg_entry_price = None
+            entry.observed_at = datetime.now(timezone.utc)
             cache[key] = entry
             return entry
 
@@ -4225,7 +4234,7 @@ class StrategyServiceResources:
             value = 0.0
             seen_symbols: set[str] = set()
             try:
-                response = await client.fetch_positions()
+                response = await client.fetch_positions(refresh=True)
             except Exception as exc:  # pragma: no cover - network/cache failure path
                 LOGGER.warning(
                     "Failed to fetch position snapshot for %s:%s: %s",
@@ -4340,6 +4349,13 @@ class StrategyServiceResources:
             for key in lookup_keys:
                 entry = cache.get(key)
                 if entry is not None:
+                    observed_at = getattr(entry, "observed_at", None)
+                    is_stale = (
+                        observed_at is None
+                        or (datetime.now(timezone.utc) - observed_at).total_seconds() > cache_max_age_seconds
+                    )
+                    if is_stale:
+                        break
                     for alias in lookup_keys:
                         if alias not in cache:
                             cache[alias] = entry
@@ -4527,6 +4543,7 @@ class StrategyServiceResources:
                                     entry.loss_duration = 0.0
                                     entry.loss_started_at = None
                                     entry.avg_entry_price = None
+                                    entry.observed_at = now
                                 batch_entries[root_key] = entry
                             entry.position += pos_value
                             LOGGER.debug(
@@ -4544,6 +4561,7 @@ class StrategyServiceResources:
                             )
                             if abs(entry.position) < 1e-9:
                                 entry.avg_entry_price = None
+                                entry.observed_at = now
                                 try:
                                     coordinator = getattr(self._resources, "subscription_coordinator", None)
                                 except Exception:
@@ -4703,6 +4721,7 @@ class StrategyServiceResources:
                                 or position.get("lossStartedAt")
                             )
                             entry.loss_started_at = _parse_timestamp(loss_started_raw)
+                            entry.observed_at = now
                             self.position_cache[root_key] = entry
                             for cache_key in list(self.position_cache.keys()):
                                 if cache_key.endswith(f":{root_key}"):

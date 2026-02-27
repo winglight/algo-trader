@@ -23,10 +23,16 @@ from .schemas import (
     AuditIngestRequest,
     AuditIngestResponse,
     AuditCollectorStatsResponse,
+    AuditToolDefinition,
+    AuditToolListResponse,
+    AuditToolRunRequest,
+    AuditToolRunResponse,
     AuditStageRouteMetric,
     AuditSubscriptionFanout,
     AuditIssueListResponse,
     AuditIssueResolveResponse,
+    AuditIssueBulkResolveResponse,
+    AuditEventListResponse,
 )
 
 router = APIRouter(tags=["audit"])
@@ -73,6 +79,71 @@ def _fetch_json(url: str, timeout_seconds: float) -> Mapping[str, Any]:
     if not isinstance(decoded, Mapping):
         raise RuntimeError("collector response must be an object")
     return decoded
+
+
+def _fetch_json_request(
+    url: str,
+    *,
+    timeout_seconds: float,
+    method: str = "GET",
+    payload: Mapping[str, Any] | None = None,
+) -> Mapping[str, Any]:
+    body: bytes | None = None
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib_request.Request(url, data=body, method=method.upper(), headers=headers)
+    with urllib_request.urlopen(request, timeout=max(0.1, float(timeout_seconds))) as response:
+        status_code = int(getattr(response, "status", response.getcode()))
+        raw = response.read()
+    if status_code >= 400:
+        raise RuntimeError(f"http status={status_code}")
+    if not raw:
+        return {}
+    decoded = json.loads(raw.decode("utf-8"))
+    if not isinstance(decoded, Mapping):
+        raise RuntimeError("response must be a JSON object")
+    return decoded
+
+
+_AUDIT_TOOLBOX_DEFINITIONS: list[AuditToolDefinition] = [
+    AuditToolDefinition(
+        id="strategy_subscription_runtime_check",
+        title="策略订阅运行态自检",
+        description="检查所有策略 runtime 的订阅目标、流状态和潜在重连异常。",
+        category="diagnostics",
+        default_params={"only_active": True, "runtime_refresh": False},
+    ),
+    AuditToolDefinition(
+        id="services_healthz_check",
+        title="服务健康自检",
+        description="检查 managed services 健康状态，并补充核心功能接口可用性检查。",
+        category="diagnostics",
+        default_params={"check_functional": True},
+    ),
+    AuditToolDefinition(
+        id="orders_sync_backfill",
+        title="订单同步回填",
+        description="调用 orders/sync 触发 include_stale 回填，补齐历史成交与指标。",
+        category="repair",
+        default_params={"symbol": "MES"},
+    ),
+    AuditToolDefinition(
+        id="orders_consistency_check",
+        title="订单一致性检查",
+        description="核对 orders/order_fills/account 的仓位与PnL一致性，输出异常订单列表。",
+        category="diagnostics",
+        default_params={"symbol": "MES", "lookback_hours": 24},
+    ),
+    AuditToolDefinition(
+        id="orders_repair_and_check",
+        title="回填后复检",
+        description="先执行同步回填，再运行一致性检查，给出修复结果。",
+        category="repair",
+        default_params={"symbol": "MES", "lookback_hours": 24, "wait_seconds": 2},
+    ),
+]
 
 
 def _coerce_route(value: Any) -> str:
@@ -216,6 +287,586 @@ def _get_ai_service(request: Request) -> AuditAiService:
     return service
 
 
+def _state_service_url(request: Request, attr_name: str, fallback: str) -> str:
+    raw = str(getattr(request.app.state, attr_name, "") or "").strip().rstrip("/")
+    if raw:
+        return raw
+    return fallback.rstrip("/")
+
+
+def _toolbox_timeout_seconds(request: Request) -> float:
+    timeout_seconds = getattr(request.app.state, "audit_api_timeout_seconds", 2.0)
+    try:
+        timeout = float(timeout_seconds)
+    except (TypeError, ValueError):
+        timeout = 2.0
+    return max(0.1, timeout)
+
+
+def _coerce_bool_value(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"1", "true", "yes", "on"}:
+            return True
+        if token in {"0", "false", "no", "off"}:
+            return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _to_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def _extract_subscription_targets(runtime_payload: Mapping[str, Any]) -> list[dict[str, str]]:
+    runtime_section = runtime_payload.get("runtime")
+    runtime_map = runtime_section if isinstance(runtime_section, Mapping) else runtime_payload
+    market_data = runtime_map.get("market_data") if isinstance(runtime_map, Mapping) else None
+    targets_raw: Any = None
+    if isinstance(market_data, Mapping):
+        targets_raw = market_data.get("subscription_targets")
+        if not isinstance(targets_raw, list):
+            targets_raw = market_data.get("subscriptions")
+    if not isinstance(targets_raw, list):
+        telemetry = runtime_map.get("telemetry") if isinstance(runtime_map, Mapping) else None
+        if isinstance(telemetry, Mapping):
+            targets_raw = telemetry.get("subscriptions")
+    if not isinstance(targets_raw, list):
+        return []
+    targets: list[dict[str, str]] = []
+    for item in targets_raw:
+        if not isinstance(item, Mapping):
+            continue
+        symbol = _to_text(item.get("symbol"))
+        interval = _to_text(item.get("interval") or item.get("timeframe"))
+        stream = _to_text(item.get("stream") or item.get("stream_name") or item.get("channel"))
+        state = _to_text(item.get("stream_state") or item.get("status") or item.get("state"))
+        targets.append(
+            {
+                "symbol": symbol,
+                "interval": interval,
+                "stream": stream,
+                "state": state,
+            }
+        )
+    return targets
+
+
+def _is_unhealthy_subscription_state(state: str) -> bool:
+    token = state.strip().lower()
+    if not token:
+        return False
+    bad_keywords = ("linking", "disconnected", "failed", "error", "timeout", "stale")
+    return any(keyword in token for keyword in bad_keywords)
+
+
+async def _run_strategy_subscription_runtime_check(
+    request: Request,
+    params: Mapping[str, Any],
+) -> tuple[bool, str, list[str], dict[str, Any]]:
+    output: list[str] = []
+    api_base = _state_service_url(request, "audit_api_service_url", "http://algo-trader-backend:8000")
+    timeout = _toolbox_timeout_seconds(request)
+    only_active = _coerce_bool_value(params.get("only_active"), default=True)
+    refresh = _coerce_bool_value(params.get("runtime_refresh"), default=False)
+    output.append(f"[start] strategy_subscription_runtime_check api={api_base} only_active={only_active} refresh={refresh}")
+    try:
+        strategies_payload = await asyncio.to_thread(
+            _fetch_json_request,
+            f"{api_base}/strategies",
+            timeout_seconds=timeout,
+            method="GET",
+        )
+    except Exception as exc:
+        output.append(f"[strategies] fetch failed: {exc}")
+        return False, "策略列表获取失败", output, {"findings": ["策略列表获取失败"]}
+
+    strategies_raw = strategies_payload.get("strategies")
+    if not isinstance(strategies_raw, list):
+        return False, "策略列表返回格式异常", output, {"findings": ["策略列表返回格式异常"]}
+
+    findings: list[str] = []
+    checked_items: list[dict[str, Any]] = []
+    for item in strategies_raw:
+        if not isinstance(item, Mapping):
+            continue
+        strategy_id = _to_text(item.get("id"))
+        strategy_name = _to_text(item.get("name") or item.get("title") or item.get("runtime_name")) or strategy_id
+        active = bool(item.get("active"))
+        enabled = bool(item.get("enabled", True))
+        if only_active and (not active or not enabled):
+            continue
+        if not strategy_id:
+            continue
+        runtime_url = f"{api_base}/strategies/{strategy_id}/runtime"
+        if refresh:
+            runtime_url = f"{runtime_url}?refresh=true"
+        try:
+            runtime_payload = await asyncio.to_thread(
+                _fetch_json_request,
+                runtime_url,
+                timeout_seconds=timeout,
+                method="GET",
+            )
+        except Exception as exc:
+            msg = f"{strategy_name}({strategy_id}) runtime 获取失败: {exc}"
+            findings.append(msg)
+            output.append(f"[runtime] {msg}")
+            checked_items.append(
+                {
+                    "id": strategy_id,
+                    "name": strategy_name,
+                    "active": active,
+                    "enabled": enabled,
+                    "runtime_ok": False,
+                    "error": str(exc),
+                    "subscription_targets": [],
+                }
+            )
+            continue
+
+        targets = _extract_subscription_targets(runtime_payload)
+        symbols = sorted({target["symbol"] for target in targets if target["symbol"]})
+        unhealthy_targets = [target for target in targets if _is_unhealthy_subscription_state(target.get("state", ""))]
+        output.append(
+            f"[runtime] {strategy_name}({strategy_id}) targets={len(targets)} symbols={','.join(symbols) or '-'} unhealthy={len(unhealthy_targets)}"
+        )
+        if active and len(targets) == 0:
+            findings.append(f"{strategy_name}({strategy_id}) 运行中但未发现订阅目标")
+        if unhealthy_targets:
+            findings.append(f"{strategy_name}({strategy_id}) 存在 {len(unhealthy_targets)} 个异常订阅状态")
+        if "pair" in strategy_name.lower() and len(symbols) < 2:
+            findings.append(f"{strategy_name}({strategy_id}) 疑似 Pair 策略但订阅 symbol 少于 2 个")
+
+        checked_items.append(
+            {
+                "id": strategy_id,
+                "name": strategy_name,
+                "active": active,
+                "enabled": enabled,
+                "runtime_ok": True,
+                "symbols": symbols,
+                "subscription_targets": targets,
+                "unhealthy_targets": unhealthy_targets,
+            }
+        )
+
+    success = len(findings) == 0
+    summary = "策略订阅运行态检查通过" if success else f"发现 {len(findings)} 个订阅/runtime 问题"
+    for finding in findings[:50]:
+        output.append(f"[finding] {finding}")
+    return success, summary, output, {"checked": checked_items, "findings": findings}
+
+
+async def _run_services_healthz_check(
+    request: Request,
+    params: Mapping[str, Any],
+) -> tuple[bool, str, list[str], dict[str, Any]]:
+    output: list[str] = []
+    api_base = _state_service_url(request, "audit_api_service_url", "http://algo-trader-backend:8000")
+    timeout = _toolbox_timeout_seconds(request)
+    check_functional = _coerce_bool_value(params.get("check_functional"), default=True)
+    output.append(f"[start] services_healthz_check api={api_base} functional={check_functional}")
+
+    try:
+        services_payload = await asyncio.to_thread(
+            _fetch_json_request,
+            f"{api_base}/services",
+            timeout_seconds=timeout,
+            method="GET",
+        )
+    except Exception as exc:
+        output.append(f"[services] fetch failed: {exc}")
+        return False, "服务列表获取失败", output, {"findings": ["服务列表获取失败"]}
+
+    services_raw = services_payload.get("services")
+    if not isinstance(services_raw, list):
+        return False, "服务列表返回格式异常", output, {"findings": ["服务列表返回格式异常"]}
+
+    findings: list[str] = []
+    items: list[dict[str, Any]] = []
+    for service in services_raw:
+        if not isinstance(service, Mapping):
+            continue
+        name = _to_text(service.get("name") or "unknown")
+        healthy = bool(service.get("healthy"))
+        status_text = _to_text(service.get("status"))
+        status_code = service.get("status_code")
+        health_url = _to_text(service.get("health_url"))
+        error_text = _to_text(service.get("error"))
+        item: dict[str, Any] = {
+            "name": name,
+            "healthy": healthy,
+            "status": status_text,
+            "status_code": status_code,
+            "health_url": health_url,
+            "error": error_text or None,
+            "functional_checks": [],
+        }
+        output.append(f"[service] {name} healthy={healthy} status={status_text} code={status_code}")
+        if not healthy:
+            findings.append(f"{name} 健康检查失败: {error_text or status_text or 'unknown'}")
+
+        if check_functional:
+            functional_paths = {
+                "api": ["/healthz", "/strategies?limit=1"],
+                "account": ["/healthz", "/positions"],
+                "orders": ["/healthz", "/orders?limit=1"],
+                "market-data": ["/healthz", "/market/subscription"],
+                "risk": ["/healthz", "/risk/exit/summary?limit=1"],
+                "strategy": ["/healthz", "/strategies?limit=1"],
+                "audit": ["/healthz", "/audit/funnel"],
+            }.get(name, ["/healthz"])
+            for path in functional_paths:
+                url = f"{api_base}{path}"
+                ok = True
+                detail = "ok"
+                code: int | None = None
+                try:
+                    payload = await asyncio.to_thread(
+                        _fetch_json_request,
+                        url,
+                        timeout_seconds=timeout,
+                        method="GET",
+                    )
+                    code = 200
+                    if isinstance(payload, Mapping):
+                        status_value = _to_text(payload.get("status")).lower()
+                        if status_value in {"degraded", "offline", "error"}:
+                            ok = False
+                            detail = f"status={status_value}"
+                except Exception as exc:
+                    ok = False
+                    detail = str(exc)
+                item["functional_checks"].append(
+                    {"path": path, "ok": ok, "status_code": code, "detail": detail}
+                )
+                output.append(f"[func] {name} {path} ok={ok} detail={detail}")
+                if not ok:
+                    findings.append(f"{name} 功能检查失败: {path} ({detail})")
+        items.append(item)
+
+    success = len(findings) == 0
+    summary = "服务健康检查通过" if success else f"发现 {len(findings)} 个健康/功能问题"
+    for finding in findings[:80]:
+        output.append(f"[finding] {finding}")
+    return success, summary, output, {"services": items, "findings": findings}
+
+
+async def _trigger_orders_sync(request: Request) -> tuple[bool, list[str], Mapping[str, Any]]:
+    output: list[str] = []
+    timeout = _toolbox_timeout_seconds(request)
+    orders_base = _state_service_url(
+        request,
+        "audit_orders_service_url",
+        "http://algo-trader-orders:8101",
+    )
+    output.append(f"[sync] target={orders_base}/orders/sync")
+    try:
+        payload = await asyncio.to_thread(
+            _fetch_json_request,
+            f"{orders_base}/orders/sync",
+            timeout_seconds=timeout,
+            method="POST",
+            payload={},
+        )
+    except Exception as exc:
+        output.append(f"[sync] failed: {exc}")
+        return False, output, {}
+    accepted = bool(payload.get("accepted"))
+    status_text = str(payload.get("status") or ("running" if accepted else "failed"))
+    output.append(f"[sync] accepted={accepted} status={status_text} job_id={payload.get('job_id')}")
+    return accepted, output, payload
+
+
+async def _load_orders_snapshot(
+    request: Request,
+    *,
+    symbol: str,
+    limit: int,
+) -> tuple[list[Mapping[str, Any]], list[str]]:
+    output: list[str] = []
+    timeout = _toolbox_timeout_seconds(request)
+    orders_base = _state_service_url(
+        request,
+        "audit_orders_service_url",
+        "http://algo-trader-orders:8101",
+    )
+    query = (
+        f"{orders_base}/orders?symbol={symbol}&page=1&page_size={max(10, min(1000, limit))}"
+        "&include_deleted=false&include_child_orders=true"
+    )
+    try:
+        payload = await asyncio.to_thread(
+            _fetch_json_request,
+            query,
+            timeout_seconds=timeout,
+            method="GET",
+        )
+    except Exception as exc:
+        output.append(f"[orders] fetch failed: {exc}")
+        return [], output
+    items = payload.get("items")
+    if not isinstance(items, list):
+        output.append("[orders] invalid response payload: items is not a list")
+        return [], output
+    records = [item for item in items if isinstance(item, Mapping)]
+    filled_count = sum(1 for item in records if str(item.get("status") or "").lower() == "filled")
+    output.append(f"[orders] fetched={len(records)} filled={filled_count}")
+    return records, output
+
+
+async def _load_account_position(
+    request: Request,
+    *,
+    symbol: str,
+) -> tuple[float | None, list[str]]:
+    output: list[str] = []
+    timeout = _toolbox_timeout_seconds(request)
+    account_base = _state_service_url(
+        request,
+        "audit_account_service_url",
+        "http://algo-trader-account:8100",
+    )
+    try:
+        payload = await asyncio.to_thread(
+            _fetch_json_request,
+            f"{account_base}/positions",
+            timeout_seconds=timeout,
+            method="GET",
+        )
+    except Exception as exc:
+        output.append(f"[account] fetch failed: {exc}")
+        return None, output
+    positions = payload.get("positions")
+    if not isinstance(positions, list):
+        output.append("[account] invalid response payload: positions is not a list")
+        return None, output
+    normalized_symbol = symbol.strip().upper()
+    for item in positions:
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("symbol") or "").strip().upper() != normalized_symbol:
+            continue
+        try:
+            pos_value = float(item.get("position") or 0.0)
+        except (TypeError, ValueError):
+            pos_value = 0.0
+        output.append(f"[account] {normalized_symbol} position={pos_value}")
+        return pos_value, output
+    output.append(f"[account] {normalized_symbol} position not found")
+    return None, output
+
+
+async def _query_order_consistency_db(
+    symbol: str,
+) -> tuple[dict[str, Any], list[str]]:
+    output: list[str] = []
+    try:
+        from src.database.engine import create_async_engine
+        from src.database.settings import DatabaseSettings
+    except Exception as exc:  # pragma: no cover - defensive import guard
+        output.append(f"[db] unavailable: {exc}")
+        return {"available": False}, output
+
+    try:
+        settings = DatabaseSettings.from_env()
+    except Exception as exc:
+        output.append(f"[db] skipped: {exc}")
+        return {"available": False}, output
+
+    engine = create_async_engine(settings)
+    normalized_symbol = symbol.strip().upper()
+    try:
+        async with engine.begin() as session:
+            rows_result = await session.execute(
+                """
+                SELECT
+                    o.id AS order_id,
+                    o.action AS action,
+                    o.status AS status,
+                    o.quantity AS order_qty,
+                    o.filled_quantity AS order_filled_qty,
+                    o.realized_pnl AS order_realized_pnl,
+                    o.commission AS order_commission,
+                    o.created_at AS created_at,
+                    COUNT(f.id) AS fill_count,
+                    COALESCE(SUM(f.quantity), 0) AS fill_qty,
+                    SUM(f.realized_pnl) AS fill_realized_pnl,
+                    SUM(f.commission) AS fill_commission
+                FROM orders o
+                LEFT JOIN order_fills f ON f.order_id = o.id
+                WHERE UPPER(o.symbol) = ?
+                  AND UPPER(o.status) = 'FILLED'
+                GROUP BY
+                    o.id, o.action, o.status, o.quantity, o.filled_quantity,
+                    o.realized_pnl, o.commission, o.created_at
+                ORDER BY o.id DESC
+                LIMIT 2000
+                """,
+                (normalized_symbol,),
+            )
+            rows = list(rows_result.mappings().fetchall())
+
+            net_result = await session.execute(
+                """
+                SELECT COALESCE(
+                    SUM(
+                        CASE
+                            WHEN UPPER(o.action) = 'BUY' THEN COALESCE(f.quantity, 0)
+                            ELSE -COALESCE(f.quantity, 0)
+                        END
+                    ),
+                    0
+                ) AS net_fill_position
+                FROM order_fills f
+                JOIN orders o ON o.id = f.order_id
+                WHERE UPPER(o.symbol) = ?
+                """,
+                (normalized_symbol,),
+            )
+            net_row = net_result.mappings().fetchone() or {"net_fill_position": 0}
+    finally:
+        await engine.dispose()
+
+    missing_fill_ids: list[int] = []
+    pnl_mismatch_ids: list[int] = []
+    stale_metric_ids: list[int] = []
+    for row in rows:
+        order_id = int(row.get("order_id") or 0)
+        fill_count = int(row.get("fill_count") or 0)
+        order_realized = row.get("order_realized_pnl")
+        fill_realized = row.get("fill_realized_pnl")
+        if fill_count <= 0:
+            missing_fill_ids.append(order_id)
+            continue
+        if order_realized is not None and fill_realized is None:
+            stale_metric_ids.append(order_id)
+            continue
+        if order_realized is None or fill_realized is None:
+            continue
+        try:
+            if abs(float(order_realized) - float(fill_realized)) > 1e-6:
+                pnl_mismatch_ids.append(order_id)
+        except (TypeError, ValueError):
+            continue
+
+    output.append(f"[db] filled_orders={len(rows)} missing_fills={len(missing_fill_ids)} pnl_mismatch={len(pnl_mismatch_ids)}")
+    output.append(f"[db] stale_metric_orders={len(stale_metric_ids)}")
+    if missing_fill_ids:
+        output.append(f"[db] missing_fill_ids={missing_fill_ids[:20]}")
+    if pnl_mismatch_ids:
+        output.append(f"[db] pnl_mismatch_ids={pnl_mismatch_ids[:20]}")
+    if stale_metric_ids:
+        output.append(f"[db] stale_metric_ids={stale_metric_ids[:20]}")
+
+    return {
+        "available": True,
+        "symbol": normalized_symbol,
+        "filled_orders": len(rows),
+        "missing_fill_order_ids": missing_fill_ids,
+        "pnl_mismatch_order_ids": pnl_mismatch_ids,
+        "stale_metric_order_ids": stale_metric_ids,
+        "net_fill_position": float(net_row.get("net_fill_position") or 0.0),
+    }, output
+
+
+async def _run_orders_consistency_check(
+    request: Request,
+    params: Mapping[str, Any],
+) -> tuple[bool, str, list[str], dict[str, Any]]:
+    symbol = str(params.get("symbol") or "MES").strip().upper() or "MES"
+    order_limit = _coerce_int(params.get("order_limit"), default=500)
+    output: list[str] = [f"[start] orders_consistency_check symbol={symbol} limit={order_limit}"]
+
+    orders_snapshot, order_logs = await _load_orders_snapshot(request, symbol=symbol, limit=order_limit)
+    output.extend(order_logs)
+    account_position, account_logs = await _load_account_position(request, symbol=symbol)
+    output.extend(account_logs)
+    db_result, db_logs = await _query_order_consistency_db(symbol)
+    output.extend(db_logs)
+
+    findings: list[str] = []
+    if not orders_snapshot:
+        findings.append("订单服务未返回订单数据")
+    if not db_result.get("available"):
+        findings.append("数据库检查不可用（仅完成接口侧检查）")
+    else:
+        if db_result.get("missing_fill_order_ids"):
+            findings.append("存在 Filled 订单缺少 fill 明细")
+        if db_result.get("pnl_mismatch_order_ids"):
+            findings.append("存在订单级 realized_pnl 与 fill 聚合不一致")
+    if account_position is not None and db_result.get("available"):
+        net_fill_position = float(db_result.get("net_fill_position") or 0.0)
+        if abs(account_position - net_fill_position) > 1e-6:
+            findings.append(
+                f"account 持仓与 fill 累计不一致（account={account_position}, fills={net_fill_position}）"
+            )
+
+    success = len(findings) == 0
+    summary = "一致性检查通过" if success else f"发现 {len(findings)} 类问题"
+    if findings:
+        output.append(f"[result] {summary}")
+        for item in findings:
+            output.append(f"[finding] {item}")
+    else:
+        output.append("[result] 一致性检查通过，未发现异常")
+
+    result = {
+        "symbol": symbol,
+        "orders_fetched": len(orders_snapshot),
+        "account_position": account_position,
+        "db": db_result,
+        "findings": findings,
+    }
+    return success, summary, output, result
+
+
+async def _run_toolbox_task(
+    request: Request,
+    tool_id: str,
+    params: Mapping[str, Any],
+) -> tuple[bool, str, list[str], dict[str, Any]]:
+    if tool_id == "strategy_subscription_runtime_check":
+        return await _run_strategy_subscription_runtime_check(request, params)
+
+    if tool_id == "services_healthz_check":
+        return await _run_services_healthz_check(request, params)
+
+    if tool_id == "orders_sync_backfill":
+        ok, output, payload = await _trigger_orders_sync(request)
+        summary = "已触发订单同步回填" if ok else "触发订单同步回填失败"
+        return ok, summary, output, {"sync": payload}
+
+    if tool_id == "orders_consistency_check":
+        return await _run_orders_consistency_check(request, params)
+
+    if tool_id == "orders_repair_and_check":
+        wait_seconds = max(0, min(30, _coerce_int(params.get("wait_seconds"), default=2)))
+        sync_ok, sync_output, sync_payload = await _trigger_orders_sync(request)
+        output = list(sync_output)
+        if wait_seconds > 0:
+            output.append(f"[wait] sleep {wait_seconds}s before consistency check")
+            await asyncio.sleep(float(wait_seconds))
+        check_ok, check_summary, check_output, check_result = await _run_orders_consistency_check(
+            request,
+            params,
+        )
+        output.extend(check_output)
+        success = bool(sync_ok and check_ok)
+        summary = "回填后复检通过" if success else f"回填后复检失败: {check_summary}"
+        return success, summary, output, {"sync": sync_payload, "check": check_result}
+
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown toolbox tool: {tool_id}")
+
+
 @router.post("/audit/events/ingest", response_model=AuditIngestResponse)
 async def ingest_events(payload: AuditIngestRequest, request: Request) -> AuditIngestResponse:
     repository = _get_repository(request)
@@ -244,8 +895,8 @@ async def explain_funnel(
     repository = _get_repository(request)
     events = await repository.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
 
-    strategy_total = sum(1 for event in events if event.stage == "strategy")
-    market_total = sum(1 for event in events if event.stage == "market_data")
+    strategy_total = sum(1 for event in events if event.stage in {"strategy", "strategy_pipeline"})
+    market_total = sum(1 for event in events if event.stage in {"market_data", "market_data_pipeline"})
     ratio = round(strategy_total / market_total, 6) if market_total > 0 else None
 
     strategy_route_counts: Counter[tuple[str, str]] = Counter()
@@ -253,9 +904,9 @@ async def explain_funnel(
     for event in events:
         route = _coerce_route(event.params.get("route"))
         key = (event.service, route)
-        if event.stage == "strategy":
+        if event.stage in {"strategy", "strategy_pipeline"}:
             strategy_route_counts[key] += 1
-        elif event.stage == "market_data":
+        elif event.stage in {"market_data", "market_data_pipeline"}:
             market_route_counts[key] += 1
 
     def _top_routes(counter: Counter[tuple[str, str]]) -> list[AuditStageRouteMetric]:
@@ -334,6 +985,50 @@ async def resolve_issue(issue_id: str, request: Request) -> AuditIssueResolveRes
     return AuditIssueResolveResponse(issue=issue)
 
 
+@router.post("/audit/issues/resolve-all", response_model=AuditIssueBulkResolveResponse)
+async def resolve_all_issues(
+    request: Request,
+    status_filter: str | None = Query("open", alias="status"),
+    severity: str | None = Query(None),
+    stage: str | None = Query(None),
+) -> AuditIssueBulkResolveResponse:
+    repository = _get_repository(request)
+    items = await repository.resolve_all_issues(
+        status=status_filter,
+        severity=severity,
+        stage=stage,
+    )
+    return AuditIssueBulkResolveResponse(items=items, total=len(items))
+
+
+@router.get("/audit/events", response_model=AuditEventListResponse)
+async def list_events(
+    request: Request,
+    from_time: datetime | None = Query(None, alias="from"),
+    to_time: datetime | None = Query(None, alias="to"),
+    strategy_id: str | None = Query(None),
+    correlation_id: str | None = Query(None),
+    stage: str | None = Query(None),
+    event_name: str | None = Query(None),
+    event_id: str | None = Query(None),
+    upstream_event_id: str | None = Query(None),
+    limit: int = Query(200, ge=1, le=2000),
+) -> AuditEventListResponse:
+    repository = _get_repository(request)
+    items = await repository.list_events(
+        from_time=from_time,
+        to_time=to_time,
+        strategy_id=strategy_id,
+        correlation_id=correlation_id,
+        stage=stage,
+        event_name=event_name,
+        event_id=event_id,
+        upstream_event_id=upstream_event_id,
+        limit=limit,
+    )
+    return AuditEventListResponse(items=items, total=len(items))
+
+
 @router.post("/audit/ai/analyze", response_model=AuditAiReport)
 async def analyze(payload: AuditAiAnalyzeRequest, request: Request) -> AuditAiReport:
     ai_service = _get_ai_service(request)
@@ -393,6 +1088,11 @@ async def get_collector_stats(request: Request) -> AuditCollectorStatsResponse:
             last_forward_at=str(stats_payload.get("last_forward_at") or "") or None,
             collector_enabled=_coerce_bool(health_payload.get("collector_enabled")),
             audit_ingest_url=str(stats_payload.get("audit_ingest_url") or "") or None,
+            recent_forward_failures=(
+                list(stats_payload.get("recent_forward_failures"))
+                if isinstance(stats_payload.get("recent_forward_failures"), list)
+                else []
+            ),
             detail=None,
         )
 
@@ -404,6 +1104,32 @@ async def get_collector_stats(request: Request) -> AuditCollectorStatsResponse:
             + "; ".join(errors[:2])
             + ("; ..." if len(errors) > 2 else "")
         ),
+    )
+
+
+@router.get("/audit/toolbox/tools", response_model=AuditToolListResponse)
+async def list_toolbox_tools() -> AuditToolListResponse:
+    return AuditToolListResponse(items=list(_AUDIT_TOOLBOX_DEFINITIONS), total=len(_AUDIT_TOOLBOX_DEFINITIONS))
+
+
+@router.post("/audit/toolbox/run", response_model=AuditToolRunResponse)
+async def run_toolbox_tool(payload: AuditToolRunRequest, request: Request) -> AuditToolRunResponse:
+    started_at = datetime.now(timezone.utc)
+    success, summary, output_lines, result = await _run_toolbox_task(
+        request,
+        payload.tool_id,
+        payload.params,
+    )
+    finished_at = datetime.now(timezone.utc)
+    return AuditToolRunResponse(
+        tool_id=payload.tool_id,
+        status="ok" if success else "failed",
+        success=success,
+        started_at=started_at,
+        finished_at=finished_at,
+        summary=summary,
+        output_lines=output_lines[-400:],
+        result=result,
     )
 
 

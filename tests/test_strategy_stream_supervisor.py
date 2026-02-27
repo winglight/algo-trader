@@ -177,6 +177,48 @@ async def test_stream_supervisor_reensure_subscription_forces_release_then_ensur
 
 
 @pytest.mark.asyncio
+async def test_stream_supervisor_reensure_still_ensures_when_release_returns_false() -> None:
+    strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
+    telemetry = MagicMock()
+    coordinator = MagicMock()
+    coordinator.release_strategy_subscription = AsyncMock(return_value=False)
+    outcome = SimpleNamespace(success=True)
+    coordinator.ensure = AsyncMock(return_value=outcome)
+
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+    resources._strategy_metadata_payload.return_value = {}
+    resources.derive_subscription_targets.return_value = (
+        StrategySubscriptionDemand(
+            symbol="NVDA",
+            timeframe="bar_1m",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+    )
+
+    runner = MagicMock()
+    supervisor = StrategyStreamSupervisor(resources, runner)
+
+    ok, reason = await supervisor._perform_action(
+        strategy,
+        {"bar"},
+        "reensure_subscription",
+    )
+
+    assert ok is True
+    assert reason is None
+    coordinator.release_strategy_subscription.assert_awaited_once()
+    coordinator.ensure.assert_awaited_once_with(
+        strategy.name,
+        resources.derive_subscription_targets.return_value[0],
+        metadata={"strategy": strategy.name},
+        lock_timeout=stream_supervisor_module._RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT,
+    )
+
+
+@pytest.mark.asyncio
 async def test_stream_supervisor_skip_restart_when_market_data_unavailable() -> None:
     strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
     telemetry = MagicMock()

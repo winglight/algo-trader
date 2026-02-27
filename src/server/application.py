@@ -94,6 +94,7 @@ from .market_subscriptions import (
     parse_market_topic,
 )
 from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
@@ -874,6 +875,7 @@ def create_app(
             app.state.logger = logger
         if audit_reporter is not None:
             await audit_reporter.start()
+            install_audit_log_handler(audit_reporter, service="api")
         app.state.audit_reporter = audit_reporter
 
         if resources.redis_manager is not None:

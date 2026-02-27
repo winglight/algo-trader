@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+import json
+from typing import Any, Mapping
 
 from fastapi import FastAPI, Request
 
@@ -15,18 +16,82 @@ __all__ = ["install_audit_http_middleware"]
 def _derive_stage(path: str) -> str:
     token = path.lower()
     if token.startswith("/orders"):
-        return "order"
+        return "order_pipeline"
     if token.startswith("/risk"):
-        return "risk"
+        return "risk_pipeline"
     if token.startswith("/market"):
-        return "market_data"
+        return "market_data_pipeline"
     if token.startswith("/strateg"):
-        return "strategy"
+        return "strategy_pipeline"
     if token.startswith("/news"):
         return "news"
+    if token.startswith("/broker") or token.startswith("/gateway"):
+        return "broker_connectivity"
     if token.startswith("/account") or token.startswith("/positions"):
         return "performance"
     return "infra"
+
+
+def _derive_caller(request: Request) -> dict[str, Any]:
+    headers = request.headers
+    caller = (
+        headers.get("x-caller-service")
+        or headers.get("x-service-name")
+        or headers.get("x-forwarded-host")
+    )
+    user_agent = headers.get("user-agent")
+    forwarded_for = headers.get("x-forwarded-for")
+    real_ip = headers.get("x-real-ip")
+    client_host = request.client.host if request.client is not None else None
+    return {
+        "caller_service": caller,
+        "user_agent": user_agent,
+        "forwarded_for": forwarded_for,
+        "real_ip": real_ip,
+        "client_ip": client_host,
+    }
+
+
+def _extract_error_detail(response: Any) -> str | None:
+    payload = getattr(response, "body", None)
+    if not payload:
+        return None
+    if isinstance(payload, (bytes, bytearray)):
+        text = payload.decode("utf-8", errors="ignore").strip()
+    elif isinstance(payload, str):
+        text = payload.strip()
+    else:
+        return None
+    if not text:
+        return None
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            decoded = json.loads(text)
+        except Exception:
+            return text[:2000]
+        if isinstance(decoded, Mapping):
+            detail = decoded.get("detail")
+            if isinstance(detail, str) and detail.strip():
+                return detail.strip()[:2000]
+        return text[:2000]
+    return text[:2000]
+
+
+def _classify_failure(stage: str, status_code: int, detail: str | None) -> str | None:
+    if status_code < 400:
+        return None
+    detail_text = (detail or "").strip().lower()
+    if stage == "risk_pipeline" and status_code == 503:
+        if "not configured" in detail_text or "unavailable" in detail_text:
+            return "dependency_not_ready_or_unavailable"
+        if "timeout" in detail_text:
+            return "dependency_timeout"
+        return "risk_service_503"
+    if status_code >= 500:
+        return "server_error"
+    if status_code >= 400:
+        return "client_error"
+    return None
 
 
 def install_audit_http_middleware(
@@ -41,10 +106,18 @@ def install_audit_http_middleware(
     @app.middleware("http")
     async def _audit_http_requests(request: Request, call_next):  # type: ignore[no-redef]
         start = time.perf_counter()
-        correlation_id = request.headers.get("x-request-id") or request.headers.get("x-correlation-id")
+        state_request_id = getattr(request.state, "request_id", None)
+        request_id = str(state_request_id).strip() if state_request_id else None
+        correlation_id = (
+            request.headers.get("x-request-id")
+            or request.headers.get("x-correlation-id")
+            or request_id
+        )
         stage = _derive_stage(request.url.path)
         method = request.method.upper()
         route = request.url.path
+        caller = _derive_caller(request)
+        query_params = {key: value for key, value in request.query_params.multi_items()}
 
         try:
             response = await call_next(request)
@@ -61,6 +134,11 @@ def install_audit_http_middleware(
                     "status_code": 500,
                     "latency_ms": round(latency_ms, 3),
                     "error": str(exc),
+                    "request_id": request_id,
+                    "correlation_id": correlation_id,
+                    "failure_category": "unhandled_exception",
+                    "query": query_params,
+                    **caller,
                 },
             )
             raise
@@ -68,8 +146,10 @@ def install_audit_http_middleware(
         latency_ms = (time.perf_counter() - start) * 1000.0
         status_code = int(getattr(response, "status_code", 0) or 0)
         level = "error" if status_code >= 500 else "warn" if status_code >= 400 else "info"
+        detail = _extract_error_detail(response) if status_code >= 400 else None
+        failure_category = _classify_failure(stage, status_code, detail)
         reporter.emit_nowait(
-            event_name="http.request.completed",
+            event_name="http.request.failed" if status_code >= 400 else "http.request.completed",
             stage=stage,
             level=level,
             correlation_id=correlation_id,
@@ -78,6 +158,12 @@ def install_audit_http_middleware(
                 "route": route,
                 "status_code": status_code,
                 "latency_ms": round(latency_ms, 3),
+                "request_id": request_id,
+                "correlation_id": correlation_id,
+                "query": query_params,
+                "error_detail": detail,
+                "failure_category": failure_category,
+                **caller,
             },
         )
         return response

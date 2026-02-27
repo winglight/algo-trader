@@ -22,6 +22,8 @@ class AuditServiceSettings:
     collector_timeout_seconds: float = 2.0
     api_service_url: str | None = None
     api_timeout_seconds: float = 2.0
+    orders_service_url: str | None = None
+    account_service_url: str | None = None
 
 
 def _coerce_int(value: str | None, default: int) -> int:
@@ -64,6 +66,16 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         or env_map.get("API_SERVICE_URL")
         or ""
     ).strip()
+    orders_service_url = (
+        env_map.get("AUDIT_ORDERS_SERVICE_URL")
+        or env_map.get("ORDERS_SERVICE_URL")
+        or "http://algo-trader-orders:8101"
+    ).strip()
+    account_service_url = (
+        env_map.get("AUDIT_ACCOUNT_SERVICE_URL")
+        or env_map.get("ACCOUNT_SERVICE_URL")
+        or "http://algo-trader-account:8100"
+    ).strip()
     return AuditServiceSettings(
         app_name=env_map.get("AUDIT_APP_NAME", defaults.app_name),
         version=env_map.get("AUDIT_APP_VERSION", defaults.version),
@@ -90,4 +102,6 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
             env_map.get("AUDIT_API_TIMEOUT_SECONDS"),
             defaults.api_timeout_seconds,
         ),
+        orders_service_url=orders_service_url or None,
+        account_service_url=account_service_url or None,
     )

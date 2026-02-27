@@ -42,6 +42,8 @@ def create_app() -> FastAPI:
         app.state.audit_collector_timeout_seconds = settings.collector_timeout_seconds
         app.state.audit_api_service_url = settings.api_service_url
         app.state.audit_api_timeout_seconds = settings.api_timeout_seconds
+        app.state.audit_orders_service_url = settings.orders_service_url
+        app.state.audit_account_service_url = settings.account_service_url
         yield
 
     app = FastAPI(

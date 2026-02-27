@@ -504,10 +504,16 @@ class StrategyOrderExecutor:
                 )
                 continue
 
-            if (
-                getattr(strategy, "use_risk_service_exit", False)
-                and bool((_ensure_mapping(order.get("metadata")) or {}).get("close_position"))
-            ):
+            order_metadata = _ensure_mapping(order.get("metadata")) or {}
+            reason_value = str(order.get("reason") or order_metadata.get("reason") or "").lower()
+            close_position_flag = bool(
+                order.get("close_position") is True
+                or order_metadata.get("close_position") is True
+                or order.get("reduce_only") is True
+                or order_metadata.get("reduce_only") is True
+                or "_exit_" in reason_value
+            )
+            if self._exit_intent_recorder is not None and close_position_flag:
                 delegated = await self._delegate_exit_intent(
                     strategy,
                     order=order,
@@ -552,15 +558,6 @@ class StrategyOrderExecutor:
                     extra={key: value for key, value in order_extra.items() if value is not None},
                 )
                 response = await self._client.submit_order(submission)
-                order_metadata = _ensure_mapping(order.get("metadata")) or {}
-                reason_value = str(order.get("reason") or order_metadata.get("reason") or "").lower()
-                close_position_flag = bool(
-                    order.get("close_position") is True
-                    or order_metadata.get("close_position") is True
-                    or order.get("reduce_only") is True
-                    or order_metadata.get("reduce_only") is True
-                    or "_exit_" in reason_value
-                )
                 if not close_position_flag:
                     await self._record_entry_submission(
                         strategy_id=strategy_identifier,

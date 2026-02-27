@@ -252,3 +252,4 @@ reports/*
 !reports/manifest.json
 
 mlruns/
+.gitnexus

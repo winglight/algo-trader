@@ -10,6 +10,10 @@ from typing import Any, Mapping
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+try:
+    from app_logging.context import ContextRequestIdManager
+except Exception:  # pragma: no cover
+    from src.app_logging.context import ContextRequestIdManager
 
 __all__ = [
     "OrderRecordPayload",
@@ -149,6 +153,7 @@ class OrderServiceClient:
         self._client: httpx.AsyncClient | None = None
         self._base_url_resolver: Any | None = None
         self._base_url_lock = asyncio.Lock()
+        self._request_id_manager = ContextRequestIdManager()
 
     def set_base_url_resolver(self, resolver: Any | None) -> None:
         """Set a dynamic resolver callback for the base URL."""
@@ -362,7 +367,14 @@ class OrderServiceClient:
             if json:
                 request_kwargs["json"] = json
             if headers:
-                request_kwargs["headers"] = headers
+                request_headers = dict(headers)
+            else:
+                request_headers = {}
+            request_id = self._request_id_manager.get_request_id()
+            if request_id and "X-Request-ID" not in request_headers:
+                request_headers["X-Request-ID"] = request_id
+            if request_headers:
+                request_kwargs["headers"] = request_headers
             if timeout is not None:
                 request_kwargs["timeout"] = timeout
             response = await client.request(method, path, **request_kwargs)

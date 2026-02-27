@@ -18,6 +18,10 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_C
 from uuid import uuid4
 
 import httpx
+try:
+    from app_logging.context import ContextRequestIdManager
+except Exception:  # pragma: no cover
+    from src.app_logging.context import ContextRequestIdManager
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -2716,6 +2720,7 @@ class MarketDataServiceClient:
         self._subscription_cache: dict[str, dict[str, Any]] = {}
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
+        self._request_id_manager = ContextRequestIdManager()
 
     @property
     def base_url(self) -> str:
@@ -4207,7 +4212,17 @@ class MarketDataServiceClient:
         if target_path.startswith("/"):
             target_path = target_path.lstrip("/")
         try:
-            response = await client.request(method, target_path, params=params, json=json)
+            request_headers: dict[str, str] = {}
+            request_id = self._request_id_manager.get_request_id()
+            if request_id:
+                request_headers["X-Request-ID"] = request_id
+            response = await client.request(
+                method,
+                target_path,
+                params=params,
+                json=json,
+                headers=request_headers or None,
+            )
         except RuntimeError as exc:
             text = str(exc)
             try:
@@ -4219,7 +4234,13 @@ class MarketDataServiceClient:
                 await asyncio.sleep(0.05)
                 client = await self._ensure_client()
                 try:
-                    response = await client.request(method, target_path, params=params, json=json)
+                    response = await client.request(
+                        method,
+                        target_path,
+                        params=params,
+                        json=json,
+                        headers=request_headers or None,
+                    )
                 except Exception:
                     try:
                         self.set_base_url(self._base_url or None)
@@ -4228,7 +4249,13 @@ class MarketDataServiceClient:
                     await asyncio.sleep(0.05)
                     client = await self._ensure_client()
                     try:
-                        response = await client.request(method, target_path, params=params, json=json)
+                        response = await client.request(
+                            method,
+                            target_path,
+                            params=params,
+                            json=json,
+                            headers=request_headers or None,
+                        )
                     except Exception:
                         raise MarketDataServiceUnavailable("Event loop is closed", retryable=True)
             else:

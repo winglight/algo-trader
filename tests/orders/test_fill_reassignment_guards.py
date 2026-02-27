@@ -125,6 +125,16 @@ class _TerminalGuardRepository(_ApplyRepository):
         raise AssertionError("insert_fill should not be called for stale terminal orders")
 
 
+class _TerminalAllowRepository(_ApplyRepository):
+    def __init__(self, fill: OrderFillRecord) -> None:
+        super().__init__(fill)
+        self.inserted: list[OrderFillRecord] = []
+
+    async def insert_fill(self, record):
+        self.inserted.append(record)
+        return record, True
+
+
 @pytest.mark.asyncio
 async def test_apply_trade_update_ignores_state_when_fill_exec_belongs_to_other_order() -> None:
     existing_fill = OrderFillRecord(
@@ -212,6 +222,61 @@ async def test_apply_trade_update_ignores_new_exec_for_stale_terminal_order() ->
 
     assert updated.status == OrderStatus.FILLED
     assert updated.filled_quantity == 1.0
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_allows_stale_terminal_fill_when_identifiers_match() -> None:
+    existing_fill = OrderFillRecord(
+        order_id=999,
+        exec_id="other-exec",
+        fill_time=datetime.now(timezone.utc),
+        quantity=1.0,
+        price=100.0,
+    )
+    repository = _TerminalAllowRepository(existing_fill)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    reference = datetime.now(timezone.utc) - timedelta(minutes=10)
+    order = OrderRecord(
+        id=305,
+        symbol="MNQ",
+        ib_order_id="305",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        commission=1.2,
+        realized_pnl=-1.0,
+        pnl=-1.0,
+        executed_at=reference,
+        updated_at=reference,
+    )
+    update = TradeUpdate(
+        ib_order_id="305",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "terminal-near-exec",
+                    "time": reference.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1,
+                    "price": 101.0,
+                    "symbol": "MNQ",
+                }
+            }
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert len(repository.inserted) == 1
+    assert repository.inserted[0].exec_id == "terminal-near-exec"
 
 
 @pytest.mark.asyncio

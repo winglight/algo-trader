@@ -10,6 +10,10 @@ from typing import Any, Mapping, Sequence, Callable, Awaitable
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+try:
+    from app_logging.context import ContextRequestIdManager
+except Exception:  # pragma: no cover
+    from src.app_logging.context import ContextRequestIdManager
 
 LOGGER = logging.getLogger(__name__)
 
@@ -196,6 +200,7 @@ class AccountServiceClient:
         self._client: httpx.AsyncClient | None = None
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
+        self._request_id_manager = ContextRequestIdManager()
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -272,8 +277,18 @@ class AccountServiceClient:
     ) -> dict[str, Any]:
         await self._maybe_refresh_base_url()
         client = await self._ensure_client()
+        request_headers: dict[str, str] = {}
+        request_id = self._request_id_manager.get_request_id()
+        if request_id:
+            request_headers["X-Request-ID"] = request_id
         try:
-            response = await client.request(method, path, params=params, json=json)
+            response = await client.request(
+                method,
+                path,
+                params=params,
+                json=json,
+                headers=request_headers or None,
+            )
         except httpx.RequestError as exc:
             LOGGER.warning(
                 "Account service request failed",

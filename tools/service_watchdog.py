@@ -228,6 +228,7 @@ class EventCollector:
         self._request_count = 0
         self._forwarded = 0
         self._forward_failures = 0
+        self._forward_failure_events: deque[dict[str, Any]] = deque(maxlen=20)
         self._last_forward_at: str | None = None
         self._restored = 0
         self._last_persist_error: str | None = None
@@ -418,9 +419,45 @@ class EventCollector:
             self._forwarded += max(0, int(count))
             self._last_forward_at = _utc_now().isoformat()
 
-    def mark_forward_failure(self) -> None:
+    def mark_forward_failure(
+        self,
+        *,
+        reason: str | None = None,
+        batch_size: int = 0,
+        sample_events: Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
+        sample_payload: list[dict[str, Any]] = []
+        for item in sample_events or []:
+            event_name = str(item.get("event_name") or "").strip() or "watchdog.event"
+            service = str(item.get("service") or "").strip() or "unknown"
+            stage = str(item.get("stage") or "").strip() or "infra"
+            route = None
+            params = item.get("params")
+            if isinstance(params, Mapping):
+                route_value = params.get("route")
+                if isinstance(route_value, str) and route_value.strip():
+                    route = route_value.strip()
+            sample_payload.append(
+                {
+                    "event_id": str(item.get("event_id") or "").strip() or None,
+                    "event_name": event_name,
+                    "service": service,
+                    "stage": stage,
+                    "route": route,
+                }
+            )
+            if len(sample_payload) >= 5:
+                break
         with self._lock:
             self._forward_failures += 1
+            self._forward_failure_events.append(
+                {
+                    "at": _utc_now().isoformat(),
+                    "reason": reason,
+                    "batch_size": max(0, int(batch_size)),
+                    "sample_events": sample_payload,
+                }
+            )
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -436,6 +473,7 @@ class EventCollector:
                 "queue_path": str(self._queue_path),
                 "last_persist_error": self._last_persist_error,
                 "audit_ingest_url": self.audit_endpoint,
+                "recent_forward_failures": list(self._forward_failure_events),
             }
 
     def _restore_queue_from_disk(self) -> None:
@@ -513,6 +551,7 @@ class EventCollector:
             "stage": stage,
             "level": level,
             "correlation_id": event.get("correlation_id"),
+            "upstream_event_id": event.get("upstream_event_id"),
             "strategy_id": event.get("strategy_id"),
             "symbols": symbols,
             "client_id": event.get("client_id"),
@@ -608,7 +647,11 @@ async def _flush_collector_events(collector: EventCollector) -> None:
         await asyncio.to_thread(_forward)
         collector.mark_forward_success(len(events))
     except Exception as exc:
-        collector.mark_forward_failure()
+        collector.mark_forward_failure(
+            reason=str(exc),
+            batch_size=len(events),
+            sample_events=events,
+        )
         collector.requeue_front(events)
         _log(f"collector forward failed ({exc}); requeued {len(events)} events")
 

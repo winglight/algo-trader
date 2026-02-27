@@ -586,6 +586,22 @@ class RiskService:
         return number
 
     @staticmethod
+    def _to_bool(value: Any, *, default: bool) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        if isinstance(value, str):
+            token = value.strip().lower()
+            if token in {"1", "true", "yes", "on"}:
+                return True
+            if token in {"0", "false", "no", "off"}:
+                return False
+        return default
+
+    @staticmethod
     def _is_reverse_signal_action(action: str) -> bool:
         token = (action or "").strip().lower()
         return token in {"reverse_signal", "reverse", "flip", "opposite_signal"}
@@ -721,9 +737,15 @@ class RiskService:
                 symbol=symbol,
                 strategy_id=strategy_token,
             )
-            strategy_signal_enabled = bool(control.get("strategy_signal_exit_enabled", True))
-            dom_signal_enabled = bool(control.get("dom_signal_exit_enabled", True))
-            candle_signal_enabled = bool(control.get("candle_signal_exit_enabled", True))
+            strategy_signal_enabled = self._to_bool(
+                control.get("strategy_signal_exit_enabled"), default=True
+            )
+            dom_signal_enabled = self._to_bool(
+                control.get("dom_signal_exit_enabled"), default=True
+            )
+            candle_signal_enabled = self._to_bool(
+                control.get("candle_signal_exit_enabled"), default=True
+            )
             policy = str(control.get("reverse_signal_policy") or "close_only").strip().lower()
             if policy not in _REVERSE_SIGNAL_POLICIES:
                 policy = "close_only"

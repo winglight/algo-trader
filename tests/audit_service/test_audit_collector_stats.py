@@ -31,6 +31,22 @@ def test_collector_stats_endpoint_success(monkeypatch) -> None:
                 "dropped": 2,
                 "forwarded": 60,
                 "forward_failures": 1,
+                "recent_forward_failures": [
+                    {
+                        "at": "2026-02-26T13:03:00Z",
+                        "reason": "connection reset",
+                        "batch_size": 2,
+                        "sample_events": [
+                            {
+                                "event_id": "evt-1",
+                                "event_name": "http.request.completed",
+                                "service": "strategy",
+                                "stage": "strategy",
+                                "route": "/strategies/13/runtime",
+                            }
+                        ],
+                    }
+                ],
                 "queue_size": 3,
                 "restored": 4,
                 "last_forward_at": "2026-02-26T13:00:00Z",
@@ -55,3 +71,4 @@ def test_collector_stats_endpoint_success(monkeypatch) -> None:
         assert payload["forwarded"] == 60
         assert payload["queue_size"] == 3
         assert payload["collector_enabled"] is True
+        assert len(payload["recent_forward_failures"]) == 1
