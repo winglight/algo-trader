@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 import argparse
 import asyncio
 import bisect
@@ -2110,6 +2111,9 @@ def main() -> None:
         default=None,
         help="Database DSN for strategy config loading (overrides env).",
     )
+    if len(sys.argv) == 1:
+        parser.print_help()
+        return
     args = parser.parse_args()
     if callable(load_dotenv):
         load_dotenv()

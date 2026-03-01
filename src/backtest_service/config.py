@@ -21,6 +21,12 @@ class BacktestServiceSettings:
     mariadb_url: str | None = None
     redis_db: int = 8
     mariadb_database: str = "algo_trader_backtest"
+    cors_enabled: bool = True
+    cors_allow_origins: tuple[str, ...] = ("*",)
+    cors_allow_methods: tuple[str, ...] = ("*",)
+    cors_allow_headers: tuple[str, ...] = ("*",)
+    cors_allow_credentials: bool = True
+    market_data_service_url: str | None = None
 
 
 
@@ -65,12 +71,29 @@ def _parse_mariadb_database(url: str | None, default: str) -> str:
     return token or default
 
 
+def _coerce_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes"}
+
+
+def _split_env_list(value: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    parts = [item.strip() for item in value.split(",")]
+    return tuple(item for item in parts if item)
+
+
 @lru_cache()
 def load_settings() -> BacktestServiceSettings:
     env = os.environ
     redis_url = (env.get("BACKTEST_REDIS_URL") or env.get("REDIS_URL") or "").strip() or None
     mariadb_url = (env.get("BACKTEST_MARIADB_URL") or env.get("MARIADB_URL") or "").strip() or None
-
+    market_data_service_url = (
+        env.get("MARKET_DATA_SERVICE_URL")
+        or env.get("MARKET_DATA_BASE_URL")
+        or ""
+    ).strip() or None
     return BacktestServiceSettings(
         service_name=(env.get("BACKTEST_SERVICE_NAME") or "backtest-service").strip()
         or "backtest-service",
@@ -88,6 +111,17 @@ def load_settings() -> BacktestServiceSettings:
             (env.get("BACKTEST_MARIADB_DATABASE") or "algo_trader_backtest").strip()
             or "algo_trader_backtest",
         ),
+        cors_enabled=_coerce_bool(env.get("BACKTEST_CORS_ENABLED"), True),
+        cors_allow_origins=_split_env_list(env.get("BACKTEST_CORS_ALLOW_ORIGINS"))
+        or ("*",),
+        cors_allow_methods=_split_env_list(env.get("BACKTEST_CORS_ALLOW_METHODS"))
+        or ("*",),
+        cors_allow_headers=_split_env_list(env.get("BACKTEST_CORS_ALLOW_HEADERS"))
+        or ("*",),
+        cors_allow_credentials=_coerce_bool(
+            env.get("BACKTEST_CORS_ALLOW_CREDENTIALS"), True
+        ),
+        market_data_service_url=market_data_service_url,
     )
 
 

@@ -274,11 +274,11 @@ class BacktestRunRequest(BaseModel):
     strategy_name: str = "strategy"
     symbols: list[str] = Field(default_factory=list)
     timeframe: str = "1m"
-    start_time: datetime | None = None
-    end_time: datetime | None = None
+    start_time: datetime
+    end_time: datetime
     exit_profile: str | None = None
     parameters: Mapping[str, Any] = Field(default_factory=dict)
-    bar_count: int = Field(default=200, ge=10, le=5000)
+    bar_count: int | None = Field(default=None, ge=10, le=5000)
 
 
 class BacktestRunSummary(BaseModel):
@@ -356,6 +356,46 @@ class BacktestCompareResponse(BaseModel):
     best_run_id: str | None = None
 
 
+class BacktestStrategyOption(BaseModel):
+    id: int | None = None
+    name: str
+    strategy_type: str | None = None
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
+    primary_symbol: str | None = None
+    secondary_symbol: str | None = None
+
+
+class BacktestStrategyDetailResponse(BaseModel):
+    strategy: BacktestStrategyOption
+    parameter_definitions: list[Mapping[str, Any]] = Field(default_factory=list)
+
+
+class BacktestStrategiesResponse(BaseModel):
+    items: list[BacktestStrategyOption] = Field(default_factory=list)
+    total: int = 0
+
+
+class BacktestExitProfileParameter(BaseModel):
+    name: str
+    label: str
+    type: str
+    default_value: float | int | str | None = None
+    min: float | int | None = None
+    max: float | int | None = None
+    step: float | int | None = None
+
+
+class BacktestExitProfile(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    parameters: list[BacktestExitProfileParameter] = Field(default_factory=list)
+
+
+class BacktestExitProfilesResponse(BaseModel):
+    items: list[BacktestExitProfile] = Field(default_factory=list)
+
+
 __all__ = [
     "HealthResponse",
     "MarketSubscriptionStartRequest",
@@ -384,4 +424,10 @@ __all__ = [
     "BacktestCompareRequest",
     "BacktestCompareEntry",
     "BacktestCompareResponse",
+    "BacktestStrategyOption",
+    "BacktestStrategyDetailResponse",
+    "BacktestStrategiesResponse",
+    "BacktestExitProfileParameter",
+    "BacktestExitProfile",
+    "BacktestExitProfilesResponse",
 ]

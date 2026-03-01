@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
+import os
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+import httpx
 
 from .schemas import (
     AccountSubscriptionStatus,
     AccountSummaryResponse,
     BacktestCompareRequest,
     BacktestCompareResponse,
+    BacktestExitProfile,
+    BacktestExitProfileParameter,
+    BacktestExitProfilesResponse,
     BacktestReportResponse,
     BacktestRunEventsResponse,
     BacktestRunRequest,
     BacktestRunResponse,
     BacktestRunsResponse,
+    BacktestStrategiesResponse,
+    BacktestStrategyDetailResponse,
+    BacktestStrategyOption,
     HealthResponse,
     MarketLatestBarResponse,
     MarketLatestDOMResponse,
@@ -41,6 +50,183 @@ def _repo(request: Request):
     if repository is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Repository unavailable")
     return repository
+
+
+def _strategy_service_url(request: Request) -> str | None:
+    raw = os.environ.get("STRATEGY_SERVICE_URL")
+    if isinstance(raw, str) and raw.strip():
+        return raw.rstrip("/")
+    return None
+
+
+async def _fetch_strategy_list(base_url: str) -> list[BacktestStrategyOption]:
+    async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+        response = await client.get("/strategies")
+        response.raise_for_status()
+        payload = response.json()
+    items = payload.get("strategies") if isinstance(payload, dict) else None
+    strategies: list[BacktestStrategyOption] = []
+    if isinstance(items, list):
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name") or entry.get("title") or entry.get("strategy_type")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            strategies.append(
+                BacktestStrategyOption(
+                    id=entry.get("id"),
+                    name=name.strip(),
+                    strategy_type=entry.get("strategy_type"),
+                    parameters=entry.get("parameters") or {},
+                    primary_symbol=entry.get("primary_symbol"),
+                    secondary_symbol=entry.get("secondary_symbol"),
+                )
+            )
+    return strategies
+
+
+async def _fetch_strategy_detail(
+    base_url: str, strategy_id: int
+) -> BacktestStrategyDetailResponse | None:
+    async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+        response = await client.get(f"/strategies/{strategy_id}")
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict):
+        return None
+    config = payload.get("config") if isinstance(payload.get("config"), dict) else None
+    if config is None:
+        return None
+    name = config.get("name") or config.get("title") or config.get("strategy_type")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return BacktestStrategyDetailResponse(
+        strategy=BacktestStrategyOption(
+            id=config.get("id"),
+            name=name.strip(),
+            strategy_type=config.get("strategy_type"),
+            parameters=config.get("parameters") or {},
+            primary_symbol=config.get("primary_symbol"),
+            secondary_symbol=config.get("secondary_symbol"),
+        ),
+        parameter_definitions=config.get("parameter_definitions") or [],
+    )
+
+
+def _fallback_strategies() -> list[BacktestStrategyOption]:
+    return [
+        BacktestStrategyOption(
+            name="Mean Reversion",
+            strategy_type="mean_reversion",
+            parameters={"symbol": "MNQ", "interval": "5m"},
+        ),
+        BacktestStrategyOption(
+            name="ORB FVG",
+            strategy_type="orb_fvg",
+            parameters={"symbol": "MNQ", "interval": "1m"},
+        ),
+        BacktestStrategyOption(
+            name="BRR",
+            strategy_type="brr",
+            parameters={"symbol": "MNQ", "entry_timeframe": "5m"},
+        ),
+        BacktestStrategyOption(
+            name="Momentum",
+            strategy_type="momentum",
+            parameters={"symbol": "MNQ", "interval": "5m"},
+        ),
+        BacktestStrategyOption(
+            name="Dynamic ORB",
+            strategy_type="dynamic_orb_breakout",
+            parameters={"symbol": "MNQ", "interval": "5m"},
+        ),
+        BacktestStrategyOption(
+            name="Buy The Dip",
+            strategy_type="buy_the_dip",
+            parameters={"symbol": "MNQ", "timeframe": "1h"},
+        ),
+    ]
+
+
+def _exit_profiles() -> list[BacktestExitProfile]:
+    return [
+        BacktestExitProfile(
+            id="fixed",
+            name="固定 RR",
+            description="使用固定 RR 计算止损/止盈。",
+            parameters=[
+                BacktestExitProfileParameter(
+                    name="rr_ratio",
+                    label="RR Ratio",
+                    type="number",
+                    default_value=2.0,
+                    min=0.1,
+                    max=10.0,
+                    step=0.1,
+                ),
+                BacktestExitProfileParameter(
+                    name="risk_amount",
+                    label="Risk Amount",
+                    type="number",
+                    default_value=100.0,
+                    min=0.0,
+                    max=100000.0,
+                    step=1.0,
+                ),
+            ],
+        ),
+        BacktestExitProfile(
+            id="atr",
+            name="ATR",
+            description="使用 ATR 计算止损/止盈。",
+            parameters=[
+                BacktestExitProfileParameter(
+                    name="atr_period",
+                    label="ATR Period",
+                    type="number",
+                    default_value=14,
+                    min=1,
+                    max=200,
+                    step=1,
+                ),
+                BacktestExitProfileParameter(
+                    name="atr_mult",
+                    label="ATR Multiplier",
+                    type="number",
+                    default_value=2.0,
+                    min=0.1,
+                    max=10.0,
+                    step=0.1,
+                ),
+            ],
+        ),
+        BacktestExitProfile(
+            id="trail_atr",
+            name="追踪 ATR",
+            description="使用 ATR 追踪止损/止盈。",
+            parameters=[
+                BacktestExitProfileParameter(
+                    name="atr_period",
+                    label="ATR Period",
+                    type="number",
+                    default_value=14,
+                    min=1,
+                    max=200,
+                    step=1,
+                ),
+                BacktestExitProfileParameter(
+                    name="atr_mult",
+                    label="ATR Multiplier",
+                    type="number",
+                    default_value=2.0,
+                    min=0.1,
+                    max=10.0,
+                    step=0.1,
+                ),
+            ],
+        ),
+    ]
 
 
 @router.get("/healthz", response_model=HealthResponse)
@@ -181,10 +367,64 @@ async def account_unsubscribe(request: Request) -> AccountSubscriptionStatus:
     return repository.unsubscribe_account()
 
 
+@router.get("/backtest/strategies", response_model=BacktestStrategiesResponse)
+async def list_backtest_strategies(request: Request) -> BacktestStrategiesResponse:
+    base_url = _strategy_service_url(request)
+    if base_url:
+        try:
+            items = await _fetch_strategy_list(base_url)
+            if items:
+                return BacktestStrategiesResponse(items=items, total=len(items))
+        except Exception:
+            pass
+    fallback = _fallback_strategies()
+    return BacktestStrategiesResponse(items=fallback, total=len(fallback))
+
+
+@router.get(
+    "/backtest/strategies/{strategy_id}",
+    response_model=BacktestStrategyDetailResponse,
+)
+async def get_backtest_strategy_detail(
+    strategy_id: int, request: Request
+) -> BacktestStrategyDetailResponse:
+    base_url = _strategy_service_url(request)
+    if base_url:
+        try:
+            detail = await _fetch_strategy_detail(base_url, strategy_id)
+            if detail is not None:
+                return detail
+        except Exception:
+            pass
+    fallback = _fallback_strategies()
+    for entry in fallback:
+        if entry.id == strategy_id:
+            return BacktestStrategyDetailResponse(
+                strategy=entry,
+                parameter_definitions=[],
+            )
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Strategy not found")
+
+
+@router.get("/backtest/exit-profiles", response_model=BacktestExitProfilesResponse)
+async def list_exit_profiles() -> BacktestExitProfilesResponse:
+    profiles = _exit_profiles()
+    return BacktestExitProfilesResponse(items=profiles)
+
+
 @router.post("/backtest/runs", response_model=BacktestRunResponse, status_code=status.HTTP_201_CREATED)
 async def create_backtest_run(payload: BacktestRunRequest, request: Request) -> BacktestRunResponse:
+    if payload.start_time is None or payload.end_time is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="start_time and end_time are required")
+    if payload.start_time and payload.end_time and payload.end_time <= payload.start_time:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_time must be greater than start_time")
     repository = _repo(request)
-    run = repository.start_backtest_run(payload)
+    try:
+        run = repository.start_backtest_run(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Market data service error") from exc
     return BacktestRunResponse(run=run)
 
 
