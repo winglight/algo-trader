@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from .api import router
 from .config import load_settings
@@ -24,6 +25,20 @@ def create_app() -> FastAPI:
     )
     app.state.settings = settings
     app.state.repository = BacktestRepository(settings)
+    if settings.cors_enabled:
+        allowed_origins = list(settings.cors_allow_origins)
+        origin_regex = None
+        if "*" in allowed_origins and settings.cors_allow_credentials:
+            origin_regex = ".*"
+            allowed_origins = []
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=allowed_origins,
+            allow_origin_regex=origin_regex,
+            allow_methods=list(settings.cors_allow_methods),
+            allow_headers=list(settings.cors_allow_headers),
+            allow_credentials=settings.cors_allow_credentials,
+        )
     app.include_router(router)
     return app
 

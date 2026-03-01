@@ -15,6 +15,7 @@ services:
     ports:
       - "${BACKTEST_SERVICE_PORT:-8108}:8108"
     volumes:
+      - ../:/app
       - ../logs:/app/logs
 
   strategy-backtest:
@@ -43,6 +44,7 @@ services:
     ports:
       - "${STRATEGY_BACKTEST_PORT:-8204}:8204"
     volumes:
+      - ../:/app
       - ../logs:/app/logs
       - ../data:/app/data
 

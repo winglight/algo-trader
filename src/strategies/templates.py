@@ -445,4 +445,7 @@ def __getattr__(name: str) -> Any:
     if name == "MeanReversionStrategy":
         from .mean_reversion_strategy import MeanReversionStrategy as cls
         return cls
+    if name == "VwapMeanReversionStrategy":
+        from .vwap_mean_reversion_strategy import VwapMeanReversionStrategy as cls
+        return cls
     raise AttributeError(f"module 'src.strategies.templates' has no attribute {name!r}")

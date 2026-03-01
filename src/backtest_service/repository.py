@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+import httpx
+
 from .config import BacktestServiceSettings
 from .engine.matching import MatchingEngine
 from .engine.replay import ReplayEngine
@@ -87,6 +89,9 @@ class BacktestRepository:
         self._settings = settings
         self._replay = ReplayEngine(default_price=settings.default_price)
         self._matching = MatchingEngine()
+        self._market_data_base_url = (
+            getattr(settings, "market_data_service_url", None) or ""
+        ).strip().rstrip("/")
 
         self._subscriptions: dict[str, _SubscriptionState] = {}
         self._orders: list[OrderRecord] = []
@@ -454,18 +459,37 @@ class BacktestRepository:
         if not symbols:
             symbols = sorted({item.symbol for item in self._subscriptions.values()}) or ["MNQ"]
 
+        if request.start_time is None or request.end_time is None:
+            raise ValueError("start_time and end_time are required")
+
         price_changes: list[float] = []
+        bar_counts: list[int] = []
         for symbol in symbols:
-            first = self._replay.current_price(symbol)
-            last = first
-            # Deterministically replay N bars for this run.
-            for _ in range(request.bar_count):
-                last = self._replay.next_price(symbol)
-            change = (last - first) / first if first else 0.0
+            bars = self._fetch_bars(
+                symbol=symbol,
+                timeframe=(request.timeframe or "1m").strip() or "1m",
+                start=request.start_time,
+                end=request.end_time,
+            )
+            if not bars:
+                bar_counts.append(0)
+                price_changes.append(0.0)
+                continue
+            bar_counts.append(len(bars))
+            first_bar = bars[0]
+            last_bar = bars[-1]
+            first_price = float(first_bar.get("close") or first_bar.get("open") or 0.0)
+            last_price = float(last_bar.get("close") or last_bar.get("open") or first_price)
+            change = (last_price - first_price) / first_price if first_price else 0.0
             price_changes.append(change)
 
+        if not bar_counts or max(bar_counts) <= 0:
+            raise ValueError("no bars available for requested range")
+
+        effective_bar_count = min(count for count in bar_counts if count > 0)
+
         avg_change = sum(price_changes) / len(price_changes) if price_changes else 0.0
-        total_signals = max(1, int(round(request.bar_count / 12)))
+        total_signals = max(1, int(round(effective_bar_count / 12)))
         total_orders = max(1, int(round(total_signals * 0.72)))
         wins = max(0, min(total_orders, int(round(total_orders * (0.5 + avg_change * 2.0)))))
         win_rate = wins / total_orders if total_orders else 0.0
@@ -504,7 +528,7 @@ class BacktestRepository:
             },
             "risk_stats": {
                 "blocked_by_risk": max(0, total_signals - total_orders),
-                "avg_holding_seconds": int(max(60, request.bar_count * 7)),
+                "avg_holding_seconds": int(max(60, effective_bar_count * 7)),
             },
             "conversion_stats": {
                 "signal_to_order_conversion": round(signal_to_order, 6),
@@ -543,12 +567,38 @@ class BacktestRepository:
             event_name="backtest.run.completed",
             message="Backtest run finished",
             payload={
+                "bar_count": effective_bar_count,
                 "return_ratio": return_ratio,
                 "max_drawdown": max_drawdown,
                 "total_orders": total_orders,
             },
         )
         return self._to_run_summary(state)
+
+    def _fetch_bars(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        if not self._market_data_base_url:
+            raise ValueError("market data service url not configured")
+        params = {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+        }
+        with httpx.Client(base_url=self._market_data_base_url, timeout=20.0) as client:
+            response = client.get("/market/historical", params=params)
+            response.raise_for_status()
+            payload = response.json()
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
 
     def list_runs(self) -> list[BacktestRunSummary]:
         runs = [self._to_run_summary(item) for item in self._runs.values()]

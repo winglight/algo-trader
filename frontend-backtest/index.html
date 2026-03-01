@@ -30,64 +30,59 @@
         <form id="runForm" class="form-grid">
           <label>
             策略名
-            <input name="strategy_name" type="text" value="PairMnqNvda" required />
+            <select id="strategySelect" name="strategy_id" required></select>
           </label>
           <label>
             Symbols(逗号分隔)
-            <input name="symbols" type="text" value="MNQ,NVDA" required />
+            <input id="symbolsInput" name="symbols" type="text" value="MNQ,NVDA" required />
           </label>
           <label>
             Timeframe
-            <input name="timeframe" type="text" value="1m" />
+            <input id="timeframeInput" name="timeframe" type="text" value="1m" />
           </label>
           <label>
-            Bar Count
-            <input name="bar_count" type="number" min="10" max="5000" value="240" />
+            开始时间
+            <input id="startTimeInput" name="start_time" type="datetime-local" required />
+          </label>
+          <label>
+            结束时间
+            <input id="endTimeInput" name="end_time" type="datetime-local" required />
           </label>
           <label>
             Exit Profile
-            <input name="exit_profile" type="text" value="fixed_rr" />
+            <select id="exitProfileSelect" name="exit_profile" required></select>
           </label>
+          <div id="exitParams" class="exit-params"></div>
           <button type="submit">启动</button>
         </form>
         <pre id="runResult" class="output"></pre>
       </section>
 
-      <section class="panel">
-        <div class="toolbar">
-          <h2>运行列表</h2>
-          <button id="refreshRunsBtn" type="button">刷新</button>
-          <button id="compareBtn" type="button">对比选中 Run</button>
+      <section class="report-layout">
+        <aside class="sidebar">
+          <div class="sidebar-header">
+            <h2>运行列表</h2>
+            <div class="sidebar-actions">
+              <button id="refreshRunsBtn" type="button">刷新</button>
+              <button id="compareBtn" type="button">对比选中 Run</button>
+            </div>
+          </div>
+          <ul id="runsList" class="run-list"></ul>
+        </aside>
+        <div class="content">
+          <section class="card">
+            <div class="card-header">报告</div>
+            <pre id="reportResult" class="output"></pre>
+          </section>
+          <section class="card">
+            <div class="card-header">事件</div>
+            <pre id="eventsResult" class="output"></pre>
+          </section>
+          <section class="card">
+            <div class="card-header">对比结果</div>
+            <pre id="compareResult" class="output"></pre>
+          </section>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>选择</th>
-              <th>Run ID</th>
-              <th>策略</th>
-              <th>Symbols</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="runsBody"></tbody>
-        </table>
-      </section>
-
-      <section class="grid-two">
-        <section class="panel">
-          <h2>报告</h2>
-          <pre id="reportResult" class="output"></pre>
-        </section>
-        <section class="panel">
-          <h2>事件</h2>
-          <pre id="eventsResult" class="output"></pre>
-        </section>
-      </section>
-
-      <section class="panel">
-        <h2>对比结果</h2>
-        <pre id="compareResult" class="output"></pre>
       </section>
     </main>
 

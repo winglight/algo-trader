@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 import types
 import pytest
 import sys
@@ -6,6 +7,9 @@ import types as _pytypes
 
 # 规避策略服务包的 __init__ 导致的循环导入：注入最小 stub
 _pkg = _pytypes.ModuleType("src.strategy_service")
+_pkg.__path__ = [
+    str(Path(__file__).resolve().parents[1] / "src" / "strategy_service")
+]
 _cfg = _pytypes.ModuleType("src.strategy_service.config")
 class StrategyServiceSettings:  # minimal stub
     pass
