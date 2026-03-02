@@ -6,7 +6,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from collections import Counter, defaultdict
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib import request as urllib_request
 from urllib.parse import urlparse
 
@@ -105,6 +105,43 @@ def _fetch_json_request(
     if not isinstance(decoded, Mapping):
         raise RuntimeError("response must be a JSON object")
     return decoded
+
+
+def _fetch_json_request_value(
+    url: str,
+    *,
+    timeout_seconds: float,
+    method: str = "GET",
+    payload: Mapping[str, Any] | None = None,
+) -> Any:
+    body: bytes | None = None
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib_request.Request(url, data=body, method=method.upper(), headers=headers)
+    with urllib_request.urlopen(request, timeout=max(0.1, float(timeout_seconds))) as response:
+        status_code = int(getattr(response, "status", response.getcode()))
+        raw = response.read()
+    if status_code >= 400:
+        raise RuntimeError(f"http status={status_code}")
+    if not raw:
+        return {}
+    return json.loads(raw.decode("utf-8"))
+
+
+def _service_base_url(service: Mapping[str, Any], default_base: str) -> str:
+    health_url = _to_text(service.get("health_url"))
+    if not health_url:
+        return default_base.rstrip("/")
+    parsed = urlparse(health_url)
+    if not parsed.scheme or not parsed.netloc:
+        return default_base.rstrip("/")
+    path = parsed.path or ""
+    if path.endswith("/healthz"):
+        path = path[:-len("/healthz")]
+    path = path.rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
 
 
 _AUDIT_TOOLBOX_DEFINITIONS: list[AuditToolDefinition] = [
@@ -333,6 +370,8 @@ def _extract_subscription_targets(runtime_payload: Mapping[str, Any]) -> list[di
     if isinstance(market_data, Mapping):
         targets_raw = market_data.get("subscription_targets")
         if not isinstance(targets_raw, list):
+            targets_raw = market_data.get("targets")
+        if not isinstance(targets_raw, list):
             targets_raw = market_data.get("subscriptions")
     if not isinstance(targets_raw, list):
         telemetry = runtime_map.get("telemetry") if isinstance(runtime_map, Mapping) else None
@@ -346,16 +385,43 @@ def _extract_subscription_targets(runtime_payload: Mapping[str, Any]) -> list[di
             continue
         symbol = _to_text(item.get("symbol"))
         interval = _to_text(item.get("interval") or item.get("timeframe"))
-        stream = _to_text(item.get("stream") or item.get("stream_name") or item.get("channel"))
         state = _to_text(item.get("stream_state") or item.get("status") or item.get("state"))
-        targets.append(
-            {
-                "symbol": symbol,
-                "interval": interval,
-                "stream": stream,
-                "state": state,
-            }
-        )
+        if not state:
+            missing_streams = item.get("missing_streams")
+            if isinstance(missing_streams, Sequence) and not isinstance(
+                missing_streams, (str, bytes, bytearray)
+            ):
+                missing_items = [_to_text(entry) for entry in missing_streams if _to_text(entry)]
+                if missing_items:
+                    state = f"missing_streams:{','.join(missing_items)}"
+            if not state:
+                state = _to_text(item.get("last_failure_reason"))
+
+        raw_streams = item.get("streams")
+        stream_values: list[str] = []
+        if isinstance(raw_streams, Sequence) and not isinstance(
+            raw_streams, (str, bytes, bytearray)
+        ):
+            for entry in raw_streams:
+                text = _to_text(entry)
+                if text:
+                    stream_values.append(text)
+        else:
+            stream = _to_text(item.get("stream") or item.get("stream_name") or item.get("channel"))
+            if stream:
+                stream_values.append(stream)
+        if not stream_values:
+            stream_values = [""]
+
+        for stream in stream_values:
+            targets.append(
+                {
+                    "symbol": symbol,
+                    "interval": interval,
+                    "stream": stream,
+                    "state": state,
+                }
+            )
     return targets
 
 
@@ -363,7 +429,7 @@ def _is_unhealthy_subscription_state(state: str) -> bool:
     token = state.strip().lower()
     if not token:
         return False
-    bad_keywords = ("linking", "disconnected", "failed", "error", "timeout", "stale")
+    bad_keywords = ("linking", "disconnected", "failed", "error", "timeout", "stale", "missing")
     return any(keyword in token for keyword in bad_keywords)
 
 
@@ -399,6 +465,8 @@ async def _run_strategy_subscription_runtime_check(
             continue
         strategy_id = _to_text(item.get("id"))
         strategy_name = _to_text(item.get("name") or item.get("title") or item.get("runtime_name")) or strategy_id
+        strategy_type = _to_text(item.get("strategy_type")).lower()
+        is_screener = strategy_type == "screener" or item.get("screener_profile") is not None
         active = bool(item.get("active"))
         enabled = bool(item.get("enabled", True))
         if only_active and (not active or not enabled):
@@ -438,11 +506,11 @@ async def _run_strategy_subscription_runtime_check(
         output.append(
             f"[runtime] {strategy_name}({strategy_id}) targets={len(targets)} symbols={','.join(symbols) or '-'} unhealthy={len(unhealthy_targets)}"
         )
-        if active and len(targets) == 0:
+        if active and (not is_screener) and len(targets) == 0:
             findings.append(f"{strategy_name}({strategy_id}) 运行中但未发现订阅目标")
         if unhealthy_targets:
             findings.append(f"{strategy_name}({strategy_id}) 存在 {len(unhealthy_targets)} 个异常订阅状态")
-        if "pair" in strategy_name.lower() and len(symbols) < 2:
+        if ("pair" in strategy_name.lower() or "pair" in strategy_type) and len(symbols) < 2:
             findings.append(f"{strategy_name}({strategy_id}) 疑似 Pair 策略但订阅 symbol 少于 2 个")
 
         checked_items.append(
@@ -515,31 +583,72 @@ async def _run_services_healthz_check(
             findings.append(f"{name} 健康检查失败: {error_text or status_text or 'unknown'}")
 
         if check_functional:
-            functional_paths = {
-                "api": ["/healthz", "/strategies?limit=1"],
-                "account": ["/healthz", "/positions"],
-                "orders": ["/healthz", "/orders?limit=1"],
-                "market-data": ["/healthz", "/market/subscription"],
-                "risk": ["/healthz", "/risk/exit/summary?limit=1"],
-                "strategy": ["/healthz", "/strategies?limit=1"],
-                "audit": ["/healthz", "/audit/funnel"],
-            }.get(name, ["/healthz"])
-            for path in functional_paths:
-                url = f"{api_base}{path}"
+            functional_checks = {
+                "api": [
+                    ("/healthz", "health"),
+                    ("/strategies?limit=1", "object"),
+                ],
+                "account": [
+                    ("/healthz", "health"),
+                    ("/positions", "object"),
+                ],
+                "orders": [
+                    ("/healthz", "health"),
+                    ("/orders?limit=1", "object"),
+                ],
+                "market-data": [
+                    ("/healthz", "health"),
+                    ("/market/subscription", "array"),
+                ],
+                "risk": [
+                    ("/healthz", "health"),
+                    ("/risk/exit/summary?limit=1", "object"),
+                ],
+                "strategy": [
+                    ("/healthz", "health"),
+                    ("/strategies?limit=1", "object"),
+                ],
+                "audit": [
+                    ("/healthz", "health"),
+                    ("/audit/funnel", "object"),
+                ],
+            }.get(name, [("/healthz", "health")])
+            service_base = _service_base_url(service, api_base)
+            for path, expected in functional_checks:
+                url = f"{service_base}{path}"
                 ok = True
                 detail = "ok"
                 code: int | None = None
                 try:
                     payload = await asyncio.to_thread(
-                        _fetch_json_request,
+                        _fetch_json_request_value,
                         url,
                         timeout_seconds=timeout,
                         method="GET",
                     )
                     code = 200
-                    if isinstance(payload, Mapping):
+                    if expected == "health":
+                        if not isinstance(payload, Mapping):
+                            ok = False
+                            detail = "health response must be a JSON object"
+                        else:
+                            status_value = _to_text(payload.get("status")).lower()
+                            if status_value in {"offline", "error"}:
+                                ok = False
+                                detail = f"status={status_value}"
+                            else:
+                                detail = f"status={status_value or 'unknown'}"
+                    elif expected == "object":
+                        if not isinstance(payload, Mapping):
+                            ok = False
+                            detail = "response must be a JSON object"
+                    elif expected == "array":
+                        if not isinstance(payload, list):
+                            ok = False
+                            detail = "response must be a JSON array"
+                    elif isinstance(payload, Mapping):
                         status_value = _to_text(payload.get("status")).lower()
-                        if status_value in {"degraded", "offline", "error"}:
+                        if status_value in {"offline", "error"}:
                             ok = False
                             detail = f"status={status_value}"
                 except Exception as exc:
