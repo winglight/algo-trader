@@ -171,6 +171,7 @@ class PairTradingStrategy(StrategyTemplate):
         details: Mapping[str, Any] | None = None,
         level: str = "INFO",
         tone: str = "neutral",
+        phase: str | None = None,
     ) -> None:
         telemetry = self._telemetry()
         if telemetry is not None:
@@ -181,6 +182,7 @@ class PairTradingStrategy(StrategyTemplate):
                     level=level,
                     tone=tone,
                     details=details,
+                    phase=phase,
                 )
             except KeyError:
                 return
@@ -472,7 +474,11 @@ class PairTradingStrategy(StrategyTemplate):
                 "lookback": self.lookback,
             },
         )
-        self._telemetry_log_event("Pair trading spread computed", details=spread_details)
+        self._telemetry_log_event(
+            "Pair trading spread computed",
+            details=spread_details,
+            phase=self._PHASE_SIGNAL_GENERATION,
+        )
         self._emit_pair_event(
             "pair.spread.computed",
             details={
@@ -490,7 +496,7 @@ class PairTradingStrategy(StrategyTemplate):
             threshold=self.lookback,
             comparison=">= lookback",
             passed=len(self._spread_history) >= min(self.lookback, 2),
-            stage="processing",
+            stage=self._PHASE_SIGNAL_GENERATION,
             details=spread_details,
         )
 
@@ -526,11 +532,13 @@ class PairTradingStrategy(StrategyTemplate):
             threshold=threshold,
             comparison=">= threshold",
             passed=abs(deviation) >= threshold if threshold > 0 else None,
-            stage="signals",
+            stage=self._PHASE_SIGNAL_GENERATION,
             details=deviation_details,
         )
         self._telemetry_log_event(
-            "Pair trading spread deviation evaluated", details=deviation_details
+            "Pair trading spread deviation evaluated",
+            details=deviation_details,
+            phase=self._PHASE_SIGNAL_GENERATION,
         )
         if threshold <= 0.0:
             return
@@ -551,7 +559,7 @@ class PairTradingStrategy(StrategyTemplate):
                 threshold=exit_threshold,
                 comparison="<= exit_threshold",
                 passed=abs(deviation) <= exit_threshold,
-                stage="signals",
+                stage=self._PHASE_SIGNAL_GENERATION,
                 details=position_details,
             )
             if abs(deviation) <= exit_threshold:
@@ -567,7 +575,7 @@ class PairTradingStrategy(StrategyTemplate):
                 threshold=reduce_threshold,
                 comparison="<= reduce_threshold",
                 passed=abs(deviation) <= reduce_threshold,
-                stage="signals",
+                stage=self._PHASE_SIGNAL_GENERATION,
                 details=position_details,
             )
             if abs(deviation) <= reduce_threshold:
@@ -727,7 +735,9 @@ class PairTradingStrategy(StrategyTemplate):
                 }
             )
             self._telemetry_log_event(
-                "Pair trading entry signal queued", details=details
+                "Pair trading entry signal queued",
+                details=details,
+                phase=self._PHASE_ORDER_EXECUTION,
             )
             self._telemetry_set_phase_status(
                 self._PHASE_ORDER_EXECUTION,
@@ -836,7 +846,9 @@ class PairTradingStrategy(StrategyTemplate):
                 }
             )
             self._telemetry_log_event(
-                "Pair trading exit signal queued", details=details
+                "Pair trading exit signal queued",
+                details=details,
+                phase=self._PHASE_ORDER_EXECUTION,
             )
             self._telemetry_set_phase_status(
                 self._PHASE_ORDER_EXECUTION,
@@ -946,7 +958,9 @@ class PairTradingStrategy(StrategyTemplate):
                 }
             )
             self._telemetry_log_event(
-                "Pair trading reduce signal queued", details=details
+                "Pair trading reduce signal queued",
+                details=details,
+                phase=self._PHASE_ORDER_EXECUTION,
             )
             self._telemetry_set_phase_status(
                 self._PHASE_ORDER_EXECUTION,
