@@ -22,6 +22,8 @@ import urllib.error
 
 DEFAULT_API_URL = "http://localhost:8000"
 DEFAULT_STATE_PATH = "logs/strategy_watchdog.state.json"
+RESTART_REQUEST_REASON = "strategy_watchdog_stalled_streams"
+RESTART_REQUEST_SOURCE = "strategy-watchdog:auto-recovery"
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -540,7 +542,13 @@ def _restart_via_docker_api(container: str, host: str | None) -> bool:
 async def _restart_via_api() -> bool:
     base = _strategy_api_base()
     url = f"{base}/services/strategy/restart"
-    return await _post_json(url, payload={})
+    return await _post_json(
+        url,
+        payload={
+            "reason": RESTART_REQUEST_REASON,
+            "source": RESTART_REQUEST_SOURCE,
+        },
+    )
 
 
 async def _restart_strategy_service(
@@ -662,10 +670,21 @@ async def run_once(
         kinds = tuple(
             kind for kind, items in (("dom", stalled_dom), ("bar", stalled_bar)) if items
         )
-        await _refresh_strategy_streams(
+        refresh_outcomes = await _refresh_strategy_streams(
             strategies=target_map.values(),
             kinds=kinds,
         )
+        if any(refresh_outcomes.values()):
+            print(
+                "[watchdog] resync accepted by strategy service; "
+                "clearing escalation counter and skipping restart"
+            )
+            watchdog_state["failures"] = 0
+            watchdog_state["last_failure_at"] = None
+            backoff = min(300.0, max(60.0, bar_threshold))
+            watchdog_state["next_resync_at"] = (now + timedelta(seconds=backoff)).isoformat()
+            _save_state(watchdog_state)
+            return 1
         backoff = min(300.0, 30.0 * (2 ** max(0, failures - 1)))
         watchdog_state["next_resync_at"] = (now + timedelta(seconds=backoff)).isoformat()
 
