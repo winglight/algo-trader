@@ -116,6 +116,8 @@ class AppSettings:
     ai_model_ops_request_timeout: float = 5.0
     news_service_url: str | None = None
     news_service_request_timeout: float = 5.0
+    audit_service_url: str | None = None
+    audit_request_timeout: float = 20.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -262,6 +264,13 @@ class AppSettings:
         channel_mappings.setdefault(
             "news_service.model.activated", "news_service.model.activated"
         )
+
+        if self.audit_service_url:
+            base_url = self.audit_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "audit" for doc in docs):
+                    docs.append(ServiceDocConfig(name="audit", openapi_url=openapi_url))
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -809,6 +818,14 @@ def load_app_settings(
         env.get("NEWS_SERVICE_TIMEOUT"),
         defaults.news_service_request_timeout,
     )
+    audit_fallback = env.get("AUDIT_SERVICE_URL") or None
+    audit_service_url = _service_url_from_discovery(
+        "audit", discovered_services, audit_fallback
+    )
+    audit_request_timeout = _coerce_float(
+        env.get("AUDIT_SERVICE_TIMEOUT"),
+        defaults.audit_request_timeout,
+    )
 
     price_normalization_rules = _parse_price_normalization_rules(
         env.get("APP_PRICE_NORMALIZATION_RULES"),
@@ -882,5 +899,7 @@ def load_app_settings(
         ai_model_ops_request_timeout=ai_model_ops_request_timeout,
         news_service_url=news_service_url,
         news_service_request_timeout=news_service_request_timeout,
+        audit_service_url=audit_service_url,
+        audit_request_timeout=audit_request_timeout,
         price_normalization_rules=price_normalization_rules,
     )

@@ -628,6 +628,7 @@ def create_app(
             "strategy",
             "ai-model-ops",
             "news-service",
+            "audit",
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -649,6 +650,7 @@ def create_app(
             "strategy": settings.strategy_service_url,
             "ai-model-ops": settings.ai_model_ops_service_url,
             "news-service": settings.news_service_url,
+            "audit": settings.audit_service_url,
         }
         fallback = fallback_map.get(name)
         resolved_url = build_service_url(instance)
@@ -702,6 +704,7 @@ def create_app(
                 "strategy": base_settings.strategy_service_url,
                 "ai-model-ops": base_settings.ai_model_ops_service_url,
                 "news-service": base_settings.news_service_url,
+                "audit": base_settings.audit_service_url,
             }
             optional_env = os.environ.get("OPTIONAL_DISCOVERY_SERVICES")
             optional_env_names = set()
