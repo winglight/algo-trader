@@ -5,13 +5,7 @@ services:
       dockerfile: docker/Dockerfile.backtest-service
     image: algo-trader/backtest-service:latest
     container_name: algo-trader-backtest-service
-    env_file:
-      - ../config/backtest_service.env.example
-    environment:
-      - BACKTEST_SERVICE_PORT=8108
-      - BACKTEST_REDIS_URL=${BACKTEST_REDIS_URL:-redis://:password@host.docker.internal:6379/8}
-      - BACKTEST_MARIADB_URL=${BACKTEST_MARIADB_URL:-mariadb://app_user:change_me@host.docker.internal:3306/algo_trader_backtest}
-      - BACKTEST_MARIADB_DATABASE=${BACKTEST_MARIADB_DATABASE:-algo_trader_backtest}
+    command: ["bash", "/app/docker/start_backtest_service.sh"]
     ports:
       - "${BACKTEST_SERVICE_PORT:-8108}:8108"
     volumes:
@@ -24,21 +18,7 @@ services:
       dockerfile: docker/Dockerfile.strategy
     image: algo-trader/strategy-service:backtest
     container_name: algo-trader-strategy-backtest
-    env_file:
-      - ../config/strategy_service_backtest.env.example
-    environment:
-      - STRATEGY_SERVICE_PORT=8204
-      - STRATEGY_SERVICE_DISCOVERY_ENABLED=0
-      - STRATEGY_MARKET_DATA_BASE_URL=http://backtest-service:8108
-      - STRATEGY_ORDERS_BASE_URL=http://backtest-service:8108
-      - STRATEGY_ACCOUNT_BASE_URL=http://backtest-service:8108
-      - REDIS_URL=${BACKTEST_REDIS_URL:-redis://:password@host.docker.internal:6379/8}
-      - MARIADB_URL=${BACKTEST_MARIADB_URL:-mariadb://app_user:change_me@host.docker.internal:3306/algo_trader_backtest}
-      - STRATEGY_REDIS_URL=${BACKTEST_REDIS_URL:-redis://:password@host.docker.internal:6379/8}
-      - STRATEGY_MARKET_DATA_TIMEOUT=5
-      - STRATEGY_ORDERS_TIMEOUT=5
-      - STRATEGY_ACCOUNT_TIMEOUT=5
-    command: ["uvicorn", "src.strategy_service.application:create_app", "--factory", "--host", "0.0.0.0", "--port", "8204"]
+    command: ["bash", "/app/docker/start_strategy_backtest.sh"]
     depends_on:
       - backtest-service
     ports:
