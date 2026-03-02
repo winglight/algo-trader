@@ -135,7 +135,7 @@ DQ_MARIADB_PASSWORD="$(sh_escape_dq "${MARIADB_PASSWORD}")"
 SQL_MARIADB_PASSWORD="$(mysql_escape_sq "${MARIADB_PASSWORD}")"
 
 # Try root-based initialization; if it fails (e.g., root password mismatch due to persisted volume), continue gracefully
-if docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -lc "mariadb -uroot -p\"${DQ_MARIADB_PASSWORD}\" -h 127.0.0.1 -N -e \"CREATE DATABASE IF NOT EXISTS algo_trader; CREATE USER IF NOT EXISTS 'algo_trader'@'%' IDENTIFIED BY '${SQL_MARIADB_PASSWORD}'; GRANT ALL PRIVILEGES ON algo_trader.* TO 'algo_trader'@'%'; FLUSH PRIVILEGES;\"" >/dev/null 2>&1; then
+if docker compose -f "${MIDDLE_DIR}/docker-compose.yml" exec -T mariadb sh -lc "mariadb -uroot -p\"${DQ_MARIADB_PASSWORD}\" -h 127.0.0.1 -N -e \"CREATE DATABASE IF NOT EXISTS algo_trader; CREATE DATABASE IF NOT EXISTS algo_trader_backtest; CREATE USER IF NOT EXISTS 'algo_trader'@'%' IDENTIFIED BY '${SQL_MARIADB_PASSWORD}'; CREATE USER IF NOT EXISTS 'algo_trader_backtest'@'%' IDENTIFIED BY '${SQL_MARIADB_PASSWORD}'; GRANT ALL PRIVILEGES ON algo_trader.* TO 'algo_trader'@'%'; GRANT ALL PRIVILEGES ON algo_trader_backtest.* TO 'algo_trader_backtest'@'%'; FLUSH PRIVILEGES;\"" >/dev/null 2>&1; then
   : # root init succeeded
 else
   echo "警告：无法以 root 完成初始化，跳过（可能因持久化卷中的 root 密码不同）。" >&2
@@ -166,10 +166,14 @@ update_env_line() {
 }
 
 REDIS_URL="redis://:${REDIS_PASSWORD}@redis:6379/0"
+BACKTEST_REDIS_URL="redis://:${REDIS_PASSWORD}@redis:6379/8"
 MARIADB_URL="mariadb://algo_trader:${MARIADB_PASSWORD}@mariadb:3306/algo_trader"
+BACKTEST_MARIADB_URL="mariadb://algo_trader_backtest:${MARIADB_PASSWORD}@mariadb:3306/algo_trader_backtest"
 
 update_env_line "${ROOT_DIR}/.env" REDIS_URL "$REDIS_URL"
 update_env_line "${ROOT_DIR}/.env" MARIADB_URL "$MARIADB_URL"
+update_env_line "${ROOT_DIR}/.env" BACKTEST_REDIS_URL "$BACKTEST_REDIS_URL"
+update_env_line "${ROOT_DIR}/.env" BACKTEST_MARIADB_URL "$BACKTEST_MARIADB_URL"
 
 # 7) run service stack from public/docker-compose.yml
 SERVICE_COMPOSE_PUBLIC="${ROOT_DIR}/docker-compose.yml"

@@ -31,11 +31,24 @@ def _merge_url(base_url: str | None, template_url: str | None) -> str | None:
         return base_value
     base = urlparse(base_value)
     template = urlparse(template_value)
+    username = template.username or base.username
+    password = base.password if base.password is not None else template.password
+    hostname = base.hostname or template.hostname
+    port = base.port or template.port
+    netloc = hostname or ""
+    if username:
+        auth = username
+        if password:
+            auth = f"{auth}:{password}"
+        netloc = f"{auth}@{netloc}" if netloc else auth
+    if port:
+        netloc = f"{netloc}:{port}" if netloc else f":{port}"
     return urlunparse(
         base._replace(
+            netloc=netloc,
             path=template.path or base.path,
             params=base.params,
-            query=base.query,
+            query=base.query or template.query,
             fragment=base.fragment,
         )
     )
