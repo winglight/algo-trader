@@ -276,6 +276,7 @@ class RiskService:
             tracked_metrics=self.settings.performance_metric_keys,
         )
         self._lock = asyncio.Lock()
+        self._order_queue_lock = asyncio.Lock()
         self._order_queue: deque[_PendingOrder] = deque()
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
@@ -315,6 +316,7 @@ class RiskService:
         self._intent_window_cache: dict[str, deque[datetime]] = {}
         self._intent_cooldown_cache: dict[str, datetime] = {}
         self._strategy_entry_seen_at: dict[str, datetime] = {}
+        self._reduce_order_guards: dict[str, _ReduceOrderGuard] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -1573,6 +1575,137 @@ class RiskService:
         normalized_account = (account or "").strip().upper() or "default"
         return f"strategy.exit.cooldown:{normalized_account}:{normalized_symbol}"
 
+    def _reduce_order_guard_key(self, symbol: str, account: str | None) -> str:
+        normalized_symbol = (symbol or "").strip().upper() or symbol
+        normalized_account = (account or "").strip().upper() or "default"
+        return f"risk.reduce.guard:{normalized_account}:{normalized_symbol}"
+
+    def _clear_reduce_order_guard(self, *, symbol: str, account: str | None) -> None:
+        self._reduce_order_guards.pop(self._reduce_order_guard_key(symbol, account), None)
+
+    def _resolve_reduce_target_abs(
+        self,
+        pending: "_PendingOrder",
+        *,
+        current_position: float,
+    ) -> float:
+        metrics = pending.event.metrics or {}
+        target_value = metrics.get("target_position")
+        if isinstance(target_value, (int, float)):
+            return max(0.0, abs(float(target_value)))
+        fallback = abs(float(current_position)) - abs(float(pending.action.quantity or 0.0))
+        return max(0.0, fallback)
+
+    async def _prepare_reduce_order(
+        self,
+        pending: "_PendingOrder",
+    ) -> tuple[bool, str | None]:
+        store = self._state_store
+        symbol = pending.submission.symbol
+        if store is None:
+            return True, None
+
+        position = await store.get_position(symbol)
+        if position is None:
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "position_unavailable",
+                    "action": pending.action.action.value,
+                },
+            )
+            return False, "position_unavailable"
+
+        current_position = float(position.quantity)
+        current_abs = abs(current_position)
+        target_abs = self._resolve_reduce_target_abs(pending, current_position=current_position)
+        epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
+        guard_key = self._reduce_order_guard_key(symbol, position.account)
+        guard = self._reduce_order_guards.get(guard_key)
+
+        if current_abs <= target_abs + epsilon:
+            self._clear_reduce_order_guard(symbol=symbol, account=position.account)
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="INFO",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "position_already_within_limit",
+                    "target_abs": target_abs,
+                    "current_position": current_position,
+                },
+            )
+            return False, "position_already_within_limit"
+
+        now = datetime.now(timezone.utc)
+        if (
+            guard is not None
+            and (now - guard.submitted_at).total_seconds() <= 5.0
+            and abs(current_position - guard.observed_position) <= epsilon
+            and abs(target_abs - guard.target_abs) <= epsilon
+        ):
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "reduce_guard_active",
+                    "current_position": current_position,
+                    "target_abs": target_abs,
+                },
+            )
+            LOGGER.warning(
+                "Skipping duplicate risk reduce for %s; position has not changed since last reduction submission",
+                symbol,
+                extra={
+                    "event": "risk.reduce.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "reduce_guard_active",
+                    "current_position": current_position,
+                    "target_abs": target_abs,
+                },
+            )
+            return False, "reduce_guard_active"
+
+        pending.submission.side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
+        pending.submission.quantity = current_abs - target_abs
+        pending.submission.account = position.account or pending.submission.account
+        if position.currency:
+            pending.submission.currency = position.currency
+        if position.sec_type:
+            pending.submission.sec_type = position.sec_type
+        if position.exchange:
+            pending.submission.exchange = position.exchange
+        pending.action = RiskAction(
+            action=pending.action.action,
+            symbol=pending.action.symbol,
+            side=pending.submission.side,
+            quantity=pending.submission.quantity,
+            description=pending.action.description,
+        )
+        pending.reduce_guard = _ReduceOrderGuard(
+            observed_position=current_position,
+            target_abs=target_abs,
+            submitted_at=now,
+            account=position.account,
+        )
+        return True, None
+
     async def _acquire_exit_cooldown(
         self,
         *,
@@ -2559,165 +2692,180 @@ class RiskService:
         return f"Risk Rule {rule.id}"
 
     async def _process_order_queue(self, client: OrdersClient) -> None:
-        for _ in range(len(self._order_queue)):
-            pending = self._order_queue.popleft()
-            cooldown_account: str | None = None
-            if pending.action.action is RiskActionType.CLOSE_POSITION:
-                symbol = pending.submission.symbol
-                position = await self._state_store.get_position(symbol)
-                if position is None or abs(position.quantity) <= self._exit_position_epsilon:
-                    stats = self._stats_for_symbol(symbol)
-                    stats.blocked_orders += 1
-                    stats.intercepted_orders += 1
-                    self._append_exit_log(
+        async with self._order_queue_lock:
+            while True:
+                try:
+                    pending = self._order_queue.popleft()
+                except IndexError:
+                    break
+                cooldown_account: str | None = None
+                if pending.action.action is RiskActionType.CLOSE_POSITION:
+                    symbol = pending.submission.symbol
+                    position = await self._state_store.get_position(symbol)
+                    if position is None or abs(position.quantity) <= self._exit_position_epsilon:
+                        stats = self._stats_for_symbol(symbol)
+                        stats.blocked_orders += 1
+                        stats.intercepted_orders += 1
+                        self._append_exit_log(
+                            symbol=symbol,
+                            event="exit.order.blocked",
+                            level="WARN",
+                            details={
+                                "rule_id": pending.event.rule_id,
+                                "reason": "position_flat_or_unavailable",
+                            },
+                        )
+                        LOGGER.warning(
+                            "Skipping risk close for %s; account position is flat or unavailable",
+                            symbol,
+                            extra={
+                                "event": "risk.exit.blocked",
+                                "rule_id": pending.event.rule_id,
+                                "symbol": symbol,
+                                "reason": "position_flat_or_unavailable",
+                            },
+                        )
+                        continue
+                    cooldown_account = position.account
+                    exit_cooldown_seconds = await self._resolve_rule_exit_cooldown_seconds(
+                        rule_id=pending.event.rule_id,
                         symbol=symbol,
-                        event="exit.order.blocked",
-                        level="WARN",
+                    )
+                    allowed, dedup_source = await self._acquire_exit_cooldown(
+                        rule_id=pending.event.rule_id,
+                        symbol=symbol,
+                        account=cooldown_account,
+                        cooldown_seconds=exit_cooldown_seconds,
+                    )
+                    if not allowed:
+                        stats = self._stats_for_symbol(symbol)
+                        stats.blocked_orders += 1
+                        stats.intercepted_orders += 1
+                        self._append_exit_log(
+                            symbol=symbol,
+                            event="exit.order.blocked",
+                            level="WARN",
+                            details={
+                                "rule_id": pending.event.rule_id,
+                                "reason": "cooldown",
+                                "dedup": dedup_source,
+                            },
+                        )
+                        LOGGER.warning(
+                            "Skipping risk close for %s; exit cooldown active",
+                            symbol,
+                            extra={
+                                "event": "risk.exit.blocked",
+                                "rule_id": pending.event.rule_id,
+                                "symbol": symbol,
+                                "reason": "cooldown",
+                                "dedup": dedup_source,
+                            },
+                        )
+                        continue
+                elif pending.action.action is RiskActionType.REDUCE_POSITION:
+                    allowed, _reason = await self._prepare_reduce_order(pending)
+                    if not allowed:
+                        continue
+                try:
+                    response = await client.submit_order(pending.submission)
+                except OrdersClientUnavailable:
+                    if pending.action.action is RiskActionType.CLOSE_POSITION:
+                        await self._release_exit_cooldown(
+                            symbol=pending.submission.symbol,
+                            account=cooldown_account,
+                        )
+                    LOGGER.warning(
+                        "Orders service unavailable; will retry risk action | rule_id=%s action=%s symbol=%s quantity=%s",
+                        pending.event.rule_id,
+                        pending.action.action.value,
+                        pending.submission.symbol,
+                        pending.submission.quantity,
+                    )
+                    self._order_queue.appendleft(pending)
+                    break
+                except OrdersClientResponseError as exc:
+                    if pending.action.action is RiskActionType.CLOSE_POSITION:
+                        await self._release_exit_cooldown(
+                            symbol=pending.submission.symbol,
+                            account=cooldown_account,
+                        )
+                    LOGGER.error(
+                        "Orders service rejected risk action | rule_id=%s action=%s symbol=%s quantity=%s status=%s detail=%s",
+                        pending.event.rule_id,
+                        pending.action.action.value,
+                        pending.submission.symbol,
+                        pending.submission.quantity,
+                        getattr(exc, "status_code", None),
+                        getattr(exc, "detail", None),
+                    )
+                except OrdersClientError:
+                    if pending.action.action is RiskActionType.CLOSE_POSITION:
+                        await self._release_exit_cooldown(
+                            symbol=pending.submission.symbol,
+                            account=cooldown_account,
+                        )
+                    LOGGER.exception(
+                        "Orders client failure while submitting risk action | rule_id=%s action=%s",
+                        pending.event.rule_id,
+                        pending.action.action.value,
+                    )
+                    self._order_queue.appendleft(pending)
+                    break
+                except Exception:
+                    if pending.action.action is RiskActionType.CLOSE_POSITION:
+                        await self._release_exit_cooldown(
+                            symbol=pending.submission.symbol,
+                            account=cooldown_account,
+                        )
+                    LOGGER.exception(
+                        "Unexpected error while submitting risk action | rule_id=%s action=%s",
+                        pending.event.rule_id,
+                        pending.action.action.value,
+                    )
+                    self._order_queue.appendleft(pending)
+                    break
+                else:
+                    if pending.action.action is RiskActionType.REDUCE_POSITION and pending.reduce_guard is not None:
+                        self._reduce_order_guards[
+                            self._reduce_order_guard_key(
+                                pending.submission.symbol,
+                                pending.reduce_guard.account,
+                            )
+                        ] = pending.reduce_guard
+                    self._stats_for_symbol(pending.submission.symbol).triggered_orders += 1
+                    order_id = response.get("id") if isinstance(response, Mapping) else None
+                    order_status = response.get("status") if isinstance(response, Mapping) else None
+                    self._exit_orders.append(
+                        {
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "symbol": pending.submission.symbol,
+                            "rule_id": pending.event.rule_id,
+                            "action": pending.action.action.value,
+                            "side": pending.submission.side.value,
+                            "quantity": pending.submission.quantity,
+                            "order_id": order_id,
+                            "status": order_status,
+                        }
+                    )
+                    self._append_exit_log(
+                        symbol=pending.submission.symbol,
+                        event="exit.order.submitted",
                         details={
                             "rule_id": pending.event.rule_id,
-                            "reason": "position_flat_or_unavailable",
+                            "action": pending.action.action.value,
+                            "quantity": pending.submission.quantity,
+                            "order_id": order_id,
+                            "status": order_status,
                         },
                     )
-                    LOGGER.warning(
-                        "Skipping risk close for %s; account position is flat or unavailable",
-                        symbol,
-                        extra={
-                            "event": "risk.exit.blocked",
-                            "rule_id": pending.event.rule_id,
-                            "symbol": symbol,
-                            "reason": "position_flat_or_unavailable",
-                        },
+                    LOGGER.info(
+                        "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
+                        pending.event.rule_id,
+                        pending.action.action.value,
+                        pending.submission.symbol,
+                        pending.submission.quantity,
                     )
-                    continue
-                cooldown_account = position.account
-                exit_cooldown_seconds = await self._resolve_rule_exit_cooldown_seconds(
-                    rule_id=pending.event.rule_id,
-                    symbol=symbol,
-                )
-                allowed, dedup_source = await self._acquire_exit_cooldown(
-                    rule_id=pending.event.rule_id,
-                    symbol=symbol,
-                    account=cooldown_account,
-                    cooldown_seconds=exit_cooldown_seconds,
-                )
-                if not allowed:
-                    stats = self._stats_for_symbol(symbol)
-                    stats.blocked_orders += 1
-                    stats.intercepted_orders += 1
-                    self._append_exit_log(
-                        symbol=symbol,
-                        event="exit.order.blocked",
-                        level="WARN",
-                        details={
-                            "rule_id": pending.event.rule_id,
-                            "reason": "cooldown",
-                            "dedup": dedup_source,
-                        },
-                    )
-                    LOGGER.warning(
-                        "Skipping risk close for %s; exit cooldown active",
-                        symbol,
-                        extra={
-                            "event": "risk.exit.blocked",
-                            "rule_id": pending.event.rule_id,
-                            "symbol": symbol,
-                            "reason": "cooldown",
-                            "dedup": dedup_source,
-                        },
-                    )
-                    continue
-            try:
-                response = await client.submit_order(pending.submission)
-            except OrdersClientUnavailable:
-                if pending.action.action is RiskActionType.CLOSE_POSITION:
-                    await self._release_exit_cooldown(
-                        symbol=pending.submission.symbol,
-                        account=cooldown_account,
-                    )
-                LOGGER.warning(
-                    "Orders service unavailable; will retry risk action | rule_id=%s action=%s symbol=%s quantity=%s",
-                    pending.event.rule_id,
-                    pending.action.action.value,
-                    pending.submission.symbol,
-                    pending.submission.quantity,
-                )
-                self._order_queue.appendleft(pending)
-                break
-            except OrdersClientResponseError as exc:
-                if pending.action.action is RiskActionType.CLOSE_POSITION:
-                    await self._release_exit_cooldown(
-                        symbol=pending.submission.symbol,
-                        account=cooldown_account,
-                    )
-                LOGGER.error(
-                    "Orders service rejected risk action | rule_id=%s action=%s symbol=%s quantity=%s status=%s detail=%s",
-                    pending.event.rule_id,
-                    pending.action.action.value,
-                    pending.submission.symbol,
-                    pending.submission.quantity,
-                    getattr(exc, "status_code", None),
-                    getattr(exc, "detail", None),
-                )
-            except OrdersClientError:
-                if pending.action.action is RiskActionType.CLOSE_POSITION:
-                    await self._release_exit_cooldown(
-                        symbol=pending.submission.symbol,
-                        account=cooldown_account,
-                    )
-                LOGGER.exception(
-                    "Orders client failure while submitting risk action | rule_id=%s action=%s",
-                    pending.event.rule_id,
-                    pending.action.action.value,
-                )
-                self._order_queue.appendleft(pending)
-                break
-            except Exception:
-                if pending.action.action is RiskActionType.CLOSE_POSITION:
-                    await self._release_exit_cooldown(
-                        symbol=pending.submission.symbol,
-                        account=cooldown_account,
-                    )
-                LOGGER.exception(
-                    "Unexpected error while submitting risk action | rule_id=%s action=%s",
-                    pending.event.rule_id,
-                    pending.action.action.value,
-                )
-                self._order_queue.appendleft(pending)
-                break
-            else:
-                self._stats_for_symbol(pending.submission.symbol).triggered_orders += 1
-                order_id = response.get("id") if isinstance(response, Mapping) else None
-                order_status = response.get("status") if isinstance(response, Mapping) else None
-                self._exit_orders.append(
-                    {
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "symbol": pending.submission.symbol,
-                        "rule_id": pending.event.rule_id,
-                        "action": pending.action.action.value,
-                        "side": pending.submission.side.value,
-                        "quantity": pending.submission.quantity,
-                        "order_id": order_id,
-                        "status": order_status,
-                    }
-                )
-                self._append_exit_log(
-                    symbol=pending.submission.symbol,
-                    event="exit.order.submitted",
-                    details={
-                        "rule_id": pending.event.rule_id,
-                        "action": pending.action.action.value,
-                        "quantity": pending.submission.quantity,
-                        "order_id": order_id,
-                        "status": order_status,
-                    },
-                )
-                LOGGER.info(
-                    "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
-                    pending.event.rule_id,
-                    pending.action.action.value,
-                    pending.submission.symbol,
-                    pending.submission.quantity,
-                )
 
 
 @dataclass(slots=True)
@@ -2725,3 +2873,12 @@ class _PendingOrder:
     event: RiskEvent
     action: RiskAction
     submission: "OrderSubmissionRequest"
+    reduce_guard: "_ReduceOrderGuard | None" = None
+
+
+@dataclass(slots=True)
+class _ReduceOrderGuard:
+    observed_position: float
+    target_abs: float
+    submitted_at: datetime
+    account: str | None = None

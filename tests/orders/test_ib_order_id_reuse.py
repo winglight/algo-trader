@@ -208,6 +208,36 @@ def test_reuse_reason_rejects_stale_terminal_recycle_for_active_target_without_p
     assert reason is None
 
 
+def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_owner() -> None:
+    service = _service()
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=117,
+        symbol="MNQ",
+        ib_order_id="504",
+        status=OrderStatus.INACTIVE,
+        order_timestamp=now - timedelta(days=8),
+        filled_quantity=0,
+        remaining_quantity=0,
+    )
+    target = _order(
+        id=118,
+        symbol="MES",
+        ib_perm_id="perm-118",
+        status=OrderStatus.FILLED,
+        order_timestamp=now,
+        filled_quantity=1,
+    )
+
+    reason = service._reuse_reassignment_reason(
+        existing=existing,
+        target=target,
+        identifier="504",
+    )
+
+    assert reason == "terminal_order_id_recycled"
+
+
 @pytest.mark.asyncio
 async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch() -> None:
     existing = _order(id=42, symbol="M2K", ib_order_id="7", status=OrderStatus.FILLED)

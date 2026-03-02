@@ -16,9 +16,12 @@ if [[ ! -f "config/backtest_service.env" ]]; then
   fi
 fi
 
+if [[ -f "/app/docker/replace_localhost.sh" ]]; then
+  /app/docker/replace_localhost.sh /app
+fi
+
 if [[ -f "config/backtest_service.env" ]]; then
   set -a
-  # shellcheck source=/dev/null
   source config/backtest_service.env
   set +a
 fi

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
 from typing import Any, Mapping, Sequence
 from urllib import request as urllib_request
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+
+from src.config import load_project_env
 
 from .ai import AuditAiService
 from .repository import AuditRepository
@@ -160,23 +162,9 @@ _AUDIT_TOOLBOX_DEFINITIONS: list[AuditToolDefinition] = [
         default_params={"check_functional": True},
     ),
     AuditToolDefinition(
-        id="orders_sync_backfill",
-        title="订单同步回填",
-        description="调用 orders/sync 触发 include_stale 回填，补齐历史成交与指标。",
-        category="repair",
-        default_params={"symbol": "MES"},
-    ),
-    AuditToolDefinition(
-        id="orders_consistency_check",
-        title="订单一致性检查",
-        description="核对 orders/order_fills/account 的仓位与PnL一致性，输出异常订单列表。",
-        category="diagnostics",
-        default_params={"symbol": "MES", "lookback_hours": 24},
-    ),
-    AuditToolDefinition(
-        id="orders_repair_and_check",
-        title="回填后复检",
-        description="先执行同步回填，再运行一致性检查，给出修复结果。",
+        id="orders_sync_reconcile",
+        title="订单同步与一致性修复",
+        description="触发订单同步回填，统计本次回填影响，并完成订单/成交/持仓一致性复检。",
         category="repair",
         default_params={"symbol": "MES", "lookback_hours": 24, "wait_seconds": 2},
     ),
@@ -695,11 +683,19 @@ async def _trigger_orders_sync(request: Request) -> tuple[bool, list[str], Mappi
     return accepted, output, payload
 
 
+def _toolbox_window_start(params: Mapping[str, Any]) -> datetime | None:
+    lookback_hours = max(0, min(24 * 30, _coerce_int(params.get("lookback_hours"), default=24)))
+    if lookback_hours <= 0:
+        return None
+    return datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
+
+
 async def _load_orders_snapshot(
     request: Request,
     *,
     symbol: str,
     limit: int,
+    start_time: datetime | None = None,
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     output: list[str] = []
     timeout = _toolbox_timeout_seconds(request)
@@ -712,6 +708,8 @@ async def _load_orders_snapshot(
         f"{orders_base}/orders?symbol={symbol}&page=1&page_size={max(10, min(1000, limit))}"
         "&include_deleted=false&include_child_orders=true"
     )
+    if start_time is not None:
+        query += f"&start={start_time.isoformat()}"
     try:
         payload = await asyncio.to_thread(
             _fetch_json_request,
@@ -776,6 +774,8 @@ async def _load_account_position(
 
 async def _query_order_consistency_db(
     symbol: str,
+    *,
+    start_time: datetime | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     output: list[str] = []
     try:
@@ -785,6 +785,7 @@ async def _query_order_consistency_db(
         output.append(f"[db] unavailable: {exc}")
         return {"available": False}, output
 
+    load_project_env()
     try:
         settings = DatabaseSettings.from_env()
     except Exception as exc:
@@ -793,14 +794,20 @@ async def _query_order_consistency_db(
 
     engine = create_async_engine(settings)
     normalized_symbol = symbol.strip().upper()
+    start_filter = ""
+    fill_params: list[Any] = [normalized_symbol]
+    if start_time is not None:
+        start_filter = " AND o.created_at >= ?"
+        fill_params.append(start_time)
     try:
         async with engine.begin() as session:
             rows_result = await session.execute(
-                """
+                f"""
                 SELECT
                     o.id AS order_id,
                     o.action AS action,
                     o.status AS status,
+                    o.ib_order_id AS ib_order_id,
                     o.quantity AS order_qty,
                     o.filled_quantity AS order_filled_qty,
                     o.realized_pnl AS order_realized_pnl,
@@ -813,14 +820,14 @@ async def _query_order_consistency_db(
                 FROM orders o
                 LEFT JOIN order_fills f ON f.order_id = o.id
                 WHERE UPPER(o.symbol) = ?
-                  AND UPPER(o.status) = 'FILLED'
+                  AND UPPER(o.status) = 'FILLED'{start_filter}
                 GROUP BY
-                    o.id, o.action, o.status, o.quantity, o.filled_quantity,
+                    o.id, o.action, o.status, o.ib_order_id, o.quantity, o.filled_quantity,
                     o.realized_pnl, o.commission, o.created_at
                 ORDER BY o.id DESC
                 LIMIT 2000
                 """,
-                (normalized_symbol,),
+                fill_params,
             )
             rows = list(rows_result.mappings().fetchall())
 
@@ -842,17 +849,24 @@ async def _query_order_consistency_db(
                 (normalized_symbol,),
             )
             net_row = net_result.mappings().fetchone() or {"net_fill_position": 0}
+    except Exception as exc:
+        output.append(f"[db] query failed: {exc}")
+        return {"available": False, "reason": str(exc)}, output
     finally:
         await engine.dispose()
 
     missing_fill_ids: list[int] = []
+    missing_ib_order_id_ids: list[int] = []
     pnl_mismatch_ids: list[int] = []
     stale_metric_ids: list[int] = []
     for row in rows:
         order_id = int(row.get("order_id") or 0)
         fill_count = int(row.get("fill_count") or 0)
+        ib_order_id = str(row.get("ib_order_id") or "").strip()
         order_realized = row.get("order_realized_pnl")
         fill_realized = row.get("fill_realized_pnl")
+        if not ib_order_id:
+            missing_ib_order_id_ids.append(order_id)
         if fill_count <= 0:
             missing_fill_ids.append(order_id)
             continue
@@ -867,10 +881,15 @@ async def _query_order_consistency_db(
         except (TypeError, ValueError):
             continue
 
-    output.append(f"[db] filled_orders={len(rows)} missing_fills={len(missing_fill_ids)} pnl_mismatch={len(pnl_mismatch_ids)}")
+    output.append(
+        f"[db] filled_orders={len(rows)} missing_fills={len(missing_fill_ids)} "
+        f"missing_ib_order_id={len(missing_ib_order_id_ids)} pnl_mismatch={len(pnl_mismatch_ids)}"
+    )
     output.append(f"[db] stale_metric_orders={len(stale_metric_ids)}")
     if missing_fill_ids:
         output.append(f"[db] missing_fill_ids={missing_fill_ids[:20]}")
+    if missing_ib_order_id_ids:
+        output.append(f"[db] missing_ib_order_id_ids={missing_ib_order_id_ids[:20]}")
     if pnl_mismatch_ids:
         output.append(f"[db] pnl_mismatch_ids={pnl_mismatch_ids[:20]}")
     if stale_metric_ids:
@@ -881,9 +900,88 @@ async def _query_order_consistency_db(
         "symbol": normalized_symbol,
         "filled_orders": len(rows),
         "missing_fill_order_ids": missing_fill_ids,
+        "missing_ib_order_id_order_ids": missing_ib_order_id_ids,
         "pnl_mismatch_order_ids": pnl_mismatch_ids,
         "stale_metric_order_ids": stale_metric_ids,
         "net_fill_position": float(net_row.get("net_fill_position") or 0.0),
+    }, output
+
+
+async def _query_orders_sync_impact_db(
+    symbol: str,
+    *,
+    triggered_at: datetime,
+) -> tuple[dict[str, Any], list[str]]:
+    output: list[str] = []
+    try:
+        from src.database.engine import create_async_engine
+        from src.database.settings import DatabaseSettings
+    except Exception as exc:  # pragma: no cover - defensive import guard
+        output.append(f"[db] unavailable: {exc}")
+        return {"available": False}, output
+
+    load_project_env()
+    try:
+        settings = DatabaseSettings.from_env()
+    except Exception as exc:
+        output.append(f"[db] skipped: {exc}")
+        return {"available": False}, output
+
+    engine = create_async_engine(settings)
+    normalized_symbol = symbol.strip().upper()
+    try:
+        async with engine.begin() as session:
+            orders_result = await session.execute(
+                """
+                SELECT
+                    COUNT(*) AS updated_orders,
+                    SUM(CASE WHEN UPPER(status) = 'FILLED' THEN 1 ELSE 0 END) AS updated_filled_orders,
+                    SUM(
+                        CASE
+                            WHEN UPPER(status) = 'FILLED' AND (ib_order_id IS NULL OR TRIM(ib_order_id) = '') THEN 1
+                            ELSE 0
+                        END
+                    ) AS missing_ib_order_id_orders
+                FROM orders
+                WHERE UPPER(symbol) = ?
+                  AND updated_at >= ?
+                """,
+                (normalized_symbol, triggered_at),
+            )
+            orders_row = orders_result.mappings().fetchone() or {}
+            fills_result = await session.execute(
+                """
+                SELECT COUNT(*) AS new_fills
+                FROM order_fills f
+                JOIN orders o ON o.id = f.order_id
+                WHERE UPPER(o.symbol) = ?
+                  AND f.created_at >= ?
+                """,
+                (normalized_symbol, triggered_at),
+            )
+            fills_row = fills_result.mappings().fetchone() or {}
+    except Exception as exc:
+        output.append(f"[db] sync impact unavailable: {exc}")
+        return {"available": False, "reason": str(exc)}, output
+    finally:
+        await engine.dispose()
+
+    updated_orders = int(orders_row.get("updated_orders") or 0)
+    updated_filled_orders = int(orders_row.get("updated_filled_orders") or 0)
+    missing_ib_order_id_orders = int(orders_row.get("missing_ib_order_id_orders") or 0)
+    new_fills = int(fills_row.get("new_fills") or 0)
+    output.append(
+        f"[sync-impact] updated_orders={updated_orders} "
+        f"updated_filled_orders={updated_filled_orders} new_fills={new_fills} "
+        f"missing_ib_order_id_orders={missing_ib_order_id_orders}"
+    )
+    return {
+        "available": True,
+        "symbol": normalized_symbol,
+        "updated_orders": updated_orders,
+        "updated_filled_orders": updated_filled_orders,
+        "new_fills": new_fills,
+        "missing_ib_order_id_orders": missing_ib_order_id_orders,
     }, output
 
 
@@ -893,13 +991,21 @@ async def _run_orders_consistency_check(
 ) -> tuple[bool, str, list[str], dict[str, Any]]:
     symbol = str(params.get("symbol") or "MES").strip().upper() or "MES"
     order_limit = _coerce_int(params.get("order_limit"), default=500)
+    start_time = _toolbox_window_start(params)
     output: list[str] = [f"[start] orders_consistency_check symbol={symbol} limit={order_limit}"]
+    if start_time is not None:
+        output.append(f"[window] start={start_time.isoformat()}")
 
-    orders_snapshot, order_logs = await _load_orders_snapshot(request, symbol=symbol, limit=order_limit)
+    orders_snapshot, order_logs = await _load_orders_snapshot(
+        request,
+        symbol=symbol,
+        limit=order_limit,
+        start_time=start_time,
+    )
     output.extend(order_logs)
     account_position, account_logs = await _load_account_position(request, symbol=symbol)
     output.extend(account_logs)
-    db_result, db_logs = await _query_order_consistency_db(symbol)
+    db_result, db_logs = await _query_order_consistency_db(symbol, start_time=start_time)
     output.extend(db_logs)
 
     findings: list[str] = []
@@ -910,6 +1016,8 @@ async def _run_orders_consistency_check(
     else:
         if db_result.get("missing_fill_order_ids"):
             findings.append("存在 Filled 订单缺少 fill 明细")
+        if db_result.get("missing_ib_order_id_order_ids"):
+            findings.append("存在 Filled 订单缺少 ib_order_id（疑似旧订单占用已回收的 IB order id）")
         if db_result.get("pnl_mismatch_order_ids"):
             findings.append("存在订单级 realized_pnl 与 fill 聚合不一致")
     if account_position is not None and db_result.get("available"):
@@ -938,6 +1046,45 @@ async def _run_orders_consistency_check(
     return success, summary, output, result
 
 
+async def _run_orders_sync_reconcile(
+    request: Request,
+    params: Mapping[str, Any],
+) -> tuple[bool, str, list[str], dict[str, Any]]:
+    symbol = str(params.get("symbol") or "MES").strip().upper() or "MES"
+    wait_seconds = max(0, min(30, _coerce_int(params.get("wait_seconds"), default=2)))
+    output: list[str] = [f"[start] orders_sync_reconcile symbol={symbol}"]
+    triggered_at = datetime.now(timezone.utc)
+    sync_ok, sync_output, sync_payload = await _trigger_orders_sync(request)
+    output.extend(sync_output)
+    if wait_seconds > 0:
+        output.append(f"[wait] sleep {wait_seconds}s before collecting sync impact")
+        await asyncio.sleep(float(wait_seconds))
+    sync_impact, sync_impact_logs = await _query_orders_sync_impact_db(
+        symbol,
+        triggered_at=triggered_at,
+    )
+    output.extend(sync_impact_logs)
+    check_ok, check_summary, check_output, check_result = await _run_orders_consistency_check(
+        request,
+        params,
+    )
+    output.extend(check_output)
+
+    findings = list(check_result.get("findings") or [])
+    if sync_impact.get("available") and int(sync_impact.get("updated_orders") or 0) <= 0:
+        findings.append("同步请求已触发，但未观察到新的订单/成交写入")
+
+    success = bool(sync_ok and len(findings) == 0)
+    summary = "订单同步与一致性检查通过" if success else f"订单同步与一致性检查失败: {check_summary}"
+    return success, summary, output, {
+        "symbol": symbol,
+        "sync": sync_payload,
+        "sync_impact": sync_impact,
+        "check": check_result,
+        "findings": findings,
+    }
+
+
 async def _run_toolbox_task(
     request: Request,
     tool_id: str,
@@ -949,6 +1096,9 @@ async def _run_toolbox_task(
     if tool_id == "services_healthz_check":
         return await _run_services_healthz_check(request, params)
 
+    if tool_id == "orders_sync_reconcile":
+        return await _run_orders_sync_reconcile(request, params)
+
     if tool_id == "orders_sync_backfill":
         ok, output, payload = await _trigger_orders_sync(request)
         summary = "已触发订单同步回填" if ok else "触发订单同步回填失败"
@@ -958,20 +1108,7 @@ async def _run_toolbox_task(
         return await _run_orders_consistency_check(request, params)
 
     if tool_id == "orders_repair_and_check":
-        wait_seconds = max(0, min(30, _coerce_int(params.get("wait_seconds"), default=2)))
-        sync_ok, sync_output, sync_payload = await _trigger_orders_sync(request)
-        output = list(sync_output)
-        if wait_seconds > 0:
-            output.append(f"[wait] sleep {wait_seconds}s before consistency check")
-            await asyncio.sleep(float(wait_seconds))
-        check_ok, check_summary, check_output, check_result = await _run_orders_consistency_check(
-            request,
-            params,
-        )
-        output.extend(check_output)
-        success = bool(sync_ok and check_ok)
-        summary = "回填后复检通过" if success else f"回填后复检失败: {check_summary}"
-        return success, summary, output, {"sync": sync_payload, "check": check_result}
+        return await _run_orders_sync_reconcile(request, params)
 
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown toolbox tool: {tool_id}")
 

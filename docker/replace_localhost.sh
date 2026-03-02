@@ -34,7 +34,9 @@ ${BASE_DIR}/config/orders_service.env \
 ${BASE_DIR}/config/market_data_service.env \
 ${BASE_DIR}/config/risk_service.env \
 ${BASE_DIR}/config/strategy_service.env \
-${BASE_DIR}/config/optimizer_service.env"
+${BASE_DIR}/config/optimizer_service.env \
+${BASE_DIR}/config/backtest_service.env \
+${BASE_DIR}/config/strategy_service_backtest.env"
 
 for file in $files_to_process; do
   if [ -f "$file" ]; then
@@ -87,6 +89,10 @@ for file in $files_to_process; do
     sedi 's|localhost:3306|mariadb:3306|g' "$file"
     sedi 's|localhost:4001|ib-gateway:4001|g' "$file"
     sedi 's|localhost:4002|ib-gateway:4002|g' "$file"
+    sedi 's|host.docker.internal:6379|redis:6379|g' "$file"
+    sedi 's|host.docker.internal:3306|mariadb:3306|g' "$file"
+    sedi 's|host.docker.internal:4001|ib-gateway:4001|g' "$file"
+    sedi 's|host.docker.internal:4002|ib-gateway:4002|g' "$file"
     sedi 's|127.0.0.1:6379|redis:6379|g' "$file"
     sedi 's|127.0.0.1:3306|mariadb:3306|g' "$file"
     sedi 's|127.0.0.1:4001|ib-gateway:4001|g' "$file"
@@ -101,13 +107,17 @@ for file in $files_to_process; do
     sedi 's|IB_GATEWAY_HOST=127.0.0.1|IB_GATEWAY_HOST=ib-gateway|g' "$file"
     sedi 's|IB_GATEWAY_HOST="localhost"|IB_GATEWAY_HOST=ib-gateway|g' "$file"
     sedi 's|IB_GATEWAY_HOST="127.0.0.1"|IB_GATEWAY_HOST=ib-gateway|g' "$file"
+    sedi 's|IB_GATEWAY_HOST=host.docker.internal|IB_GATEWAY_HOST=ib-gateway|g' "$file"
+    sedi 's|IB_GATEWAY_HOST="host.docker.internal"|IB_GATEWAY_HOST=ib-gateway|g' "$file"
     sedi 's|IB_GATEWAY_HOST=192.168.50.70|IB_GATEWAY_HOST=ib-gateway|g' "$file"
 
     sedi '/^MARIADB_URL=/ s|localhost:3306|mariadb:3306|g' "$file"
     sedi '/^MARIADB_URL=/ s|127.0.0.1:3306|mariadb:3306|g' "$file"
+    sedi '/^MARIADB_URL=/ s|host.docker.internal:3306|mariadb:3306|g' "$file"
     sedi '/^MARIADB_URL=/ s|192.168.50.70:3306|mariadb:3306|g' "$file"
     sedi '/^REDIS_URL=/ s|localhost:6379|redis:6379|g' "$file"
     sedi '/^REDIS_URL=/ s|127.0.0.1:6379|redis:6379|g' "$file"
+    sedi '/^REDIS_URL=/ s|host.docker.internal:6379|redis:6379|g' "$file"
     sedi '/^REDIS_URL=/ s|192.168.50.70:6379|redis:6379|g' "$file"
 
     sedi 's|^ACCOUNT_SERVICE_REGISTRY_HOST=.*|ACCOUNT_SERVICE_REGISTRY_HOST=account-service|g' "$file"

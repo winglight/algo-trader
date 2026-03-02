@@ -38,7 +38,7 @@ async def test_reverse_intent_triggers_close_order_when_position_exists() -> Non
 
     orders = _DummyOrdersClient()
     service = RiskService(
-        RiskServiceSettings(exit_cooldown_seconds=0.0),
+        RiskServiceSettings(),
         state_store=state_store,
         orders_client=orders,
     )
@@ -70,7 +70,7 @@ async def test_reverse_intent_is_intercepted_when_position_is_flat() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     orders = _DummyOrdersClient()
     service = RiskService(
-        RiskServiceSettings(exit_cooldown_seconds=0.0),
+        RiskServiceSettings(),
         state_store=state_store,
         orders_client=orders,
     )
@@ -111,7 +111,7 @@ async def test_target_position_intent_reduces_position_to_aggregate_target() -> 
     )
     orders = _DummyOrdersClient()
     service = RiskService(
-        RiskServiceSettings(exit_cooldown_seconds=0.0),
+        RiskServiceSettings(),
         state_store=state_store,
         orders_client=orders,
     )
