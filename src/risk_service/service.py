@@ -2555,11 +2555,11 @@ class RiskService:
             return None
 
         rule = self.engine.get_rule(event.rule_id)
-        strategy_name: str | None = None
+        rule_label: str | None = None
         note_parts: list[str] = []
         if rule is not None:
-            strategy_name = self._derive_rule_strategy_name(rule)
-            descriptor = strategy_name
+            rule_label = self._derive_rule_strategy_name(rule)
+            descriptor = rule_label
             if descriptor:
                 note_parts.append(descriptor)
             rule_note = (rule.notes or "").strip()
@@ -2605,8 +2605,7 @@ class RiskService:
             side=side,
             quantity=abs(quantity),
             order_source=OrderSource.RISK,
-            strategy_name=strategy_name,
-            rule_id=rule_code,
+            rule_id=rule_label or event.rule_id or rule_code,
             notes=notes,
             **extra_kwargs,
         )

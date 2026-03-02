@@ -5455,7 +5455,8 @@ class StrategyServiceResources:
                     stale_after_seconds = 120.0
             stale_after_seconds = max(10.0, stale_after_seconds)
             self.runtime_telemetry = DomRuntimeTelemetryService(
-                stale_after=timedelta(seconds=stale_after_seconds)
+                stale_after=timedelta(seconds=stale_after_seconds),
+                max_logs=5,
             )
         self.shared_dependencies.setdefault("runtime_telemetry", self.runtime_telemetry)
         self._attach_market_data_snapshot_handlers()
