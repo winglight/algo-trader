@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from src.common.orders import OrderSide
+from src.orders.models import OrderSource
+from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService, _PendingOrder, _ReduceOrderGuard
+from src.risk_service.state import RiskStateStore
+from src.strategy.orders_client import OrderSubmissionRequest
+
+
+class _DummyOrdersClient:
+    def __init__(self) -> None:
+        self.submissions: list[OrderSubmissionRequest] = []
+
+    async def submit_order(self, submission: OrderSubmissionRequest):
+        self.submissions.append(submission)
+        return {"id": len(self.submissions), "status": "Submitted"}
+
+
+def _reduce_pending_order(*, side: OrderSide, quantity: float) -> _PendingOrder:
+    action = RiskAction(
+        action=RiskActionType.REDUCE_POSITION,
+        symbol="M2K",
+        side=side,
+        quantity=quantity,
+        description="Reduce position to comply with limit",
+    )
+    event = RiskEvent(
+        rule_id="13",
+        symbol="M2K",
+        message="Position breaches net limit",
+        level=RiskEventLevel.WARNING,
+        created_at=datetime.now(timezone.utc),
+        metrics={"position": float(quantity), "target_position": 1.0, "excess": float(quantity - 1.0)},
+        actions=(action,),
+    )
+    submission = OrderSubmissionRequest(
+        symbol="M2K",
+        side=side,
+        quantity=quantity,
+        order_source=OrderSource.RISK,
+    )
+    return _PendingOrder(event=event, action=action, submission=submission)
+
+
+@pytest.mark.asyncio
+async def test_reduce_position_recomputes_side_from_live_position() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -15,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_reduce_pending_order(side=OrderSide.SELL, quantity=14.0))
+
+    await service._process_order_queue(orders)
+
+    assert len(orders.submissions) == 1
+    submission = orders.submissions[0]
+    assert submission.side is OrderSide.BUY
+    assert submission.quantity == 14.0
+    assert submission.account == "DU123"
+
+
+@pytest.mark.asyncio
+async def test_reduce_position_skips_duplicate_when_position_is_unchanged() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 5,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._reduce_order_guards[service._reduce_order_guard_key("M2K", "DU123")] = _ReduceOrderGuard(
+        observed_position=5.0,
+        target_abs=1.0,
+        submitted_at=datetime.now(timezone.utc),
+        account="DU123",
+    )
+    service._order_queue.append(_reduce_pending_order(side=OrderSide.SELL, quantity=4.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []

@@ -325,13 +325,24 @@ class OrderExecutionService:
         }
 
     def _order_has_trade_activity(self, order: OrderRecord) -> bool:
+        if self._order_has_execution_history(order):
+            return True
         if self._is_terminal_order_status(order.status):
+            return True
+        remaining_quantity = self._safe_float(getattr(order, "remaining_quantity", None))
+        if remaining_quantity is not None and abs(remaining_quantity) > 1e-9:
+            return True
+        return False
+
+    def _order_has_execution_history(self, order: OrderRecord) -> bool:
+        if order.status is OrderStatus.FILLED:
             return True
         if order.executed_at is not None:
             return True
         for field_name in (
             "filled_quantity",
-            "remaining_quantity",
+            "fill_price",
+            "avg_fill_price",
             "commission",
             "pnl",
             "realized_pnl",
@@ -432,7 +443,13 @@ class OrderExecutionService:
 
         existing_symbol = self._normalize_symbol_for_match(existing.symbol)
         target_symbol = self._normalize_symbol_for_match(target.symbol)
-        if existing_symbol and target_symbol and existing_symbol != target_symbol:
+        existing_has_execution_history = self._order_has_execution_history(existing)
+        if (
+            existing_symbol
+            and target_symbol
+            and existing_symbol != target_symbol
+            and existing_has_execution_history
+        ):
             return None
 
         existing_time = self._ensure_aware_datetime(
@@ -466,13 +483,13 @@ class OrderExecutionService:
         # on the incoming target. Allow rebinding when the old owner is terminal
         # and temporally older than the target.
         if delta_seconds > 30 and existing_terminal:
+            if target.status in active_target_statuses:
+                if not existing_has_execution_history and delta_seconds <= 300:
+                    return "stale_unfilled_reuse"
+                return None
             if existing_perm and target_perm and existing_perm == target_perm:
                 return None
             return "terminal_order_id_recycled"
-
-        # Reuse stale unfilled order identifiers in a short handoff window.
-        if 0 <= delta_seconds <= 300 and not self._order_has_trade_activity(existing):
-            return "stale_unfilled_reuse"
 
         return None
 

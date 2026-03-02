@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse, urlunparse
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -12,10 +14,32 @@ if str(ROOT_DIR) not in sys.path:
 
 TEMPLATE_PATH = ROOT_DIR / "config/backtest_service.env.example"
 from scripts.env._env_shared import (  # noqa: E402
+    _strip_surrounding_quotes,
     apply_root_env_overrides,
     load_env_file,
     render_env_template,
 )
+
+
+def _merge_url(base_url: str | None, template_url: str | None) -> str | None:
+    base_value = _strip_surrounding_quotes(str(base_url)) if base_url else None
+    template_value = (
+        _strip_surrounding_quotes(str(template_url)) if template_url else None
+    )
+    if not base_value:
+        return template_value
+    if not template_value:
+        return base_value
+    base = urlparse(base_value)
+    template = urlparse(template_value)
+    return urlunparse(
+        base._replace(
+            path=template.path or base.path,
+            params=base.params,
+            query=base.query,
+            fragment=base.fragment,
+        )
+    )
 
 
 def generate_backtest_service_env(path: Path, *, overwrite: bool = False) -> Path:
@@ -27,6 +51,41 @@ def generate_backtest_service_env(path: Path, *, overwrite: bool = False) -> Pat
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config = dict(template_values)
     apply_root_env_overrides(config)
+    project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+    backtest_redis_source = (
+        os.environ.get("BACKTEST_REDIS_URL")
+        or project_env.get("BACKTEST_REDIS_URL")
+        or project_env.get("REDIS_URL")
+    )
+    backtest_redis = _merge_url(
+        backtest_redis_source, template_values.get("BACKTEST_REDIS_URL")
+    )
+    if backtest_redis:
+        config["BACKTEST_REDIS_URL"] = backtest_redis
+    else:
+        template_redis = template_values.get("BACKTEST_REDIS_URL")
+        if template_redis:
+            config["BACKTEST_REDIS_URL"] = template_redis
+    backtest_mariadb_source = (
+        os.environ.get("BACKTEST_MARIADB_URL")
+        or project_env.get("BACKTEST_MARIADB_URL")
+        or project_env.get("MARIADB_URL")
+    )
+    backtest_mariadb = _merge_url(
+        backtest_mariadb_source, template_values.get("BACKTEST_MARIADB_URL")
+    )
+    if backtest_mariadb:
+        config["BACKTEST_MARIADB_URL"] = backtest_mariadb
+    else:
+        template_mariadb = template_values.get("BACKTEST_MARIADB_URL")
+        if template_mariadb:
+            config["BACKTEST_MARIADB_URL"] = template_mariadb
+    ib_host = project_env.get("IB_GATEWAY_HOST")
+    if ib_host:
+        config["IB_GATEWAY_HOST"] = ib_host
+    ib_port = project_env.get("IB_GATEWAY_PORT")
+    if ib_port:
+        config["IB_GATEWAY_PORT"] = ib_port
     rendered = render_env_template(TEMPLATE_PATH, config)
     path.write_text(rendered, encoding="utf-8")
     return path
