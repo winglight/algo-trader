@@ -89,6 +89,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _last_backfill_error: Dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _active_stop_loss: Optional[float] = field(default=None, init=False, repr=False)
     _active_take_profit: Optional[float] = field(default=None, init=False, repr=False)
+    _active_exit_entry_price: Optional[float] = field(default=None, init=False, repr=False)
+    _active_exit_position_sign: int = field(default=0, init=False, repr=False)
     _exit_dispatched: bool = field(default=False, init=False, repr=False)
     _liquidity_tool: LiquidityStrategyTool = field(init=False, repr=False)
     summary_points: List[str] = field(default_factory=list, init=False)
@@ -173,7 +175,15 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._last_exit_time = None
         self._active_stop_loss = None
         self._active_take_profit = None
+        self._active_exit_entry_price = None
+        self._active_exit_position_sign = 0
         self._exit_dispatched = False
+
+    def _clear_active_exit_levels(self) -> None:
+        self._active_stop_loss = None
+        self._active_take_profit = None
+        self._active_exit_entry_price = None
+        self._active_exit_position_sign = 0
 
     def _resolve_bar_source_interval(self, interval: str) -> str:
         # Keep a single resilient upstream stream: derive all target frames from 1m.
@@ -1066,7 +1076,31 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 bar=bar_for_exit,
                 is_dom=is_dom,
             )
+        if abs(float(position)) <= 1e-9 or entry_price is None:
+            self._clear_active_exit_levels()
+            return super().evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=account_equity,
+                bar=bar,
+                is_dom=is_dom,
+            )
         if self._active_stop_loss is None and self._active_take_profit is None:
+            return super().evaluate_exit_signal(
+                position=position,
+                entry_price=entry_price,
+                account_equity=account_equity,
+                bar=bar,
+                is_dom=is_dom,
+            )
+        current_sign = 1 if float(position) > 0 else -1
+        stored_entry = self._active_exit_entry_price
+        if (
+            stored_entry is None
+            or self._active_exit_position_sign != current_sign
+            or not math.isclose(float(entry_price), stored_entry, abs_tol=1e-9)
+        ):
+            self._clear_active_exit_levels()
             return super().evaluate_exit_signal(
                 position=position,
                 entry_price=entry_price,
@@ -1888,6 +1922,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return
         self._active_stop_loss = float(stop) if stop is not None and stop > 0 else None
         self._active_take_profit = float(target) if target is not None and target > 0 else None
+        self._active_exit_entry_price = float(entry)
+        self._active_exit_position_sign = 1 if side.upper() == "BUY" else -1
         self._exit_dispatched = False
         self._last_signal_monotonic = time.monotonic()
         self._last_signal_bar = candle["end"]
