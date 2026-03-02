@@ -379,12 +379,20 @@ class StrategyRunner:
         subscriptions = self._subscriptions.get(strategy_id)
         if not subscriptions:
             return tuple()
+        bar_payload = event.get("bar")
+        if not isinstance(bar_payload, Mapping):
+            bar_payload = None
         event_stream = self._infer_event_stream(event)
-        event_symbol = self._normalise_symbol(event.get("symbol"))
+        event_symbol = self._normalise_symbol(
+            event.get("symbol") or (bar_payload.get("symbol") if bar_payload else None)
+        )
         event_interval = self._normalise_interval(
             event.get("interval")
             or event.get("timeframe")
             or event.get("bar_timeframe")
+            or (bar_payload.get("interval") if bar_payload else None)
+            or (bar_payload.get("timeframe") if bar_payload else None)
+            or (bar_payload.get("bar_timeframe") if bar_payload else None)
         )
         matches: list[_StreamSubscription] = []
         for subscription in subscriptions:
@@ -410,6 +418,9 @@ class StrategyRunner:
         event_type = event.get("type")
         if isinstance(event_type, str):
             candidates.append(event_type)
+        bar_payload = event.get("bar")
+        if isinstance(bar_payload, Mapping):
+            candidates.append("bar")
         if any(key in event for key in ("bid_volume", "ask_volume", "best_bid", "best_ask")):
             candidates.append("dom")
         if {"open", "high", "low", "close"}.issubset(set(event.keys())):

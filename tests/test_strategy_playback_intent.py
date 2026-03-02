@@ -37,6 +37,18 @@ class _NoOrderPlaybackStrategy(BaseStrategy):
         return []
 
 
+@dataclass
+class _ObservedBarStrategy(BaseStrategy):
+    symbol: str = "MES"
+    received_events: list[Mapping[str, Any]] = field(default_factory=list, init=False, repr=False)
+
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        self.received_events.append(dict(event))
+
+    async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
+        return []
+
+
 class _SpyGuardrails:
     def __init__(self) -> None:
         self.calls = 0
@@ -114,3 +126,31 @@ async def test_runner_invokes_guardrails_even_when_strategy_generates_no_orders(
 
     assert guardrails.calls == 1
     assert guardrails.last_orders == []
+
+
+@pytest.mark.asyncio
+async def test_runner_matches_nested_bar_payloads() -> None:
+    manager = StrategyManager()
+    strategy = _ObservedBarStrategy(name="playback-nested-bar")
+    manager.register(strategy)
+    runner = StrategyRunner(manager)
+
+    await runner.start_strategy("playback-nested-bar")
+    await runner.dispatch_market_event(
+        "playback-nested-bar",
+        {
+            "bar": {
+                "symbol": "MES",
+                "interval": "1m",
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.5,
+            },
+            "timestamp": "2026-02-15T15:00:00+00:00",
+        },
+    )
+    await asyncio.sleep(0.05)
+    await runner.stop_strategy("playback-nested-bar")
+
+    assert len(strategy.received_events) == 1

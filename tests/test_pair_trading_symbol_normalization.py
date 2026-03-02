@@ -2,6 +2,7 @@ import logging
 
 import pytest
 
+from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategies.pair_trading import PairTradingStrategy
 
 
@@ -104,3 +105,42 @@ def test_pair_strategy_emits_submitted_and_blocked_order_events(
         average_spread=0.0,
     )
     assert "pair.order.blocked_by_risk" in _captured_events(caplog)
+
+
+@pytest.mark.asyncio
+async def test_pair_strategy_records_phase_logs_and_processing_steps() -> None:
+    telemetry = DomRuntimeTelemetryService()
+    strategy = PairTradingStrategy(name="pair-test")
+    strategy.runtime_telemetry = telemetry
+    strategy.lookback = 2
+    strategy.spread_threshold = 0.0001
+    strategy.produce_signal = lambda *_args, **_kwargs: True  # type: ignore[method-assign]
+
+    telemetry.start_session(strategy.name)
+
+    await strategy.on_market_event(
+        {"symbol": "MNQ", "interval": "1m", "open": 100.0, "close": 101.0}
+    )
+    await strategy.on_market_event(
+        {"symbol": "NVDA", "interval": "1m", "open": 100.0, "close": 100.0}
+    )
+    await strategy.on_market_event(
+        {"symbol": "MNQ", "interval": "1m", "open": 100.0, "close": 102.0}
+    )
+    await strategy.on_market_event(
+        {"symbol": "NVDA", "interval": "1m", "open": 100.0, "close": 100.0}
+    )
+
+    snapshot = telemetry.snapshot(strategy.name)
+    phases = {
+        entry["name"]: entry
+        for entry in snapshot["phases"]
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+
+    signal_phase = phases["signal_generation"]
+    order_phase = phases["order_execution"]
+
+    assert any("spread" in entry["message"].lower() for entry in signal_phase["logs"])
+    assert any(entry["stage"] == "signal_generation" for entry in snapshot["processing_log"])
+    assert any("queued" in entry["message"].lower() for entry in order_phase["logs"])

@@ -71,6 +71,19 @@ def _parse_mariadb_database(url: str | None, default: str) -> str:
     return token or default
 
 
+def _normalize_market_data_service_url(
+    value: str | None, *, host: str, port: int
+) -> str:
+    if value is not None:
+        normalized = value.strip().rstrip("/")
+        if normalized:
+            return normalized
+    host_value = host.strip() or "127.0.0.1"
+    if host_value in {"0.0.0.0", "::"}:
+        host_value = "127.0.0.1"
+    return f"http://{host_value}:{port}"
+
+
 def _coerce_bool(value: str | None, default: bool) -> bool:
     if value is None:
         return default
@@ -87,18 +100,20 @@ def _split_env_list(value: str | None) -> tuple[str, ...]:
 @lru_cache()
 def load_settings() -> BacktestServiceSettings:
     env = os.environ
+    host = (env.get("BACKTEST_SERVICE_HOST") or "0.0.0.0").strip() or "0.0.0.0"
+    port = _coerce_int(env.get("BACKTEST_SERVICE_PORT"), 8108)
     redis_url = (env.get("BACKTEST_REDIS_URL") or env.get("REDIS_URL") or "").strip() or None
     mariadb_url = (env.get("BACKTEST_MARIADB_URL") or env.get("MARIADB_URL") or "").strip() or None
-    market_data_service_url = (
-        env.get("MARKET_DATA_SERVICE_URL")
-        or env.get("MARKET_DATA_BASE_URL")
-        or ""
-    ).strip() or None
+    market_data_service_url = _normalize_market_data_service_url(
+        env.get("MARKET_DATA_SERVICE_URL") or env.get("MARKET_DATA_BASE_URL"),
+        host=host,
+        port=port,
+    )
     return BacktestServiceSettings(
         service_name=(env.get("BACKTEST_SERVICE_NAME") or "backtest-service").strip()
         or "backtest-service",
-        host=(env.get("BACKTEST_SERVICE_HOST") or "0.0.0.0").strip() or "0.0.0.0",
-        port=_coerce_int(env.get("BACKTEST_SERVICE_PORT"), 8108),
+        host=host,
+        port=port,
         account_id=(env.get("BACKTEST_ACCOUNT_ID") or "BACKTEST").strip() or "BACKTEST",
         currency=(env.get("BACKTEST_ACCOUNT_CURRENCY") or "USD").strip() or "USD",
         initial_cash=_coerce_float(env.get("BACKTEST_INITIAL_CASH"), 100000.0),
