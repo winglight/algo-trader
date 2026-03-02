@@ -11,6 +11,8 @@ from src.server.security import AuthenticatedUser, create_access_token, get_curr
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])
+compat_router = APIRouter(prefix="/api", tags=["auth"], include_in_schema=False)
+compat_public_router = APIRouter(prefix="/api", tags=["auth"], include_in_schema=False)
 
 
 class LoginRequest(BaseModel):
@@ -40,6 +42,13 @@ async def login(payload: LoginRequest, request: Request) -> TokenResponse:
     return TokenResponse(access_token=token, expires_in=expires_in)
 
 
+@compat_public_router.post(
+    "/login", response_model=TokenResponse, summary="Authenticate user (compat)"
+)
+async def compat_login(payload: LoginRequest, request: Request) -> TokenResponse:
+    return await login(payload, request)
+
+
 @router.get("/me", response_model=dict, summary="Return current user details")
 async def current_user(user: AuthenticatedUser = Depends(get_current_user)) -> dict:
     return {
@@ -47,3 +56,10 @@ async def current_user(user: AuthenticatedUser = Depends(get_current_user)) -> d
         "roles": list(user.roles),
         "expires_at": user.expires_at.isoformat(),
     }
+
+
+@compat_router.get("/auth/me", response_model=dict, summary="Return current user details (compat)")
+async def compat_current_user(
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict:
+    return await current_user(user)
