@@ -67,7 +67,7 @@ def test_run_once_skips_restart_during_cooldown(monkeypatch) -> None:
         return [strategy_state]
 
     async def _fake_refresh(*, strategies, kinds):  # type: ignore[no-untyped-def]
-        return {state.name: True for state in strategies}
+        return {state.name: False for state in strategies}
 
     async def _fake_restart(*, mode: str, restart_command: str | None) -> bool:
         restart_calls["count"] += 1
@@ -98,6 +98,79 @@ def test_run_once_skips_restart_during_cooldown(monkeypatch) -> None:
     assert result == 1
     assert restart_calls["count"] == 0
     assert persisted_state["failures"] == 3
+
+
+def test_run_once_clears_failures_after_successful_resync(monkeypatch) -> None:
+    now = strategy_watchdog._utc_now()
+    strategy_state = strategy_watchdog.StrategyStreamState(
+        identifier="1",
+        name="Orb",
+        last_bar_at=now - timedelta(seconds=500),
+        bar_interval_seconds=60,
+    )
+    persisted_state: dict[str, object] = {
+        "failures": 2,
+    }
+    restart_calls = {"count": 0}
+
+    async def _fake_collect() -> list[strategy_watchdog.StrategyStreamState]:
+        return [strategy_state]
+
+    async def _fake_refresh(*, strategies, kinds):  # type: ignore[no-untyped-def]
+        return {state.name: True for state in strategies}
+
+    async def _fake_restart(*, mode: str, restart_command: str | None) -> bool:
+        restart_calls["count"] += 1
+        return True
+
+    monkeypatch.setattr(strategy_watchdog, "_collect_strategy_states", _fake_collect)
+    monkeypatch.setattr(strategy_watchdog, "_refresh_strategy_streams", _fake_refresh)
+    monkeypatch.setattr(strategy_watchdog, "_restart_strategy_service", _fake_restart)
+    monkeypatch.setattr(strategy_watchdog, "_load_state", lambda: dict(persisted_state))
+    monkeypatch.setattr(
+        strategy_watchdog,
+        "_save_state",
+        lambda payload: persisted_state.update(payload),
+    )
+
+    result = asyncio.run(
+        strategy_watchdog.run_once(
+            dom_threshold=120.0,
+            bar_threshold=120.0,
+            restart_mode="auto",
+            restart_command=None,
+            max_failures=3,
+            restart_cooldown=300.0,
+            post_restart_grace=180.0,
+        )
+    )
+
+    assert result == 1
+    assert restart_calls["count"] == 0
+    assert persisted_state["failures"] == 0
+    assert persisted_state["last_failure_at"] is None
+
+
+def test_restart_via_api_sends_auto_recovery_metadata(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def _fake_post_json(url: str, payload=None, *, timeout: float = 5.0) -> bool:  # type: ignore[no-untyped-def]
+        captured["url"] = url
+        captured["payload"] = payload
+        captured["timeout"] = timeout
+        return True
+
+    monkeypatch.setattr(strategy_watchdog, "_post_json", _fake_post_json)
+    monkeypatch.setattr(strategy_watchdog, "_strategy_api_base", lambda: "http://localhost:8000")
+
+    result = asyncio.run(strategy_watchdog._restart_via_api())
+
+    assert result is True
+    assert captured["url"] == "http://localhost:8000/services/strategy/restart"
+    assert captured["payload"] == {
+        "reason": strategy_watchdog.RESTART_REQUEST_REASON,
+        "source": strategy_watchdog.RESTART_REQUEST_SOURCE,
+    }
 
 
 def test_run_once_skips_checks_during_restart_grace(monkeypatch) -> None:
