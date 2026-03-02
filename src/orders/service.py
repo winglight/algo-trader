@@ -486,6 +486,14 @@ class OrderExecutionService:
             if target.status in active_target_statuses:
                 if not existing_has_execution_history and delta_seconds <= 300:
                     return "stale_unfilled_reuse"
+                # A new submission can stay in Submitted briefly while IB has
+                # already recycled the numeric orderId from an older filled
+                # order. If the prior owner is materially older, release the
+                # stale binding before the first execution/fill event is
+                # matched, otherwise the new fill can be attached to the old
+                # record and leave the fresh order without commission/fill data.
+                if target_perm is None and delta_seconds >= 1800:
+                    return "terminal_order_id_recycled_active_target"
                 return None
             if existing_perm and target_perm and existing_perm == target_perm:
                 return None
