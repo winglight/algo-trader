@@ -1255,22 +1255,8 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 fallback_symbol = snapshot.metadata.get("symbol")
             metadata["symbol"] = fallback_symbol or snapshot.symbol
 
-        if self.exit_config.mode != ExitMode.NONE and is_opposite:
-            self._telemetry_log(
-                "Signal suppressed by managed exit mode",
-                level="INFO",
-                tone="neutral",
-                details={
-                    "reason": "exit_mode_active",
-                    "exit_mode": self.exit_config.mode.value,
-                    "current_position": float(current_position),
-                    "signal_side": side,
-                },
-                deduplicate=True,
-            )
-            return
-
         if is_opposite:
+            metadata["exit_intent"] = "reverse_signal"
             metadata["close_position"] = True
 
         signal = StrategySignal(

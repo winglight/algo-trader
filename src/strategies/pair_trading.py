@@ -1,6 +1,7 @@
 """Pair trading strategy focused on MNQ execution against a secondary symbol."""
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from statistics import mean
 from typing import Any, Deque, Mapping
@@ -31,6 +32,7 @@ class PairTradingStrategy(StrategyTemplate):
     data_feed_mode: str = "kline"
     is_kline_strategy: bool = True
     required_market_data_streams: tuple[str, ...] = ("bar",)
+    data_layer_channel: str = "market.bar"
 
     symbol: str = "MNQ"
     symbol2: str = "NVDA"
@@ -104,6 +106,28 @@ class PairTradingStrategy(StrategyTemplate):
         "lookback": 20,
     }
 
+    @staticmethod
+    def _normalise_interval_list(value: Any, fallback: str) -> list[str]:
+        if value is None:
+            return [fallback]
+        candidates: list[Any]
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return [fallback]
+            candidates = [part.strip() for part in text.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple, set)):
+            candidates = list(value)
+        else:
+            candidates = [value]
+
+        normalised: list[str] = []
+        for candidate in candidates:
+            token = normalize_interval_token(candidate)
+            if token and token not in normalised:
+                normalised.append(token)
+        return normalised or [fallback]
+
     def __post_init__(self) -> None:
         super().__post_init__()
         self.symbol = normalize_symbol_token(self.symbol or "MNQ") or "MNQ"
@@ -114,10 +138,16 @@ class PairTradingStrategy(StrategyTemplate):
             self.interval = "1m"
         if not getattr(self, "interval2", None):
             self.interval2 = "1m"
-        if not getattr(self, "intervals", None):
-            self.intervals = [self.interval]
-        if not hasattr(self, "intervals2") or self.intervals2 is None:
-            self.intervals2 = []
+        self.interval = normalize_interval_token(self.interval) or "1m"
+        self.interval2 = normalize_interval_token(self.interval2) or "1m"
+        self.intervals = self._normalise_interval_list(
+            getattr(self, "intervals", None),
+            self.interval,
+        )
+        self.intervals2 = self._normalise_interval_list(
+            getattr(self, "intervals2", None),
+            self.interval2,
+        )
 
         lookback = int(getattr(self, "lookback", 20) or 20)
         if lookback < 2:
@@ -127,6 +157,9 @@ class PairTradingStrategy(StrategyTemplate):
         self._latest_bars: dict[str, dict[str, Any]] = {}
         self._spread_history: Deque[float] = deque(maxlen=self.lookback)
         self._position: float = 0.0
+        self._pubsub: Any | None = getattr(self, "_pubsub", None)
+        self._dispatch_event: Any | None = getattr(self, "_dispatch_event", None)
+        self._listener_task: asyncio.Task[None] | None = None
         self._telemetry_set_phase_status(
             self._PHASE_SUBSCRIPTION,
             status="running",
@@ -149,12 +182,269 @@ class PairTradingStrategy(StrategyTemplate):
             status_details=self._telemetry_details(),
         )
 
+    # ------------------------------------------------------------------
+    def _normalise_parameter_value(self, name: str, value: Any) -> Any:
+        if name == "symbol":
+            return normalize_symbol_token(value) or self.symbol or "MNQ"
+        if name == "symbol2":
+            return normalize_symbol_token(value) or self.symbol2 or "NVDA"
+        if name == "interval":
+            return normalize_interval_token(value) or self.interval or "1m"
+        if name == "interval2":
+            return normalize_interval_token(value) or self.interval2 or "1m"
+        if name == "intervals":
+            fallback = normalize_interval_token(getattr(self, "interval", None)) or "1m"
+            return self._normalise_interval_list(value, fallback)
+        if name == "intervals2":
+            fallback = normalize_interval_token(getattr(self, "interval2", None)) or "1m"
+            return self._normalise_interval_list(value, fallback)
+        if name == "spread_threshold":
+            return max(0.0, float(value))
+        if name == "position_size":
+            return max(1, int(value))
+        if name == "lookback":
+            return max(2, int(value))
+        return super()._normalise_parameter_value(name, value)
+
+    # ------------------------------------------------------------------
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> dict[str, Any]:
+        if not updates:
+            return {}
+
+        previous_interval = self.interval
+        previous_interval2 = self.interval2
+        previous_intervals = list(self.intervals or [self.interval])
+        previous_intervals2 = list(self.intervals2 or [self.interval2])
+        applied = super().apply_parameter_updates(updates)
+
+        if "interval" in applied and "intervals" not in applied:
+            if previous_intervals == [previous_interval]:
+                self.intervals = [self.interval]
+                applied["intervals"] = list(self.intervals)
+        if "interval2" in applied and "intervals2" not in applied:
+            if previous_intervals2 == [previous_interval2]:
+                self.intervals2 = [self.interval2]
+                applied["intervals2"] = list(self.intervals2)
+        return applied
+
     def _telemetry(self) -> Any | None:
         return getattr(self, "runtime_telemetry", None)
 
+    def set_dependencies(
+        self,
+        *,
+        pubsub: Any | None = None,
+        event_dispatcher: Any | None = None,
+        runtime_telemetry: Any | None = None,
+        **dependencies: Any,
+    ) -> None:
+        super().set_dependencies(**dependencies)
+        if pubsub is not None:
+            self._pubsub = pubsub
+        if event_dispatcher is not None:
+            async def _dispatch(payload: Mapping[str, Any]) -> None:
+                result = event_dispatcher(self.name, payload)
+                if asyncio.iscoroutine(result):
+                    await result
+            self._dispatch_event = _dispatch
+        if runtime_telemetry is not None:
+            self.runtime_telemetry = runtime_telemetry
+
+    async def on_start(self) -> None:
+        listener = self._listener_task
+        if listener is not None and not listener.done():
+            return
+        if self._pubsub is None or self._dispatch_event is None:
+            self._emit_pair_event(
+                "pair.subscription.listener_unavailable",
+                level="WARNING",
+                tone="warning",
+                details={
+                    "has_pubsub": self._pubsub is not None,
+                    "has_dispatcher": self._dispatch_event is not None,
+                },
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="failed",
+                status_code="listener_unavailable",
+                status_reason="Pair bar listener dependencies unavailable",
+            )
+            return
+        self._listener_task = asyncio.create_task(
+            self._run_bar_listener(),
+            name=f"{self.name}-pair-bar-listener",
+        )
+
+    async def on_stop(self) -> None:
+        listener = self._listener_task
+        self._listener_task = None
+        if listener is None:
+            return
+        listener.cancel()
+        try:
+            await listener
+        except asyncio.CancelledError:
+            pass
+
     def _telemetry_strategy_id(self) -> Any:
         identifier = getattr(self, "identifier", None)
-        return identifier if identifier is not None else self.name
+        if isinstance(identifier, str) and identifier.strip():
+            return identifier
+        return self.name
+
+    def _resolve_channel(self, symbol: str, interval: str | None) -> str:
+        base_channel = (self.data_layer_channel or "").strip() or "market.bar"
+        interval_token = normalize_interval_token(interval or "1m") or "1m"
+        return f"{base_channel}-{symbol}-{interval_token}"
+
+    def _subscription_channels(self) -> list[str]:
+        channels: list[str] = []
+        primary_intervals = self.intervals or [self.interval]
+        secondary_intervals = self.intervals2 or [self.interval2]
+        for interval in primary_intervals:
+            channels.append(self._resolve_channel(self.symbol, interval))
+        for interval in secondary_intervals:
+            channel = self._resolve_channel(self.symbol2, interval)
+            if channel not in channels:
+                channels.append(channel)
+        return channels
+
+    def _normalize_listener_payload(
+        self, payload: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        if not isinstance(payload, Mapping):
+            return None
+
+        raw_bar = payload.get("bar")
+        if isinstance(raw_bar, Mapping):
+            event = dict(payload)
+            bar_payload = dict(raw_bar)
+            symbol = bar_payload.get("symbol") or event.get("symbol")
+            interval_value = (
+                bar_payload.get("interval")
+                or bar_payload.get("timeframe")
+                or bar_payload.get("bar_timeframe")
+                or event.get("interval")
+                or event.get("timeframe")
+                or event.get("bar_timeframe")
+            )
+            if symbol is not None:
+                event["symbol"] = symbol
+                bar_payload.setdefault("symbol", symbol)
+            normalized_interval = normalize_interval_token(interval_value)
+            if normalized_interval:
+                event["interval"] = normalized_interval
+                bar_payload.setdefault("interval", normalized_interval)
+            event["bar"] = bar_payload
+            event.setdefault("type", "bar")
+            return event
+
+        raw_bars = payload.get("bars")
+        latest_bar: Mapping[str, Any] | None = None
+        if isinstance(raw_bars, (list, tuple)):
+            for candidate in reversed(raw_bars):
+                if isinstance(candidate, Mapping):
+                    latest_bar = candidate
+                    break
+        if latest_bar is not None:
+            event = dict(payload)
+            event.pop("bars", None)
+            bar_payload = dict(latest_bar)
+            symbol = bar_payload.get("symbol") or event.get("symbol")
+            interval_value = (
+                bar_payload.get("interval")
+                or bar_payload.get("timeframe")
+                or bar_payload.get("bar_timeframe")
+                or event.get("interval")
+                or event.get("timeframe")
+                or event.get("bar_timeframe")
+            )
+            if symbol is not None:
+                event["symbol"] = symbol
+                bar_payload.setdefault("symbol", symbol)
+            normalized_interval = normalize_interval_token(interval_value)
+            if normalized_interval:
+                event["interval"] = normalized_interval
+                bar_payload.setdefault("interval", normalized_interval)
+            event["bar"] = bar_payload
+            event["is_snapshot"] = bool(payload.get("is_snapshot"))
+            event["type"] = "bar"
+            return event
+
+        if {"open", "high", "low", "close"}.issubset(set(payload.keys())):
+            event = dict(payload)
+            interval_value = (
+                event.get("interval")
+                or event.get("timeframe")
+                or event.get("bar_timeframe")
+            )
+            normalized_interval = normalize_interval_token(interval_value)
+            if normalized_interval:
+                event["interval"] = normalized_interval
+            event.setdefault("type", "bar")
+            return event
+
+        return None
+
+    async def _run_bar_listener(self) -> None:
+        if self._pubsub is None or self._dispatch_event is None:
+            return
+        channels = self._subscription_channels()
+        if not channels:
+            return
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="connected",
+            status_code="listening",
+            status_reason="Listening for pair bar events",
+            status_details={"channels": channels},
+        )
+        self._telemetry_log_event(
+            "Pair trading subscription configured",
+            details={"channels": channels},
+            phase=self._PHASE_SUBSCRIPTION,
+        )
+        backoff = 1.0
+        try:
+            while self.active:
+                try:
+                    stream = await self._pubsub.listen(channels)
+                    async for payload in stream:
+                        if not self.active:
+                            break
+                        if not isinstance(payload, Mapping):
+                            continue
+                        normalized_payload = self._normalize_listener_payload(payload)
+                        if normalized_payload is None:
+                            continue
+                        await self._dispatch_event(normalized_payload)
+                    backoff = 1.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # pragma: no cover - defensive runtime guard
+                    self._emit_pair_event(
+                        "pair.subscription.listener_failed",
+                        level="WARNING",
+                        tone="warning",
+                        details={"error": str(exc), "channels": channels},
+                    )
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="degraded",
+                        status_code="listener_error",
+                        status_reason="Pair bar listener crashed; retrying",
+                        status_cause=str(exc),
+                        status_cause_code="listener_error",
+                        status_details={"channels": channels},
+                    )
+                if not self.active:
+                    break
+                await asyncio.sleep(backoff)
+                backoff = min(30.0, backoff * 2.0)
+        finally:
+            if self._listener_task is not None and self._listener_task.done():
+                self._listener_task = None
 
     def _telemetry_details(self, *, interval: str | None = None) -> dict[str, Any]:
         return {
@@ -382,6 +672,31 @@ class PairTradingStrategy(StrategyTemplate):
 
         open_price, close_price = self._extract_bar_prices(bar)
         if open_price is None or close_price is None:
+            missing_price_details = self._telemetry_details(interval=interval)
+            missing_price_details.update(
+                {
+                    "event_symbol": symbol,
+                    "event_interval": interval,
+                    "open": bar.get("open"),
+                    "close": bar.get("close"),
+                }
+            )
+            self._telemetry_log_processing_step(
+                step="bar_price_available",
+                metric="missing",
+                threshold="open/close",
+                comparison="prices present",
+                passed=False,
+                stage=self._PHASE_SIGNAL_GENERATION,
+                details=missing_price_details,
+            )
+            self._telemetry_log_event(
+                "Pair trading bar skipped due to missing price",
+                details=missing_price_details,
+                level="WARNING",
+                tone="warning",
+                phase=self._PHASE_SIGNAL_GENERATION,
+            )
             self._emit_pair_event(
                 "pair.market_event.ignored",
                 level="WARNING",
@@ -431,6 +746,31 @@ class PairTradingStrategy(StrategyTemplate):
         self._telemetry_log_event("Pair trading bar received", details=bar_details)
 
         if self.symbol not in self._latest_bars or self.symbol2 not in self._latest_bars:
+            waiting_details = self._telemetry_details(interval=interval)
+            waiting_details.update(
+                {
+                    "received_symbol": symbol,
+                    "has_primary": self.symbol in self._latest_bars,
+                    "has_secondary": self.symbol2 in self._latest_bars,
+                    "primary_last_ts": self._latest_bars.get(self.symbol, {}).get("timestamp"),
+                    "secondary_last_ts": self._latest_bars.get(self.symbol2, {}).get("timestamp"),
+                }
+            )
+            self._telemetry_log_processing_step(
+                step="peer_bar_available",
+                metric=int(self.symbol2 in self._latest_bars) if symbol == self.symbol else int(self.symbol in self._latest_bars),
+                threshold=1,
+                comparison="peer leg ready",
+                passed=False,
+                stage=self._PHASE_SIGNAL_GENERATION,
+                details=waiting_details,
+            )
+            self._telemetry_log_event(
+                "Pair trading waiting for peer bar",
+                details=waiting_details,
+                tone="warning",
+                phase=self._PHASE_SIGNAL_GENERATION,
+            )
             self._emit_pair_event(
                 "pair.market_event.waiting_for_peer",
                 level="INFO",

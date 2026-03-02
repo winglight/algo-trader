@@ -170,3 +170,42 @@ def test_orders_manual_fill_triggers_manual_intervention_event() -> None:
     ]
     assert len(status_events) == 1
     assert status_events[0]["event"] == "strategy.intent.manual_intervention_detected"
+
+
+def test_risk_order_status_is_forwarded_to_risk_channel() -> None:
+    pubsub = _FakePubSub()
+    performance = _FakePerformanceService()
+    bridge = OrdersEventBridge(
+        pubsub=pubsub,  # type: ignore[arg-type]
+        performance_service=performance,  # type: ignore[arg-type]
+        status_channel="orders.status",
+        fill_channel="orders.fill",
+    )
+
+    async def _run() -> None:
+        await bridge._handle_status(
+            {
+                "id": "risk-1",
+                "symbol": "MNQ",
+                "side": "SELL",
+                "status": "Cancelled",
+                "order_source": "risk",
+                "rule_id": "Exit Rule: Fixed Rr",
+                "timestamp": "2026-02-10T06:30:53+00:00",
+            }
+        )
+
+    asyncio.run(_run())
+
+    risk_status_events = [
+        message
+        for channel, message in pubsub.published
+        if channel == "risk.status"
+    ]
+    assert len(risk_status_events) == 1
+    payload = risk_status_events[0]
+    assert payload["event"] == "risk.order.status"
+    assert payload["order_source"] == "risk"
+    assert payload["rule_id"] == "Exit Rule: Fixed Rr"
+    assert "strategy_id" not in payload
+    assert "strategy" not in payload

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from src.orders.models import OrderSource
+from src.common.orders import OrderSide
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
+from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 
 
 class _DummyOrdersClient:
@@ -128,3 +132,39 @@ async def test_target_position_intent_reduces_position_to_aggregate_target() -> 
     assert orders.submissions[0].quantity == 2.0
     summary = await service.exit_engine_summary(symbol="MES", limit=20)
     assert summary["items"][0]["runtime"]["aggregated_target_position"] == 1.0
+
+
+def test_strategy_exit_submission_uses_rule_id_not_strategy_name() -> None:
+    service = RiskService(RiskServiceSettings())
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mes:strategy_exit:1",
+            symbol="MES",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"fixed_rr"}',
+        )
+    )
+
+    event = RiskEvent(
+        rule_id="mes:strategy_exit:1",
+        symbol="MES",
+        message="Take profit threshold reached",
+        level=RiskEventLevel.WARNING,
+        created_at=datetime.now(timezone.utc),
+    )
+    action = RiskAction(
+        action=RiskActionType.CLOSE_POSITION,
+        symbol="MES",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        description="Close position from exit rule",
+    )
+
+    submission = service._build_order_submission(event, action)
+
+    assert submission is not None
+    assert submission.order_source is OrderSource.RISK
+    assert submission.strategy is None
+    assert submission.strategy_name is None
+    assert submission.rule_id == "Exit Rule: Fixed Rr"

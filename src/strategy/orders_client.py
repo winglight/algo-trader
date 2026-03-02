@@ -2203,6 +2203,11 @@ class OrdersEventBridge:
             info["symbol"] = str(payload.get("symbol"))
         if payload.get("order_source"):
             info["order_source"] = str(payload.get("order_source"))
+        rule_id_value = payload.get("rule_id")
+        if rule_id_value is None:
+            rule_id_value = _get_metadata_value(payload, "rule_id")
+        if rule_id_value is not None:
+            info["rule_id"] = str(rule_id_value)
         invoker_type = payload.get("invoker_type")
         if invoker_type is None:
             invoker_type = _get_metadata_value(payload, "invoker_type")
@@ -2227,6 +2232,26 @@ class OrdersEventBridge:
         rejection_reason = payload.get("rejection_reason")
         if rejection_reason or status_token in {"rejected", "inactive", "cancelled"}:
             try:
+                source_value = payload.get("order_source")
+                if source_value is None:
+                    source_value = info.get("order_source")
+                if source_value is None:
+                    source_value = _get_metadata_value(payload, "order_source")
+                source_token = (
+                    str(source_value).strip().lower()
+                    if isinstance(source_value, str)
+                    else None
+                )
+                rule_id = payload.get("rule_id")
+                if rule_id is None:
+                    rule_id = info.get("rule_id")
+                if rule_id is None:
+                    rule_id = _get_metadata_value(payload, "rule_id")
+                event_channel = (
+                    "risk.status"
+                    if source_token == OrderSource.RISK.value
+                    else "strategy.status"
+                )
                 strategy_ref = (
                     record_identifier
                     or identifier
@@ -2234,9 +2259,11 @@ class OrdersEventBridge:
                     or strategy_name
                 )
                 failure_payload = {
-                    "event": "strategy.order.status",
-                    "strategy": strategy_name,
-                    "strategy_id": strategy_ref,
+                    "event": (
+                        "risk.order.status"
+                        if event_channel == "risk.status"
+                        else "strategy.order.status"
+                    ),
                     "symbol": payload.get("symbol"),
                     "side": payload.get("side"),
                     "order_id": payload.get("id"),
@@ -2244,9 +2271,14 @@ class OrdersEventBridge:
                     "signal_id": signal_id,
                     "status": payload.get("status"),
                     "rejection_reason": rejection_reason,
+                    "order_source": source_token,
+                    "rule_id": rule_id,
                     "timestamp": payload.get("timestamp") or datetime.now(timezone.utc).isoformat(),
                 }
-                await self._pubsub.publish(self._channel("strategy.status"), failure_payload)
+                if event_channel == "strategy.status":
+                    failure_payload["strategy"] = strategy_name
+                    failure_payload["strategy_id"] = strategy_ref
+                await self._pubsub.publish(self._channel(event_channel), failure_payload)
             except Exception:
                 LOGGER.debug("Failed to publish order status update", exc_info=True)
             await self._record_news_trade_execution_status(
