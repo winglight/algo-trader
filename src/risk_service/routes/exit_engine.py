@@ -536,6 +536,11 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         if existing is not None
         else f"{symbol}:strategy_exit:{int(datetime.now(timezone.utc).timestamp() * 1000)}"
     )
+    notes_config = dict(resolved)
+    if payload.stop_loss_mode in (None, "inherit"):
+        notes_config["stop_loss_mode"] = "inherit"
+    if payload.take_profit_mode in (None, "inherit"):
+        notes_config["take_profit_mode"] = "inherit"
     rule = RiskRule(
         id=rule_id,
         db_id=existing.db_id if existing is not None else None,
@@ -549,7 +554,7 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         stop_loss_offset=resolved.get("stop_loss_offset"),
         take_profit_offset=resolved.get("take_profit_offset"),
         rule_type=(payload.rule_type or "strategy_exit"),
-        notes=_build_notes_from_config(resolved, user_notes=payload.notes),
+        notes=_build_notes_from_config(notes_config, user_notes=payload.notes),
     )
     try:
         stored = await service.upsert_rule(rule)
