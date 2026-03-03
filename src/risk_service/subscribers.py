@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from typing import Iterable, Mapping, Sequence
 
 from src.redis_client.pubsub import PubSubChannel
@@ -167,6 +168,32 @@ class RiskDataMonitor:
         daily_atr = position.daily_atr
         if daily_atr is None and price is not None:
             daily_atr = price.daily_atr
+        if (
+            market_price is not None
+            and position.price_scale is not None
+            and position.price_scale > 0
+            and math.isfinite(position.avg_cost)
+            and math.isfinite(market_price)
+        ):
+            scale = float(position.price_scale)
+            candidates = [(1.0, market_price)]
+            scaled_price = market_price * scale
+            if math.isfinite(scaled_price):
+                candidates.append((scale, scaled_price))
+            inverse_scale = 1.0 / scale if scale > 0 else None
+            if inverse_scale is not None:
+                inverse_price = market_price * inverse_scale
+                if math.isfinite(inverse_price):
+                    candidates.append((inverse_scale, inverse_price))
+            raw_distance = abs(market_price - position.avg_cost)
+            best_factor, best_price = min(
+                candidates, key=lambda item: abs(item[1] - position.avg_cost)
+            )
+            best_distance = abs(best_price - position.avg_cost)
+            if best_factor != 1.0 and (raw_distance <= 0 or best_distance < raw_distance * 0.5):
+                market_price = best_price
+                if daily_atr is not None and math.isfinite(daily_atr):
+                    daily_atr = daily_atr * best_factor
         session_progress = position.session_progress
         if session_progress is None and price is not None:
             session_progress = price.session_progress
