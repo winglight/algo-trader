@@ -378,13 +378,23 @@ class GlobalRiskRuntime:
             return
             
         side = "SELL" if qty_val > 0 else "BUY"
+        entry_price_hint = None
+        avg_cost = pos.get("avg_cost") or pos.get("avgCost")
+        try:
+            entry_price_hint = float(avg_cost) if avg_cost is not None else None
+        except (TypeError, ValueError):
+            entry_price_hint = None
+        metadata = {"close_position": True}
+        if entry_price_hint is not None:
+            metadata["entry_price_hint"] = entry_price_hint
         order = {
             "symbol": symbol,
             "side": side,
             "quantity": abs(qty_val),
             "order_type": "MARKET",
             "reason": reason,
-            "notes": f"Force close by risk service: {reason}"
+            "notes": f"Force close by risk service: {reason}",
+            "metadata": metadata,
         }
         try:
             await self._orders_client.submit_order(order)

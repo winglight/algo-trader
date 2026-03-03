@@ -592,6 +592,13 @@ class OrderExecutionService:
             flag = _boolish(container.get("close_position"))
             if flag is not None:
                 return flag
+            reduce_flag = _boolish(
+                container.get("reduce_only")
+                if "reduce_only" in container
+                else container.get("reduceOnly")
+            )
+            if reduce_flag is not None:
+                return reduce_flag
         return False
 
     def _extract_entry_price_hint(self, order: OrderRecord, update: TradeUpdate) -> float | None:
