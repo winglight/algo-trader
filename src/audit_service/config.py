@@ -22,6 +22,8 @@ class AuditServiceSettings:
     collector_timeout_seconds: float = 2.0
     api_service_url: str | None = None
     api_timeout_seconds: float = 2.0
+    api_auth_token: str | None = None
+    llm_api_timeout_seconds: float = 120.0
     orders_service_url: str | None = None
     account_service_url: str | None = None
 
@@ -66,6 +68,11 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         or env_map.get("API_SERVICE_URL")
         or ""
     ).strip()
+    api_auth_token = (
+        env_map.get("AUDIT_API_AUTH_TOKEN")
+        or env_map.get("API_AUTH_TOKEN")
+        or ""
+    ).strip()
     orders_service_url = (
         env_map.get("AUDIT_ORDERS_SERVICE_URL")
         or env_map.get("ORDERS_SERVICE_URL")
@@ -101,6 +108,11 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         api_timeout_seconds=_coerce_float(
             env_map.get("AUDIT_API_TIMEOUT_SECONDS"),
             defaults.api_timeout_seconds,
+        ),
+        api_auth_token=api_auth_token or None,
+        llm_api_timeout_seconds=_coerce_float(
+            env_map.get("AUDIT_LLM_API_TIMEOUT_SECONDS"),
+            defaults.llm_api_timeout_seconds,
         ),
         orders_service_url=orders_service_url or None,
         account_service_url=account_service_url or None,
