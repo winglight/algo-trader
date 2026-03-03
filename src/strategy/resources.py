@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import copy
 import inspect
+import json
 import logging
 import re
 import time
@@ -6874,8 +6875,24 @@ class StrategyServiceResources:
         notes = None
         try:
             mode_value = getattr(result, "mode", None)
-            mode_label = str(getattr(mode_value, "value", mode_value or "")).upper() if mode_value else "FIXED_RR"
-            notes = "固定RR" if mode_label == "FIXED_RR" else mode_label
+            mode_label = str(getattr(mode_value, "value", mode_value or "")).strip().lower() if mode_value else "fixed_rr"
+            strategy_identifier = str(identifier)
+            strategy_name = (
+                str(getattr(strategy, "name", "")).strip() or strategy_identifier
+            )
+            exit_note_payload: dict[str, Any] = {
+                "strategy_id": strategy_identifier,
+                "strategy_name": strategy_name,
+                "metrics_owner_id": strategy_identifier,
+                "exit_mode": mode_label or "fixed_rr",
+            }
+            if normalised_stop_offset is not None:
+                exit_note_payload["stop_loss_mode"] = "offset"
+                exit_note_payload["stop_loss_offset"] = float(normalised_stop_offset)
+            if normalised_take_offset is not None:
+                exit_note_payload["take_profit_mode"] = "offset"
+                exit_note_payload["take_profit_offset"] = float(normalised_take_offset)
+            notes = f"exit_config: {json.dumps(exit_note_payload, ensure_ascii=True)}"
         except Exception:
             notes = None
         try:

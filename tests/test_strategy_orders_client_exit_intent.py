@@ -59,6 +59,9 @@ async def test_exit_intent_delegates_to_risk_without_direct_submit() -> None:
     assert len(delegated_payloads) == 1
     assert delegated_payloads[0]["symbol"] == "MES"
     assert delegated_payloads[0]["action"] == "reverse_signal"
+    assert delegated_payloads[0]["metadata"]["origin_strategy_id"] == "dom1"
+    assert delegated_payloads[0]["metadata"]["origin_strategy_name"] == "dom1"
+    assert delegated_payloads[0]["metadata"]["origin_metrics_owner_id"] == "dom1"
     assert client.calls == []
 
 
@@ -101,7 +104,7 @@ async def test_exit_intent_delegates_even_when_strategy_flag_is_disabled() -> No
 
 
 @pytest.mark.asyncio
-async def test_exit_intent_falls_back_to_direct_submit_when_delegate_fails() -> None:
+async def test_exit_intent_is_rejected_when_delegate_fails() -> None:
     strategy = _DummyStrategy(name="dom1")
 
     async def _recorder(_payload):
@@ -132,7 +135,37 @@ async def test_exit_intent_falls_back_to_direct_submit_when_delegate_fails() -> 
         ],
     )
 
-    assert len(client.calls) == 1
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_exit_intent_is_rejected_when_recorder_is_unavailable() -> None:
+    strategy = _DummyStrategy(name="dom1")
+    client = _DummyClient()
+
+    async def _position_provider(_strategy_key, _symbol):
+        return 1.0
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        position_provider=_position_provider,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MES",
+                "side": "SELL",
+                "quantity": 1,
+                "type": "MARKET",
+                "metadata": {"close_position": True, "exit_intent": "reverse_signal"},
+                "reason": "reverse_signal",
+            }
+        ],
+    )
+
+    assert client.calls == []
 
 
 @pytest.mark.asyncio
@@ -145,8 +178,9 @@ async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
     executor = StrategyOrderExecutor(
         _DummyClient(),  # type: ignore[arg-type]
         position_provider=_position_provider,
-        exit_cooldown_seconds=30.0,
     )
+    executor._exit_cooldown_seconds = 30.0  # type: ignore[attr-defined]
+    executor._reverse_signal_exit_cooldown_seconds = 180.0  # type: ignore[attr-defined]
     seen: dict[str, float] = {}
 
     async def _capture_cooldown(*, strategy_id, symbol, cooldown_seconds=None):

@@ -604,6 +604,13 @@ class RiskService:
         return default
 
     @staticmethod
+    def _to_text(value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @staticmethod
     def _is_reverse_signal_action(action: str) -> bool:
         token = (action or "").strip().lower()
         return token in {"reverse_signal", "reverse", "flip", "opposite_signal"}
@@ -1040,6 +1047,46 @@ class RiskService:
                     "intent_quantity": reduce_quantity,
                     "reverse_signal_policy": policy,
                     "signal_family": signal_family or "unknown",
+                    "origin_strategy_id": (
+                        self._to_text(
+                            (
+                                metadata_mapping.get("origin_strategy_id")
+                                if metadata_mapping is not None
+                                else None
+                            )
+                        )
+                        or self._to_text(strategy_id)
+                    ),
+                    "origin_strategy_name": self._to_text(
+                        (
+                            metadata_mapping.get("origin_strategy_name")
+                            if metadata_mapping is not None
+                            else None
+                        )
+                        or (
+                            metadata_mapping.get("strategy_name")
+                            if metadata_mapping is not None
+                            else None
+                        )
+                    ),
+                    "origin_metrics_owner_id": self._to_text(
+                        (
+                            metadata_mapping.get("origin_metrics_owner_id")
+                            if metadata_mapping is not None
+                            else None
+                        )
+                        or (
+                            metadata_mapping.get("metrics_owner_id")
+                            if metadata_mapping is not None
+                            else None
+                        )
+                        or (
+                            metadata_mapping.get("origin_strategy_id")
+                            if metadata_mapping is not None
+                            else None
+                        )
+                        or self._to_text(strategy_id)
+                    ),
                 },
                 actions=(
                     RiskAction(
@@ -2589,6 +2636,31 @@ class RiskService:
         notes = " | ".join(note_parts) if note_parts else None
 
         extra_kwargs: dict[str, object] = {}
+        strategy_id: str | None = None
+        strategy_name: str | None = None
+        metrics_owner_id: str | None = None
+        if rule is not None and (rule.rule_type or "").strip().lower() == "strategy_exit":
+            config = self._extract_exit_config_from_notes(rule.notes)
+            strategy_id = self._to_text(config.get("strategy_id"))
+            strategy_name = self._to_text(config.get("strategy_name"))
+            metrics_owner_id = self._to_text(config.get("metrics_owner_id")) or strategy_id
+            if strategy_id is None:
+                strategy_id = self._strategy_id_from_rule(rule.id)
+                metrics_owner_id = metrics_owner_id or strategy_id
+        elif event.rule_id.startswith("intent:"):
+            metrics = event.metrics or {}
+            strategy_id = self._to_text(metrics.get("origin_strategy_id"))
+            strategy_name = self._to_text(metrics.get("origin_strategy_name"))
+            metrics_owner_id = (
+                self._to_text(metrics.get("origin_metrics_owner_id"))
+                or strategy_id
+            )
+        if strategy_id:
+            extra_kwargs["strategy"] = strategy_id
+        if strategy_name:
+            extra_kwargs["strategy_name"] = strategy_name
+        if metrics_owner_id:
+            extra_kwargs["metrics_owner_id"] = metrics_owner_id
         if position is not None:
             if position.account:
                 extra_kwargs["account"] = position.account
@@ -2710,6 +2782,19 @@ class RiskService:
             if cleaned:
                 return f"{cleaned.title()} Risk Rule"
         return f"Risk Rule {rule.id}"
+
+    @staticmethod
+    def _strategy_id_from_rule(rule_id: str | None) -> str | None:
+        text = str(rule_id or "").strip()
+        if not text:
+            return None
+        if not text.endswith(":fixed-exit"):
+            return None
+        prefix = text[: -len(":fixed-exit")]
+        if ":" not in prefix:
+            return None
+        candidate = prefix.split(":", 1)[0].strip()
+        return candidate or None
 
     async def _process_order_queue(self, client: OrdersClient) -> None:
         async with self._order_queue_lock:
