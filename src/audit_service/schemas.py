@@ -140,6 +140,10 @@ class AuditAiReportsResponse(BaseModel):
     total: int
 
 
+class AuditAiReportDeleteResponse(BaseModel):
+    deleted: bool
+
+
 class AuditAiPromptTemplate(BaseModel):
     id: str
     name: str
