@@ -1833,11 +1833,28 @@ class RiskService:
             atr_params = rule.atr_params
             if isinstance(atr_params, Mapping):
                 timeframe = atr_params.get("timeframe") or atr_params.get("bar_timeframe")
+            if timeframe is None and self._rule_requires_daily_atr(rule):
+                timeframe = "1d"
             timeframe = self._normalize_timeframe(timeframe)
             key = (symbol, timeframe)
             bucket = targets.setdefault(key, set())
             bucket.add(rule.id)
         return targets
+
+    def _rule_requires_daily_atr(self, rule: RiskRule) -> bool:
+        if (rule.rule_type or "").strip().lower() != "strategy_exit":
+            return False
+        config = self._extract_exit_config_from_notes(rule.notes)
+        modes = (
+            config.get("exit_mode"),
+            config.get("stop_loss_mode"),
+            config.get("take_profit_mode"),
+        )
+        return any(
+            str(mode).strip().lower() in {"atr", "trailing_atr"}
+            for mode in modes
+            if mode is not None
+        )
 
     def _update_subscription_cache(
         self,
@@ -1941,6 +1958,9 @@ class RiskService:
             }
             if not stream_keys:
                 stream_keys = {"ticker"}
+            if timeframe is not None:
+                stream_keys.add("bar")
+                stream_keys.add("ticker")
             rule_ids = desired[(symbol, timeframe)]
             key = (symbol, timeframe)
             try:

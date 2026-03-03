@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+import math
 from typing import Iterable, Mapping
 
 from src.common.pricing_defaults import (
@@ -101,6 +102,7 @@ class RiskStateStore:
         self._position_epsilon = max(position_epsilon, 0.0)
         self._positions: dict[str, PositionState] = {}
         self._prices: dict[str, PriceState] = {}
+        self._daily_bars: dict[str, list[dict[str, float | datetime | None]]] = {}
 
     async def update_positions(self, payload: Mapping[str, object]) -> tuple[PositionState, ...]:
         """Update the cached positions from an account service payload."""
@@ -109,49 +111,53 @@ class RiskStateStore:
         if not isinstance(positions_field, Iterable):
             return tuple()
         timestamp = _parse_datetime(payload.get("updated_at"))
-        updated: dict[str, PositionState] = {}
-        for item in positions_field:
-            if not isinstance(item, Mapping):
-                continue
-            symbol = item.get("symbol")
-            if not symbol:
-                continue
-            quantity = _coerce_float(item.get("position"))
-            avg_cost_raw = _coerce_float(item.get("avg_cost")) or 0.0
-            if quantity is None or abs(quantity) < self._position_epsilon:
-                continue
-            sec_type = _coerce_str(item.get("sec_type"))
-            normalization = self._resolve_normalization_context(symbol, sec_type, item)
-            avg_cost_value = _apply_normalization(avg_cost_raw, normalization)
-            avg_cost = avg_cost_value if avg_cost_value is not None else 0.0
-            state = PositionState(
-                symbol=str(symbol),
-                quantity=quantity,
-                avg_cost=avg_cost,
-                account=_coerce_str(item.get("account")),
-                sec_type=sec_type,
-                exchange=_coerce_str(item.get("exchange")),
-                currency=_coerce_str(item.get("currency")),
-                updated_at=timestamp,
-                price_scale=normalization.context.scale,
-                price_scale_source=normalization.context.source,
-                adx=_coerce_float(item.get("adx")),
-                atr_ratio=_coerce_float(item.get("atr_ratio")),
-                bullish_fractal_count=_coerce_int(
-                    item.get("bullish_fractals") or item.get("bullishFractals")
-                ),
-                bearish_fractal_count=_coerce_int(
-                    item.get("bearish_fractals") or item.get("bearishFractals")
-                ),
-                daily_atr=_coerce_float(
-                    item.get("daily_atr") or item.get("dailyAtr")
-                ),
-                session_progress=_coerce_float(
-                    item.get("session_progress") or item.get("sessionProgress")
-                ),
-            )
-            updated[state.symbol] = state
         async with self._lock:
+            existing_positions = self._positions
+            updated: dict[str, PositionState] = {}
+            for item in positions_field:
+                if not isinstance(item, Mapping):
+                    continue
+                symbol = item.get("symbol")
+                if not symbol:
+                    continue
+                quantity = _coerce_float(item.get("position"))
+                avg_cost_raw = _coerce_float(item.get("avg_cost")) or 0.0
+                if quantity is None or abs(quantity) < self._position_epsilon:
+                    continue
+                symbol_text = str(symbol)
+                sec_type = _coerce_str(item.get("sec_type"))
+                normalization = self._resolve_normalization_context(symbol_text, sec_type, item)
+                avg_cost_value = _apply_normalization(avg_cost_raw, normalization)
+                avg_cost = avg_cost_value if avg_cost_value is not None else 0.0
+                existing = existing_positions.get(symbol_text)
+                daily_atr = _coerce_float(item.get("daily_atr") or item.get("dailyAtr"))
+                if daily_atr is None and existing is not None:
+                    daily_atr = existing.daily_atr
+                state = PositionState(
+                    symbol=symbol_text,
+                    quantity=quantity,
+                    avg_cost=avg_cost,
+                    account=_coerce_str(item.get("account")),
+                    sec_type=sec_type,
+                    exchange=_coerce_str(item.get("exchange")),
+                    currency=_coerce_str(item.get("currency")),
+                    updated_at=timestamp,
+                    price_scale=normalization.context.scale,
+                    price_scale_source=normalization.context.source,
+                    adx=_coerce_float(item.get("adx")),
+                    atr_ratio=_coerce_float(item.get("atr_ratio")),
+                    bullish_fractal_count=_coerce_int(
+                        item.get("bullish_fractals") or item.get("bullishFractals")
+                    ),
+                    bearish_fractal_count=_coerce_int(
+                        item.get("bearish_fractals") or item.get("bearishFractals")
+                    ),
+                    daily_atr=daily_atr,
+                    session_progress=_coerce_float(
+                        item.get("session_progress") or item.get("sessionProgress")
+                    ),
+                )
+                updated[state.symbol] = state
             self._positions = updated
         return tuple(updated.values())
 
@@ -164,6 +170,7 @@ class RiskStateStore:
 
         sec_type = _coerce_str(payload.get("sec_type"))
         normalization = self._resolve_normalization_context(symbol, sec_type, payload)
+        incoming_daily_atr = _coerce_float(payload.get("daily_atr") or payload.get("dailyAtr"))
         price = PriceState(
             symbol=symbol,
             bid=_normalize_price(payload.get("bid"), normalization),
@@ -174,16 +181,89 @@ class RiskStateStore:
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
             timestamp=_parse_datetime(payload.get("timestamp")),
-            daily_atr=_coerce_float(
-                payload.get("daily_atr") or payload.get("dailyAtr")
-            ),
+            daily_atr=incoming_daily_atr,
             session_progress=_coerce_float(
                 payload.get("session_progress") or payload.get("sessionProgress")
             ),
         )
         async with self._lock:
+            existing = self._prices.get(symbol)
+            if price.daily_atr is None and existing is not None:
+                price.daily_atr = existing.daily_atr
             self._prices[symbol] = price
         return price
+
+    async def update_daily_atr_from_bars(
+        self,
+        symbol: str,
+        bars: Iterable[Mapping[str, object]],
+        *,
+        lookback: int = 14,
+    ) -> float | None:
+        """Update cached ATR from bar payloads for *symbol* and return the latest value."""
+
+        normalized_symbol = _coerce_str(symbol)
+        if normalized_symbol is None:
+            return None
+        clean_bars: list[dict[str, float | datetime | None]] = []
+        for item in bars:
+            if not isinstance(item, Mapping):
+                continue
+            high = _coerce_float(item.get("high"))
+            low = _coerce_float(item.get("low"))
+            close = _coerce_float(item.get("close"))
+            if not (
+                high is not None
+                and low is not None
+                and close is not None
+                and math.isfinite(high)
+                and math.isfinite(low)
+                and math.isfinite(close)
+            ):
+                continue
+            clean_bars.append(
+                {
+                    "timestamp": _parse_datetime(item.get("timestamp") or item.get("end")),
+                    "high": high,
+                    "low": low,
+                    "close": close,
+                }
+            )
+        if not clean_bars:
+            return None
+
+        history_limit = max(2, int(lookback) + 1)
+        async with self._lock:
+            history = list(self._daily_bars.get(normalized_symbol, ()))
+            for bar in clean_bars:
+                timestamp = bar.get("timestamp")
+                if timestamp is not None:
+                    replaced = False
+                    for index, existing in enumerate(history):
+                        if existing.get("timestamp") == timestamp:
+                            history[index] = bar
+                            replaced = True
+                            break
+                    if not replaced:
+                        history.append(bar)
+                else:
+                    history.append(bar)
+            history.sort(
+                key=lambda item: _timestamp_sort_key(item.get("timestamp"))
+            )
+            if len(history) > history_limit:
+                history = history[-history_limit:]
+            self._daily_bars[normalized_symbol] = history
+            daily_atr = _calculate_atr(history, lookback)
+            if daily_atr is None:
+                return None
+            price = self._prices.get(normalized_symbol)
+            if price is not None:
+                price.daily_atr = daily_atr
+            position = self._positions.get(normalized_symbol)
+            if position is not None:
+                position.daily_atr = daily_atr
+            return daily_atr
 
     async def get_position(self, symbol: str) -> PositionState | None:
         async with self._lock:
@@ -317,3 +397,50 @@ def _coerce_bool(value: object) -> bool | None:
         if token in {"0", "false", "no", "off"}:
             return False
     return None
+
+
+def _calculate_atr(
+    bars: Iterable[Mapping[str, float | datetime | None]],
+    lookback: int,
+) -> float | None:
+    clean: list[tuple[float, float, float]] = []
+    for item in bars:
+        high = item.get("high")
+        low = item.get("low")
+        close = item.get("close")
+        if not (
+            isinstance(high, (int, float))
+            and isinstance(low, (int, float))
+            and isinstance(close, (int, float))
+        ):
+            continue
+        if not (math.isfinite(high) and math.isfinite(low) and math.isfinite(close)):
+            continue
+        clean.append((float(high), float(low), float(close)))
+    if len(clean) < 2:
+        return None
+    window = max(1, min(int(lookback), len(clean) - 1))
+    true_ranges: list[float] = []
+    for index in range(1, len(clean)):
+        high, low, _close = clean[index]
+        previous_close = clean[index - 1][2]
+        true_ranges.append(
+            max(
+                high - low,
+                abs(high - previous_close),
+                abs(low - previous_close),
+            )
+        )
+    if not true_ranges:
+        return None
+    sample = true_ranges[-window:]
+    return sum(sample) / len(sample)
+
+
+def _timestamp_sort_key(value: object) -> float:
+    if isinstance(value, datetime):
+        try:
+            return float(value.timestamp())
+        except (OverflowError, OSError, ValueError):
+            return float("-inf")
+    return float("-inf")

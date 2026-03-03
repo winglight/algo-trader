@@ -55,10 +55,22 @@ class RiskDataMonitor:
             self._settings.account_channel_prefix,
             self._settings.account_positions_channel,
         )
+        bar_channel = _full_channel(
+            self._settings.market_data_channel_prefix,
+            self._settings.market_data_bar_channel,
+        )
         if ticker_channel:
             self._tasks.append(
                 asyncio.create_task(
                     self._consume_prices(ticker_channel), name="risk-price-subscriber"
+                )
+            )
+        if bar_channel and not any(char in bar_channel for char in ("*", "?")) and not bar_channel.endswith("-*"):
+            bar_channel = f"{bar_channel}-*"
+        if bar_channel:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._consume_bars(bar_channel), name="risk-bar-subscriber"
                 )
             )
         if positions_channel:
@@ -140,6 +152,36 @@ class RiskDataMonitor:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Position subscription task failed for channel %s", channel)
+
+    async def _consume_bars(self, channel: str) -> None:
+        try:
+            async for payload in await self._pubsub.listen(channel):
+                if not isinstance(payload, Mapping):
+                    LOGGER.debug("Ignoring non-mapping bar payload on %s: %s", channel, payload)
+                    continue
+                try:
+                    symbol = await self._update_daily_atr(payload)
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.exception(
+                        "Failed to update ATR cache from %s for payload: %s",
+                        channel,
+                        payload,
+                    )
+                    continue
+                if not symbol:
+                    continue
+                price = await self._state.get_price(symbol)
+                if price is not None:
+                    await self._evaluate_price(price)
+                else:
+                    position = await self._state.get_position(symbol)
+                    if position is not None:
+                        await self._evaluate_position(position, None)
+                await self._service.publish_exit_summary_snapshot()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - unexpected runtime failure
+            LOGGER.exception("Bar subscription task failed for channel %s", channel)
 
     async def _evaluate_price(self, price: PriceState) -> None:
         position = await self._state.get_position(price.symbol)
@@ -239,6 +281,34 @@ class RiskDataMonitor:
 
         return self._service.engine.list_rules()
 
+    async def _update_daily_atr(self, payload: Mapping[str, object]) -> str | None:
+        interval = _normalize_interval_token(
+            payload.get("timeframe")
+            or payload.get("interval")
+            or payload.get("bar_timeframe")
+            or payload.get("bar_interval")
+        )
+        if interval != "1d":
+            return None
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        if not symbol:
+            return None
+        bars: list[Mapping[str, object]] = []
+        single_bar = payload.get("bar")
+        if isinstance(single_bar, Mapping):
+            bars.append(single_bar)
+        bar_items = payload.get("bars")
+        if isinstance(bar_items, Iterable) and not isinstance(bar_items, (str, bytes)):
+            for item in bar_items:
+                if isinstance(item, Mapping):
+                    bars.append(item)
+        if not bars:
+            return None
+        atr = await self._state.update_daily_atr_from_bars(symbol, bars)
+        if atr is None:
+            return None
+        return symbol
+
 
 def _full_channel(prefix: str, name: str) -> str:
     return f"{prefix or ''}{name}" if name else ""
@@ -263,3 +333,14 @@ def _extract_flat_position_symbols(payload: Mapping[str, object]) -> set[str]:
         if abs(quantity_value) < 1e-9:
             flat.add(str(symbol))
     return flat
+
+
+def _normalize_interval_token(value: object) -> str | None:
+    if value is None:
+        return None
+    token = str(value).strip().lower()
+    if not token:
+        return None
+    if token == "1mo":
+        return "1mo"
+    return token
