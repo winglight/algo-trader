@@ -290,20 +290,23 @@ class AuditRepository:
         to_time: datetime | None,
         strategy_id: str | None,
         max_events: int,
+        summary: str | None = None,
+        suggestions: list[str] | None = None,
     ) -> AuditAiReport:
         events = await self.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
         if len(events) > max_events:
             events = events[-max_events:]
         total_errors = sum(1 for item in events if item.level.lower() in {"error", "warn"})
         open_issues = len([issue for issue in await self.list_issues(status="open", severity=None, stage=None)])
-        summary, suggestions = format_ai_summary(
-            from_time=from_time,
-            to_time=to_time,
-            strategy_id=strategy_id,
-            total_events=len(events),
-            total_errors=total_errors,
-            open_issues=open_issues,
-        )
+        if not summary or suggestions is None:
+            summary, suggestions = format_ai_summary(
+                from_time=from_time,
+                to_time=to_time,
+                strategy_id=strategy_id,
+                total_events=len(events),
+                total_errors=total_errors,
+                open_issues=open_issues,
+            )
 
         report = AuditAiReport(
             id=f"report:{uuid.uuid4().hex[:12]}",

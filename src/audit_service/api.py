@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from collections import Counter, defaultdict
 from typing import Any, Mapping, Sequence
 from urllib import request as urllib_request
@@ -13,13 +13,18 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from src.config import load_project_env
+from src.llm import LlmLogEntry, LlmLogStore, LlmPromptTemplate, LlmPromptTemplateStore
 
-from .ai import AuditAiService
+from .ai import AUDIT_LLM_MODULE, AuditAiService
 from .repository import AuditRepository
 from .schemas import (
     AuditAiAnalyzeRequest,
     AuditAiReport,
     AuditAiReportsResponse,
+    AuditAiPromptTemplate,
+    AuditAiPromptTemplateListResponse,
+    AuditAiPromptTemplateUpdateRequest,
+    AuditAiLogsResponse,
     AuditFunnelResponse,
     AuditFunnelExplainResponse,
     AuditIngestRequest,
@@ -310,6 +315,48 @@ def _get_ai_service(request: Request) -> AuditAiService:
     if service is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Audit AI service unavailable")
     return service
+
+
+def _get_llm_template_store(request: Request) -> LlmPromptTemplateStore:
+    store = getattr(request.app.state, "llm_template_store", None)
+    if store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="LLM template store unavailable")
+    return store
+
+
+def _get_llm_log_store(request: Request) -> LlmLogStore:
+    store = getattr(request.app.state, "llm_log_store", None)
+    if store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="LLM log store unavailable")
+    return store
+
+
+def _serialize_llm_template(entry: LlmPromptTemplate) -> AuditAiPromptTemplate:
+    return AuditAiPromptTemplate(
+        id=entry.id,
+        name=entry.name,
+        template=entry.template,
+        description=entry.description,
+        output_schema_hint=entry.output_schema_hint,
+        enabled=bool(entry.enabled),
+        updated_at=entry.updated_at,
+    )
+
+
+def _serialize_llm_log(entry: LlmLogEntry) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "timestamp": entry.timestamp.isoformat(),
+        "module": entry.module,
+        "template_id": entry.template_id,
+        "status": entry.status,
+        "duration_ms": entry.duration_ms,
+        "request_payload": entry.request_payload,
+        "response_payload": entry.response_payload,
+        "error": entry.error,
+        "model": entry.model,
+        "request_id": entry.request_id,
+    }
 
 
 def _state_service_url(request: Request, attr_name: str, fallback: str) -> str:
@@ -1282,6 +1329,7 @@ async def analyze(payload: AuditAiAnalyzeRequest, request: Request) -> AuditAiRe
         from_time=payload.from_time,
         to_time=payload.to_time,
         strategy_id=payload.strategy_id,
+        prompt_id=payload.prompt_id,
     )
 
 
@@ -1290,6 +1338,70 @@ async def list_reports(request: Request) -> AuditAiReportsResponse:
     repository = _get_repository(request)
     items = await repository.list_reports()
     return AuditAiReportsResponse(items=items, total=len(items))
+
+
+@router.get("/audit/ai/templates", response_model=AuditAiPromptTemplateListResponse)
+async def list_ai_templates(request: Request) -> AuditAiPromptTemplateListResponse:
+    store = _get_llm_template_store(request)
+    templates = [
+        entry for entry in store.list_templates() if entry.module == AUDIT_LLM_MODULE
+    ]
+    return AuditAiPromptTemplateListResponse(
+        templates=[_serialize_llm_template(entry) for entry in templates],
+        updated_at=store.updated_at,
+    )
+
+
+@router.put("/audit/ai/templates", response_model=AuditAiPromptTemplateListResponse)
+async def update_ai_templates(
+    payload: AuditAiPromptTemplateUpdateRequest,
+    request: Request,
+) -> AuditAiPromptTemplateListResponse:
+    store = _get_llm_template_store(request)
+    now = datetime.now(timezone.utc).isoformat()
+    existing = store.list_templates()
+    preserved = [item for item in existing if item.module != AUDIT_LLM_MODULE]
+    templates: list[LlmPromptTemplate] = []
+    for item in payload.templates:
+        template = LlmPromptTemplate(
+            id=item.id.strip(),
+            module=AUDIT_LLM_MODULE,
+            name=item.name.strip(),
+            template=item.template,
+            description=item.description,
+            output_schema_hint=item.output_schema_hint,
+            enabled=bool(item.enabled),
+            updated_at=item.updated_at or now,
+        )
+        templates.append(template)
+    saved, updated_at = await store.save_templates([*preserved, *templates])
+    filtered = [entry for entry in saved if entry.module == AUDIT_LLM_MODULE]
+    return AuditAiPromptTemplateListResponse(
+        templates=[_serialize_llm_template(entry) for entry in filtered],
+        updated_at=updated_at,
+    )
+
+
+@router.get("/audit/ai/logs", response_model=AuditAiLogsResponse)
+async def list_ai_logs(
+    request: Request,
+    limit: int = Query(30, ge=1, le=200),
+    day: date | None = Query(None),
+    template_id: str | None = Query(None),
+) -> AuditAiLogsResponse:
+    store = _get_llm_log_store(request)
+    selected_day = day or datetime.now().astimezone().date()
+    entries = store.fetch_recent(
+        limit=limit,
+        day=selected_day,
+        module=AUDIT_LLM_MODULE,
+        template_id=template_id,
+    )
+    return AuditAiLogsResponse(
+        items=[_serialize_llm_log(entry) for entry in entries],
+        total=len(entries),
+        day=selected_day.isoformat(),
+    )
 
 
 @router.get("/audit/collector/stats", response_model=AuditCollectorStatsResponse)
