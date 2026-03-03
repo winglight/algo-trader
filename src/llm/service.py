@@ -307,7 +307,8 @@ class LlmPromptTemplateStore:
     ) -> None:
         self._path = path
         self._repository = repository
-        self._templates: list[LlmPromptTemplate] = list(defaults or ())
+        self._defaults: list[LlmPromptTemplate] = list(defaults or ())
+        self._templates: list[LlmPromptTemplate] = list(self._defaults)
         self._updated_at: str | None = None
         self._loaded_from_file = False
         self._load_from_file()
@@ -324,7 +325,8 @@ class LlmPromptTemplateStore:
             return
         loaded = await self._repository.load()
         if loaded is not None and loaded[0]:
-            self._templates, self._updated_at = loaded
+            self._templates = self._merge_defaults(list(loaded[0]))
+            self._updated_at = loaded[1]
             self._loaded_from_file = False
             return
         if self._loaded_from_file and self._templates:
@@ -373,7 +375,8 @@ class LlmPromptTemplateStore:
         if self._repository is not None:
             loaded = await self._repository.load()
             if loaded is not None and loaded[0]:
-                self._templates, self._updated_at = loaded
+                self._templates = self._merge_defaults(list(loaded[0]))
+                self._updated_at = loaded[1]
                 self._loaded_from_file = False
                 return
         self._load_from_file()
@@ -386,6 +389,19 @@ class LlmPromptTemplateStore:
         }
         self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         self._loaded_from_file = True
+
+    def _merge_defaults(self, templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
+        merged = list(templates)
+        modules_with_enabled = {item.module for item in merged if item.enabled}
+        modules_with_any = {item.module for item in merged}
+        existing_keys = {(item.module, item.id) for item in merged}
+        for item in self._defaults:
+            if (
+                item.module not in modules_with_any
+                or item.module not in modules_with_enabled
+            ) and (item.module, item.id) not in existing_keys:
+                merged.append(item)
+        return merged
 
     def _load_from_file(self) -> None:
         if not self._path.exists():
@@ -404,7 +420,7 @@ class LlmPromptTemplateStore:
                 if candidate is not None:
                     loaded_templates.append(candidate)
         if loaded_templates:
-            self._templates = loaded_templates
+            self._templates = self._merge_defaults(loaded_templates)
             self._updated_at = _string_or_none(payload.get("updatedAt"))
             self._loaded_from_file = True
 
