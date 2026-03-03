@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any
+from typing import Any, Mapping
 
-from src.llm import LlmService
+import httpx
 
 from .repository import AuditRepository
 from .schemas import AuditAiReport, AuditIssue
@@ -17,13 +17,17 @@ class AuditAiService:
     def __init__(
         self,
         repository: AuditRepository,
-        llm_service: LlmService | None,
+        api_base_url: str | None,
+        api_auth_token: str | None,
         *,
         max_events: int = 5000,
+        timeout_seconds: float = 120.0,
     ) -> None:
         self._repository = repository
-        self._llm_service = llm_service
+        self._api_base_url = api_base_url
+        self._api_auth_token = api_auth_token
         self._max_events = max(100, int(max_events))
+        self._timeout_seconds = max(1.0, float(timeout_seconds))
 
     async def analyze(
         self,
@@ -33,8 +37,7 @@ class AuditAiService:
         strategy_id: str | None,
         prompt_id: str | None = None,
     ) -> AuditAiReport:
-        if self._llm_service is None:
-            raise RuntimeError("LLM service is unavailable")
+        target_url = self._resolve_llm_api_url()
         events = await self._repository.query_events(
             from_time=from_time, to_time=to_time, strategy_id=strategy_id
         )
@@ -50,14 +53,19 @@ class AuditAiService:
             strategy_id=strategy_id,
             total_errors=total_errors,
         )
-        result = await self._llm_service.run(
-            module=AUDIT_LLM_MODULE,
-            variables=variables,
-            template_id=prompt_id,
+        result_payload = await self._run_llm_request(
+            target_url,
+            {
+                "module": AUDIT_LLM_MODULE,
+                "template_id": prompt_id,
+                "variables": variables,
+            },
         )
-        if not result.ok:
-            raise RuntimeError(result.error or "LLM request failed")
-        llm_summary, llm_suggestions = self._extract_ai_result(result)
+        if not isinstance(result_payload, Mapping):
+            raise RuntimeError("LLM request returned invalid payload")
+        if not bool(result_payload.get("ok")):
+            raise RuntimeError(str(result_payload.get("error") or "LLM request failed"))
+        llm_summary, llm_suggestions = self._extract_ai_result(result_payload)
         if not llm_summary and not llm_suggestions:
             raise ValueError("LLM response is empty")
         return await self._repository.create_ai_report(
@@ -119,10 +127,10 @@ class AuditAiService:
             "issue_samples": issue_samples,
         }
 
-    def _extract_ai_result(self, result) -> tuple[str | None, list[str] | None]:
-        if not result.ok:
+    def _extract_ai_result(self, result: Mapping[str, Any]) -> tuple[str | None, list[str] | None]:
+        if not bool(result.get("ok")):
             return None, None
-        payload = result.json_payload
+        payload = result.get("json")
         summary: str | None = None
         suggestions: list[str] | None = None
         if isinstance(payload, dict):
@@ -134,6 +142,46 @@ class AuditAiService:
                 normalized = [str(item).strip() for item in raw_suggestions if str(item).strip()]
                 if normalized:
                     suggestions = normalized
-        if not summary and isinstance(result.text, str) and result.text.strip():
-            summary = result.text.strip()
+        text_value = result.get("text")
+        if not summary and isinstance(text_value, str) and text_value.strip():
+            summary = text_value.strip()
         return summary, suggestions
+
+    def _resolve_llm_api_url(self) -> str:
+        base = str(self._api_base_url or "").strip().rstrip("/")
+        if not base:
+            raise RuntimeError("LLM API base URL is not configured")
+        return f"{base}/llm/run"
+
+    async def _run_llm_request(self, url: str, payload: dict[str, Any]) -> Mapping[str, Any]:
+        headers: dict[str, str] = {}
+        authorization = self._resolve_authorization_header(self._api_auth_token)
+        if authorization:
+            headers["Authorization"] = authorization
+        async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
+            response = await client.post(url, json=payload, headers=headers or None)
+        if response.status_code >= 400:
+            detail = ""
+            try:
+                body = response.json()
+                if isinstance(body, Mapping):
+                    detail = str(body.get("detail") or body.get("error") or "").strip()
+            except Exception:
+                detail = ""
+            if not detail:
+                detail = response.text.strip()
+            raise RuntimeError(detail or f"LLM API request failed ({response.status_code})")
+        body = response.json()
+        if isinstance(body, Mapping):
+            return body
+        return {}
+
+    @staticmethod
+    def _resolve_authorization_header(token: str | None) -> str | None:
+        raw = str(token or "").strip()
+        if not raw:
+            return None
+        parts = raw.split(" ", 1)
+        if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+            return f"{parts[0].strip()} {parts[1].strip()}"
+        return f"Bearer {raw}"
