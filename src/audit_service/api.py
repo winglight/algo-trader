@@ -21,6 +21,7 @@ from .schemas import (
     AuditAiAnalyzeRequest,
     AuditAiReport,
     AuditAiReportsResponse,
+    AuditAiReportDeleteResponse,
     AuditAiPromptTemplate,
     AuditAiPromptTemplateListResponse,
     AuditAiPromptTemplateUpdateRequest,
@@ -1325,12 +1326,17 @@ async def list_events(
 @router.post("/audit/ai/analyze", response_model=AuditAiReport)
 async def analyze(payload: AuditAiAnalyzeRequest, request: Request) -> AuditAiReport:
     ai_service = _get_ai_service(request)
-    return await ai_service.analyze(
-        from_time=payload.from_time,
-        to_time=payload.to_time,
-        strategy_id=payload.strategy_id,
-        prompt_id=payload.prompt_id,
-    )
+    try:
+        return await ai_service.analyze(
+            from_time=payload.from_time,
+            to_time=payload.to_time,
+            strategy_id=payload.strategy_id,
+            prompt_id=payload.prompt_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/audit/ai/reports", response_model=AuditAiReportsResponse)
@@ -1338,6 +1344,15 @@ async def list_reports(request: Request) -> AuditAiReportsResponse:
     repository = _get_repository(request)
     items = await repository.list_reports()
     return AuditAiReportsResponse(items=items, total=len(items))
+
+
+@router.delete("/audit/ai/reports/{report_id}", response_model=AuditAiReportDeleteResponse)
+async def delete_report(report_id: str, request: Request) -> AuditAiReportDeleteResponse:
+    repository = _get_repository(request)
+    deleted = await repository.delete_report(report_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
+    return AuditAiReportDeleteResponse(deleted=True)
 
 
 @router.get("/audit/ai/templates", response_model=AuditAiPromptTemplateListResponse)

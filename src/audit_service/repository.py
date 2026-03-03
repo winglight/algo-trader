@@ -328,3 +328,9 @@ class AuditRepository:
             reports = list(self._reports)
         reports.sort(key=lambda item: item.created_at, reverse=True)
         return reports
+
+    async def delete_report(self, report_id: str) -> bool:
+        async with self._lock:
+            before = len(self._reports)
+            self._reports = [item for item in self._reports if item.id != report_id]
+            return len(self._reports) != before

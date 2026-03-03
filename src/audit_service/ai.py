@@ -7,7 +7,6 @@ from typing import Any
 
 from src.llm import LlmService
 
-from .analysis import format_ai_summary
 from .repository import AuditRepository
 from .schemas import AuditAiReport, AuditIssue
 
@@ -34,6 +33,8 @@ class AuditAiService:
         strategy_id: str | None,
         prompt_id: str | None = None,
     ) -> AuditAiReport:
+        if self._llm_service is None:
+            raise RuntimeError("LLM service is unavailable")
         events = await self._repository.query_events(
             from_time=from_time, to_time=to_time, strategy_id=strategy_id
         )
@@ -41,39 +42,31 @@ class AuditAiService:
             events = events[-self._max_events :]
         total_errors = sum(1 for item in events if item.level.lower() in {"error", "warn"})
         open_issues = await self._repository.list_issues(status="open", severity=None, stage=None)
-        summary, suggestions = format_ai_summary(
+        variables = self._build_variables(
+            events=events,
+            open_issues=open_issues,
             from_time=from_time,
             to_time=to_time,
             strategy_id=strategy_id,
-            total_events=len(events),
             total_errors=total_errors,
-            open_issues=len(open_issues),
         )
-        if self._llm_service is not None:
-            variables = self._build_variables(
-                events=events,
-                open_issues=open_issues,
-                from_time=from_time,
-                to_time=to_time,
-                strategy_id=strategy_id,
-                total_errors=total_errors,
-            )
-            result = await self._llm_service.run(
-                module=AUDIT_LLM_MODULE,
-                variables=variables,
-                template_id=prompt_id,
-            )
-            llm_summary, llm_suggestions = self._extract_ai_result(result)
-            if llm_summary or llm_suggestions:
-                summary = llm_summary or summary
-                suggestions = llm_suggestions or suggestions
+        result = await self._llm_service.run(
+            module=AUDIT_LLM_MODULE,
+            variables=variables,
+            template_id=prompt_id,
+        )
+        if not result.ok:
+            raise RuntimeError(result.error or "LLM request failed")
+        llm_summary, llm_suggestions = self._extract_ai_result(result)
+        if not llm_summary and not llm_suggestions:
+            raise ValueError("LLM response is empty")
         return await self._repository.create_ai_report(
             from_time=from_time,
             to_time=to_time,
             strategy_id=strategy_id,
             max_events=self._max_events,
-            summary=summary,
-            suggestions=suggestions,
+            summary=llm_summary,
+            suggestions=llm_suggestions or [],
         )
 
     def _build_variables(

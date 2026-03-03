@@ -260,11 +260,21 @@ class LlmProviderConfigStore:
             try:
                 self._updated_at = await self._repository.save(config)
                 self._loaded_from_file = False
+                self._persist_file()
                 return self._config, self._updated_at
             except Exception:
                 LOGGER.exception("Failed to persist LLM provider config")
         self._persist_file()
         return self._config, self._updated_at
+
+    async def refresh(self) -> None:
+        if self._repository is not None:
+            loaded = await self._repository.load()
+            if loaded is not None:
+                self._config, self._updated_at = loaded
+                self._loaded_from_file = False
+                return
+        self._load_from_file()
 
     def _persist_file(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -352,11 +362,21 @@ class LlmPromptTemplateStore:
             try:
                 self._updated_at = await self._repository.save(self._templates)
                 self._loaded_from_file = False
+                self._persist_file()
                 return self.list_templates(), self._updated_at
             except Exception:
                 LOGGER.exception("Failed to persist LLM prompt templates")
         self._persist_file()
         return self.list_templates(), self._updated_at
+
+    async def refresh(self) -> None:
+        if self._repository is not None:
+            loaded = await self._repository.load()
+            if loaded is not None and loaded[0]:
+                self._templates, self._updated_at = loaded
+                self._loaded_from_file = False
+                return
+        self._load_from_file()
 
     def _persist_file(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -504,6 +524,8 @@ class LlmService:
         template_id: str | None = None,
         request_id: str | None = None,
     ) -> LlmRunResult:
+        await self._config_store.refresh()
+        await self._template_store.refresh()
         config = self._config_store.get_config()
         if not config.url:
             return LlmRunResult(
