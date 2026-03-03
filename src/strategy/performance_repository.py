@@ -80,6 +80,23 @@ def _load_json(value: Any) -> Any:
         return None
 
 
+def _normalise_identifier(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _coerce_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number else None
+
+
 @dataclass(slots=True)
 class FillQueryResult:
     """Collection of fills retrieved for a strategy/period combination."""
@@ -114,8 +131,7 @@ class StrategyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> FillQueryResult:
-        where_sql, params = await self._build_filters(
-            strategy_id,
+        where_sql, params = await self._build_period_filters(
             start=start,
             end=None,
             filled_only=True,
@@ -125,8 +141,10 @@ class StrategyPerformanceRepository:
             sql += f" WHERE {where_sql}"
         sql += f" {self._ORDER_SORT_ASC}"
         rows = await self._orders.fetch_all(sql, params)
+        target_owner = _normalise_strategy(strategy_id)
         fills: list[FillEvent] = []
         last_fill: datetime | None = None
+        open_lots: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for row in rows:
             record = OrderRecord.from_row(row)
             timestamp = (
@@ -138,10 +156,43 @@ class StrategyPerformanceRepository:
             timestamp = _ensure_timezone(timestamp)
             if timestamp is None:
                 continue
-            quantity = record.filled_quantity or record.quantity or 0.0
-            if quantity in (None, 0):
+            quantity = _coerce_float(record.filled_quantity or record.quantity or 0.0)
+            if quantity in (None, 0.0):
                 continue
             side = record.side.value if record.side is not None else (record.action or "")
+            side_value = str(side or "").upper() or "BUY"
+            signed_quantity = abs(float(quantity)) if side_value == "BUY" else -abs(float(quantity))
+            symbol_key = str(record.symbol or "").strip().upper()
+            account_key = _normalise_identifier(record.account) or ""
+            lot_key = (symbol_key, account_key)
+            lots = open_lots.setdefault(lot_key, [])
+            owner_identifier = (
+                _normalise_identifier(record.metrics_owner_id)
+                or _normalise_identifier(record.strategy)
+            )
+            closing_owners: set[str] = set()
+            remaining = signed_quantity
+            while lots and abs(remaining) > 1e-9:
+                lot = lots[0]
+                lot_remaining = _coerce_float(lot.get("remaining")) or 0.0
+                if abs(lot_remaining) <= 1e-9:
+                    lots.pop(0)
+                    continue
+                if lot_remaining * remaining >= 0:
+                    break
+                matched = min(abs(remaining), abs(lot_remaining))
+                lot_owner = _normalise_identifier(lot.get("owner_id"))
+                if lot_owner is not None:
+                    closing_owners.add(lot_owner)
+                if lot_remaining > 0:
+                    lot_remaining -= matched
+                    remaining += matched
+                else:
+                    lot_remaining += matched
+                    remaining -= matched
+                lot["remaining"] = lot_remaining
+                if abs(lot_remaining) <= 1e-9:
+                    lots.pop(0)
             price = (
                 record.fill_price
                 or record.avg_fill_price
@@ -171,18 +222,45 @@ class StrategyPerformanceRepository:
             if payload:
                 metadata["raw_payload"] = payload
             clean_metadata = {key: value for key, value in metadata.items() if value is not None}
-            fill = FillEvent(
-                strategy_id=strategy_id,
-                timestamp=timestamp,
-                quantity=abs(float(quantity)),
-                price=float(price or 0.0),
-                side=str(side or "").upper() or "BUY",
-                pnl=float(pnl or 0.0),
-                order_id=str(record.id) if record.id is not None else None,
-                metadata=clean_metadata or None,
-                strategy_name=record.strategy_name,
-            )
-            fills.append(fill)
+            if owner_identifier == target_owner:
+                fills.append(
+                    FillEvent(
+                        strategy_id=strategy_id,
+                        timestamp=timestamp,
+                        quantity=abs(float(quantity)),
+                        price=float(price or 0.0),
+                        side=side_value,
+                        pnl=float(pnl or 0.0),
+                        order_id=str(record.id) if record.id is not None else None,
+                        metadata=clean_metadata or None,
+                        strategy_name=record.strategy_name,
+                    )
+                )
+            elif owner_identifier is None and closing_owners and target_owner in closing_owners:
+                owner_count = max(1, len(closing_owners))
+                synthetic_metadata = dict(clean_metadata)
+                synthetic_metadata["attribution_mode"] = "entry_owner_fallback"
+                synthetic_metadata["attributed_owners"] = sorted(closing_owners)
+                fills.append(
+                    FillEvent(
+                        strategy_id=strategy_id,
+                        timestamp=timestamp,
+                        quantity=abs(float(quantity)) / owner_count,
+                        price=float(price or 0.0),
+                        side=side_value,
+                        pnl=float(pnl or 0.0) / owner_count,
+                        order_id=str(record.id) if record.id is not None else None,
+                        metadata=synthetic_metadata,
+                        strategy_name=None,
+                    )
+                )
+            if abs(remaining) > 1e-9:
+                lots.append(
+                    {
+                        "remaining": remaining,
+                        "owner_id": owner_identifier,
+                    }
+                )
             last_fill = _ensure_timezone(last_fill)
             if last_fill is None or timestamp > last_fill:
                 last_fill = timestamp
@@ -193,6 +271,43 @@ class StrategyPerformanceRepository:
             start.isoformat() if start else None,
         )
         return FillQueryResult(fills=fills, last_fill_at=last_fill)
+
+    async def _build_period_filters(
+        self,
+        *,
+        start: datetime | None,
+        end: datetime | None = None,
+        filled_only: bool = True,
+    ) -> tuple[str, list[Any]]:
+        statuses: list[OrderStatus] | None = None
+        if filled_only:
+            statuses = [OrderStatus.FILLED]
+        query = OrderQuery(
+            statuses=statuses,
+            include_deleted=False,
+        )
+        where_sql, params = await self._orders._build_filters(query)  # type: ignore[attr-defined]
+
+        conditions: list[str] = []
+        if where_sql:
+            conditions.append(where_sql)
+        if start is not None:
+            formatted = _format_datetime(start)
+            conditions.append(
+                "((executed_at IS NOT NULL AND executed_at >= ?)"
+                " OR (executed_at IS NULL AND created_at >= ?))"
+            )
+            params.extend([formatted, formatted])
+
+        if end is not None:
+            formatted = _format_datetime(end)
+            conditions.append(
+                "((executed_at IS NOT NULL AND executed_at <= ?)"
+                " OR (executed_at IS NULL AND created_at <= ?))"
+            )
+            params.extend([formatted, formatted])
+        combined = " AND ".join(conditions)
+        return combined, params
 
     async def fetch_orders_page(
         self,

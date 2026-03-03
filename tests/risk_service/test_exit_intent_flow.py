@@ -61,6 +61,8 @@ async def test_reverse_intent_triggers_close_order_when_position_exists() -> Non
     assert submission.symbol == "MES"
     assert submission.quantity == 2.0
     assert submission.order_source is OrderSource.RISK
+    assert submission.strategy == "dom-1"
+    assert submission.metrics_owner_id == "dom-1"
 
     summary = await service.exit_engine_summary(symbol="MES", limit=20)
     assert summary["items"][0]["stats"]["strategy_signals_processed"] == 1
@@ -142,7 +144,7 @@ def test_strategy_exit_submission_uses_rule_id_not_strategy_name() -> None:
             symbol="MES",
             enabled=True,
             rule_type="strategy_exit",
-            notes='exit_config: {"exit_mode":"fixed_rr"}',
+            notes='exit_config: {"exit_mode":"fixed_rr","strategy_id":"7","strategy_name":"Dom1","metrics_owner_id":"7"}',
         )
     )
 
@@ -165,6 +167,7 @@ def test_strategy_exit_submission_uses_rule_id_not_strategy_name() -> None:
 
     assert submission is not None
     assert submission.order_source is OrderSource.RISK
-    assert submission.strategy is None
-    assert submission.strategy_name is None
+    assert submission.strategy == "7"
+    assert submission.strategy_name == "Dom1"
+    assert submission.metrics_owner_id == "7"
     assert submission.rule_id == "Exit Rule: Fixed Rr"

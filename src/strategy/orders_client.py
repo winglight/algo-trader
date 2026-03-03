@@ -513,7 +513,33 @@ class StrategyOrderExecutor:
                 or order_metadata.get("reduce_only") is True
                 or "_exit_" in reason_value
             )
-            if self._exit_intent_recorder is not None and close_position_flag:
+            if close_position_flag:
+                if self._exit_intent_recorder is None:
+                    reason = "risk_exit_intent_unavailable"
+                    self.logger.warning(
+                        "Exit order rejected because risk exit intent recorder is unavailable",
+                        extra={
+                            "event": "strategy.exit_intent.unavailable",
+                            "strategy": strategy.name,
+                            "symbol": submission.symbol,
+                            "side": submission.side.value,
+                            "quantity": submission.quantity,
+                        },
+                    )
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="rejected",
+                        reason=reason,
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="rejected",
+                        order_id=None,
+                        reason=reason,
+                    )
+                    continue
                 delegated = await self._delegate_exit_intent(
                     strategy,
                     order=order,
@@ -533,7 +559,22 @@ class StrategyOrderExecutor:
                         order_id=None,
                         reason="risk_exit_intent",
                     )
-                    continue
+                else:
+                    reason = "risk_exit_intent_delegate_failed"
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="rejected",
+                        reason=reason,
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="rejected",
+                        order_id=None,
+                        reason=reason,
+                    )
+                continue
 
             # Ensure strategy-origin notes are informative for UI rendering
             try:
@@ -719,6 +760,12 @@ class StrategyOrderExecutor:
         if isinstance(strategy.name, str) and strategy.name.strip():
             metadata.setdefault("strategy_name", strategy.name.strip())
         strategy_identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+        owner_identifier = (
+            strategy_identifier if strategy_identifier is not None else strategy.name.strip()
+        )
+        metadata.setdefault("origin_strategy_id", str(owner_identifier))
+        metadata.setdefault("origin_strategy_name", strategy.name.strip())
+        metadata.setdefault("origin_metrics_owner_id", str(owner_identifier))
         payload: dict[str, Any] = {
             "symbol": submission.symbol,
             "strategy_id": strategy_identifier if strategy_identifier is not None else strategy.name,
