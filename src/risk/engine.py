@@ -184,6 +184,8 @@ class RiskEngine:
         for rule in self._rules.values():
             if not rule.enabled:
                 continue
+            if (rule.rule_type or "").strip().lower() == "exit_template":
+                continue
             matched, reason = _match_rule_symbol(
                 rule.symbol,
                 target,
