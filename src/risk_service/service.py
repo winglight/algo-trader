@@ -1760,7 +1760,9 @@ class RiskService:
             return 0.0
         config = self._extract_exit_config_from_notes(candidates[0].notes)
         cooldown = self._to_float(config.get("exit_cooldown_seconds"))
-        return max(0.0, float(cooldown or 0.0))
+        if cooldown is None:
+            return max(0.0, float(self.engine.settings.exit_cooldown_seconds or 0.0))
+        return max(0.0, float(cooldown))
 
     async def _release_exit_cooldown(self, *, symbol: str, account: str | None) -> None:
         key = self._exit_cooldown_key(symbol, account)
@@ -2646,6 +2648,25 @@ class RiskService:
         message = (event.message or "").lower()
         description = (action.description or "").lower()
         combined = f"{message} {description}".strip()
+        if "trailing stop" in combined:
+            metrics = event.metrics or {}
+            pnl = metrics.get("unrealized_pnl")
+            if isinstance(pnl, (int, float)):
+                if pnl > 0:
+                    return "TP"
+                if pnl < 0:
+                    return "SL"
+            market_price = metrics.get("market_price")
+            avg_cost = metrics.get("avg_cost")
+            position = metrics.get("position")
+            if (
+                isinstance(market_price, (int, float))
+                and isinstance(avg_cost, (int, float))
+                and isinstance(position, (int, float))
+            ):
+                delta = (market_price - avg_cost) * position
+                if delta > 0:
+                    return "TP"
         if any(keyword in combined for keyword in ("take-profit", "take profit")):
             return "TP"
         if any(keyword in combined for keyword in ("time limit", "held for", "timeout")):

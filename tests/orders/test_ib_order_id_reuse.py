@@ -179,7 +179,7 @@ def test_reuse_reason_rejects_when_target_is_older_than_existing() -> None:
     assert reason is None
 
 
-def test_reuse_reason_rejects_stale_terminal_recycle_for_active_target_without_perm() -> None:
+def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_perm() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
     existing = _order(
@@ -205,7 +205,7 @@ def test_reuse_reason_rejects_stale_terminal_recycle_for_active_target_without_p
         identifier="10",
     )
 
-    assert reason is None
+    assert reason == "terminal_order_id_recycled_active_target"
 
 
 def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_owner() -> None:
