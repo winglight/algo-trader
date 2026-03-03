@@ -140,6 +140,45 @@ class AuditAiReportsResponse(BaseModel):
     total: int
 
 
+class AuditAiPromptTemplate(BaseModel):
+    id: str
+    name: str
+    template: str
+    description: str | None = None
+    output_schema_hint: str | None = None
+    enabled: bool = True
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class AuditAiPromptTemplateListResponse(BaseModel):
+    templates: list[AuditAiPromptTemplate] = Field(default_factory=list)
+    updated_at: str | None = None
+
+
+class AuditAiPromptTemplateUpdateRequest(BaseModel):
+    templates: list[AuditAiPromptTemplate] = Field(default_factory=list)
+
+
+class AuditAiLogEntry(BaseModel):
+    id: str
+    timestamp: datetime
+    module: str
+    template_id: str | None = None
+    status: str
+    duration_ms: float | None = None
+    request_payload: dict[str, Any] | None = None
+    response_payload: dict[str, Any] | None = None
+    error: str | None = None
+    model: str | None = None
+    request_id: str | None = None
+
+
+class AuditAiLogsResponse(BaseModel):
+    items: list[AuditAiLogEntry] = Field(default_factory=list)
+    total: int
+    day: str | None = None
+
+
 class AuditCollectorStatsResponse(BaseModel):
     available: bool
     collector_url: str | None = None

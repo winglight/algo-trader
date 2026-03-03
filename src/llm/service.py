@@ -663,6 +663,27 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="audit-default",
+            module="audit",
+            name="审计分析诊断",
+            description="基于审计统计输出风险诊断与改进建议 JSON",
+            template=(
+                "你是交易系统审计诊断专家。请严格输出 JSON，不要输出多余文本。\n"
+                "时间范围: {{from}} ~ {{to}}\n"
+                "策略: {{strategy_id}}\n"
+                "总事件数: {{total_events}}\n"
+                "错误数: {{total_errors}}\n"
+                "未解决问题数: {{open_issues}}\n"
+                "阶段统计: {{stage_summary}}\n"
+                "高频错误事件: {{top_error_events}}\n"
+                "问题样本: {{issue_samples}}\n"
+                "输出 JSON 结构: {\"summary\":\"\",\"suggestions\":[\"\",\"\"]}"
+            ),
+            output_schema_hint="Audit report JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="pnl-review-default",
             module="pnl_review",
             name="PnL 复盘生成",
