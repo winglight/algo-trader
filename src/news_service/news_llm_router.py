@@ -61,8 +61,6 @@ async def update_llm_config(
     llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
 ) -> NewsLlmConfigResponse:
-    await _save_llm_provider_config(request.config, llm_config_store)
-    await _save_llm_prompt_templates(request.config, llm_template_store)
     sanitized = store.save_config(_sanitize_news_llm_config(request.config))
     return NewsLlmConfigResponse(
         config=_build_response_config(sanitized.config, llm_config_store, llm_template_store),
