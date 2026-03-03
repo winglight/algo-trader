@@ -2694,6 +2694,26 @@ class RiskService:
             if currency_value:
                 extra_kwargs["currency"] = currency_value
 
+        metadata: dict[str, Any] = {}
+        if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
+            metadata["close_position"] = True
+            if action.action is RiskActionType.REDUCE_POSITION:
+                metadata["reduce_only"] = True
+            entry_price_hint = None
+            if position is not None:
+                entry_price_hint = self._to_float(position.avg_cost)
+            if entry_price_hint is None:
+                metrics = event.metrics or {}
+                entry_price_hint = self._to_float(
+                    metrics.get("avg_cost")
+                    or metrics.get("entry_price")
+                    or metrics.get("entry_price_hint")
+                )
+            if entry_price_hint is not None:
+                metadata["entry_price_hint"] = entry_price_hint
+        if metadata:
+            extra_kwargs["raw_payload"] = {"metadata": metadata}
+
         submission = OrderSubmissionRequest(
             symbol=action.symbol,
             side=side,
