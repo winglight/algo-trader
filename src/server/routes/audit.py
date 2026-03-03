@@ -11,6 +11,7 @@ from src.server.discovery import ServiceDiscoveryError
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["audit"])
+compat_router = APIRouter(prefix="/api", tags=["audit"], include_in_schema=False)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -158,6 +159,31 @@ async def proxy_audit_root(
     summary="Proxy audit service requests",
 )
 async def proxy_audit(
+    path: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, path)
+
+
+@compat_router.api_route(
+    "/audit",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    summary="Proxy audit service root requests",
+)
+async def proxy_audit_root_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, "")
+
+
+@compat_router.api_route(
+    "/audit/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    summary="Proxy audit service requests",
+)
+async def proxy_audit_compat(
     path: str,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
