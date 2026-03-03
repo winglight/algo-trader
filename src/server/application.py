@@ -711,7 +711,20 @@ def create_app(
             if optional_env:
                 tokens = optional_env.replace(";", ",").split(",")
                 optional_env_names = {t.strip() for t in tokens if t.strip()}
+            def _is_localhost_url(value: str | None) -> bool:
+                if not value:
+                    return False
+                lowered = value.strip().lower()
+                return (
+                    lowered.startswith("http://localhost")
+                    or lowered.startswith("https://localhost")
+                    or lowered.startswith("http://127.0.0.1")
+                    or lowered.startswith("https://127.0.0.1")
+                )
+
             default_optional = {"ai-model-ops", "news-service"}
+            if _is_localhost_url(base_settings.audit_service_url):
+                default_optional = set(default_optional) | {"audit"}
             optional_names = {
                 k
                 for k, v in optional_map.items()
@@ -817,7 +830,11 @@ def create_app(
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            discovered_services = asyncio.run(_resolve_required())
+            discovery_snapshot["pending"] = {
+                "required_services": True,
+                "managed_services": True,
+            }
+            deferred_managed_refresh = True
         else:
             pending_discovery_task = loop.create_task(_resolve_required())
             deferred_managed_refresh = True
@@ -1103,22 +1120,39 @@ def create_app(
             strategy_push_stop = asyncio.Event()
             strategy_push_task = asyncio.create_task(_strategy_push_worker())
 
+        if pending_discovery_task is None and resolve_required_fn is not None:
+            pending_discovery_task = asyncio.create_task(resolve_required_fn())
+
         if pending_discovery_task is not None:
-            try:
-                pending_results = await pending_discovery_task
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.exception(
-                    "Deferred service discovery bootstrap failed: %s", exc
-                )
-                discovery_snapshot.setdefault("errors", {})["__bootstrap__"] = str(exc)
+            async def _consume_pending_discovery(
+                task: asyncio.Task[dict[str, ServiceInstance | None]],
+            ) -> None:
+                nonlocal pending_discovery_task, discovered_services, settings
+                try:
+                    pending_results = await task
+                except Exception as exc:  # pragma: no cover - defensive logging
+                    LOGGER.exception(
+                        "Deferred service discovery bootstrap failed: %s", exc
+                    )
+                    discovery_snapshot.setdefault("errors", {})["__bootstrap__"] = str(exc)
+                else:
+                    if pending_results:
+                        discovered_services.update(pending_results)
+                        resources.discovered_services = dict(discovered_services)
+                    discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
+                finally:
+                    pending_discovery_task = None
+                    discovery_snapshot.pop("pending", None)
+                if discovered_services:
+                    settings = _merge_settings_with_discovery(settings, discovered_services)
+                    app.state.settings = settings
+                    _configure_websocket_topics()
+                    _configure_auth_state()
+
+            if pending_discovery_task.done():
+                await _consume_pending_discovery(pending_discovery_task)
             else:
-                if pending_results:
-                    discovered_services.update(pending_results)
-                    resources.discovered_services = dict(discovered_services)
-                discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
-            finally:
-                pending_discovery_task = None
-                discovery_snapshot.pop("pending", None)
+                asyncio.create_task(_consume_pending_discovery(pending_discovery_task))
 
         if discovered_services:
             settings = _merge_settings_with_discovery(settings, discovered_services)
@@ -2207,12 +2241,37 @@ def create_app(
         app.state.backfill_worker = backfill_worker
 
         risk_client = resources.risk_client
+        risk_resolver_available = (
+            resources.service_discovery is not None and settings.service_discovery_enabled
+        )
+
+        async def _resolve_risk_base_url() -> str | None:
+            return await _resolve_discovered_service_url("risk")
+
         if risk_client is None and settings.risk_service_url:
             risk_client = RiskServiceClient(
                 settings.risk_service_url,
                 timeout=settings.risk_request_timeout,
+                base_url_resolver=_resolve_risk_base_url
+                if risk_resolver_available
+                else None,
             )
             resources.risk_client = risk_client
+        elif risk_client is not None:
+            if risk_resolver_available and hasattr(risk_client, "set_base_url_resolver"):
+                risk_client.set_base_url_resolver(_resolve_risk_base_url)
+            target_url = settings.risk_service_url.rstrip("/") if settings.risk_service_url else None
+            current_url = getattr(risk_client, "_base_url", None)
+            if target_url and current_url and target_url != current_url:
+                _close_async_client(risk_client)
+                risk_client = RiskServiceClient(
+                    target_url,
+                    timeout=settings.risk_request_timeout,
+                    base_url_resolver=_resolve_risk_base_url
+                    if risk_resolver_available
+                    else None,
+                )
+                resources.risk_client = risk_client
         app.state.risk_client = risk_client
 
         strategy_client = resources.strategy_client
