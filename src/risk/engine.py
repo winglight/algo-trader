@@ -534,9 +534,17 @@ class RiskEngine:
                     events.append(event)
 
         rule_type = (rule.rule_type or "fixed").lower()
-        is_atr_trailing = rule_type == "atr_trailing"
+        exit_config = None
+        exit_mode = None
+        if rule_type == "strategy_exit":
+            exit_config = self._extract_strategy_exit_config(rule.notes)
+            if exit_config:
+                exit_mode = self._to_text(exit_config.get("exit_mode"))
+        is_atr_trailing = rule_type == "atr_trailing" or exit_mode == "trail_atr"
         is_trailing_rule = (
-            rule_type in {"trailing", "atr_trailing"} or rule.trailing_stop is not None
+            rule_type in {"trailing", "atr_trailing"}
+            or rule.trailing_stop is not None
+            or exit_mode == "trail_atr"
         )
 
         if rule.position_limit is not None:
@@ -753,6 +761,16 @@ class RiskEngine:
                         # For RR mode, TP should be derived from risk distance and RR multiplier,
                         # not interpreted as a raw absolute offset.
                         offset_profit = None
+        if exit_mode in {"atr", "trail_atr"}:
+            stop_loss_mode = "atr"
+            take_profit_mode = "atr"
+        atr_value = self._resolve_atr_value(context)
+        if stop_loss_mode == "atr":
+            multiplier = self._coerce_positive(offset_loss)
+            offset_loss = multiplier * atr_value if multiplier is not None and atr_value is not None else None
+        if take_profit_mode == "atr":
+            multiplier = self._coerce_positive(offset_profit)
+            offset_profit = multiplier * atr_value if multiplier is not None and atr_value is not None else None
         tolerance = 1e-9
         try:
             logger.info(
@@ -1472,7 +1490,7 @@ class RiskEngine:
         now: datetime,
     ) -> tuple[Sequence[RiskEvent], bool]:
         price = context.market_price
-        atr_value = context.atr_value
+        atr_value = self._resolve_atr_value(context)
         if price is None or atr_value is None or atr_value <= 0:
             return (), False
         multiplier = self._resolve_atr_multiplier(rule)
@@ -1690,6 +1708,15 @@ class RiskEngine:
                 break
 
         if candidate is None:
+            if (rule.rule_type or "").strip().lower() == "strategy_exit":
+                config = self._extract_strategy_exit_config(rule.notes)
+                if config:
+                    raw_value = config.get("trailing_offset")
+                    if raw_value is not None:
+                        try:
+                            candidate = float(raw_value)
+                        except (TypeError, ValueError):
+                            candidate = None
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
                     "Resolved ATR multiplier | rule=%s source=%s -> None",
@@ -1710,6 +1737,12 @@ class RiskEngine:
             candidate,
         )
         return candidate
+
+    def _resolve_atr_value(self, context: PositionRiskContext) -> float | None:
+        atr_value = self._coerce_positive(context.atr_value)
+        if atr_value is not None:
+            return atr_value
+        return self._coerce_positive(context.daily_atr)
 
     def _clamp_session_progress(self, progress: float | int | None) -> float | None:
         value = self._coerce_float(progress)
