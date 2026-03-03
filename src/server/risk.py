@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, MutableMapping, Sequence
+from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -504,6 +505,7 @@ class RiskServiceClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
         price_normalizer: PriceNormalizer | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -511,6 +513,8 @@ class RiskServiceClient:
         self._client: httpx.AsyncClient | None = None
         self._request_id_manager = ContextRequestIdManager()
         self._normalizer = price_normalizer or PriceNormalizer()
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -518,6 +522,29 @@ class RiskServiceClient:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        self._base_url_resolver = resolver
+
+    async def _refresh_base_url(self) -> None:
+        if self._base_url_resolver is None:
+            return
+        async with self._base_url_lock:
+            try:
+                resolved = await self._base_url_resolver()
+            except Exception:
+                return
+            if not resolved:
+                return
+            normalized = resolved.strip().rstrip("/")
+            if not normalized or normalized == self._base_url:
+                return
+            self._base_url = normalized
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
 
     async def list_rules(self) -> RiskRuleListResponse:
         payload = await self._request("GET", "/risk/rules")
@@ -749,6 +776,7 @@ class RiskServiceClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any] | None:
+        await self._refresh_base_url()
         client = await self._ensure_client()
         try:
             request_headers: dict[str, str] = {}

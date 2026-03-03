@@ -13,7 +13,6 @@ from src.server.risk import (
     ExitIntentPayload,
     ExitIntentRecord,
     ExitTemplatePayload,
-    ExitTemplateRecord,
     ExitSettingsPayload,
     ExitSummaryResponse,
     OrderEvaluationRequest,
