@@ -1533,11 +1533,13 @@ class StrategyOrderExecutor:
         current_position: float | None = None,
     ) -> None:
         message = reason or "Order blocked by risk manager"
+        is_add_on_block = message == "Add-on orders are disabled while position is open"
         identifier = _strategy_identifier(strategy)
         normalized_strategy_id = (
             normalize_strategy_identifier(identifier) or str(identifier)
         )
-        strategy.logger.warning(
+        log_method = strategy.logger.info if is_add_on_block else strategy.logger.warning
+        log_method(
             message,
             extra={
                 "event": "strategy.order.blocked",
@@ -1557,8 +1559,8 @@ class StrategyOrderExecutor:
                 telemetry.log_event(
                     _strategy_identifier(strategy),
                     message,
-                    level="WARN",
-                    tone="warning",
+                    level="INFO" if is_add_on_block else "WARN",
+                    tone="neutral" if is_add_on_block else "warning",
                     details={"order": dict(order)},
                 )
             except Exception:  # pragma: no cover - defensive logging
