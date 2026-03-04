@@ -27,6 +27,18 @@ _NON_ACTIONABLE_WARNING_MESSAGES = (
     "debug_lifespan:",
 )
 
+_NON_ACTIONABLE_MESSAGE_FRAGMENTS = (
+    "order queue suppressed during history replay",
+    "skipping base exit due to stale position state",
+    "historical backfill chunk",
+    "historical backoff active",
+    "market data request error for get /market/historical",
+    "timed out seeding strategy market data subscriptions",
+    "error sending analytics",
+    "failed to send analytics",
+    "projected position",
+)
+
 
 def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
     issues: list[AuditIssue] = []
@@ -84,10 +96,20 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
         return False
     params = event.params if isinstance(event.params, dict) else {}
     message = str(params.get("message") or "").strip().lower()
+    if any(fragment in message for fragment in _NON_ACTIONABLE_MESSAGE_FRAGMENTS):
+        return False
+    block_message = str(params.get("block_message") or "").strip().lower()
+    if block_message and any(fragment in block_message for fragment in _NON_ACTIONABLE_MESSAGE_FRAGMENTS):
+        return False
     if message.startswith("debug_"):
         return False
     if "refreshing orders endpoint" in message or "orders endpoint refreshed" in message:
         return False
+    if "http.request" in name:
+        route = str(params.get("route") or "").strip().lower()
+        status_code = params.get("status_code")
+        if route == "/risk/exit/templates" and int(status_code or 0) == 503:
+            return False
     if event.level.lower() == "warn" and any(token in message for token in _NON_ACTIONABLE_WARNING_MESSAGES):
         return False
     return True

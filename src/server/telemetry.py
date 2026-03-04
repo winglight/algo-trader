@@ -25,7 +25,7 @@ def get_or_create_installation_id() -> str:
         ID_FILE.write_text(new_id)
         return new_id
     except Exception as e:
-        LOGGER.warning(f"Failed to manage installation ID: {e}")
+        LOGGER.info(f"Failed to manage installation ID: {e}")
         return str(uuid.uuid4()) # Fallback to ephemeral ID
 
 async def track_server_start():
@@ -62,8 +62,8 @@ async def track_server_start():
         async with httpx.AsyncClient() as client:
             response = await client.post(GA_ENDPOINT, params=params, json=payload, timeout=5.0)
             if response.status_code >= 400:
-                LOGGER.warning(f"Failed to send analytics: {response.status_code} {response.text}")
+                LOGGER.info(f"Failed to send analytics: {response.status_code} {response.text}")
             else:
                 LOGGER.info("Analytics: server_start event sent")
     except Exception as e:
-        LOGGER.warning(f"Error sending analytics: {e}")
+        LOGGER.info(f"Error sending analytics: {e}")

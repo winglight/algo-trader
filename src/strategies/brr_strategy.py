@@ -1840,15 +1840,21 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "metadata": metadata,
         }
         if not self.queue_order(order_payload):
-            self.logger.warning(
+            block = self.pop_last_order_block() or {}
+            block_code = str(block.get("code") or "").strip().lower()
+            log_method = self.logger.info if block_code == "history_replay" else self.logger.warning
+            extra = {
+                "event": "strategy.order.queue_failed",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "side": side,
+                "quantity": quantity,
+            }
+            if block:
+                extra["block"] = dict(block)
+            log_method(
                 "Failed to queue BRR order",
-                extra={
-                    "event": "strategy.order.queue_failed",
-                    "strategy": self.name,
-                    "symbol": self.symbol,
-                    "side": side,
-                    "quantity": quantity,
-                },
+                extra=extra,
             )
             return
         ts = candle.get("end")

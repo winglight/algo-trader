@@ -1585,7 +1585,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 extra["block_message"] = message
             if details:
                 extra["block_details"] = dict(details)
-            self.logger.warning(
+            log_method = self.logger.info if code == "history_replay" else self.logger.warning
+            log_method(
                 "Order blocked for strategy %s (%s)", self.name, code, extra=extra
             )
         except Exception:
@@ -3480,7 +3481,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             and abs(account_position) <= 1e-9
             and abs(position) > 1e-9
         ):
-            self.logger.warning(
+            self.logger.info(
                 "Skipping base exit due to stale position state for %s",
                 self.symbol,
                 extra={
