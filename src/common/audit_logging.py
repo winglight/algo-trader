@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import traceback
+import uuid
 from typing import Any
 
 from .audit import AuditEventReporter
@@ -155,12 +156,7 @@ class _AuditLogForwardHandler(logging.Handler):
             if symbol not in dedup_symbols:
                 dedup_symbols.append(symbol)
         if correlation_id is None:
-            if strategy_id:
-                correlation_id = f"log-trace:{self._service}:{strategy_id}:{event_name}"
-            elif dedup_symbols:
-                correlation_id = f"log-trace:{self._service}:{dedup_symbols[0]}:{event_name}"
-            else:
-                correlation_id = f"log-trace:{self._service}:{record.name}:{event_name}"
+            correlation_id = f"log-trace:{self._service}:{uuid.uuid4().hex[:12]}"
 
         extra_params: dict[str, Any] = {
             "logger": record.name,
