@@ -203,12 +203,27 @@ class AuditRepository:
         upstream_event_id: str | None = None,
         limit: int = 200,
     ) -> list[AuditEvent]:
-        events = await self.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
         correlation = (correlation_id or "").strip()
-        stage_filter = _canonical_stage(stage) if stage else None
-        event_filter = (event_name or "").strip()
         event_id_filter = (event_id or "").strip()
         upstream_filter = (upstream_event_id or "").strip()
+        if event_id_filter or upstream_filter or correlation.startswith("log-trace:"):
+            root_event_id = event_id_filter or upstream_filter
+            if not root_event_id and correlation:
+                root_event_id = await self._resolve_root_event_id_by_correlation(
+                    correlation, strategy_id=strategy_id
+                )
+            if not root_event_id:
+                return []
+            chain_events = await self._list_chain_events(
+                root_event_id=root_event_id,
+                strategy_id=strategy_id,
+                limit=limit,
+            )
+            return chain_events
+
+        events = await self.query_events(from_time=from_time, to_time=to_time, strategy_id=strategy_id)
+        stage_filter = _canonical_stage(stage) if stage else None
+        event_filter = (event_name or "").strip()
         filtered: list[AuditEvent] = []
         for event in events:
             if correlation and (event.correlation_id or "").strip() != correlation:
@@ -217,15 +232,93 @@ class AuditRepository:
                 continue
             if event_filter and event.event_name != event_filter:
                 continue
-            if event_id_filter and (event.event_id or "").strip() != event_id_filter:
-                continue
-            if upstream_filter and (event.upstream_event_id or "").strip() != upstream_filter:
-                continue
             filtered.append(event)
         filtered.sort(key=lambda item: item.event_time, reverse=False)
         if limit > 0:
             return filtered[:limit]
         return filtered
+
+    async def _resolve_root_event_id_by_correlation(
+        self,
+        correlation_id: str,
+        *,
+        strategy_id: str | None,
+    ) -> str | None:
+        correlation = (correlation_id or "").strip()
+        if not correlation:
+            return None
+        async with self._lock:
+            events = list(self._events)
+        matched: list[AuditEvent] = []
+        for event in events:
+            event.stage = _canonical_stage(event.stage)
+            if strategy_id and event.strategy_id != strategy_id:
+                continue
+            if (event.correlation_id or "").strip() == correlation:
+                matched.append(event)
+        if not matched:
+            return None
+        matched.sort(key=lambda item: item.event_time, reverse=True)
+        return (matched[0].event_id or "").strip() or None
+
+    async def _list_chain_events(
+        self,
+        *,
+        root_event_id: str,
+        strategy_id: str | None,
+        limit: int,
+    ) -> list[AuditEvent]:
+        root_id = (root_event_id or "").strip()
+        if not root_id:
+            return []
+        async with self._lock:
+            events = list(self._events)
+        event_by_id: dict[str, AuditEvent] = {}
+        children: dict[str, list[AuditEvent]] = {}
+        for event in events:
+            event.stage = _canonical_stage(event.stage)
+            if strategy_id and event.strategy_id != strategy_id:
+                continue
+            event_id = (event.event_id or "").strip()
+            if not event_id:
+                continue
+            event_by_id[event_id] = event
+            upstream_id = (event.upstream_event_id or "").strip()
+            if upstream_id:
+                children.setdefault(upstream_id, []).append(event)
+        root = event_by_id.get(root_id)
+        if root is None:
+            return []
+        visited: set[str] = set()
+        chain: list[AuditEvent] = []
+        current = root
+        while current is not None:
+            current_id = (current.event_id or "").strip()
+            if not current_id or current_id in visited:
+                break
+            visited.add(current_id)
+            chain.append(current)
+            upstream_id = (current.upstream_event_id or "").strip()
+            if not upstream_id:
+                break
+            current = event_by_id.get(upstream_id)
+        queue: list[AuditEvent] = [root]
+        while queue:
+            parent = queue.pop(0)
+            parent_id = (parent.event_id or "").strip()
+            if not parent_id:
+                continue
+            for child in children.get(parent_id, []):
+                child_id = (child.event_id or "").strip()
+                if not child_id or child_id in visited:
+                    continue
+                visited.add(child_id)
+                chain.append(child)
+                queue.append(child)
+        chain.sort(key=lambda item: item.event_time, reverse=False)
+        if limit > 0:
+            return chain[:limit]
+        return chain
 
     async def list_issues(
         self,
