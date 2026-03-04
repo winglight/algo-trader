@@ -91,7 +91,7 @@ from src.strategy.routes import (
 )
 from src.shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
-from src.server.risk import OrderEvaluationRequest, RiskServiceClient
+from src.server.risk import ExitIntentPayload, OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
 from .stream_supervisor import StrategyStreamSupervisor
@@ -1120,11 +1120,21 @@ def create_app(
             and resources.orders_client is not None
         ):
             try:
+                stop_exit_intent_recorder = None
+                if resources.risk_client is not None:
+                    async def _record_protective_stop_exit_intent(
+                        payload: Mapping[str, Any]
+                    ) -> None:
+                        data = ExitIntentPayload.model_validate(payload)
+                        await resources.risk_client.create_exit_intent(data)
+
+                    stop_exit_intent_recorder = _record_protective_stop_exit_intent
                 resources.stop_handler = ProtectiveStopHandler(
                     rm,
                     resources.orders_client,
                     metadata_provider=resources._strategy_metadata_payload,
                     redis_manager=resources.redis_manager,
+                    exit_intent_recorder=stop_exit_intent_recorder,
                 )
                 rm.set_stop_handler(resources.stop_handler)
             except Exception:
@@ -1147,6 +1157,15 @@ def create_app(
                 LOGGER.debug("Failed to initialise risk service client", exc_info=True)
         if risk_client is not None:
             app.state.risk_client = risk_client
+
+            if resources.stop_handler is not None:
+                async def _record_protective_stop_exit_intent(
+                    payload: Mapping[str, Any]
+                ) -> None:
+                    data = ExitIntentPayload.model_validate(payload)
+                    await risk_client.create_exit_intent(data)
+
+                resources.stop_handler._exit_intent_recorder = _record_protective_stop_exit_intent
 
             async def _risk_evaluator(
                 strategy_id: str, submission: OrderSubmissionRequest

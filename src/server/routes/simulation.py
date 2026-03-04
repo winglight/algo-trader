@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from src.server.risk import RiskServiceClient
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.simulation import (
     SimEstimateRequest,
@@ -32,6 +35,13 @@ def _get_simulation_client(request: Request) -> SimulationServiceClient:
             detail="Simulation service client is not configured",
         )
     return client
+
+
+def _get_risk_client(request: Request) -> RiskServiceClient | None:
+    client = getattr(request.app.state, "risk_client", None)
+    if isinstance(client, RiskServiceClient):
+        return client
+    return None
 
 
 def _handle_response_error(exc: SimulationServiceResponseError) -> HTTPException:
@@ -259,6 +269,216 @@ async def delete_template(
         ) from exc
     except SimulationServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/analytics/counterfactual",
+    summary="Return recent counterfactual rows derived from simulation runs",
+)
+async def counterfactual_analytics(
+    request: Request,
+    limit: int = 20,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_simulation_client(request)
+    try:
+        runs = await client.list_run_details(limit=limit)
+    except SimulationServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except SimulationServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    rows: list[dict[str, Any]] = []
+    for run in runs:
+        summary = run.result.summary if run.result else {}
+        plan = (
+            run.result.recommendations.get("suggested_exec_plan", {})
+            if run.result
+            else {}
+        )
+        fallback = plan.get("fallback", {}) if isinstance(plan, dict) else {}
+        rows.append(
+            {
+                "id": run.sim_run_id,
+                "decision_trace_id": "-",
+                "symbol": "-",
+                "delta_expected_pnl": summary.get("ev_pnl", summary.get("expected_value")),
+                "delta_expected_slippage": summary.get("expected_slippage"),
+                "delta_fill_prob": summary.get("fill_prob_30s", summary.get("fill_prob")),
+                "market_fallback": (
+                    isinstance(fallback, dict)
+                    and str(fallback.get("order_type", "")).upper() == "MARKET"
+                ),
+                "created_at": run.created_at,
+            }
+        )
+    return {"items": rows}
+
+
+@router.get(
+    "/analytics/dry-run",
+    summary="Return dry-run metrics and comparison rows",
+)
+async def dry_run_analytics(
+    request: Request,
+    limit: int = 20,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_simulation_client(request)
+    risk_client = _get_risk_client(request)
+    try:
+        runs = await client.list_run_details(limit=limit)
+    except SimulationServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except SimulationServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    intents = ()
+    if risk_client is not None:
+        try:
+            intents = await risk_client.list_exit_intents(limit=limit)
+        except Exception:
+            intents = ()
+    comparison_rows: list[dict[str, Any]] = []
+    dry_run_count = 0
+    for index, run in enumerate(runs):
+        summary = run.result.summary if run.result else {}
+        matching_intent = intents[index] if index < len(intents) else None
+        is_dry_run = bool(
+            matching_intent
+            and matching_intent.simulation
+            and isinstance(matching_intent.simulation, dict)
+            and matching_intent.simulation.get("dry_run")
+        )
+        if is_dry_run:
+            dry_run_count += 1
+        comparison_rows.append(
+            {
+                "time": run.created_at,
+                "symbol": getattr(matching_intent, "symbol", "-"),
+                "decision_trace_id": getattr(matching_intent, "decision_trace_id", "-"),
+                "sim_run_id": run.sim_run_id,
+                "exec_plan_id": run.result.exec_plan_id if run.result else "-",
+                "mode": "Dry-Run" if is_dry_run else "Live",
+                "order_status": (
+                    getattr(matching_intent, "order", {}).get("status", "Not Submitted")
+                    if matching_intent and isinstance(matching_intent.order, dict)
+                    else "Not Submitted"
+                ),
+                "expected_value": summary.get("ev_pnl", summary.get("expected_value")),
+                "p_loss": summary.get("p_loss"),
+            }
+        )
+    values = [
+        float(item["expected_value"])
+        for item in comparison_rows
+        if item["expected_value"] is not None
+    ]
+    slippages = [
+        float(run.result.summary.get("expected_slippage"))
+        for run in runs
+        if run.result and run.result.summary.get("expected_slippage") is not None
+    ]
+    fill_probs = [
+        float(run.result.summary.get("fill_prob_30s", run.result.summary.get("fill_prob")))
+        for run in runs
+        if run.result
+        and run.result.summary.get("fill_prob_30s", run.result.summary.get("fill_prob")) is not None
+    ]
+    avg = lambda items: (sum(items) / len(items)) if items else None
+    return {
+        "metrics": {
+            "delta_expected_pnl": avg(values),
+            "delta_expected_slippage": avg(slippages),
+            "fill_prob_gap": avg(fill_probs),
+            "risk_reduction_score": (
+                (avg(values) - avg(slippages))
+                if avg(values) is not None and avg(slippages) is not None
+                else None
+            ),
+            "would_use_market_fallback": sum(
+                1
+                for run in runs
+                if run.result
+                and isinstance(
+                    run.result.recommendations.get("suggested_exec_plan", {}),
+                    dict,
+                )
+                and str(
+                    (
+                        run.result.recommendations.get("suggested_exec_plan", {})
+                        .get("fallback", {})
+                        .get("order_type", "")
+                    )
+                ).upper()
+                == "MARKET"
+            ),
+            "would_reduce": dry_run_count,
+            "would_block": 0,
+        },
+        "items": comparison_rows,
+    }
+
+
+@router.get(
+    "/analytics/audit",
+    summary="Return audit-like aggregated insights for the simulation workspace",
+)
+async def audit_analytics(
+    request: Request,
+    limit: int = 20,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_simulation_client(request)
+    risk_client = _get_risk_client(request)
+    try:
+        runs = await client.list_run_details(limit=limit)
+    except SimulationServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except SimulationServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    intents = ()
+    if risk_client is not None:
+        try:
+            intents = await risk_client.list_exit_intents(limit=limit)
+        except Exception:
+            intents = ()
+    items: list[dict[str, Any]] = []
+    for index, run in enumerate(runs):
+        intent = intents[index] if index < len(intents) else None
+        items.append(
+            {
+                "sim_run_id": run.sim_run_id,
+                "decision_trace_id": getattr(intent, "decision_trace_id", "-"),
+                "exec_plan_id": run.result.exec_plan_id if run.result else "-",
+                "mode": (
+                    "dry-run"
+                    if intent
+                    and intent.simulation
+                    and isinstance(intent.simulation, dict)
+                    and intent.simulation.get("dry_run")
+                    else "live"
+                ),
+                "status": run.status,
+                "audit_status": "recorded",
+                "created_at": run.created_at,
+            }
+        )
+    return {
+        "summary": {
+            "total": len(items),
+            "dry_run": sum(1 for item in items if item["mode"] == "dry-run"),
+            "live": sum(1 for item in items if item["mode"] == "live"),
+        },
+        "items": items,
+    }
 
 
 compat_router.include_router(router)

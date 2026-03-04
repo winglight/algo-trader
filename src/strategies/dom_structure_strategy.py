@@ -22,7 +22,6 @@ from src.strategy.types import StrategyIdentifier
 from src.strategies.adaptive_threshold import AdaptiveThresholdState, ThresholdModelClient
 from src.strategies.dom import DOMSubscriptionStrategy
 from .templates import (
-    StrategySignal,
     StrategyTemplate,
     _DEFAULT_REGIME_CONDITION_OVERRIDES,
     _extract_contract_metadata,
@@ -1322,61 +1321,17 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         if exit_targets is None:
             return
-        stop_price = exit_targets.stop_loss
-        take_profit = exit_targets.take_profit
-        direction = 1.0 if position > 0 else -1.0
-        triggered_sl = False
-        triggered_tp = False
-        if direction > 0:
-            if stop_price is not None and price <= stop_price:
-                triggered_sl = True
-            if take_profit is not None and price >= take_profit:
-                triggered_tp = True
-        else:
-            if stop_price is not None and price >= stop_price:
-                triggered_sl = True
-            if take_profit is not None and price <= take_profit:
-                triggered_tp = True
-        if not (triggered_sl or triggered_tp):
-            return
         if getattr(self, "use_risk_service_exit", False):
             return
-        if getattr(self, "_exit_dispatched", False):
-            return
-        qty = abs(position)
-        side = "SELL" if position > 0 else "BUY"
-        reason = "dom_structure_exit_tp" if triggered_tp else "dom_structure_exit_sl"
-        mode_value = getattr(self.exit_config, "mode", None)
-        mode_label = str(getattr(mode_value, "value", mode_value or "")).upper() if mode_value else "FIXED_RR"
-        trigger_label = "止盈" if triggered_tp else "止损"
-        exit_label = f"{('固定RR' if mode_label == 'FIXED_RR' else mode_label)}-{trigger_label}"
-        metadata: Dict[str, Any] = {
-            "symbol": self.symbol,
-            "entry_price": entry_price if entry_price is not None else None,
-            "exit_mode": exit_targets.mode.value,
-            "exit_label": exit_label,
-            "entry_price_hint": entry_price if entry_price is not None else None,
-        }
-        if stop_price is not None:
-            metadata["evaluated_stop_loss"] = float(stop_price)
-        if take_profit is not None:
-            metadata["evaluated_take_profit"] = float(take_profit)
-        
-        # Use close_position flag to indicate full position exit
-        metadata["close_position"] = True
-        
-        signal = StrategySignal(
-            side=side,
-            quantity=0,  # Quantity ignored when close_position is True
-            reason=reason,
-            metadata=metadata,
+        self._process_exit_trigger(
+            position=float(position),
+            entry_price=entry_price,
+            exit_targets=exit_targets,
+            trigger_price=float(price),
+            dispatch_flag_attr="_exit_dispatched",
+            reason_prefix="dom_structure",
+            metadata={"entry_price_hint": entry_price if entry_price is not None else None},
         )
-        self._signals.append(signal)
-        self._exit_dispatched = True
-        try:
-            self._telemetry_log(exit_label, level="INFO", tone="neutral", deduplicate=False, details={"side": side, "quantity": float(qty)})
-        except Exception:
-            pass
 
     # ------------------------------------------------------------------
     async def _dispatch_signal_event(
