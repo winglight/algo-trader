@@ -47,6 +47,7 @@
   - 可编辑 `symbol / strategy` 覆盖规则（JSON）
   - 可点击流程节点查看节点级输入/输出/状态
   - 可执行“校验当前配置”与“场景试跑”
+  - 配置保存后可在 `Feature Flags` 查看最近配置快照
 - `概率仿真`：
   - 支持从持仓/最近交易中选择 `symbol`
   - 优先读取市场服务最新价格，拿不到时回退到账户持仓的 `markPrice`
@@ -56,13 +57,17 @@
   - 支持 Simulation 模板的创建、修改、删除
 - `Sim Runs`：
   - 用于查看最近仿真运行记录、状态、`sim_run_id / exec_plan_id / EV / P(loss)`
+  - 支持按 `status / symbol / strategy / time range` 筛选，并查看当前选中运行详情
 - `Counterfactual / Dry-Run / Audit`：
   - 优先读取主程序聚合接口 `/sim/analytics/*`
   - 不再只依赖前端临时聚合
+- `Feature Flags`：
+  - 支持编辑灰度范围（symbol / strategy / template allowlist 与 rollout percent）
 
 ## 当前建议验证步骤
 - 后端：
   - `GET http://127.0.0.1:8000/config/order-flow`
+  - `GET http://127.0.0.1:8000/config/order-flow/snapshots`
   - `POST http://127.0.0.1:8000/config/order-flow/validate`
   - `POST http://127.0.0.1:8000/config/order-flow/dry-run`
   - `GET http://127.0.0.1:8000/sim/templates`

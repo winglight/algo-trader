@@ -143,6 +143,7 @@
 - 主程序配置中心当前已提供以下接口：
   - `GET /config/order-flow`
   - `PUT /config/order-flow`
+  - `GET /config/order-flow/snapshots`
   - `POST /config/order-flow/validate`
   - `POST /config/order-flow/dry-run`
 - `POST /config/order-flow/validate` 用于校验当前 Redis 中的订单流配置，返回：
@@ -167,6 +168,12 @@
   - `symbol_overrides.rules`
   - `strategy_overrides.rules`
   - 两者均以 JSON object 形式存储在配置中心中，用于按标的/策略覆盖全局参数。
+- `Feature Flags` 当前还支持灰度范围配置：
+  - `feature_flags.symbol_allowlist`
+  - `feature_flags.strategy_allowlist`
+  - `feature_flags.template_allowlist`
+  - `feature_flags.rollout_percent`
+- `GET /config/order-flow/snapshots` 返回最近的配置快照列表，用于查看版本变更历史。
 - 前端统一工作台当前包含以下与仿真相关的一级标签页：
   - `Overview`
   - `Order Flow Studio`
@@ -180,6 +187,7 @@
   - 在 `Templates` 中对 Simulation 模板进行安装默认模板、编辑、保存、删除
   - 在 `Order Flow Studio` 中执行配置校验与场景试跑
   - 在 `Sim Runs` 中查看最近运行的 `sim_run_id / exec_plan_id / EV / P(loss)`
+  - 在 `Sim Runs` 中按 `status / symbol / strategy / time range` 进行本地筛选，并查看当前选中运行的详情
   - `Counterfactual / Dry-Run / Audit` 优先使用主程序 `/sim/analytics/*` 的后端聚合结果，而不是只在前端临时拼装
 
 ## 10. PnL Calendar 验收口径

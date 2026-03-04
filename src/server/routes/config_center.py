@@ -17,6 +17,7 @@ router = APIRouter(prefix="/config", tags=["config-center"])
 compat_router = APIRouter(prefix="/api", tags=["config-center"], include_in_schema=False)
 
 _ORDER_FLOW_CONFIG_KEY = "server:config:order_flow_studio"
+_ORDER_FLOW_SNAPSHOTS_KEY = "server:config:order_flow_studio:snapshots"
 
 
 class OrderFlowNodeConfig(BaseModel):
@@ -39,6 +40,13 @@ class OrderFlowValidateResponse(BaseModel):
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     validated_at: str
+
+
+class OrderFlowConfigSnapshot(BaseModel):
+    version: int
+    updated_at: str | None = None
+    updated_by: str | None = None
+    config: dict[str, OrderFlowNodeConfig] = Field(default_factory=dict)
 
 
 class OrderFlowDryRunRequest(BaseModel):
@@ -149,6 +157,14 @@ def _default_order_flow_config() -> OrderFlowConfigPayload:
                     }
                 }
             ),
+            "feature_flags": OrderFlowNodeConfig(
+                params={
+                    "symbol_allowlist": [],
+                    "strategy_allowlist": [],
+                    "template_allowlist": [],
+                    "rollout_percent": 100,
+                }
+            ),
         },
     )
 
@@ -245,7 +261,66 @@ async def update_order_flow_config(
         _ORDER_FLOW_CONFIG_KEY,
         json.dumps(next_payload.model_dump(mode="json"), ensure_ascii=False),
     )
+    snapshots_raw = await client.get(_ORDER_FLOW_SNAPSHOTS_KEY)
+    snapshots: list[dict[str, Any]] = []
+    if snapshots_raw:
+        snapshot_text = (
+            snapshots_raw.decode("utf-8", errors="replace")
+            if isinstance(snapshots_raw, bytes)
+            else str(snapshots_raw)
+        )
+        try:
+            decoded_snapshots = json.loads(snapshot_text)
+            if isinstance(decoded_snapshots, list):
+                snapshots = [item for item in decoded_snapshots if isinstance(item, dict)]
+        except Exception:
+            snapshots = []
+    snapshots.insert(
+        0,
+        {
+            "version": next_payload.version,
+            "updated_at": next_payload.updated_at,
+            "updated_by": next_payload.updated_by,
+            "config": next_payload.model_dump(mode="json")["config"],
+        },
+    )
+    snapshots = snapshots[:20]
+    await client.set(
+        _ORDER_FLOW_SNAPSHOTS_KEY,
+        json.dumps(snapshots, ensure_ascii=False),
+    )
     return next_payload
+
+
+@router.get(
+    "/order-flow/snapshots",
+    response_model=list[OrderFlowConfigSnapshot],
+    summary="List recent Order Flow Studio configuration snapshots",
+)
+async def list_order_flow_snapshots(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[OrderFlowConfigSnapshot]:
+    client = await _get_redis_client(request)
+    raw = await client.get(_ORDER_FLOW_SNAPSHOTS_KEY)
+    if not raw:
+        payload = await _load_order_flow_payload(client)
+        return [
+            OrderFlowConfigSnapshot(
+                version=payload.version,
+                updated_at=payload.updated_at,
+                updated_by=payload.updated_by,
+                config=payload.config,
+            )
+        ]
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    try:
+        decoded = json.loads(text)
+    except Exception:
+        decoded = []
+    if not isinstance(decoded, list):
+        decoded = []
+    return [OrderFlowConfigSnapshot.model_validate(item) for item in decoded if isinstance(item, dict)]
 
 
 @router.post(
