@@ -66,6 +66,84 @@ async def test_exit_intent_delegates_to_risk_without_direct_submit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_exit_intent_delegates_when_notes_mark_strategy_exit() -> None:
+    strategy = _DummyStrategy(name="dom1")
+    delegated_payloads = []
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    client = _DummyClient()
+
+    async def _position_provider(_strategy_key, _symbol):
+        return 1.0
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MES",
+                "side": "SELL",
+                "quantity": 1,
+                "type": "MARKET",
+                "notes": "strategy_exit",
+                "reason": "manual_exit",
+            }
+        ],
+    )
+
+    assert len(delegated_payloads) == 1
+    assert delegated_payloads[0]["symbol"] == "MES"
+    assert delegated_payloads[0]["action"] == "close_position"
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_exit_intent_delegates_when_metadata_exit_intent_is_present() -> None:
+    strategy = _DummyStrategy(name="dom1")
+    delegated_payloads = []
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    client = _DummyClient()
+
+    async def _position_provider(_strategy_key, _symbol):
+        return 1.0
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MES",
+                "side": "SELL",
+                "quantity": 1,
+                "type": "MARKET",
+                "metadata": {"exit_intent": "manual_exit"},
+                "reason": "manual_exit",
+            }
+        ],
+    )
+
+    assert len(delegated_payloads) == 1
+    assert delegated_payloads[0]["symbol"] == "MES"
+    assert delegated_payloads[0]["action"] == "manual_exit"
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
 async def test_exit_intent_delegates_even_when_strategy_flag_is_disabled() -> None:
     strategy = _DummyStrategy(name="dom1", use_risk_service_exit=False)
     delegated_payloads = []

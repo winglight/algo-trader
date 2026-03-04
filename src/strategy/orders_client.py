@@ -509,12 +509,24 @@ class StrategyOrderExecutor:
 
             order_metadata = _ensure_mapping(order.get("metadata")) or {}
             reason_value = str(order.get("reason") or order_metadata.get("reason") or "").lower()
+            notes_value = order.get("notes") or order_metadata.get("notes")
+            exit_intent_value = order.get("exit_intent") or order_metadata.get("exit_intent")
+            exit_intent_flag = False
+            if isinstance(exit_intent_value, str):
+                exit_intent_flag = bool(exit_intent_value.strip())
+            elif exit_intent_value is True:
+                exit_intent_flag = True
+            notes_exit_flag = (
+                isinstance(notes_value, str) and "strategy_exit" in notes_value
+            )
             close_position_flag = bool(
                 order.get("close_position") is True
                 or order_metadata.get("close_position") is True
                 or order.get("reduce_only") is True
                 or order_metadata.get("reduce_only") is True
                 or "_exit_" in reason_value
+                or notes_exit_flag
+                or exit_intent_flag
             )
             if close_position_flag:
                 if self._exit_intent_recorder is None:
@@ -948,7 +960,12 @@ class StrategyOrderExecutor:
         reason = order.get("reason") or _get_metadata_value(order, "reason")
         if isinstance(reason, str) and "_exit_" in reason:
             return True
-        notes = order.get("notes")
+        exit_intent = order.get("exit_intent") or _get_metadata_value(order, "exit_intent")
+        if isinstance(exit_intent, str) and exit_intent.strip():
+            return True
+        if exit_intent is True:
+            return True
+        notes = order.get("notes") or _get_metadata_value(order, "notes")
         if isinstance(notes, str) and "strategy_exit" in notes:
             return True
         if position_available:
@@ -1988,11 +2005,16 @@ class StrategyOrderExecutor:
         metadata = _ensure_mapping(order.get("metadata")) or {}
         reason = order.get("reason") or metadata.get("reason")
         reason_text = str(reason).strip().lower() if isinstance(reason, str) else ""
+        notes_value = order.get("notes") or metadata.get("notes")
+        exit_intent_value = order.get("exit_intent") or metadata.get("exit_intent")
         close_position_flag = bool(
             order.get("close_position") is True
             or metadata.get("close_position") is True
             or order.get("reduce_only") is True
             or metadata.get("reduce_only") is True
+            or (isinstance(exit_intent_value, str) and exit_intent_value.strip())
+            or exit_intent_value is True
+            or (isinstance(notes_value, str) and "strategy_exit" in notes_value)
         )
 
         # Prefer explicit strategy intent flags to avoid stale-position mislabeling.
