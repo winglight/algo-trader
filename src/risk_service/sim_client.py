@@ -118,7 +118,11 @@ class SimulationClient:
                 return
             resolved: str | None = None
             if endpoint is not None and hasattr(endpoint, "resolve"):
-                resolved = await endpoint.resolve(force=force)
+                refresh = getattr(endpoint, "refresh", None)
+                if callable(refresh):
+                    resolved = await refresh(force=force)
+                else:
+                    resolved = await endpoint.resolve()
             elif resolver is not None:
                 resolved = await resolver()
             normalized = self._normalize_base_url(resolved)
