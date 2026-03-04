@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import math
+import re
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,7 @@ from typing import (
     Sequence,
 )
 
+from src.common.market_data.aggregation import normalize_interval_token
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from src.common.orders import OrderSide
@@ -391,6 +393,296 @@ class RiskService:
             return {str(key): value for key, value in payload.items() if value is not None}
         return {}
 
+    @staticmethod
+    def _coerce_bar_payloads(items: object) -> list[Mapping[str, object]]:
+        """Convert historical bar response items into plain mappings."""
+
+        if not isinstance(items, Iterable) or isinstance(items, (str, bytes, bytearray)):
+            return []
+        bars: list[Mapping[str, object]] = []
+        for item in items:
+            if isinstance(item, Mapping):
+                bars.append(item)
+                continue
+            model_dump = getattr(item, "model_dump", None)
+            if callable(model_dump):
+                try:
+                    payload = model_dump(mode="python")
+                except TypeError:  # pragma: no cover - pydantic compatibility
+                    payload = model_dump()
+                if isinstance(payload, Mapping):
+                    bars.append(payload)
+        return bars
+
+    @staticmethod
+    def _normalize_atr_timeframe(value: object | None) -> str:
+        normalized = normalize_interval_token(str(value or "5m"))
+        return normalized or "5m"
+
+    @staticmethod
+    def _interval_seconds(value: str) -> int | None:
+        match = re.match(r"^(?P<count>\d+)(?P<unit>m|h|d|w|mo|y)$", value)
+        if match is None:
+            return None
+        count = int(match.group("count"))
+        unit = match.group("unit")
+        factor = {
+            "m": 60,
+            "h": 3600,
+            "d": 86400,
+            "w": 604800,
+            "mo": 2592000,
+            "y": 31536000,
+        }.get(unit)
+        if factor is None or count <= 0:
+            return None
+        return count * factor
+
+    def _resolve_atr_subscription_spec(
+        self,
+        timeframe: object | None,
+    ) -> tuple[str, str] | None:
+        target_token = self._normalize_atr_timeframe(timeframe)
+        target_seconds = self._interval_seconds(target_token)
+        if target_seconds is None:
+            return None
+        source_token = "1m"
+        for candidate in ("1m", "1h", "1d", "1w"):
+            candidate_seconds = self._interval_seconds(candidate)
+            if candidate_seconds is None or candidate_seconds > target_seconds:
+                continue
+            if target_seconds % candidate_seconds == 0:
+                source_token = candidate
+        return target_token, source_token
+
+    def _rule_uses_atr(self, rule: RiskRule) -> bool:
+        if (rule.rule_type or "").strip().lower() != "strategy_exit":
+            return False
+        config = self._extract_exit_config_from_notes(rule.notes)
+        modes = (
+            config.get("exit_mode"),
+            config.get("stop_loss_mode"),
+            config.get("take_profit_mode"),
+        )
+        return any(
+            str(mode).strip().lower() in {"atr", "trail_atr", "trailing_atr"}
+            for mode in modes
+            if mode is not None
+        )
+
+    def _rule_atr_timeframe(self, rule: RiskRule) -> str | None:
+        atr_params = rule.atr_params
+        if isinstance(atr_params, Mapping):
+            raw_value = atr_params.get("timeframe") or atr_params.get("bar_timeframe")
+            if raw_value is not None:
+                return self._normalize_atr_timeframe(raw_value)
+        if not self._rule_uses_atr(rule):
+            return None
+        config = self._extract_exit_config_from_notes(rule.notes)
+        return self._normalize_atr_timeframe(config.get("atr_timeframe"))
+
+    def atr_targets_for_symbol_and_source(
+        self,
+        symbol: str,
+        source_timeframe: str,
+    ) -> tuple[str, ...]:
+        normalized_symbol = self._normalize_symbol(symbol)
+        normalized_source = self._normalize_atr_timeframe(source_timeframe)
+        if normalized_symbol is None:
+            return tuple()
+        targets: set[str] = set()
+        for rule in self.engine.list_rules():
+            if not rule.enabled or self._normalize_symbol(rule.symbol) != normalized_symbol:
+                continue
+            target_timeframe = self._rule_atr_timeframe(rule)
+            if target_timeframe is None:
+                continue
+            spec = self._resolve_atr_subscription_spec(target_timeframe)
+            if spec is None:
+                continue
+            resolved_target, source_token = spec
+            if source_token == normalized_source:
+                targets.add(resolved_target)
+        return tuple(sorted(targets))
+
+    def active_atr_timeframe_for_symbol(self, symbol: str) -> str | None:
+        normalized_symbol = self._normalize_symbol(symbol)
+        if normalized_symbol is None:
+            return None
+        candidates = [
+            rule
+            for rule in self.engine.list_rules()
+            if rule.enabled
+            and self._normalize_symbol(rule.symbol) == normalized_symbol
+            and self._rule_atr_timeframe(rule) is not None
+        ]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda rule: (
+                1 if (rule.rule_type or "").strip().lower() == "strategy_exit" else 0,
+                rule.db_id or 0,
+            ),
+            reverse=True,
+        )
+        return self._rule_atr_timeframe(candidates[0])
+
+    def _atr_history_window(self, target_timeframe: str) -> timedelta:
+        seconds = self._interval_seconds(target_timeframe)
+        if seconds is None:
+            return timedelta(days=1)
+        bars_needed = 24
+        total_seconds = max(seconds * bars_needed, 3600)
+        if total_seconds <= 86400:
+            return timedelta(days=1)
+        if total_seconds <= 7 * 86400:
+            return timedelta(days=max(2, math.ceil(total_seconds / 86400)))
+        return timedelta(weeks=max(2, math.ceil(total_seconds / 604800)))
+
+    def _atr_subscription_duration(self, target_timeframe: str) -> str:
+        window = self._atr_history_window(target_timeframe)
+        days = max(1, math.ceil(window.total_seconds() / 86400))
+        if days <= 7:
+            return f"{days} D"
+        weeks = max(1, math.ceil(days / 7))
+        return f"{weeks} W"
+
+    async def _seed_atr_from_subscription_cache(
+        self,
+        *,
+        symbol: str,
+        target_timeframe: str,
+        source_timeframe: str,
+    ) -> float | None:
+        helper = self._market_data_helper
+        store = self._state_store
+        normalized_symbol = self._normalize_symbol(symbol)
+        source_stream = self._normalize_timeframe(source_timeframe)
+        if helper is None or store is None or normalized_symbol is None or source_stream is None:
+            return None
+
+        expected_subscription_id = f"{normalized_symbol}|{source_stream}"
+        for attempt in range(12):
+            try:
+                subscriptions = await helper.list_subscriptions()
+            except MarketDataServiceUnavailable as exc:
+                LOGGER.warning(
+                    "Subscription ATR seed unavailable for %s (%s): %s",
+                    normalized_symbol,
+                    target_timeframe,
+                    exc,
+                )
+                return None
+            except Exception:
+                LOGGER.exception(
+                    "Failed to read market-data subscriptions for ATR seed on %s (%s)",
+                    normalized_symbol,
+                    target_timeframe,
+                )
+                return None
+
+            for subscription in subscriptions:
+                raw_subscription_id = getattr(subscription, "subscription_id", None)
+                subscription_id = str(raw_subscription_id).strip() if raw_subscription_id else ""
+                if subscription_id.lower() != expected_subscription_id.lower():
+                    continue
+                bars = self._coerce_bar_payloads(getattr(subscription, "historical_bars", None))
+                if not bars:
+                    continue
+                atr = await store.update_atr_from_bars(
+                    normalized_symbol,
+                    bars,
+                    source_timeframe=source_timeframe,
+                    target_timeframe=target_timeframe,
+                )
+                if atr is not None:
+                    return atr
+            if attempt < 11:
+                await asyncio.sleep(1.0)
+        return None
+
+    async def _seed_atr_from_market_data(
+        self,
+        *,
+        symbol: str,
+        target_timeframe: str,
+        source_timeframe: str,
+    ) -> float | None:
+        helper = self._market_data_helper
+        store = self._state_store
+        normalized_symbol = self._normalize_symbol(symbol)
+        source_stream = self._normalize_timeframe(source_timeframe)
+        if helper is None or store is None or normalized_symbol is None or source_stream is None:
+            return None
+
+        seeded = await self._seed_atr_from_subscription_cache(
+            symbol=normalized_symbol,
+            target_timeframe=target_timeframe,
+            source_timeframe=source_timeframe,
+        )
+        if seeded is not None:
+            return seeded
+
+        end_at = datetime.now(timezone.utc)
+        start_at = end_at - self._atr_history_window(target_timeframe)
+        try:
+            response = await helper.fetch_historical(
+                symbol=normalized_symbol,
+                timeframe=source_stream,
+                start=start_at,
+                end=end_at,
+            )
+        except MarketDataServiceUnavailable as exc:
+            LOGGER.warning(
+                "Historical ATR seed unavailable for %s (%s): %s",
+                normalized_symbol,
+                target_timeframe,
+                exc,
+            )
+            return None
+        except Exception:
+            LOGGER.exception(
+                "Failed to seed ATR from historical market data for %s (%s)",
+                normalized_symbol,
+                target_timeframe,
+            )
+            return None
+
+        bars = self._coerce_bar_payloads(getattr(response, "items", None))
+        if not bars:
+            return None
+        return await store.update_atr_from_bars(
+            normalized_symbol,
+            bars,
+            source_timeframe=source_timeframe,
+            target_timeframe=target_timeframe,
+        )
+
+    async def seed_atr(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+    ) -> float | None:
+        target_timeframe = self._normalize_atr_timeframe(timeframe)
+        spec = self._resolve_atr_subscription_spec(target_timeframe)
+        if spec is None:
+            return None
+        resolved_target, source_timeframe = spec
+        return await self._seed_atr_from_market_data(
+            symbol=symbol,
+            target_timeframe=resolved_target,
+            source_timeframe=source_timeframe,
+        )
+
+    async def seed_daily_atr(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = "1d",
+    ) -> float | None:
+        return await self.seed_atr(symbol=symbol, timeframe=timeframe)
+
     async def startup(self) -> None:
         async with self._lock:
             if self._repository is not None:
@@ -627,6 +919,91 @@ class RiskService:
             return None
         text = str(value).strip()
         return text or None
+
+    @staticmethod
+    def _resolve_exit_mode_token(
+        rule_value: Any,
+        template_value: Any,
+        *,
+        default: str,
+    ) -> str:
+        token = str(rule_value or "").strip().lower()
+        if not token or token == "inherit":
+            template_token = str(template_value or "").strip().lower()
+            return template_token or default
+        return token
+
+    def _resolve_summary_exit_prices(
+        self,
+        *,
+        rule: RiskRule | None,
+        exit_config: Mapping[str, Any],
+        template_config: Mapping[str, Any] | None,
+        position: Any,
+        price: Any,
+        atr_value: float | None,
+    ) -> tuple[float | None, float | None]:
+        if rule is None:
+            return None, None
+
+        template = dict(template_config or {})
+        position_qty = float(position.quantity) if position is not None else 0.0
+        direction = 1.0 if position_qty > 0 else -1.0 if position_qty < 0 else 1.0
+        base_price = (
+            self._to_float(position.avg_cost if position is not None else None)
+            or self._to_float(price.best_price() if price is not None else None)
+        )
+
+        raw_stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
+        raw_take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
+        stop_mode = self._resolve_exit_mode_token(
+            raw_stop_mode,
+            template.get("stop_loss_mode"),
+            default="offset",
+        )
+        take_mode = self._resolve_exit_mode_token(
+            raw_take_mode,
+            template.get("take_profit_mode"),
+            default="rr",
+        )
+
+        stop_price = None if raw_stop_mode in {"", "inherit"} else self._to_float(rule.stop_loss_price)
+        if stop_price is None and raw_stop_mode in {"", "inherit"}:
+            stop_price = self._to_float(template.get("stop_loss_price"))
+
+        take_price = None if raw_take_mode in {"", "inherit"} else self._to_float(rule.take_profit_price)
+        if take_price is None and raw_take_mode in {"", "inherit"}:
+            take_price = self._to_float(template.get("take_profit_price"))
+
+        stop_offset = None if raw_stop_mode in {"", "inherit"} else self._to_float(rule.stop_loss_offset)
+        if stop_offset is None and raw_stop_mode in {"", "inherit"}:
+            stop_offset = self._to_float(template.get("stop_loss_offset"))
+
+        take_offset = None if raw_take_mode in {"", "inherit"} else self._to_float(rule.take_profit_offset)
+        if take_offset is None and raw_take_mode in {"", "inherit"}:
+            take_offset = self._to_float(template.get("take_profit_offset"))
+
+        stop_distance = abs(stop_offset) if stop_offset is not None else None
+        take_distance = abs(take_offset) if take_offset is not None else None
+        uses_atr_for_stop = stop_mode == "atr"
+        uses_atr_for_take = take_mode == "atr"
+
+        if stop_price is None and base_price is not None:
+            if uses_atr_for_stop and atr_value is not None:
+                stop_price = base_price - direction * atr_value * (stop_distance or 1.0)
+            elif not uses_atr_for_stop and stop_distance is not None:
+                stop_price = base_price - direction * stop_distance
+
+        if take_price is None and base_price is not None:
+            if uses_atr_for_take and atr_value is not None:
+                take_price = base_price + direction * atr_value * (take_distance or 1.0)
+            elif not uses_atr_for_take and take_mode == "rr" and stop_price is not None:
+                risk_unit = abs(base_price - stop_price)
+                take_price = base_price + direction * risk_unit * (take_distance or 2.0)
+            elif not uses_atr_for_take and take_distance is not None:
+                take_price = base_price + direction * take_distance
+
+        return stop_price, take_price
 
     @staticmethod
     def _is_reverse_signal_action(action: str) -> bool:
@@ -1652,6 +2029,11 @@ class RiskService:
             ]
 
         all_rules = list(self.engine.list_rules())
+        template_settings_by_id = {
+            str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
+            for candidate in all_rules
+            if (candidate.rule_type or "").strip().lower() == "exit_template"
+        }
         strategy_rules = [
             rule
             for rule in all_rules
@@ -1720,6 +2102,30 @@ class RiskService:
                             exit_config = candidate
                     except (TypeError, ValueError):
                         exit_config = {}
+            atr_timeframe = self._normalize_atr_timeframe(exit_config.get("atr_timeframe"))
+            uses_atr = any(
+                str(exit_config.get(field) or "").strip().lower() in {"atr", "trail_atr", "trailing_atr"}
+                for field in ("exit_mode", "stop_loss_mode", "take_profit_mode")
+            )
+            if uses_atr and (
+                store is not None
+                and (await store.get_atr(key, atr_timeframe)) is None
+            ):
+                await self.seed_atr(symbol=key, timeframe=atr_timeframe)
+                position = await store.get_position(key) if store is not None else None
+                price = await store.get_price(key) if store is not None else None
+            active_atr_value = (
+                (await store.get_atr(key, atr_timeframe)) if store is not None and uses_atr else None
+            )
+            template_config = template_settings_by_id.get(str(exit_config.get("template_id") or ""))
+            resolved_stop_loss, resolved_take_profit = self._resolve_summary_exit_prices(
+                rule=rule,
+                exit_config=exit_config,
+                template_config=template_config,
+                position=position,
+                price=price,
+                atr_value=active_atr_value,
+            )
             rule_list: list[dict[str, Any]] = []
             for candidate in symbol_rules:
                 candidate_config: dict[str, Any] = {}
@@ -1764,6 +2170,7 @@ class RiskService:
                         "rule_type": candidate.rule_type,
                         "exit_mode": candidate_config.get("exit_mode"),
                         "template_id": candidate_config.get("template_id"),
+                        "atr_timeframe": self._normalize_atr_timeframe(candidate_config.get("atr_timeframe")),
                         "stop_loss_mode": candidate_config.get("stop_loss_mode"),
                         "take_profit_mode": candidate_config.get("take_profit_mode"),
                         "trailing_enabled": candidate_config.get("trailing_enabled"),
@@ -1834,6 +2241,7 @@ class RiskService:
                         "rule_type": rule.rule_type if rule is not None else None,
                         "exit_mode": exit_config.get("exit_mode"),
                         "template_id": exit_config.get("template_id"),
+                        "atr_timeframe": atr_timeframe if uses_atr else exit_config.get("atr_timeframe"),
                         "stop_loss_mode": exit_config.get("stop_loss_mode"),
                         "take_profit_mode": exit_config.get("take_profit_mode"),
                         "trailing_enabled": exit_config.get("trailing_enabled"),
@@ -1872,7 +2280,13 @@ class RiskService:
                         ),
                         "avg_cost": position.avg_cost if position is not None else None,
                         "market_price": price.best_price() if price is not None else None,
+                        "atr_value": active_atr_value,
+                        "atr_timeframe": atr_timeframe if uses_atr else None,
+                        "stop_loss_price": resolved_stop_loss,
+                        "take_profit_price": resolved_take_profit,
                         "daily_atr": (
+                            active_atr_value
+                            or
                             (price.daily_atr if price is not None else None)
                             or (position.daily_atr if position is not None else None)
                         ),
@@ -2161,31 +2575,17 @@ class RiskService:
             if not symbol:
                 continue
             timeframe = None
-            atr_params = rule.atr_params
-            if isinstance(atr_params, Mapping):
-                timeframe = atr_params.get("timeframe") or atr_params.get("bar_timeframe")
-            if timeframe is None and self._rule_requires_daily_atr(rule):
-                timeframe = "1d"
+            target_timeframe = self._rule_atr_timeframe(rule)
+            if target_timeframe is not None:
+                spec = self._resolve_atr_subscription_spec(target_timeframe)
+                if spec is not None:
+                    _resolved_target, source_timeframe = spec
+                    timeframe = source_timeframe
             timeframe = self._normalize_timeframe(timeframe)
             key = (symbol, timeframe)
             bucket = targets.setdefault(key, set())
             bucket.add(rule.id)
         return targets
-
-    def _rule_requires_daily_atr(self, rule: RiskRule) -> bool:
-        if (rule.rule_type or "").strip().lower() != "strategy_exit":
-            return False
-        config = self._extract_exit_config_from_notes(rule.notes)
-        modes = (
-            config.get("exit_mode"),
-            config.get("stop_loss_mode"),
-            config.get("take_profit_mode"),
-        )
-        return any(
-            str(mode).strip().lower() in {"atr", "trailing_atr"}
-            for mode in modes
-            if mode is not None
-        )
 
     def _update_subscription_cache(
         self,
@@ -2294,6 +2694,17 @@ class RiskService:
                 stream_keys.add("ticker")
             rule_ids = desired[(symbol, timeframe)]
             key = (symbol, timeframe)
+            source_token = None
+            bar_duration = None
+            if timeframe is not None:
+                source_token = self._normalize_atr_timeframe(str(timeframe).replace("bar_", ""))
+                target_tokens = self.atr_targets_for_symbol_and_source(symbol, source_token)
+                if target_tokens:
+                    durations = [
+                        self._atr_subscription_duration(target)
+                        for target in target_tokens
+                    ]
+                    bar_duration = max(durations, key=len) if durations else None
             try:
                 metadata_payload = self._build_subscription_metadata(
                     symbol, timeframe, rule_ids, stream_keys
@@ -2305,6 +2716,7 @@ class RiskService:
                     None,
                     source=owner_id,
                     streams=stream_keys,
+                    bar_duration=bar_duration,
                     metadata=metadata_payload,
                 )
             except MarketDataServiceUnavailable as exc:
@@ -2343,6 +2755,25 @@ class RiskService:
 
             if result.success:
                 self._update_subscription_cache(key, rule_ids=rule_ids, result=result)
+                if timeframe is not None:
+                    source_token = self._normalize_atr_timeframe(str(timeframe).replace("bar_", ""))
+                    target_tokens = self.atr_targets_for_symbol_and_source(symbol, source_token)
+                    for target_token in target_tokens:
+                        seed_bars = self._coerce_bar_payloads(getattr(result, "historical_bars", None))
+                        seeded = None
+                        if seed_bars and self._state_store is not None:
+                            seeded = await self._state_store.update_atr_from_bars(
+                                symbol,
+                                seed_bars,
+                                source_timeframe=source_token,
+                                target_timeframe=target_token,
+                            )
+                        if seeded is None:
+                            await self._seed_atr_from_market_data(
+                                symbol=symbol,
+                                target_timeframe=target_token,
+                                source_timeframe=source_token,
+                            )
             else:
                 self.record_subscription_failure()
                 LOGGER.warning(

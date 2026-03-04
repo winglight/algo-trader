@@ -207,9 +207,17 @@ class RiskDataMonitor:
             symbol=position.symbol,
             price_scale=position.price_scale,
         )
-        daily_atr = position.daily_atr
-        if daily_atr is None and price is not None:
-            daily_atr = price.daily_atr
+        atr_timeframe = self._service.active_atr_timeframe_for_symbol(position.symbol)
+        atr_value = (
+            await self._state.get_atr(position.symbol, atr_timeframe)
+            if atr_timeframe is not None
+            else None
+        )
+        daily_atr = await self._state.get_atr(position.symbol, "1d")
+        if daily_atr is None:
+            daily_atr = position.daily_atr
+            if daily_atr is None and price is not None:
+                daily_atr = price.daily_atr
         if (
             market_price is not None
             and position.price_scale is not None
@@ -234,6 +242,8 @@ class RiskDataMonitor:
             best_distance = abs(best_price - position.avg_cost)
             if best_factor != 1.0 and (raw_distance <= 0 or best_distance < raw_distance * 0.5):
                 market_price = best_price
+                if atr_value is not None and math.isfinite(atr_value):
+                    atr_value = atr_value * best_factor
                 if daily_atr is not None and math.isfinite(daily_atr):
                     daily_atr = daily_atr * best_factor
         session_progress = position.session_progress
@@ -245,6 +255,7 @@ class RiskDataMonitor:
             avg_cost=position.avg_cost,
             market_price=market_price,
             unrealized_pnl=unrealized,
+            atr_value=atr_value,
             adx=position.adx,
             atr_ratio=position.atr_ratio,
             bullish_fractal_count=position.bullish_fractal_count,
@@ -288,10 +299,8 @@ class RiskDataMonitor:
             or payload.get("bar_timeframe")
             or payload.get("bar_interval")
         )
-        if interval != "1d":
-            return None
         symbol = str(payload.get("symbol") or "").strip().upper()
-        if not symbol:
+        if not symbol or interval is None:
             return None
         bars: list[Mapping[str, object]] = []
         single_bar = payload.get("bar")
@@ -304,8 +313,24 @@ class RiskDataMonitor:
                     bars.append(item)
         if not bars:
             return None
-        atr = await self._state.update_daily_atr_from_bars(symbol, bars)
-        if atr is None:
+        target_timeframes = self._service.atr_targets_for_symbol_and_source(symbol, interval)
+        if interval == "1d":
+            target_timeframes = tuple(sorted(set(target_timeframes) | {"1d"}))
+        if not target_timeframes:
+            return None
+        updated = False
+        for target_timeframe in target_timeframes:
+            atr = await self._state.update_atr_from_bars(
+                symbol,
+                bars,
+                source_timeframe=interval,
+                target_timeframe=target_timeframe,
+            )
+            if atr is None:
+                atr = await self._service.seed_atr(symbol=symbol, timeframe=target_timeframe)
+            if atr is not None:
+                updated = True
+        if not updated:
             return None
         return symbol
 

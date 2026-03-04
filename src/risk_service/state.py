@@ -6,8 +6,10 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import math
+import re
 from typing import Iterable, Mapping
 
+from src.common.market_data.aggregation import aggregate_bars, normalize_interval_token
 from src.common.pricing_defaults import (
     resolve_index_future_point_value,
     resolve_crypto_future_multiplier,
@@ -102,7 +104,10 @@ class RiskStateStore:
         self._position_epsilon = max(position_epsilon, 0.0)
         self._positions: dict[str, PositionState] = {}
         self._prices: dict[str, PriceState] = {}
-        self._daily_bars: dict[str, list[dict[str, float | datetime | None]]] = {}
+        self._bar_history: dict[
+            tuple[str, str], list[dict[str, float | datetime | None]]
+        ] = {}
+        self._atr_values: dict[str, dict[str, float]] = {}
 
     async def update_positions(self, payload: Mapping[str, object]) -> tuple[PositionState, ...]:
         """Update the cached positions from an account service payload."""
@@ -193,17 +198,25 @@ class RiskStateStore:
             self._prices[symbol] = price
         return price
 
-    async def update_daily_atr_from_bars(
+    async def update_atr_from_bars(
         self,
         symbol: str,
         bars: Iterable[Mapping[str, object]],
         *,
+        source_timeframe: str = "1d",
+        target_timeframe: str | None = None,
         lookback: int = 14,
     ) -> float | None:
         """Update cached ATR from bar payloads for *symbol* and return the latest value."""
 
         normalized_symbol = _coerce_str(symbol)
         if normalized_symbol is None:
+            return None
+        source_token = _normalize_interval_token(source_timeframe)
+        if source_token is None:
+            return None
+        target_token = _normalize_interval_token(target_timeframe or source_token)
+        if target_token is None:
             return None
         clean_bars: list[dict[str, float | datetime | None]] = []
         for item in bars:
@@ -232,9 +245,17 @@ class RiskStateStore:
         if not clean_bars:
             return None
 
-        history_limit = max(2, int(lookback) + 1)
+        source_seconds = _interval_seconds(source_token)
+        target_seconds = _interval_seconds(target_token)
+        if source_seconds is None or target_seconds is None or target_seconds < source_seconds:
+            return None
+        if target_seconds % source_seconds != 0:
+            return None
+        sample_ratio = max(1, target_seconds // source_seconds)
+        history_limit = max(2, int(lookback) * sample_ratio + sample_ratio + 2)
+        history_key = (normalized_symbol, source_token)
         async with self._lock:
-            history = list(self._daily_bars.get(normalized_symbol, ()))
+            history = list(self._bar_history.get(history_key, ()))
             for bar in clean_bars:
                 timestamp = bar.get("timestamp")
                 if timestamp is not None:
@@ -253,17 +274,51 @@ class RiskStateStore:
             )
             if len(history) > history_limit:
                 history = history[-history_limit:]
-            self._daily_bars[normalized_symbol] = history
-            daily_atr = _calculate_atr(history, lookback)
-            if daily_atr is None:
+            self._bar_history[history_key] = history
+
+            candidate_bars: list[Mapping[str, float | datetime | None]]
+            if target_token == source_token:
+                candidate_bars = history
+            else:
+                aggregated = aggregate_bars(
+                    history,
+                    target_token,
+                    symbol=normalized_symbol,
+                    source_interval_seconds=source_seconds,
+                )
+                candidate_bars = list(aggregated.closed)
+
+            atr_value = _calculate_atr(candidate_bars, lookback)
+            if atr_value is None:
                 return None
-            price = self._prices.get(normalized_symbol)
-            if price is not None:
-                price.daily_atr = daily_atr
-            position = self._positions.get(normalized_symbol)
-            if position is not None:
-                position.daily_atr = daily_atr
-            return daily_atr
+            atr_bucket = dict(self._atr_values.get(normalized_symbol, {}))
+            atr_bucket[target_token] = atr_value
+            self._atr_values[normalized_symbol] = atr_bucket
+            if target_token == "1d":
+                price = self._prices.get(normalized_symbol)
+                if price is not None:
+                    price.daily_atr = atr_value
+                position = self._positions.get(normalized_symbol)
+                if position is not None:
+                    position.daily_atr = atr_value
+            return atr_value
+
+    async def update_daily_atr_from_bars(
+        self,
+        symbol: str,
+        bars: Iterable[Mapping[str, object]],
+        *,
+        lookback: int = 14,
+    ) -> float | None:
+        """Backward-compatible wrapper for 1d ATR."""
+
+        return await self.update_atr_from_bars(
+            symbol,
+            bars,
+            source_timeframe="1d",
+            target_timeframe="1d",
+            lookback=lookback,
+        )
 
     async def get_position(self, symbol: str) -> PositionState | None:
         async with self._lock:
@@ -281,10 +336,21 @@ class RiskStateStore:
         async with self._lock:
             return tuple(self._prices.values())
 
+    async def get_atr(self, symbol: str, timeframe: str) -> float | None:
+        normalized_symbol = _coerce_str(symbol)
+        target_token = _normalize_interval_token(timeframe)
+        if normalized_symbol is None or target_token is None:
+            return None
+        async with self._lock:
+            bucket = self._atr_values.get(normalized_symbol, {})
+            return bucket.get(target_token)
+
     async def clear(self) -> None:
         async with self._lock:
             self._positions.clear()
             self._prices.clear()
+            self._bar_history.clear()
+            self._atr_values.clear()
 
     def _resolve_normalization_context(
         self,
@@ -444,3 +510,36 @@ def _timestamp_sort_key(value: object) -> float:
         except (OverflowError, OSError, ValueError):
             return float("-inf")
     return float("-inf")
+
+
+def _normalize_interval_token(value: object) -> str | None:
+    if value is None:
+        return None
+    normalized = normalize_interval_token(str(value))
+    if not normalized:
+        return None
+    if normalized == "1mo":
+        return "1mo"
+    return normalized
+
+
+def _interval_seconds(value: str) -> int | None:
+    token = _normalize_interval_token(value)
+    if token is None:
+        return None
+    match = re.match(r"^(?P<count>\d+)(?P<unit>m|h|d|w|mo|y)$", token)
+    if match is None:
+        return None
+    count = int(match.group("count"))
+    unit = match.group("unit")
+    factor = {
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "mo": 2592000,
+        "y": 31536000,
+    }.get(unit)
+    if factor is None or count <= 0:
+        return None
+    return count * factor

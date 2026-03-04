@@ -6,12 +6,15 @@ import asyncio
 import contextlib
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Collection, FrozenSet, Mapping, Sequence, TypeVar
 
 import httpx
 
 from src.common.market_data.api import (
+    MarketDataRangeResponse,
     MarketDataServiceClient,
+    MarketDataSubscriptionConfig,
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
     MarketDataSubscriptionStartRequest,
@@ -173,6 +176,25 @@ def _resolve_enable_flag(value: Any, default: bool) -> bool:
     if value is None:
         return default
     return bool(value)
+
+
+def _clone_historical_bars(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, Collection) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    bars: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, Mapping):
+            bars.append(dict(item))
+            continue
+        model_dump = getattr(item, "model_dump", None)
+        if callable(model_dump):
+            try:
+                payload = model_dump(mode="python")
+            except TypeError:  # pragma: no cover - legacy pydantic signature
+                payload = model_dump()
+            if isinstance(payload, Mapping):
+                bars.append(dict(payload))
+    return bars
 
 
 def _build_subscriber_entry(
@@ -527,6 +549,7 @@ class SubscriptionEnsureResult:
     dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
     ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
     bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    historical_bars: list[dict[str, Any]] = field(default_factory=list)
 
     def __bool__(self) -> bool:  # pragma: no cover - convenience boolean conversion
         return self.success
@@ -611,6 +634,7 @@ class MarketDataSubscriptionBootstrapper:
         channels: Mapping[str, str] | None = None,
         metadata: Mapping[str, Any] | None = None,
         bar_timeframe: str | None = None,
+        bar_duration: str | None = None,
     ) -> MarketDataSubscriptionStartRequest:
         throttle_map = throttles or {}
         channel_map = channels or {}
@@ -630,6 +654,7 @@ class MarketDataSubscriptionBootstrapper:
             ticker_channel=channel_map.get("ticker"),
             bar_channel=channel_map.get("bar"),
             bar_timeframe=bar_timeframe,
+            bar_duration=bar_duration,
             metadata=metadata_map,
         )
 
@@ -696,6 +721,7 @@ class MarketDataSubscriptionBootstrapper:
         *,
         source: str,
         streams: Collection[str],
+        bar_duration: str | None = None,
         metadata: Mapping[str, str] | None = None,
         channels: Mapping[str, str] | None = None,
     ) -> SubscriptionEnsureResult:
@@ -747,6 +773,7 @@ class MarketDataSubscriptionBootstrapper:
                     channels=normalised_channels,
                     metadata=metadata_payload,
                     bar_timeframe=timeframe,
+                    bar_duration=bar_duration,
                 )
                 return await self._client.start_subscription(request)
 
@@ -791,6 +818,7 @@ class MarketDataSubscriptionBootstrapper:
                 getattr(response, "ticker_subscribers", None)
             )
             bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
+            historical_bars = _clone_historical_bars(getattr(response, "historical_bars", None))
 
             async with self._lock:
                 record = self._subscriptions.get(subscription_key)
@@ -824,6 +852,7 @@ class MarketDataSubscriptionBootstrapper:
                 dom_subscribers=dom_subscribers,
                 ticker_subscribers=ticker_subscribers,
                 bar_subscribers=bar_subscribers,
+                historical_bars=historical_bars,
             )
 
         async def _start() -> _T:
@@ -836,6 +865,7 @@ class MarketDataSubscriptionBootstrapper:
                 channels=normalised_channels,
                 metadata=metadata_payload,
                 bar_timeframe=timeframe,
+                bar_duration=bar_duration,
             )
             return await self._client.start_subscription(request)
 
@@ -882,6 +912,7 @@ class MarketDataSubscriptionBootstrapper:
             getattr(response, "ticker_subscribers", None)
         )
         bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
+        historical_bars = _clone_historical_bars(getattr(response, "historical_bars", None))
 
         async with self._lock:
             record = self._subscriptions.setdefault(
@@ -909,7 +940,34 @@ class MarketDataSubscriptionBootstrapper:
             dom_subscribers=dom_subscribers,
             ticker_subscribers=ticker_subscribers,
             bar_subscribers=bar_subscribers,
+            historical_bars=historical_bars,
         )
+
+    async def fetch_historical(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        source: str | None = None,
+        force_ib: bool | None = None,
+    ) -> MarketDataRangeResponse:
+        """Proxy historical bar requests through the configured market-data client."""
+
+        return await self._client.fetch_historical(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            source=source,
+            force_ib=force_ib,
+        )
+
+    async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
+        """Fetch the current subscription list from the market-data service."""
+
+        return await self._client.list_subscriptions()
 
     async def release_subscription(
         self,

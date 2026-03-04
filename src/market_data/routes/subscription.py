@@ -434,7 +434,11 @@ def _extract_snapshot_subscribers(
     return result, aggregated
 
 
-def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionStatus:
+def _snapshot_to_status(
+    snapshot: ActiveSubscriptionSnapshot,
+    *,
+    historical_bars: list[Mapping[str, Any]] | None = None,
+) -> SubscriptionStatus:
     config = snapshot.config
     subscriber_map, aggregated = _extract_snapshot_subscribers(snapshot)
     return SubscriptionStatus(
@@ -447,6 +451,11 @@ def _snapshot_to_status(snapshot: ActiveSubscriptionSnapshot) -> SubscriptionSta
         dom_subscribers=subscriber_map.get("dom", []),
         ticker_subscribers=subscriber_map.get("ticker", []),
         bar_subscribers=subscriber_map.get("bars", []),
+        historical_bars=(
+            [dict(item) for item in historical_bars if isinstance(item, Mapping)]
+            if historical_bars
+            else None
+        ),
     )
 
 
@@ -480,7 +489,12 @@ async def _fetch_subscription_status(
             status.HTTP_404_NOT_FOUND,
             detail="Subscription not found after provisioning",
         )
-    return _snapshot_to_status(snapshot)
+    historical_bars = (
+        await service.get_historical_bars(snapshot.config.subscription_id)
+        if snapshot.config.enable_bars and snapshot.config.subscription_id
+        else None
+    )
+    return _snapshot_to_status(snapshot, historical_bars=historical_bars)
 
 
 def _normalise_subscription_coordinates(
@@ -895,7 +909,12 @@ async def stop_subscription(
             bar_subscribers=[],
             status="stopped",
         )
-    status_payload = _snapshot_to_status(snapshot)
+    historical_bars = (
+        await service.get_historical_bars(snapshot.config.subscription_id)
+        if snapshot.config.enable_bars and snapshot.config.subscription_id
+        else None
+    )
+    status_payload = _snapshot_to_status(snapshot, historical_bars=historical_bars)
     status_payload.status = "updated"
     return status_payload
 
@@ -905,7 +924,14 @@ async def list_subscriptions(
     service: MarketDataService = Depends(_get_service),
 ) -> list[SubscriptionStatus]:
     snapshots = await service.list_active()
-    states = [_snapshot_to_status(snapshot) for snapshot in snapshots]
+    states: list[SubscriptionStatus] = []
+    for snapshot in snapshots:
+        historical_bars = (
+            await service.get_historical_bars(snapshot.config.subscription_id)
+            if snapshot.config.enable_bars and snapshot.config.subscription_id
+            else None
+        )
+        states.append(_snapshot_to_status(snapshot, historical_bars=historical_bars))
     states.sort(key=lambda item: (item.symbol, item.subscription_id))
     return states
 
