@@ -9,6 +9,8 @@ from src.server.risk import (
     GlobalRiskHaltClearResponse,
     GlobalRiskSettingsPayload,
     GlobalRiskSettingsResponse,
+    RiskSimSettingsPayload,
+    RiskSimSettingsUpdatePayload,
     GlobalRiskStatusResponse,
     ExitIntentPayload,
     ExitIntentRecord,
@@ -523,6 +525,49 @@ async def update_global_settings(
     client = _get_risk_client(request)
     try:
         return await client.update_global_settings(payload)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/sim-settings",
+    response_model=RiskSimSettingsPayload,
+    summary="Fetch runtime simulation integration settings",
+)
+async def get_sim_settings(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> RiskSimSettingsPayload:
+    client = _get_risk_client(request)
+    try:
+        return await client.get_sim_settings()
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/sim-settings",
+    response_model=RiskSimSettingsPayload,
+    summary="Update runtime simulation integration settings",
+)
+async def update_sim_settings(
+    payload: RiskSimSettingsUpdatePayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> RiskSimSettingsPayload:
+    client = _get_risk_client(request)
+    try:
+        return await client.update_sim_settings(payload)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

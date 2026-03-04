@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import math
 import re
 from typing import Iterable, Mapping
@@ -60,6 +60,8 @@ class PriceState:
     spread: float | None = None
     volume: float | None = None
     timestamp: datetime | None = None
+    account_price: float | None = None
+    account_timestamp: datetime | None = None
     price_scale: float | None = None
     price_scale_source: str | None = None
     daily_atr: float | None = None
@@ -72,6 +74,37 @@ class PriceState:
             if value is not None:
                 return value
         return None
+
+    def best_price_with_fallback(
+        self,
+        *,
+        now: datetime,
+        ticker_stale_seconds: float | None,
+        account_stale_seconds: float | None,
+    ) -> float | None:
+        ticker_price = self.best_price()
+        ticker_ts = self.timestamp
+        account_price = self.account_price
+        account_ts = self.account_timestamp
+        ticker_fresh = _is_fresh_timestamp(ticker_ts, now, ticker_stale_seconds)
+        account_fresh = _is_fresh_timestamp(account_ts, now, account_stale_seconds)
+        if ticker_fresh and account_fresh:
+            if ticker_ts is not None and account_ts is not None:
+                return account_price if account_ts > ticker_ts else ticker_price
+            if ticker_price is not None:
+                return ticker_price
+            return account_price
+        if ticker_fresh and ticker_price is not None:
+            return ticker_price
+        if account_fresh and account_price is not None:
+            return account_price
+        if ticker_ts is not None or account_ts is not None:
+            if ticker_ts is None:
+                return account_price
+            if account_ts is None:
+                return ticker_price
+            return account_price if account_ts > ticker_ts else ticker_price
+        return ticker_price or account_price
 
 
 def compute_unrealized_pnl(
@@ -193,10 +226,65 @@ class RiskStateStore:
         )
         async with self._lock:
             existing = self._prices.get(symbol)
+            if existing is not None:
+                price.account_price = existing.account_price
+                price.account_timestamp = existing.account_timestamp
             if price.daily_atr is None and existing is not None:
                 price.daily_atr = existing.daily_atr
             self._prices[symbol] = price
         return price
+
+    async def update_account_prices(
+        self, payload: Mapping[str, object]
+    ) -> tuple[PriceState, ...]:
+        positions_field = payload.get("positions")
+        if not isinstance(positions_field, Iterable):
+            return tuple()
+        updated_at = _parse_datetime(payload.get("updated_at"))
+        if updated_at is None:
+            updated_at = datetime.now(timezone.utc)
+        updated: list[PriceState] = []
+        async with self._lock:
+            for item in positions_field:
+                if not isinstance(item, Mapping):
+                    continue
+                symbol = _coerce_str(item.get("symbol"))
+                if symbol is None:
+                    continue
+                sec_type = _coerce_str(item.get("sec_type"))
+                normalization = self._resolve_normalization_context(symbol, sec_type, item)
+                raw_price = (
+                    item.get("mark_price")
+                    or item.get("markPrice")
+                    or item.get("market_price")
+                    or item.get("marketPrice")
+                )
+                account_price = _normalize_price(raw_price, normalization)
+                if account_price is None:
+                    continue
+                existing = self._prices.get(symbol)
+                if existing is None:
+                    existing = PriceState(symbol=symbol)
+                merged = PriceState(
+                    symbol=symbol,
+                    bid=existing.bid,
+                    ask=existing.ask,
+                    last=existing.last,
+                    close=existing.close,
+                    mid_price=existing.mid_price,
+                    spread=existing.spread,
+                    volume=existing.volume,
+                    timestamp=existing.timestamp,
+                    account_price=account_price,
+                    account_timestamp=updated_at,
+                    price_scale=existing.price_scale,
+                    price_scale_source=existing.price_scale_source,
+                    daily_atr=existing.daily_atr,
+                    session_progress=existing.session_progress,
+                )
+                self._prices[symbol] = merged
+                updated.append(merged)
+        return tuple(updated)
 
     async def update_atr_from_bars(
         self,
@@ -408,6 +496,20 @@ def _parse_datetime(value: object) -> datetime | None:
         return datetime.fromisoformat(str(value))
     except (TypeError, ValueError):
         return None
+
+
+def _is_fresh_timestamp(
+    timestamp: datetime | None, now: datetime, stale_seconds: float | None
+) -> bool:
+    if timestamp is None:
+        return False
+    if stale_seconds is None or stale_seconds <= 0:
+        return True
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return (now - timestamp).total_seconds() <= stale_seconds
 
 
 @dataclass(slots=True)

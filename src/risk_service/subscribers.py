@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import math
 from typing import Iterable, Mapping, Sequence
@@ -140,6 +141,7 @@ class RiskDataMonitor:
                             sorted(flat_symbols),
                         )
                 try:
+                    await self._state.update_account_prices(payload)
                     positions = await self._state.update_positions(payload)
                 except Exception:  # pragma: no cover - defensive logging
                     LOGGER.exception("Failed to update position cache for payload: %s", payload)
@@ -199,7 +201,7 @@ class RiskDataMonitor:
     async def _evaluate_position(
         self, position: PositionState, price: PriceState | None
     ) -> None:
-        market_price = price.best_price() if price else None
+        market_price = self._resolve_market_price(price)
         unrealized = compute_unrealized_pnl(
             position.quantity,
             position.avg_cost,
@@ -283,6 +285,16 @@ class RiskDataMonitor:
             await self._service.evaluate_position(context)
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Risk evaluation failed for position %s", position.symbol)
+
+    def _resolve_market_price(self, price: PriceState | None) -> float | None:
+        if price is None:
+            return None
+        now = datetime.now(timezone.utc)
+        return price.best_price_with_fallback(
+            now=now,
+            ticker_stale_seconds=self._settings.price_ticker_stale_seconds,
+            account_stale_seconds=self._settings.price_account_stale_seconds,
+        )
 
     async def wait_stopped(self) -> None:
         await self._shutdown.wait()
