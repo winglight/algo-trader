@@ -81,16 +81,29 @@ build_local_env() {
 }
 
 generate_service_envs() {
-  local pybin="python3"
-  command -v "$pybin" >/dev/null 2>&1 || pybin=python
-  "$pybin" "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
-    generate_audit_service_env.py \
-    generate_account_env.py \
-    generate_orders_env.py \
-    generate_market_data_env.py \
-    generate_risk_env.py \
-    generate_strategy_env.py \
-    generate_optimizer_env.py || true
+  if command -v conda >/dev/null 2>&1; then
+    conda run -n py311 python "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
+      generate_audit_service_env.py \
+      generate_account_env.py \
+      generate_orders_env.py \
+      generate_market_data_env.py \
+      generate_risk_env.py \
+      generate_sim_env.py \
+      generate_strategy_env.py \
+      generate_optimizer_env.py || true
+  else
+    local pybin="python3"
+    command -v "$pybin" >/dev/null 2>&1 || pybin=python
+    "$pybin" "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
+      generate_audit_service_env.py \
+      generate_account_env.py \
+      generate_orders_env.py \
+      generate_market_data_env.py \
+      generate_risk_env.py \
+      generate_sim_env.py \
+      generate_strategy_env.py \
+      generate_optimizer_env.py || true
+  fi
   mkdir -p "${LOCAL_CONFIG_DIR}"
   local examples=(
     audit_service.env
@@ -98,6 +111,7 @@ generate_service_envs() {
     orders_service.env
     market_data_service.env
     risk_service.env
+    sim_service.env
     strategy_service.env
     optimizer_service.env
   )
@@ -175,6 +189,9 @@ docker exec algo-trader-risk /bin/sh -lc \
   'if [ -f /app/config/risk_service.env ]; then
      sed -i "s|^RISK_MARKET_DATA_BASE_URL=.*|RISK_MARKET_DATA_BASE_URL=\"http://market-data-service:8102\"|" /app/config/risk_service.env;
    fi' >/dev/null 2>&1 || true
+wait_container "algo-trader-sim" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-sim" "/app/.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/sim_service.env" "algo-trader-sim" "/app/config/sim_service.env"
 wait_container "algo-trader-strategy" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "/app/config/strategy_service.env"

@@ -280,6 +280,8 @@ class ExitIntentPayload(BaseModel):
 
     symbol: str
     strategy_id: str | int | None = None
+    correlation_id: str | None = None
+    decision_trace_id: str | None = None
     action: str
     side: str | None = None
     quantity: float | None = None
@@ -295,12 +297,17 @@ class ExitIntentRecord(BaseModel):
     timestamp: str
     symbol: str | None = None
     strategy_id: str | int | None = None
+    correlation_id: str | None = None
+    decision_trace_id: str | None = None
+    exec_plan_id: str | None = None
     action: str
     side: str | None = None
     quantity: float | None = None
     target_position: float | None = None
     reason: str | None = None
     metadata: Mapping[str, Any] = Field(default_factory=dict)
+    simulation: Mapping[str, Any] | None = None
+    order: Mapping[str, Any] | None = None
 
 
 class ExitSettingsPayload(BaseModel):

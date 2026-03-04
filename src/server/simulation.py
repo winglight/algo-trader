@@ -54,6 +54,7 @@ class SimEstimateResponse(BaseModel):
     summary: Mapping[str, Any] = Field(default_factory=dict)
     recommendations: Mapping[str, Any] = Field(default_factory=dict)
     diagnostics: Mapping[str, Any] = Field(default_factory=dict)
+    exec_plan_id: str | None = None
 
 
 class SimRunCreateRequest(BaseModel):

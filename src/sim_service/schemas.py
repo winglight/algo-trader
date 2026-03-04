@@ -35,6 +35,7 @@ class SimEstimateResponse(BaseModel):
     summary: Mapping[str, Any]
     recommendations: Mapping[str, Any]
     diagnostics: Mapping[str, Any]
+    exec_plan_id: str | None = None
 
 
 class SimRunCreateRequest(BaseModel):
