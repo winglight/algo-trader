@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 import os
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
 
+from src.common.market_data.aggregation import normalize_interval_token, resolve_interval_spec
 from .schemas import (
     AccountSubscriptionStatus,
     AccountSummaryResponse,
@@ -415,7 +416,20 @@ async def list_exit_profiles() -> BacktestExitProfilesResponse:
 @router.post("/backtest/runs", response_model=BacktestRunResponse, status_code=status.HTTP_201_CREATED)
 async def create_backtest_run(payload: BacktestRunRequest, request: Request) -> BacktestRunResponse:
     if payload.start_time is None or payload.end_time is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="start_time and end_time are required")
+        bar_count = payload.bar_count
+        if bar_count is None or bar_count <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="start_time and end_time are required",
+            )
+        interval_token = normalize_interval_token(payload.timeframe) or "1m"
+        try:
+            spec = resolve_interval_spec(interval_token)
+        except ValueError:
+            spec = resolve_interval_spec("1m")
+        end_time = datetime.now(timezone.utc)
+        start_time = end_time - timedelta(seconds=spec.seconds * max(int(bar_count), 1))
+        payload = payload.model_copy(update={"start_time": start_time, "end_time": end_time})
     if payload.start_time and payload.end_time and payload.end_time <= payload.start_time:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_time must be greater than start_time")
     repository = _repo(request)

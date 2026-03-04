@@ -25,6 +25,7 @@ from src.app_logging.setup import JSONFormatter
 from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
     ACCOUNT_POSITION_UNAVAILABLE_MESSAGE,
+    StrategyOrderRequest,
     StrategyRiskDecision,
     StrategyRiskEvaluationResult,
     StrategyRiskManager,
@@ -1462,27 +1463,112 @@ class StrategyOrderExecutor:
         evaluator = self._risk_evaluator
 
         if evaluator is None and not exit_guard_blocked:
+            if exit_intent:
+                pass
+            elif risk_manager is not None:
+                request = StrategyOrderRequest(
+                    symbol=submission.symbol,
+                    side=submission.side,
+                    quantity=submission.quantity,
+                    current_position=current_position,
+                    realized_pnl=realized,
+                    unrealized_pnl=unrealized,
+                    floating_loss=floating_loss,
+                    loss_duration=loss_duration,
+                    position_source=position_source,
+                )
+                decision: StrategyRiskDecision = risk_manager.assess_order(
+                    strategy_key, request
+                )
+                permitted = decision.permitted
+                reason = decision.reason
+                strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
+            elif position_unavailable:
+                reason = (
+                    ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(symbol=submission.symbol)
+                )
+                permitted = False
+                evaluation_payload: dict[str, Any] = {
+                    "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                    "passed": False,
+                    "message": reason,
+                    "current_value": None,
+                    "threshold": None,
+                }
+                if unavailable_details:
+                    evaluation_payload["details"] = dict(unavailable_details)
+                strategy_risk_metadata = {
+                    "permitted": False,
+                    "reason": reason,
+                    "evaluations": [evaluation_payload],
+                    "violations": [
+                        {
+                            "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                            "message": reason,
+                        }
+                    ],
+                }
+            else:
+                permitted = False
+                reason = "risk_evaluator_unavailable"
+                strategy_risk_metadata = {
+                    "permitted": False,
+                    "reason": reason,
+                    "evaluations": [
+                        {
+                            "code": "RISK_EVALUATOR_UNAVAILABLE",
+                            "passed": False,
+                            "message": reason,
+                            "current_value": None,
+                            "threshold": None,
+                        }
+                    ],
+                    "violations": [
+                        {
+                            "code": "RISK_EVALUATOR_UNAVAILABLE",
+                            "message": reason,
+                        }
+                    ],
+                }
+
+        unavailable_reason: str | None = None
+        if evaluator is None and not exit_guard_blocked and position_unavailable and not exit_intent:
+            unavailable_reason = ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(
+                symbol=submission.symbol
+            )
+            if reason is None:
+                reason = unavailable_reason
+        if (
+            evaluator is None
+            and not exit_guard_blocked
+            and position_unavailable
+            and permitted
+            and not exit_intent
+        ):
             permitted = False
-            reason = "risk_evaluator_unavailable"
-            strategy_risk_metadata = {
-                "permitted": False,
-                "reason": reason,
-                "evaluations": [
-                    {
-                        "code": "RISK_EVALUATOR_UNAVAILABLE",
-                        "passed": False,
-                        "message": reason,
-                        "current_value": None,
-                        "threshold": None,
-                    }
-                ],
-                "violations": [
-                    {
-                        "code": "RISK_EVALUATOR_UNAVAILABLE",
-                        "message": reason,
-                    }
-                ],
-            }
+            if reason is None:
+                reason = unavailable_reason
+            if strategy_risk_metadata is None:
+                evaluation_payload = {
+                    "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                    "passed": False,
+                    "message": reason,
+                    "current_value": None,
+                    "threshold": None,
+                }
+                if unavailable_details:
+                    evaluation_payload["details"] = dict(unavailable_details)
+                strategy_risk_metadata = {
+                    "permitted": False,
+                    "reason": reason,
+                    "evaluations": [evaluation_payload],
+                    "violations": [
+                        {
+                            "code": ACCOUNT_POSITION_UNAVAILABLE_CODE,
+                            "message": reason,
+                        }
+                    ],
+                }
 
         if evaluator is not None:
             raw_payload = submission.raw_payload

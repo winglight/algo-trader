@@ -274,8 +274,8 @@ class BacktestRunRequest(BaseModel):
     strategy_name: str = "strategy"
     symbols: list[str] = Field(default_factory=list)
     timeframe: str = "1m"
-    start_time: datetime
-    end_time: datetime
+    start_time: datetime | None = None
+    end_time: datetime | None = None
     exit_profile: str | None = None
     parameters: Mapping[str, Any] = Field(default_factory=dict)
     bar_count: int | None = Field(default=None, ge=10, le=5000)

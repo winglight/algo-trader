@@ -304,10 +304,11 @@ class IBAsyncClient:
                 return
 
             self._settings.validate()
-            # Always anchor retries to configured base client id.
-            # Using the last successful id as the next base causes id drift
-            # and cross-service collisions (e.g. market-data drifting into orders ids).
-            base_client_id = self._settings.client_id
+            base_client_id = (
+                self._client_id
+                if self._client_id is not None
+                else self._settings.client_id
+            )
             candidate_queue: deque[int] = deque()
             seen_ids: set[int] = set()
 
