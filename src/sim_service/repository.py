@@ -278,6 +278,26 @@ class SimulationRepository(BaseRepository):
         )
         return payload
 
+    async def delete_template(self, template_id: str) -> bool:
+        existing = await self.fetch_one(
+            """
+            SELECT template_id
+            FROM sim_templates
+            WHERE template_id = ?
+            """,
+            (template_id,),
+        )
+        if existing is None:
+            return False
+        await self.execute(
+            """
+            DELETE FROM sim_templates
+            WHERE template_id = ?
+            """,
+            (template_id,),
+        )
+        return True
+
     async def _load_exec_plan_id(self, sim_run_id: str) -> str | None:
         row = await self.fetch_one(
             """

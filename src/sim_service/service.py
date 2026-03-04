@@ -123,6 +123,8 @@ class SimulationService:
     async def upsert_template(self, payload: SimTemplatePayload) -> SimTemplatePayload:
         return await self._repository.upsert_template(payload)
 
+    async def delete_template(self, template_id: str) -> bool:
+        return await self._repository.delete_template(template_id)
 
     @staticmethod
     def _to_float(value: Any, *, default: float) -> float:
