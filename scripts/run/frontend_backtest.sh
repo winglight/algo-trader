@@ -58,13 +58,17 @@ start_server() {
     echo "Missing frontend-backtest directory: ${FRONTEND_DIR}" >&2
     exit 1
   fi
-  if [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}")" >/dev/null 2>&1; then
-    local running_port="${PORT}"
-    if [ -f "${PORT_FILE}" ]; then
-      running_port="$(cat "${PORT_FILE}")"
+  if [ -f "${PID_FILE}" ]; then
+    if kill -0 "$(cat "${PID_FILE}")" >/dev/null 2>&1; then
+      local running_port="${PORT}"
+      if [ -f "${PORT_FILE}" ]; then
+        running_port="$(cat "${PORT_FILE}")"
+      fi
+      echo "frontend-backtest already running (pid $(cat "${PID_FILE}")) on port ${running_port}, restarting"
+      stop_server
+    else
+      rm -f "${PID_FILE}" "${PORT_FILE}"
     fi
-    echo "frontend-backtest already running (pid $(cat "${PID_FILE}")) on port ${running_port}"
-    return
   fi
   local selected_port
   selected_port="$(select_port "${PORT}")"
