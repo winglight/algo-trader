@@ -57,10 +57,61 @@ CREATE TABLE IF NOT EXISTS orders (
     account VARCHAR(191) NULL,
     source VARCHAR(191) NULL,
     raw_payload JSON NULL,
+    decision_trace_id VARCHAR(191) NULL,
+    sim_run_id VARCHAR(191) NULL,
+    exec_plan_id VARCHAR(191) NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
+
+SET @col_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'decision_trace_id'
+);
+SET @sql = IF(
+    @col_exists = 0,
+    'ALTER TABLE orders ADD COLUMN decision_trace_id VARCHAR(191) NULL AFTER raw_payload',
+    'DO 0'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @col_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'sim_run_id'
+);
+SET @sql = IF(
+    @col_exists = 0,
+    'ALTER TABLE orders ADD COLUMN sim_run_id VARCHAR(191) NULL AFTER decision_trace_id',
+    'DO 0'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @col_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'exec_plan_id'
+);
+SET @sql = IF(
+    @col_exists = 0,
+    'ALTER TABLE orders ADD COLUMN exec_plan_id VARCHAR(191) NULL AFTER sim_run_id',
+    'DO 0'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 SET @idx_exists = (
     SELECT COUNT(*)
@@ -110,11 +161,50 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_decision_trace_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_orders_decision_trace_id ON orders (decision_trace_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_sim_run_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_orders_sim_run_id ON orders (sim_run_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND INDEX_NAME = 'idx_orders_exec_plan_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_orders_exec_plan_id ON orders (exec_plan_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 DELIMITER //
 CREATE PROCEDURE backfill_orders_metrics_owner()
 BEGIN
     DECLARE raw_payload_exists INT DEFAULT 0;
     DECLARE metrics_owner_exists INT DEFAULT 0;
+    DECLARE decision_trace_exists INT DEFAULT 0;
+    DECLARE sim_run_exists INT DEFAULT 0;
+    DECLARE exec_plan_exists INT DEFAULT 0;
 
     SELECT COUNT(*) INTO raw_payload_exists
     FROM INFORMATION_SCHEMA.COLUMNS
@@ -127,6 +217,24 @@ BEGIN
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'orders'
       AND COLUMN_NAME = 'metrics_owner_id';
+
+    SELECT COUNT(*) INTO decision_trace_exists
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'decision_trace_id';
+
+    SELECT COUNT(*) INTO sim_run_exists
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'sim_run_id';
+
+    SELECT COUNT(*) INTO exec_plan_exists
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'orders'
+      AND COLUMN_NAME = 'exec_plan_id';
 
     IF raw_payload_exists > 0 AND metrics_owner_exists > 0 THEN
         UPDATE orders
@@ -146,6 +254,39 @@ BEGIN
         WHERE metrics_owner_id IS NULL
           AND raw_payload IS NOT NULL
           AND JSON_EXTRACT(raw_payload, '$.metadata.metrics_owner_id') IS NOT NULL;
+    END IF;
+
+    IF raw_payload_exists > 0 AND decision_trace_exists > 0 THEN
+        UPDATE orders
+        SET decision_trace_id = NULLIF(
+                RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.decision_trace_id'), '"', ''))),
+                ''
+            )
+        WHERE decision_trace_id IS NULL
+          AND raw_payload IS NOT NULL
+          AND JSON_EXTRACT(raw_payload, '$.decision_trace_id') IS NOT NULL;
+    END IF;
+
+    IF raw_payload_exists > 0 AND sim_run_exists > 0 THEN
+        UPDATE orders
+        SET sim_run_id = NULLIF(
+                RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.sim_run_id'), '"', ''))),
+                ''
+            )
+        WHERE sim_run_id IS NULL
+          AND raw_payload IS NOT NULL
+          AND JSON_EXTRACT(raw_payload, '$.sim_run_id') IS NOT NULL;
+    END IF;
+
+    IF raw_payload_exists > 0 AND exec_plan_exists > 0 THEN
+        UPDATE orders
+        SET exec_plan_id = NULLIF(
+                RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.exec_plan_id'), '"', ''))),
+                ''
+            )
+        WHERE exec_plan_id IS NULL
+          AND raw_payload IS NOT NULL
+          AND JSON_EXTRACT(raw_payload, '$.exec_plan_id') IS NOT NULL;
     END IF;
 END//
 DELIMITER ;

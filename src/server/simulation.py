@@ -1,0 +1,294 @@
+"""HTTP client and schema definitions for the Simulation service proxy layer."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any, Awaitable, Callable, Mapping, Sequence
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+try:
+    from app_logging.context import ContextRequestIdManager
+except Exception:  # pragma: no cover
+    from src.app_logging.context import ContextRequestIdManager
+
+__all__ = [
+    "SimEstimateRequest",
+    "SimEstimateResponse",
+    "SimRunCreateRequest",
+    "SimRunStatusResponse",
+    "SimRunResultResponse",
+    "SimTemplatePayload",
+    "SimulationServiceClient",
+    "SimulationServiceError",
+    "SimulationServiceResponseError",
+    "SimulationServiceUnavailable",
+]
+
+
+class SimEstimateRequest(BaseModel):
+    """Request payload accepted by the Simulation service."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    correlation_id: str
+    decision_trace_id: str | None = None
+    run_mode: str = "sync"
+    timeout_ms: int | None = Field(default=None, ge=1)
+    budget: Mapping[str, Any] = Field(default_factory=dict)
+    model_versions: Mapping[str, str] = Field(default_factory=dict)
+    trade_candidate: Mapping[str, Any] = Field(default_factory=dict)
+    payoff_spec: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class SimEstimateResponse(BaseModel):
+    """Synchronous estimate response."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    status: str
+    sim_run_id: str
+    cache_hit: bool = False
+    summary: Mapping[str, Any] = Field(default_factory=dict)
+    recommendations: Mapping[str, Any] = Field(default_factory=dict)
+    diagnostics: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class SimRunCreateRequest(BaseModel):
+    """Payload used to submit an async simulation run."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    request: SimEstimateRequest
+    priority: int | None = Field(default=0, ge=0)
+
+
+class SimRunStatusResponse(BaseModel):
+    """Status payload for an async simulation run."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    sim_run_id: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class SimRunResultResponse(BaseModel):
+    """Completed simulation result payload."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    sim_run_id: str
+    status: str
+    result: SimEstimateResponse | None = None
+
+
+class SimTemplatePayload(BaseModel):
+    """Template definition stored by the Simulation service."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    template_id: str
+    name: str
+    enabled: bool = True
+    config: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class SimulationServiceError(RuntimeError):
+    """Base class for Simulation proxy failures."""
+
+
+class SimulationServiceUnavailable(SimulationServiceError):
+    """Raised when the Simulation service cannot be reached."""
+
+
+class SimulationServiceResponseError(SimulationServiceError):
+    """Raised when the Simulation service returns an invalid response."""
+
+    def __init__(self, status_code: int, detail: str | None = None) -> None:
+        super().__init__(detail or f"Simulation service returned HTTP {status_code}")
+        self.status_code = status_code
+        self.detail = detail
+
+
+class SimulationServiceClient:
+    """HTTP client wrapper for communicating with the Simulation microservice."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._request_id_manager = ContextRequestIdManager()
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
+
+    @property
+    def base_url(self) -> str:
+        """Return the current upstream base URL."""
+
+        return self._base_url
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if it was created."""
+
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        self._base_url_resolver = resolver
+
+    async def _refresh_base_url(self) -> None:
+        if self._base_url_resolver is None:
+            return
+        async with self._base_url_lock:
+            try:
+                resolved = await self._base_url_resolver()
+            except Exception:
+                return
+            if not resolved:
+                return
+            normalized = resolved.strip().rstrip("/")
+            if not normalized or normalized == self._base_url:
+                return
+            self._base_url = normalized
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
+
+    async def estimate(self, payload: SimEstimateRequest) -> SimEstimateResponse:
+        data = await self._request(
+            "POST",
+            "/sim/estimate",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return SimEstimateResponse.model_validate(data or {})
+
+    async def create_run(self, payload: SimRunCreateRequest) -> SimRunStatusResponse:
+        data = await self._request(
+            "POST",
+            "/sim/runs",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return SimRunStatusResponse.model_validate(data or {})
+
+    async def get_run(self, sim_run_id: str) -> SimRunStatusResponse:
+        data = await self._request("GET", f"/sim/runs/{sim_run_id}")
+        return SimRunStatusResponse.model_validate(data or {})
+
+    async def get_run_result(self, sim_run_id: str) -> SimRunResultResponse:
+        data = await self._request("GET", f"/sim/runs/{sim_run_id}/result")
+        return SimRunResultResponse.model_validate(data or {})
+
+    async def cancel_run(self, sim_run_id: str) -> SimRunStatusResponse:
+        data = await self._request("POST", f"/sim/runs/{sim_run_id}/cancel")
+        return SimRunStatusResponse.model_validate(data or {})
+
+    async def list_templates(self) -> list[SimTemplatePayload]:
+        data = await self._request("GET", "/sim/templates")
+        if data is None:
+            return []
+        items: Sequence[Any]
+        if isinstance(data, Sequence) and not isinstance(data, (str, bytes, bytearray)):
+            items = data
+        else:
+            raise SimulationServiceResponseError(
+                200,
+                "Simulation service returned an unexpected payload",
+            )
+        return [
+            SimTemplatePayload.model_validate(item)
+            for item in items
+            if isinstance(item, Mapping)
+        ]
+
+    async def upsert_template(self, payload: SimTemplatePayload) -> SimTemplatePayload:
+        data = await self._request(
+            "POST",
+            "/sim/templates",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return SimTemplatePayload.model_validate(data or {})
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Any:
+        await self._refresh_base_url()
+        client = await self._ensure_client()
+        try:
+            request_headers: dict[str, str] = {}
+            request_id = self._request_id_manager.get_request_id()
+            if request_id:
+                request_headers["X-Request-ID"] = request_id
+            response = await client.request(
+                method,
+                path,
+                params=params,
+                json=json,
+                headers=request_headers or None,
+            )
+        except httpx.RequestError as exc:
+            raise SimulationServiceUnavailable("Simulation service request failed") from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise SimulationServiceResponseError(response.status_code, detail)
+
+        if response.status_code == 204 or not response.content:
+            return None
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise SimulationServiceResponseError(
+                response.status_code,
+                "Simulation service returned invalid JSON",
+            ) from exc
+
+        if isinstance(data, Mapping):
+            return data
+        if isinstance(data, Sequence) and not isinstance(data, (str, bytes, bytearray)):
+            return data
+        raise SimulationServiceResponseError(
+            response.status_code,
+            "Simulation service returned an unexpected payload",
+        )
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None

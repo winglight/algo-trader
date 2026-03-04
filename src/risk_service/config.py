@@ -60,6 +60,7 @@ class RiskServiceSettings:
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
     orders_service_name: str = "orders"
+    sim_service_name: str = "simulation"
     market_data_service_name: str = "market-data"
     market_data_channel_prefix: str | None = ""
     market_data_dom_channel: str | None = "market.dom"
@@ -78,6 +79,10 @@ class RiskServiceSettings:
     orders_fill_channel: str | None = "orders.fill"
     orders_rest_base_url: str | None = None
     orders_rest_timeout: float = 10.0
+    sim_rest_base_url: str | None = "http://127.0.0.1:8111"
+    sim_rest_timeout: float = 5.0
+    sim_service_enabled: bool = False
+    sim_service_dry_run: bool = True
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
     account_snapshots_channel: str = "account.snapshots"
@@ -194,7 +199,12 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
             defaults.service_discovery_registry_key
         ),
         "RISK_ORDERS_SERVICE_NAME": defaults.orders_service_name,
+        "RISK_SIM_SERVICE_NAME": defaults.sim_service_name,
         "RISK_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
+        "RISK_SIM_BASE_URL": defaults.sim_rest_base_url,
+        "RISK_SIM_TIMEOUT": defaults.sim_rest_timeout,
+        "SIM_SERVICE_ENABLED": defaults.sim_service_enabled,
+        "SIM_SERVICE_DRY_RUN": defaults.sim_service_dry_run,
     }
 
     if defaults.market_data_rest_instruments:
@@ -436,6 +446,25 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     if orders_rest_timeout is None:
         orders_rest_timeout = defaults.orders_rest_timeout
+    sim_rest_base_url_raw = _resolve_optional_str(
+        env_map.get("RISK_SIM_BASE_URL"),
+        default=defaults.sim_rest_base_url,
+    )
+    sim_rest_base_url = sim_rest_base_url_raw.rstrip("/") if sim_rest_base_url_raw else None
+    sim_rest_timeout = _coerce_optional_float(
+        env_map.get("RISK_SIM_TIMEOUT"),
+        default=defaults.sim_rest_timeout,
+    )
+    if sim_rest_timeout is None:
+        sim_rest_timeout = defaults.sim_rest_timeout
+    sim_service_enabled = _coerce_bool(
+        env_map.get("SIM_SERVICE_ENABLED"),
+        default=defaults.sim_service_enabled,
+    )
+    sim_service_dry_run = _coerce_bool(
+        env_map.get("SIM_SERVICE_DRY_RUN"),
+        default=defaults.sim_service_dry_run,
+    )
     account_channel_prefix = env_map.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
     )
@@ -459,6 +488,9 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     orders_service_name = env_map.get(
         "RISK_ORDERS_SERVICE_NAME", defaults.orders_service_name
+    )
+    sim_service_name = env_map.get(
+        "RISK_SIM_SERVICE_NAME", defaults.sim_service_name
     )
     market_data_service_name = env_map.get(
         "RISK_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
@@ -520,6 +552,10 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         orders_fill_channel=orders_fill_channel,
         orders_rest_base_url=orders_rest_base_url,
         orders_rest_timeout=orders_rest_timeout,
+        sim_rest_base_url=sim_rest_base_url,
+        sim_rest_timeout=sim_rest_timeout,
+        sim_service_enabled=sim_service_enabled,
+        sim_service_dry_run=sim_service_dry_run,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         account_snapshots_channel=account_snapshots_channel,
@@ -590,6 +626,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
         orders_service_name=orders_service_name,
+        sim_service_name=sim_service_name,
         market_data_service_name=market_data_service_name,
     )
 

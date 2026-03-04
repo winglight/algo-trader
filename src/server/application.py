@@ -53,6 +53,7 @@ from .account import AccountServiceClient
 from .orders import OrderServiceClient
 from .orders_stream import OrdersSnapshotBroadcaster
 from .risk import RiskServiceClient
+from .simulation import SimulationServiceClient
 from .strategy import StrategyServiceClient
 from .predictive_inference import PredictiveInferenceClient
 from .ai_model_ops import ModelOpsServiceClient
@@ -625,6 +626,7 @@ def create_app(
             "orders",
             "market-data",
             "risk",
+            "simulation",
             "strategy",
             "ai-model-ops",
             "news-service",
@@ -647,6 +649,7 @@ def create_app(
             "orders": settings.orders_service_url,
             "market-data": settings.market_data_service_url,
             "risk": settings.risk_service_url,
+            "simulation": settings.simulation_service_url,
             "strategy": settings.strategy_service_url,
             "ai-model-ops": settings.ai_model_ops_service_url,
             "news-service": settings.news_service_url,
@@ -701,6 +704,7 @@ def create_app(
                 "orders": base_settings.orders_service_url,
                 "market-data": base_settings.market_data_service_url,
                 "risk": base_settings.risk_service_url,
+                "simulation": base_settings.simulation_service_url,
                 "strategy": base_settings.strategy_service_url,
                 "ai-model-ops": base_settings.ai_model_ops_service_url,
                 "news-service": base_settings.news_service_url,
@@ -725,6 +729,8 @@ def create_app(
             default_optional = {"ai-model-ops", "news-service"}
             if _is_localhost_url(base_settings.audit_service_url):
                 default_optional = set(default_optional) | {"audit"}
+            if _is_localhost_url(base_settings.simulation_service_url):
+                default_optional = set(default_optional) | {"simulation"}
             optional_names = {
                 k
                 for k, v in optional_map.items()
@@ -1331,6 +1337,9 @@ def create_app(
             current_risk_client = getattr(app.state, "risk_client", None)
             if current_risk_client is not None:
                 await current_risk_client.aclose()
+            current_simulation_client = getattr(app.state, "simulation_client", None)
+            if current_simulation_client is not None:
+                await current_simulation_client.aclose()
             current_strategy_client = getattr(app.state, "strategy_client", None)
             if current_strategy_client is not None:
                 await current_strategy_client.aclose()
@@ -2273,6 +2282,54 @@ def create_app(
                 )
                 resources.risk_client = risk_client
         app.state.risk_client = risk_client
+
+        simulation_client = resources.simulation_client
+        simulation_resolver_available = (
+            resources.service_discovery is not None and settings.service_discovery_enabled
+        )
+
+        async def _resolve_simulation_base_url() -> str | None:
+            return await _resolve_discovered_service_url("simulation")
+
+        if simulation_client is None and settings.simulation_service_url:
+            simulation_client = SimulationServiceClient(
+                settings.simulation_service_url,
+                timeout=settings.simulation_request_timeout,
+                base_url_resolver=_resolve_simulation_base_url
+                if simulation_resolver_available
+                else None,
+            )
+            resources.simulation_client = simulation_client
+        elif simulation_client is not None:
+            if simulation_resolver_available and hasattr(
+                simulation_client, "set_base_url_resolver"
+            ):
+                simulation_client.set_base_url_resolver(_resolve_simulation_base_url)
+            target_url = (
+                settings.simulation_service_url.rstrip("/")
+                if settings.simulation_service_url
+                else None
+            )
+            current_url = getattr(simulation_client, "_base_url", None)
+            if target_url and current_url and target_url != current_url:
+                _close_async_client(simulation_client)
+                simulation_client = SimulationServiceClient(
+                    target_url,
+                    timeout=settings.simulation_request_timeout,
+                    base_url_resolver=_resolve_simulation_base_url
+                    if simulation_resolver_available
+                    else None,
+                )
+                resources.simulation_client = simulation_client
+        app.state.simulation_client = simulation_client
+        if simulation_client is not None:
+            app.state.simulation_client_url = simulation_client.base_url
+            app.state.simulation_client_timeout = getattr(
+                simulation_client, "_timeout", None
+            )
+        else:
+            app.state.simulation_client_url = None
+            app.state.simulation_client_timeout = None
 
         strategy_client = resources.strategy_client
         configured_strategy_url = settings.strategy_service_url

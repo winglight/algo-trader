@@ -17,6 +17,7 @@ if TYPE_CHECKING:  # pragma: no cover - for typing only
     from src.database.engine import AsyncEngine
     from src.redis_client.pubsub import PubSubChannel
     from src.strategy.orders_client import AsyncOrdersClient
+    from .sim_client import SimulationClient
     from .state import RiskStateStore
     from .subscribers import RiskDataMonitor
 
@@ -41,4 +42,6 @@ class RiskServiceResources:
     orders_config_resolver: ServiceConfigResolver | None = None
     market_data_config_resolver: ServiceConfigResolver | None = None
     account_config_resolver: ServiceConfigResolver | None = None
+    simulation_client: "SimulationClient" | None = None
+    simulation_config_resolver: ServiceConfigResolver | None = None
     global_runtime: object | None = None

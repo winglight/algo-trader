@@ -1,0 +1,62 @@
+"""Pydantic schemas for the Simulation service."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal, Mapping
+
+from pydantic import BaseModel, Field
+
+__all__ = [
+    "SimEstimateRequest",
+    "SimEstimateResponse",
+    "SimRunCreateRequest",
+    "SimRunStatusResponse",
+    "SimRunResultResponse",
+    "SimTemplatePayload",
+]
+
+
+class SimEstimateRequest(BaseModel):
+    correlation_id: str
+    decision_trace_id: str | None = None
+    run_mode: Literal["sync", "async"] = "sync"
+    timeout_ms: int | None = Field(default=None, ge=1)
+    budget: Mapping[str, Any] = Field(default_factory=dict)
+    model_versions: Mapping[str, str] = Field(default_factory=dict)
+    trade_candidate: Mapping[str, Any] = Field(default_factory=dict)
+    payoff_spec: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class SimEstimateResponse(BaseModel):
+    status: Literal["ok", "timeout", "degraded"]
+    sim_run_id: str
+    cache_hit: bool = False
+    summary: Mapping[str, Any]
+    recommendations: Mapping[str, Any]
+    diagnostics: Mapping[str, Any]
+
+
+class SimRunCreateRequest(BaseModel):
+    request: SimEstimateRequest
+    priority: int | None = Field(default=0, ge=0)
+
+
+class SimRunStatusResponse(BaseModel):
+    sim_run_id: str
+    status: Literal["queued", "running", "completed", "cancelled", "failed"]
+    created_at: datetime
+    updated_at: datetime
+
+
+class SimRunResultResponse(BaseModel):
+    sim_run_id: str
+    status: Literal["completed", "cancelled", "failed"]
+    result: SimEstimateResponse | None = None
+
+
+class SimTemplatePayload(BaseModel):
+    template_id: str
+    name: str
+    enabled: bool = True
+    config: Mapping[str, Any] = Field(default_factory=dict)
