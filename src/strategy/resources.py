@@ -98,7 +98,6 @@ from src.server.risk import (
 )
 from src.server.pricing import PriceNormalizer
 from src.common.orders import OrderSide
-from src.orders.models import OrderType
 from src.risk.strategy_manager import (
     StopHandler,
     StrategyRiskConfig,
@@ -570,7 +569,7 @@ def _resolve_future_contract_metadata(
 
 
 class ProtectiveStopHandler:
-    """Stop handler that dispatches a flattening market order via the orders client."""
+    """Stop handler that delegates protective exits to the risk exit engine."""
 
     def __init__(
         self,
@@ -581,6 +580,7 @@ class ProtectiveStopHandler:
         logger: logging.Logger | None = None,
         redis_manager: RedisClientManager | None = None,
         position_provider: PositionProvider | None = None,
+        exit_intent_recorder: Callable[[Mapping[str, Any]], Awaitable[None] | None] | None = None,
         exit_cooldown_seconds: float = 60.0,
         exit_position_epsilon: float = 1e-4,
     ) -> None:
@@ -591,6 +591,7 @@ class ProtectiveStopHandler:
         self._redis_manager = redis_manager
         self._recent_submissions: dict[str, datetime] = {}
         self._position_provider = position_provider
+        self._exit_intent_recorder = exit_intent_recorder
         self._exit_cooldown_seconds = max(0.0, float(exit_cooldown_seconds or 0.0))
         self._exit_position_epsilon = max(0.0, float(exit_position_epsilon or 0.0))
         self._exit_cooldown_cache: dict[str, datetime] = {}
@@ -655,26 +656,30 @@ class ProtectiveStopHandler:
                 },
             )
             return
-        submission = OrderSubmissionRequest(
-            symbol=symbol,
-            side=side,
-            quantity=quantity,
-            order_type=OrderType.MARKET,
-            strategy=str(strategy_id),
-            rule_id="protective_stop",
-            notes=self._build_stop_notes(strategy_id, reason, state),
-        )
         metadata = self._contract_metadata(strategy_id, symbol)
         strategy_name = (
             _metadata_value(metadata, "strategy_name", "strategyName")
             if metadata
             else None
         )
-        if strategy_name:
-            submission.strategy_name = strategy_name
-        self._apply_contract_metadata(
-            strategy_id, symbol, submission, metadata=metadata
-        )
+        recorder = self._exit_intent_recorder
+        if recorder is None:
+            self._logger.error(
+                "Protective stop for %s rejected because risk exit intent recorder is unavailable",
+                strategy_id,
+                extra={
+                    "event": "strategy.protective_stop.failed",
+                    "payload": {
+                        "strategy_id": normalized_strategy_id,
+                        "symbol": symbol,
+                        "side": side.value,
+                        "quantity": quantity,
+                        "reason": reason,
+                        "error": "risk_exit_intent_unavailable",
+                    },
+                },
+            )
+            return
 
         # Deduplicate protective stops across strategies for the same symbol
         try:
@@ -754,11 +759,32 @@ class ProtectiveStopHandler:
             },
         )
 
+        payload: dict[str, Any] = {
+            "symbol": symbol,
+            "strategy_id": str(strategy_id),
+            "action": "close_position",
+            "side": side.value,
+            "quantity": float(quantity),
+            "reason": "protective_stop",
+            "metadata": {
+                **dict(metadata),
+                "close_position": True,
+                "exit_intent": "close_position",
+                "protective_stop_reason": reason,
+                "origin_strategy_id": normalized_strategy_id,
+                "origin_strategy_name": strategy_name or normalized_strategy_id,
+                "origin_metrics_owner_id": normalized_strategy_id,
+                "notes": self._build_stop_notes(strategy_id, reason, state),
+            },
+        }
+
         try:
-            response = await self._orders_client.submit_order(submission)
+            result = recorder(payload)
+            if inspect.isawaitable(result):
+                await result
         except Exception as exc:  # pragma: no cover - downstream failure path
             self._logger.exception(
-                "Protective stop order submission failed for %s", strategy_id,
+                "Protective stop exit intent submission failed for %s", strategy_id,
                 extra={
                     "event": "strategy.protective_stop.failed",
                     "payload": {
@@ -773,11 +799,8 @@ class ProtectiveStopHandler:
                 },
             )
         else:
-            response_payload = (
-                dict(response) if isinstance(response, Mapping) else response
-            )
             self._logger.warning(
-                "Protective stop order submitted for %s", strategy_id,
+                "Protective stop delegated to risk exit engine for %s", strategy_id,
                 extra={
                     "event": "strategy.protective_stop.completed",
                     "payload": {
@@ -786,7 +809,7 @@ class ProtectiveStopHandler:
                         "side": side.value,
                         "quantity": quantity,
                         "reason": reason,
-                        "response": response_payload,
+                        "delegated": True,
                     },
                 },
             )
@@ -4989,11 +5012,21 @@ class StrategyServiceResources:
                 if rm is not None and getattr(rm, "_stop_handler", None) is None:
                     if self.orders_client is not None:
                         try:
+                            stop_exit_intent_recorder = None
+                            if self.risk_client is not None:
+                                async def _record_protective_stop_exit_intent(
+                                    payload: Mapping[str, Any]
+                                ) -> None:
+                                    data = ExitIntentPayload.model_validate(payload)
+                                    await self.risk_client.create_exit_intent(data)
+
+                                stop_exit_intent_recorder = _record_protective_stop_exit_intent
                             self.stop_handler = ProtectiveStopHandler(
                                 rm,
                                 self.orders_client,
                                 metadata_provider=self._strategy_metadata_payload,
                                 redis_manager=self.redis_manager,
+                                exit_intent_recorder=stop_exit_intent_recorder,
                             )
                             rm.set_stop_handler(self.stop_handler)
                         except Exception:
@@ -5514,6 +5547,8 @@ class StrategyServiceResources:
                     await self.risk_client.create_exit_intent(data)
 
                 exit_intent_recorder = _record_exit_intent
+                if self.stop_handler is not None:
+                    self.stop_handler._exit_intent_recorder = _record_exit_intent
             self.order_executor = StrategyOrderExecutor(
                 self.orders_client
                 if self.orders_client is not None
@@ -5539,6 +5574,15 @@ class StrategyServiceResources:
             and self.risk_manager is not None
             and self.orders_client is not None
         ):
+            stop_exit_intent_recorder = None
+            if self.risk_client is not None:
+                async def _record_protective_stop_exit_intent(
+                    payload: Mapping[str, Any]
+                ) -> None:
+                    data = ExitIntentPayload.model_validate(payload)
+                    await self.risk_client.create_exit_intent(data)
+
+                stop_exit_intent_recorder = _record_protective_stop_exit_intent
             self.stop_handler = ProtectiveStopHandler(
                 self.risk_manager,
                 self.orders_client,
@@ -5546,6 +5590,7 @@ class StrategyServiceResources:
                 redis_manager=self.redis_manager,
                 position_provider=position_provider,
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
+                exit_intent_recorder=stop_exit_intent_recorder,
             )
         if self.risk_manager is not None and self.stop_handler is not None:
             self.risk_manager.set_stop_handler(self.stop_handler)

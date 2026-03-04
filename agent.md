@@ -56,6 +56,9 @@
   - 支持 Simulation 模板的创建、修改、删除
 - `Sim Runs`：
   - 用于查看最近仿真运行记录、状态、`sim_run_id / exec_plan_id / EV / P(loss)`
+- `Counterfactual / Dry-Run / Audit`：
+  - 优先读取主程序聚合接口 `/sim/analytics/*`
+  - 不再只依赖前端临时聚合
 
 ## 当前建议验证步骤
 - 后端：
@@ -65,6 +68,9 @@
   - `GET http://127.0.0.1:8000/sim/templates`
   - `GET http://127.0.0.1:8000/sim/runs`
   - `GET http://127.0.0.1:8000/sim/runs/detailed`
+  - `GET http://127.0.0.1:8000/sim/analytics/counterfactual`
+  - `GET http://127.0.0.1:8000/sim/analytics/dry-run`
+  - `GET http://127.0.0.1:8000/sim/analytics/audit`
 - 前端：
   - 打开 `/exit-engine`
   - 在 `Templates` 中安装默认模板并编辑保存一套模板

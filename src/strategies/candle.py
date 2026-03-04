@@ -3513,50 +3513,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
         )
         if exit_targets is None:
             return
-        stop_price = exit_targets.stop_loss
-        take_profit = exit_targets.take_profit
-        if stop_price is None and take_profit is None:
-            return
-
-        triggered_sl, triggered_tp, exit_price = self.check_exit_conditions(
-            candle, float(position), stop_price, take_profit
-        )
-
-        if not (triggered_sl or triggered_tp):
-            return
-        if self._base_exit_dispatched:
-            return
-
-        order_payload, exit_label = self._build_exit_order_payload(
-            position=position,
-            entry_price=entry_price,
-            exit_targets=exit_targets,
-            triggered_tp=triggered_tp,
-            triggered_sl=triggered_sl,
-        )
-        # Override price if we calculated a better fill price (optional, 
-        # but market orders usually take care of this. Limit orders might need it.)
-        # For now, we keep it as MARKET order so exit_price is indicative.
-        
         try:
             setattr(self, "_position", float(position))
         except Exception:
             pass
-        if self.queue_order(order_payload):
-            self._base_exit_dispatched = True
-            self._telemetry_log(
-                exit_label,
-                level="INFO",
-                tone="positive",
-                phase=self._PHASE_SIGNALS,
-                details={
-                    "side": order_payload.get("side"),
-                    "quantity": float(order_payload.get("quantity") or 0.0),
-                    "trigger": "take_profit" if triggered_tp else "stop_loss",
-                    "estimated_fill": exit_price,
-                },
-                deduplicate=False,
-            )
+        self._process_exit_trigger(
+            position=float(position),
+            entry_price=entry_price,
+            exit_targets=exit_targets,
+            trigger_evaluator=lambda: self.check_exit_conditions(
+                candle,
+                float(position),
+                exit_targets.stop_loss,
+                exit_targets.take_profit,
+            ),
+            dispatch_flag_attr="_base_exit_dispatched",
+        )
 
     async def _retry_history_backfill_after_delay(self) -> None:
         if not self._use_unified_data:

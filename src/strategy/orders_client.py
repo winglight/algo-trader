@@ -1531,6 +1531,34 @@ class StrategyOrderExecutor:
                     ],
                 }
 
+        if (
+            evaluator is None
+            and not exit_guard_blocked
+            and not exit_intent
+            and permitted
+        ):
+            permitted = False
+            reason = "risk_evaluator_unavailable"
+            strategy_risk_metadata = {
+                "permitted": False,
+                "reason": reason,
+                "evaluations": [
+                    {
+                        "code": "RISK_EVALUATOR_UNAVAILABLE",
+                        "passed": False,
+                        "message": reason,
+                        "current_value": None,
+                        "threshold": None,
+                    }
+                ],
+                "violations": [
+                    {
+                        "code": "RISK_EVALUATOR_UNAVAILABLE",
+                        "message": reason,
+                    }
+                ],
+            }
+
         unavailable_reason: str | None = None
         if evaluator is None and not exit_guard_blocked and position_unavailable and not exit_intent:
             unavailable_reason = ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(

@@ -120,6 +120,9 @@
   - `POST /sim/estimate`
   - `GET /sim/runs`
   - `GET /sim/runs/detailed`
+  - `GET /sim/analytics/counterfactual`
+  - `GET /sim/analytics/dry-run`
+  - `GET /sim/analytics/audit`
   - `POST /sim/runs`
   - `GET /sim/runs/{sim_run_id}`
   - `GET /sim/runs/{sim_run_id}/result`
@@ -177,6 +180,7 @@
   - 在 `Templates` 中对 Simulation 模板进行安装默认模板、编辑、保存、删除
   - 在 `Order Flow Studio` 中执行配置校验与场景试跑
   - 在 `Sim Runs` 中查看最近运行的 `sim_run_id / exec_plan_id / EV / P(loss)`
+  - `Counterfactual / Dry-Run / Audit` 优先使用主程序 `/sim/analytics/*` 的后端聚合结果，而不是只在前端临时拼装
 
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。
