@@ -330,9 +330,6 @@ class IBAsyncClient:
 
             attempts: list[tuple[str, int]] = []
             last_exc: Exception | None = None
-            auto_offset = 1
-            random_retry_count = 0
-
             while candidate_queue:
                 client_id = candidate_queue.popleft()
                 client_id_conflicted = False
@@ -385,20 +382,6 @@ class IBAsyncClient:
 
                         if self._should_retry_with_client_id_fallback(error_records, exc):
                             client_id_conflicted = True
-                            enqueued_alternative = False
-                            if auto_offset <= _AUTO_CLIENT_ID_RETRY_LIMIT:
-                                enqueued_alternative = enqueue(base_client_id + auto_offset)
-                                auto_offset += 1
-                            if (
-                                not enqueued_alternative
-                                and random_retry_count < _AUTO_CLIENT_ID_RANDOM_RETRY_LIMIT
-                            ):
-                                for _ in range(12):
-                                    random_candidate = random.randint(100, 9999)
-                                    if enqueue(random_candidate):
-                                        random_retry_count += 1
-                                        enqueued_alternative = True
-                                        break
                             if candidate_queue:
                                 LOGGER.warning(
                                     "IB client id %s appears to be in use; retrying with alternative client id %s",
