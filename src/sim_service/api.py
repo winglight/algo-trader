@@ -8,6 +8,7 @@ from .schemas import (
     SimEstimateRequest,
     SimEstimateResponse,
     SimRunCreateRequest,
+    SimRunDetailResponse,
     SimRunResultResponse,
     SimRunStatusResponse,
     SimTemplatePayload,
@@ -48,6 +49,22 @@ async def estimate(payload: SimEstimateRequest, request: Request) -> SimEstimate
 async def create_run(payload: SimRunCreateRequest, request: Request) -> SimRunStatusResponse:
     service = _service(request)
     return await service.create_run(payload)
+
+
+@router.get("/sim/runs", response_model=list[SimRunStatusResponse], summary="List recent simulation runs")
+async def list_runs(request: Request, limit: int = 20) -> list[SimRunStatusResponse]:
+    service = _service(request)
+    return await service.list_runs(limit=limit)
+
+
+@router.get(
+    "/sim/runs/detailed",
+    response_model=list[SimRunDetailResponse],
+    summary="List recent simulation runs with result payloads",
+)
+async def list_run_details(request: Request, limit: int = 20) -> list[SimRunDetailResponse]:
+    service = _service(request)
+    return await service.list_run_details(limit=limit)
 
 
 @router.get("/sim/runs/{sim_run_id}", response_model=SimRunStatusResponse, summary="Get simulation run status")

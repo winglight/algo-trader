@@ -64,16 +64,48 @@ def _resolve_exit_settings_payload(
     *,
     template_config: Mapping[str, object],
 ) -> dict[str, object]:
+    raw_stop_loss_mode = payload.stop_loss_mode
+    raw_take_profit_mode = payload.take_profit_mode
+    effective_stop_loss_mode = (
+        template_config.get("stop_loss_mode")
+        if raw_stop_loss_mode in (None, "inherit")
+        else raw_stop_loss_mode
+    )
+    effective_take_profit_mode = (
+        template_config.get("take_profit_mode")
+        if raw_take_profit_mode in (None, "inherit")
+        else raw_take_profit_mode
+    )
+    stop_loss_price = (
+        template_config.get("stop_loss_price")
+        if raw_stop_loss_mode in (None, "inherit")
+        else payload.stop_loss_price
+    )
+    take_profit_price = (
+        template_config.get("take_profit_price")
+        if raw_take_profit_mode in (None, "inherit")
+        else payload.take_profit_price
+    )
+    stop_loss_offset = (
+        template_config.get("stop_loss_offset")
+        if raw_stop_loss_mode in (None, "inherit")
+        else payload.stop_loss_offset
+    )
+    take_profit_offset = (
+        template_config.get("take_profit_offset")
+        if raw_take_profit_mode in (None, "inherit")
+        else payload.take_profit_offset
+    )
     resolved: dict[str, object] = {
         "template_id": payload.template_id,
         "exit_mode": payload.exit_mode if payload.exit_mode is not None else template_config.get("exit_mode"),
         "atr_timeframe": payload.atr_timeframe if payload.atr_timeframe is not None else template_config.get("atr_timeframe"),
-        "stop_loss_mode": payload.stop_loss_mode if payload.stop_loss_mode is not None else template_config.get("stop_loss_mode"),
-        "take_profit_mode": payload.take_profit_mode if payload.take_profit_mode is not None else template_config.get("take_profit_mode"),
-        "stop_loss_price": payload.stop_loss_price if payload.stop_loss_price is not None else template_config.get("stop_loss_price"),
-        "take_profit_price": payload.take_profit_price if payload.take_profit_price is not None else template_config.get("take_profit_price"),
-        "stop_loss_offset": payload.stop_loss_offset if payload.stop_loss_offset is not None else template_config.get("stop_loss_offset"),
-        "take_profit_offset": payload.take_profit_offset if payload.take_profit_offset is not None else template_config.get("take_profit_offset"),
+        "stop_loss_mode": effective_stop_loss_mode,
+        "take_profit_mode": effective_take_profit_mode,
+        "stop_loss_price": stop_loss_price,
+        "take_profit_price": take_profit_price,
+        "stop_loss_offset": stop_loss_offset,
+        "take_profit_offset": take_profit_offset,
         "trailing_enabled": payload.trailing_enabled if payload.trailing_enabled is not None else template_config.get("trailing_enabled"),
         "trailing_offset": payload.trailing_offset if payload.trailing_offset is not None else template_config.get("trailing_offset"),
         "break_even_enabled": payload.break_even_enabled if payload.break_even_enabled is not None else template_config.get("break_even_enabled"),

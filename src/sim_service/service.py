@@ -10,6 +10,7 @@ from .config import SimulationServiceSettings
 from .repository import SimulationRepository
 from .schemas import (
     SimEstimateRequest,
+    SimRunDetailResponse,
     SimEstimateResponse,
     SimRunCreateRequest,
     SimRunResultResponse,
@@ -110,6 +111,12 @@ class SimulationService:
 
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
         return await self._repository.get_run(sim_run_id)
+
+    async def list_runs(self, *, limit: int = 20) -> list[SimRunStatusResponse]:
+        return await self._repository.list_runs(limit=limit)
+
+    async def list_run_details(self, *, limit: int = 20) -> list[SimRunDetailResponse]:
+        return await self._repository.list_run_details(limit=limit)
 
     async def get_run_result(self, sim_run_id: str) -> SimRunResultResponse | None:
         return await self._repository.get_run_result(sim_run_id)

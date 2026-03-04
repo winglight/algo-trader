@@ -10,6 +10,7 @@ from src.database import BaseRepository
 
 from .schemas import (
     SimEstimateRequest,
+    SimRunDetailResponse,
     SimEstimateResponse,
     SimRunResultResponse,
     SimRunStatusResponse,
@@ -160,6 +161,26 @@ class SimulationRepository(BaseRepository):
             updated_at=self._parse_datetime(row.get("updated_at")),
         )
 
+    async def list_runs(self, *, limit: int = 20) -> list[SimRunStatusResponse]:
+        bounded_limit = max(1, min(int(limit or 20), 100))
+        rows = await self.fetch_all(
+            f"""
+            SELECT sim_run_id, status, created_at, updated_at
+            FROM sim_runs
+            ORDER BY created_at DESC, sim_run_id DESC
+            LIMIT {bounded_limit}
+            """
+        )
+        return [
+            SimRunStatusResponse(
+                sim_run_id=str(row.get("sim_run_id") or ""),
+                status=str(row.get("status") or "failed"),
+                created_at=self._parse_datetime(row.get("created_at")),
+                updated_at=self._parse_datetime(row.get("updated_at")),
+            )
+            for row in rows
+        ]
+
     async def get_run_result(self, sim_run_id: str) -> SimRunResultResponse | None:
         row = await self.fetch_one(
             """
@@ -199,6 +220,54 @@ class SimulationRepository(BaseRepository):
             status=final_status,
             result=result,
         )
+
+    async def list_run_details(self, *, limit: int = 20) -> list[SimRunDetailResponse]:
+        bounded_limit = max(1, min(int(limit or 20), 100))
+        rows = await self.fetch_all(
+            f"""
+            SELECT
+                r.sim_run_id,
+                r.status,
+                r.created_at,
+                r.updated_at,
+                s.summary_json,
+                s.recommendations_json,
+                s.diagnostics_json
+            FROM sim_runs r
+            LEFT JOIN sim_results s ON s.sim_run_id = r.sim_run_id
+            ORDER BY r.created_at DESC, r.sim_run_id DESC
+            LIMIT {bounded_limit}
+            """
+        )
+        items: list[SimRunDetailResponse] = []
+        for row in rows:
+            sim_run_id = str(row.get("sim_run_id") or "")
+            status = str(row.get("status") or "failed")
+            summary = self._load_json(row.get("summary_json"))
+            recommendations = self._load_json(row.get("recommendations_json"))
+            diagnostics = self._load_json(row.get("diagnostics_json"))
+            result: SimEstimateResponse | None = None
+            if isinstance(summary, Mapping) or isinstance(recommendations, Mapping) or isinstance(diagnostics, Mapping):
+                exec_plan_id = await self._load_exec_plan_id(sim_run_id)
+                result = SimEstimateResponse(
+                    status="ok" if status == "completed" else status,
+                    sim_run_id=sim_run_id,
+                    cache_hit=False,
+                    summary=dict(summary) if isinstance(summary, Mapping) else {},
+                    recommendations=dict(recommendations) if isinstance(recommendations, Mapping) else {},
+                    diagnostics=dict(diagnostics) if isinstance(diagnostics, Mapping) else {},
+                    exec_plan_id=exec_plan_id,
+                )
+            items.append(
+                SimRunDetailResponse(
+                    sim_run_id=sim_run_id,
+                    status=status,
+                    created_at=self._parse_datetime(row.get("created_at")),
+                    updated_at=self._parse_datetime(row.get("updated_at")),
+                    result=result,
+                )
+            )
+        return items
 
     async def cancel_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
         existing = await self.get_run(sim_run_id)

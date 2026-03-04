@@ -12,6 +12,7 @@ __all__ = [
     "SimEstimateResponse",
     "SimRunCreateRequest",
     "SimRunStatusResponse",
+    "SimRunDetailResponse",
     "SimRunResultResponse",
     "SimTemplatePayload",
 ]
@@ -48,6 +49,14 @@ class SimRunStatusResponse(BaseModel):
     status: Literal["queued", "running", "completed", "cancelled", "failed"]
     created_at: datetime
     updated_at: datetime
+
+
+class SimRunDetailResponse(BaseModel):
+    sim_run_id: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    result: SimEstimateResponse | None = None
 
 
 class SimRunResultResponse(BaseModel):
