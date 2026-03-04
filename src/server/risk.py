@@ -768,6 +768,15 @@ class RiskServiceClient:
         payload = await self._request("GET", "/risk/global-halt/diagnostics")
         return GlobalRiskHaltDiagnosticsResponse.model_validate(payload or {})
 
+    async def is_ready(self) -> bool:
+        try:
+            payload = await self._request("GET", "/healthz")
+        except RiskServiceError:
+            return False
+        if not isinstance(payload, Mapping):
+            return False
+        return str(payload.get("status") or "").strip().lower() == "ok"
+
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(

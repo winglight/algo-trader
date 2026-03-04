@@ -431,6 +431,9 @@ async def list_exit_templates(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, object]:
     client = _get_risk_client(request)
+    ready = await client.is_ready()
+    if not ready:
+        return {"items": []}
     try:
         items = await client.list_exit_templates()
         return {"items": list(items)}
