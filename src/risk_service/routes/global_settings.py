@@ -27,6 +27,13 @@ def _get_cache(request: Request) -> GlobalRiskCache:
     return GlobalRiskCache(manager)
 
 
+def _get_risk_service(request: Request) -> Any:
+    service = getattr(request.app.state, "risk_service", None)
+    if service is None:
+        raise RuntimeError("Risk service unavailable in application state")
+    return service
+
+
 @router.get("/risk/global-settings", summary="Get global risk settings")
 async def get_global_settings(request: Request) -> dict[str, Any]:
     cache = _get_cache(request)
@@ -128,3 +135,34 @@ async def get_global_halt_diagnostics(request: Request) -> dict[str, Any]:
             "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold,
         },
     }
+
+
+@router.get("/risk/sim-settings", summary="Get simulation integration runtime settings")
+async def get_sim_settings(request: Request) -> dict[str, Any]:
+    risk_service = _get_risk_service(request)
+    settings = risk_service.settings
+    enabled = bool(getattr(settings, "sim_service_enabled", False))
+    dry_run = bool(getattr(settings, "sim_service_dry_run", True))
+    return {
+        "enabled": enabled,
+        "dry_run": dry_run,
+        "effective_mode": "dry-run" if dry_run else ("live" if enabled else "disabled"),
+        "simulation_active": bool(enabled or dry_run),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.post("/risk/sim-settings", summary="Update simulation integration runtime settings")
+async def update_sim_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    risk_service = _get_risk_service(request)
+    settings = risk_service.settings
+    current_enabled = bool(getattr(settings, "sim_service_enabled", False))
+    current_dry_run = bool(getattr(settings, "sim_service_dry_run", True))
+
+    enabled = payload.get("enabled", current_enabled)
+    dry_run = payload.get("dry_run", current_dry_run)
+
+    setattr(settings, "sim_service_enabled", bool(enabled))
+    setattr(settings, "sim_service_dry_run", bool(dry_run))
+
+    return await get_sim_settings(request)
