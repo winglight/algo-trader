@@ -9,6 +9,10 @@ from datetime import datetime, timezone
 import inspect
 import logging
 import math
+import os
+from pathlib import Path
+from threading import Lock
+from logging.handlers import TimedRotatingFileHandler
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 import httpx
@@ -17,6 +21,7 @@ from src.common.orders import OrderSide
 from src.orders.models import OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
 from src.risk.engine import RiskDecision
+from src.app_logging.setup import JSONFormatter
 from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
     ACCOUNT_POSITION_UNAVAILABLE_MESSAGE,
@@ -45,6 +50,7 @@ __all__ = [
     "AsyncOrdersClient",
     "StrategyOrderExecutor",
     "OrdersEventBridge",
+    "resolve_strategy_risk_log_path",
 ]
 
 EXIT_COOLDOWN_CODE = "exit_cooldown_active"
@@ -58,6 +64,71 @@ EXIT_REVERSE_MIN_HOLD_MESSAGE = (
 
 
 LOGGER = logging.getLogger(__name__)
+_RISK_LOGGER_NAME = "strategy_service.risk_logs"
+_RISK_LOG_MODULE = "strategy_risk"
+_RISK_LOG_HANDLER_LOCK = Lock()
+
+
+def resolve_strategy_risk_log_path() -> Path:
+    base_directory = os.environ.get("LOG_DIRECTORY") or os.environ.get("LOG_DIR") or "logs"
+    return Path(base_directory) / _RISK_LOG_MODULE / f"{_RISK_LOG_MODULE}.log"
+
+
+def _coerce_retention_days(raw: str | None, default: int = 7) -> int:
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(value, 0)
+
+
+def _ensure_risk_logger() -> logging.Logger:
+    logger = logging.getLogger(_RISK_LOGGER_NAME)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    log_path = resolve_strategy_risk_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    rotation = os.environ.get("LOG_ROTATION") or "midnight"
+    retention_days = _coerce_retention_days(os.environ.get("LOG_RETENTION_DAYS"), default=7)
+
+    with _RISK_LOG_HANDLER_LOCK:
+        for handler in logger.handlers:
+            filename = getattr(handler, "baseFilename", None)
+            if filename and Path(str(filename)) == log_path:
+                return logger
+        handler = TimedRotatingFileHandler(
+            log_path,
+            when=rotation,
+            backupCount=retention_days,
+            encoding="utf-8",
+        )
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(JSONFormatter())
+        logger.addHandler(handler)
+    return logger
+
+
+def _emit_risk_log(
+    *,
+    message: str,
+    event: str,
+    payload: Mapping[str, Any],
+    level: int = logging.INFO,
+    risk_log_level: str = "INFO",
+) -> None:
+    logger = _ensure_risk_logger()
+    logger.log(
+        level,
+        message,
+        extra={
+            "event": event,
+            "payload": payload,
+            "risk_log_level": risk_log_level,
+            "strategy_id": payload.get("strategy_id"),
+        },
+    )
 
 
 class OrdersClientError(RuntimeError):
@@ -1550,13 +1621,11 @@ class StrategyOrderExecutor:
         current_position: float | None = None,
     ) -> None:
         message = reason or "Order blocked by risk manager"
-        is_add_on_block = message == "Add-on orders are disabled while position is open"
         identifier = _strategy_identifier(strategy)
         normalized_strategy_id = (
             normalize_strategy_identifier(identifier) or str(identifier)
         )
-        log_method = strategy.logger.info if is_add_on_block else strategy.logger.warning
-        log_method(
+        strategy.logger.info(
             message,
             extra={
                 "event": "strategy.order.blocked",
@@ -1570,14 +1639,27 @@ class StrategyOrderExecutor:
                 },
             },
         )
+        _emit_risk_log(
+            message=message,
+            event="strategy.order.blocked",
+            payload={
+                "strategy_id": normalized_strategy_id,
+                "strategy_name": strategy.name,
+                "risk_action": "order_block",
+                "risk_status": "failure",
+                "reason": reason or "risk_blocked",
+                "order": dict(order),
+            },
+            risk_log_level="INFO",
+        )
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is not None:
             try:
                 telemetry.log_event(
                     _strategy_identifier(strategy),
                     message,
-                    level="INFO" if is_add_on_block else "WARN",
-                    tone="neutral" if is_add_on_block else "warning",
+                    level="INFO",
+                    tone="neutral",
                     details={"order": dict(order)},
                 )
             except Exception:  # pragma: no cover - defensive logging
@@ -1684,14 +1766,20 @@ class StrategyOrderExecutor:
         if position_source is not None:
             payload["position_source"] = position_source
 
-        risk_log_level = "INFO" if permitted else "WARN"
-        strategy.logger.warning(
+        risk_log_level = "INFO"
+        strategy.logger.info(
             message,
             extra={
                 "event": "strategy.risk.evaluated",
                 "payload": payload,
                 "risk_log_level": risk_log_level,
             },
+        )
+        _emit_risk_log(
+            message=message,
+            event="strategy.risk.evaluated",
+            payload=payload,
+            risk_log_level=risk_log_level,
         )
 
     @staticmethod

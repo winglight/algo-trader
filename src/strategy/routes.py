@@ -50,6 +50,7 @@ from .screener_service import ScreenerRunSummary, ScreenerService
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .guardrails import StrategyGuardrailsConfig
+from .orders_client import resolve_strategy_risk_log_path
 from .resources import StrategyServiceResources, _record_to_risk_config, _resolve_strategy_streams
 from .types import normalize_strategy_identifier
 from src.strategy_service.strategy_command_service import StrategyCommandService
@@ -4612,14 +4613,14 @@ async def get_strategy_risk_logs(
 
     resources = _get_resources(request)
     logging_config = getattr(resources, "logging_config", None)
-    if logging_config is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Logging is not configured",
-        )
-
-    log_path = logging_config.resolve_log_path()
-    if not log_path.exists():
+    risk_log_path = resolve_strategy_risk_log_path()
+    main_log_path = logging_config.resolve_log_path() if logging_config is not None else None
+    log_paths: list[Path] = []
+    if risk_log_path.exists():
+        log_paths.append(risk_log_path)
+    if main_log_path is not None and main_log_path.exists() and main_log_path != risk_log_path:
+        log_paths.append(main_log_path)
+    if not log_paths:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             "Risk log file not found",
@@ -4638,7 +4639,7 @@ async def get_strategy_risk_logs(
         if value is not None
     }
 
-    reader = LogReader(log_path)
+    readers = [LogReader(path) for path in log_paths]
 
     def _collect() -> tuple[int, list[StrategyRiskLogEntry]]:
         offset = (page - 1) * effective_page_size
@@ -4647,17 +4648,19 @@ async def get_strategy_risk_logs(
         top_entries: list[tuple[tuple[datetime, int], StrategyRiskLogEntry]] = []
         total = 0
 
-        for entry in reader.iter_entries():
-            processed = _normalise_risk_entry(entry, identifiers)
-            if processed is None:
-                continue
-            total += 1
-            timestamp_dt, sequence, model = processed
-            sort_key = (timestamp_dt or floor_dt, sequence)
-            if len(top_entries) < fetch_limit:
-                heapq.heappush(top_entries, (sort_key, model))
-            elif sort_key > top_entries[0][0]:
-                heapq.heapreplace(top_entries, (sort_key, model))
+        for reader_index, reader in enumerate(readers):
+            sequence_offset = reader_index * 1_000_000_000
+            for entry in reader.iter_entries():
+                processed = _normalise_risk_entry(entry, identifiers)
+                if processed is None:
+                    continue
+                total += 1
+                timestamp_dt, sequence, model = processed
+                sort_key = (timestamp_dt or floor_dt, sequence + sequence_offset)
+                if len(top_entries) < fetch_limit:
+                    heapq.heappush(top_entries, (sort_key, model))
+                elif sort_key > top_entries[0][0]:
+                    heapq.heapreplace(top_entries, (sort_key, model))
 
         if not top_entries:
             return total, []
