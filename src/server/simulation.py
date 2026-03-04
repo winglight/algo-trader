@@ -87,6 +87,9 @@ class SimRunDetailResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+    decision_trace_id: str | None = None
+    exec_plan_id: str | None = None
+    trade_candidate: Mapping[str, Any] = Field(default_factory=dict)
     result: SimEstimateResponse | None = None
 
 

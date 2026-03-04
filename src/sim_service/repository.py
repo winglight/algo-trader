@@ -228,6 +228,9 @@ class SimulationRepository(BaseRepository):
             SELECT
                 r.sim_run_id,
                 r.status,
+                r.decision_trace_id,
+                r.exec_plan_id,
+                r.trade_candidate_json,
                 r.created_at,
                 r.updated_at,
                 s.summary_json,
@@ -243,6 +246,7 @@ class SimulationRepository(BaseRepository):
         for row in rows:
             sim_run_id = str(row.get("sim_run_id") or "")
             status = str(row.get("status") or "failed")
+            trade_candidate = self._load_json(row.get("trade_candidate_json"))
             summary = self._load_json(row.get("summary_json"))
             recommendations = self._load_json(row.get("recommendations_json"))
             diagnostics = self._load_json(row.get("diagnostics_json"))
@@ -264,6 +268,9 @@ class SimulationRepository(BaseRepository):
                     status=status,
                     created_at=self._parse_datetime(row.get("created_at")),
                     updated_at=self._parse_datetime(row.get("updated_at")),
+                    decision_trace_id=self._clean_text(row.get("decision_trace_id")),
+                    exec_plan_id=self._clean_text(row.get("exec_plan_id")),
+                    trade_candidate=dict(trade_candidate) if isinstance(trade_candidate, Mapping) else {},
                     result=result,
                 )
             )
