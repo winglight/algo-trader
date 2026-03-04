@@ -421,6 +421,27 @@ class GlobalRiskSettingsResponse(BaseModel):
     settings: GlobalRiskSettingsPayload
 
 
+class RiskSimSettingsPayload(BaseModel):
+    """Runtime simulation integration flags surfaced by the risk service."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    dry_run: bool
+    effective_mode: str
+    simulation_active: bool = True
+    updated_at: str | None = None
+
+
+class RiskSimSettingsUpdatePayload(BaseModel):
+    """Payload used to update runtime simulation integration flags."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool | None = None
+    dry_run: bool | None = None
+
+
 class GlobalRiskStatusResponse(BaseModel):
     """Runtime status payload for global risk controls."""
 
@@ -759,6 +780,20 @@ class RiskServiceClient:
     async def get_global_status(self) -> GlobalRiskStatusResponse:
         payload = await self._request("GET", "/risk/global-status")
         return GlobalRiskStatusResponse.model_validate(payload or {})
+
+    async def get_sim_settings(self) -> RiskSimSettingsPayload:
+        payload = await self._request("GET", "/risk/sim-settings")
+        return RiskSimSettingsPayload.model_validate(payload or {})
+
+    async def update_sim_settings(
+        self, payload: RiskSimSettingsUpdatePayload
+    ) -> RiskSimSettingsPayload:
+        response = await self._request(
+            "POST",
+            "/risk/sim-settings",
+            json=payload.model_dump(mode="json", exclude_none=True),
+        )
+        return RiskSimSettingsPayload.model_validate(response or {})
 
     async def clear_global_halt(self) -> GlobalRiskHaltClearResponse:
         payload = await self._request("POST", "/risk/global-halt/clear")

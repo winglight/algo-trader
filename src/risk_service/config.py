@@ -90,6 +90,8 @@ class RiskServiceSettings:
     market_timezone: str = "America/New_York"
     exit_position_epsilon: float = 1e-4
     alert_dedup_seconds: float = 180.0
+    price_ticker_stale_seconds: float | None = 3.0
+    price_account_stale_seconds: float | None = 15.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -179,6 +181,8 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         ),
         "RISK_MARKET_DATA_BAR_THROTTLE_SECONDS": defaults.market_data_bar_throttle_seconds,
         "RISK_MARKET_DATA_RETRY_INTERVAL": defaults.market_data_retry_interval_seconds,
+        "RISK_PRICE_TICKER_STALE_SECONDS": defaults.price_ticker_stale_seconds,
+        "RISK_PRICE_ACCOUNT_STALE_SECONDS": defaults.price_account_stale_seconds,
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
         "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "RISK_ALERT_DEDUP_SECONDS": defaults.alert_dedup_seconds,
@@ -516,6 +520,18 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     if alert_dedup_seconds is None or alert_dedup_seconds <= 0:
         alert_dedup_seconds = defaults.alert_dedup_seconds
+    price_ticker_stale_seconds = _coerce_optional_float(
+        env_map.get("RISK_PRICE_TICKER_STALE_SECONDS"),
+        default=defaults.price_ticker_stale_seconds,
+    )
+    if price_ticker_stale_seconds is not None and price_ticker_stale_seconds <= 0:
+        price_ticker_stale_seconds = None
+    price_account_stale_seconds = _coerce_optional_float(
+        env_map.get("RISK_PRICE_ACCOUNT_STALE_SECONDS"),
+        default=defaults.price_account_stale_seconds,
+    )
+    if price_account_stale_seconds is not None and price_account_stale_seconds <= 0:
+        price_account_stale_seconds = None
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -563,6 +579,8 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         market_timezone=market_timezone,
         exit_position_epsilon=exit_position_epsilon,
         alert_dedup_seconds=alert_dedup_seconds,
+        price_ticker_stale_seconds=price_ticker_stale_seconds,
+        price_account_stale_seconds=price_account_stale_seconds,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),

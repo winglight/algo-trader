@@ -162,7 +162,7 @@ async def update_sim_settings(request: Request, payload: dict[str, Any]) -> dict
     enabled = payload.get("enabled", current_enabled)
     dry_run = payload.get("dry_run", current_dry_run)
 
-    setattr(settings, "sim_service_enabled", bool(enabled))
-    setattr(settings, "sim_service_dry_run", bool(dry_run))
+    object.__setattr__(settings, "sim_service_enabled", bool(enabled))
+    object.__setattr__(settings, "sim_service_dry_run", bool(dry_run))
 
     return await get_sim_settings(request)

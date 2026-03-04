@@ -3008,7 +3008,12 @@ class RiskService:
         price = await store.get_price(symbol)
         if price is None:
             return None
-        return price.best_price()
+        now = datetime.now(timezone.utc)
+        return price.best_price_with_fallback(
+            now=now,
+            ticker_stale_seconds=self.settings.price_ticker_stale_seconds,
+            account_stale_seconds=self.settings.price_account_stale_seconds,
+        )
 
     async def deactivate_rules_for_symbols(
         self, symbols: Iterable[str]
