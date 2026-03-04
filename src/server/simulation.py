@@ -224,6 +224,9 @@ class SimulationServiceClient:
         )
         return SimTemplatePayload.model_validate(data or {})
 
+    async def delete_template(self, template_id: str) -> None:
+        await self._request("DELETE", f"/sim/templates/{template_id}")
+
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(

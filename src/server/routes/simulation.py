@@ -194,4 +194,26 @@ async def upsert_template(
         raise _handle_response_error(exc) from exc
 
 
+@router.delete(
+    "/templates/{template_id}",
+    summary="Delete a simulation template",
+)
+async def delete_template(
+    template_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, bool]:
+    client = _get_simulation_client(request)
+    try:
+        await client.delete_template(template_id)
+        return {"deleted": True}
+    except SimulationServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except SimulationServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 compat_router.include_router(router)

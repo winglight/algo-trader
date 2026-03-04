@@ -95,3 +95,12 @@ async def list_templates(request: Request) -> list[SimTemplatePayload]:
 async def upsert_template(payload: SimTemplatePayload, request: Request) -> SimTemplatePayload:
     service = _service(request)
     return await service.upsert_template(payload)
+
+
+@router.delete("/sim/templates/{template_id}", summary="Delete template")
+async def delete_template(template_id: str, request: Request) -> dict[str, bool]:
+    service = _service(request)
+    deleted = await service.delete_template(template_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation template not found")
+    return {"deleted": True}

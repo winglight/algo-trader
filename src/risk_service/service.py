@@ -847,6 +847,68 @@ class RiskService:
             return {}
         return dict(parsed) if isinstance(parsed, dict) else {}
 
+    def _resolve_strategy_exit_rule(
+        self,
+        rule: RiskRule,
+        template_settings: Mapping[str, Any] | None,
+    ) -> RiskRule | None:
+        if (rule.rule_type or "").strip().lower() != "strategy_exit":
+            return None
+        exit_config = self._extract_exit_config_from_notes(rule.notes)
+        if not exit_config or not template_settings:
+            return None
+        raw_stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
+        raw_take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
+        stop_mode = self._resolve_exit_mode_token(
+            raw_stop_mode,
+            template_settings.get("stop_loss_mode"),
+            default="offset",
+        )
+        take_mode = self._resolve_exit_mode_token(
+            raw_take_mode,
+            template_settings.get("take_profit_mode"),
+            default="rr",
+        )
+        stop_loss_price = (
+            template_settings.get("stop_loss_price")
+            if raw_stop_mode in {"", "inherit"}
+            else exit_config.get("stop_loss_price")
+        )
+        take_profit_price = (
+            template_settings.get("take_profit_price")
+            if raw_take_mode in {"", "inherit"}
+            else exit_config.get("take_profit_price")
+        )
+        stop_loss_offset = (
+            template_settings.get("stop_loss_offset")
+            if raw_stop_mode in {"", "inherit"}
+            else exit_config.get("stop_loss_offset")
+        )
+        take_profit_offset = (
+            template_settings.get("take_profit_offset")
+            if raw_take_mode in {"", "inherit"}
+            else exit_config.get("take_profit_offset")
+        )
+        resolved_exit_config = dict(exit_config)
+        resolved_exit_config["stop_loss_mode"] = stop_mode
+        resolved_exit_config["take_profit_mode"] = take_mode
+        resolved_exit_config["stop_loss_price"] = self._to_float(stop_loss_price)
+        resolved_exit_config["take_profit_price"] = self._to_float(take_profit_price)
+        resolved_exit_config["stop_loss_offset"] = self._to_float(stop_loss_offset)
+        resolved_exit_config["take_profit_offset"] = self._to_float(take_profit_offset)
+        resolved_notes = f"exit_config: {json.dumps(resolved_exit_config, ensure_ascii=False)}"
+        updated_rule = replace(
+            rule,
+            stop_loss_offset=self._to_float(stop_loss_offset),
+            take_profit_offset=self._to_float(take_profit_offset),
+            stop_loss_price=self._to_float(stop_loss_price),
+            take_profit_price=self._to_float(take_profit_price),
+            notes=resolved_notes,
+        )
+        if updated_rule == rule:
+            return None
+        return updated_rule
+
     async def _resolve_strategy_exit_control(
         self,
         *,
@@ -3060,6 +3122,23 @@ class RiskService:
         matched_rules: Sequence[str] = ()
         events: Sequence[RiskEvent] = ()
         async with self._lock:
+            template_settings_by_id = {
+                str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
+                for candidate in self.engine.list_rules()
+                if (candidate.rule_type or "").strip().lower() == "exit_template"
+            }
+            for rule in self.engine.iter_rules_for_symbol(context.symbol):
+                exit_config = self._extract_exit_config_from_notes(rule.notes)
+                if not exit_config:
+                    continue
+                template_id = str(exit_config.get("template_id") or "").strip()
+                if not template_id:
+                    continue
+                resolved_rule = self._resolve_strategy_exit_rule(
+                    rule, template_settings_by_id.get(template_id)
+                )
+                if resolved_rule is not None:
+                    self.engine.upsert_rule(resolved_rule)
             matched_rules = tuple(
                 rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
             )
