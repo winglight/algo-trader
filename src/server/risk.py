@@ -325,6 +325,7 @@ class ExitSettingsPayload(BaseModel):
     stop_loss_offset: float | None = None
     take_profit_offset: float | None = None
     exit_mode: str | None = None
+    atr_timeframe: str | None = None
     stop_loss_mode: str | None = None
     take_profit_mode: str | None = None
     trailing_enabled: bool | None = None
@@ -355,6 +356,7 @@ class ExitTemplatePayload(BaseModel):
     description: str | None = None
     enabled: bool = True
     exit_mode: str = "fixed_rr"
+    atr_timeframe: str | None = "5m"
     stop_loss_mode: str = "fixed_price"
     take_profit_mode: str = "fixed_price"
     stop_loss_offset: float | None = None

@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from src.common.market_data.aggregation import normalize_interval_token
 from src.risk.models import PositionLimit, RiskRule
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
@@ -66,6 +67,7 @@ def _resolve_exit_settings_payload(
     resolved: dict[str, object] = {
         "template_id": payload.template_id,
         "exit_mode": payload.exit_mode if payload.exit_mode is not None else template_config.get("exit_mode"),
+        "atr_timeframe": payload.atr_timeframe if payload.atr_timeframe is not None else template_config.get("atr_timeframe"),
         "stop_loss_mode": payload.stop_loss_mode if payload.stop_loss_mode is not None else template_config.get("stop_loss_mode"),
         "take_profit_mode": payload.take_profit_mode if payload.take_profit_mode is not None else template_config.get("take_profit_mode"),
         "stop_loss_price": payload.stop_loss_price if payload.stop_loss_price is not None else template_config.get("stop_loss_price"),
@@ -159,6 +161,7 @@ def _validate_exit_rule_payload(
     stop_loss_offset = resolved.get("stop_loss_offset")
     take_profit_price = resolved.get("take_profit_price")
     take_profit_offset = resolved.get("take_profit_offset")
+    atr_timeframe = resolved.get("atr_timeframe")
     partial_take_profits = resolved.get("partial_take_profits")
     trailing_enabled = resolved.get("trailing_enabled")
     trailing_offset = resolved.get("trailing_offset")
@@ -191,6 +194,21 @@ def _validate_exit_rule_payload(
         _require_numeric(trailing_offset, "Trailing Offset")
     if break_even_enabled:
         _require_numeric(break_even_trigger_r, "保本触发 R")
+    uses_atr = any(
+        str(value).strip().lower() in {"atr", "trail_atr", "trailing_atr"}
+        for value in (resolved.get("exit_mode"), stop_loss_mode, take_profit_mode)
+        if value is not None
+    )
+    if uses_atr:
+        normalized_atr_timeframe = normalize_interval_token(str(atr_timeframe or "5m"))
+        if not normalized_atr_timeframe:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="ATR 周期不合法",
+            )
+        resolved["atr_timeframe"] = normalized_atr_timeframe
+    else:
+        resolved["atr_timeframe"] = None
     exit_cooldown = resolved.get("exit_cooldown_seconds")
     if exit_cooldown is not None:
         try:
@@ -369,6 +387,7 @@ def _template_notes(payload: ExitTemplatePayload) -> str:
         "template_name": payload.name,
         "template_description": payload.description,
         "exit_mode": payload.exit_mode,
+        "atr_timeframe": normalize_interval_token(str(payload.atr_timeframe or "5m")) or "5m",
         "stop_loss_mode": payload.stop_loss_mode,
         "take_profit_mode": payload.take_profit_mode,
         "stop_loss_offset": payload.stop_loss_offset,

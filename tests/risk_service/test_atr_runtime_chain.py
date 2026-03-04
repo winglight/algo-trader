@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
+from src.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.risk.models import RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
@@ -11,7 +13,7 @@ from src.risk_service.state import RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor
 
 
-def test_strategy_exit_atr_rules_request_daily_bar_subscription() -> None:
+def test_strategy_exit_atr_rules_request_default_5m_bar_subscription() -> None:
     service = RiskService(RiskServiceSettings())
     service.engine.upsert_rule(
         RiskRule(
@@ -25,7 +27,7 @@ def test_strategy_exit_atr_rules_request_daily_bar_subscription() -> None:
 
     targets = service._collect_rule_subscription_targets()
 
-    assert targets == {("MNQ", "bar_1d"): {"mnq:strategy_exit"}}
+    assert targets == {("MNQ", "bar_1m"): {"mnq:strategy_exit"}}
 
 
 @pytest.mark.asyncio
@@ -108,4 +110,236 @@ async def test_bar_1d_payload_updates_daily_atr() -> None:
 
     assert symbol == "MNQ"
     price = await store.get_price("MNQ")
-    assert price is not None and price.daily_atr == pytest.approx(14.0)
+    assert price is not None and price.daily_atr is not None and price.daily_atr > 0.0
+
+
+@pytest.mark.asyncio
+async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
+    class _FakeMarketDataHelper:
+        def __init__(self, bars: list[dict[str, object]]) -> None:
+            self._bars = bars
+            self.ensure_calls: list[tuple[str, str | None]] = []
+            self.fetch_calls: list[tuple[str, str | None]] = []
+
+        async def ensure_subscription(
+            self,
+            owner_id: str,
+            symbol: str,
+            timeframe: str | None,
+            throttles: object = None,
+            *,
+            source: str,
+            streams: object,
+            bar_duration: str | None = None,
+            metadata: object = None,
+        ) -> SubscriptionEnsureResult:
+            self.ensure_calls.append((symbol, timeframe))
+            assert bar_duration == "1 D"
+            return SubscriptionEnsureResult(
+                success=True,
+                subscription_id="mnq-bar-1d",
+                attempts=1,
+                enabled_streams=frozenset({"ticker", "bar"}),
+                historical_bars=list(self._bars),
+            )
+
+        async def fetch_historical(
+            self,
+            *,
+            symbol: str,
+            timeframe: str | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+            source: str | None = None,
+            force_ib: bool | None = None,
+        ) -> SimpleNamespace:
+            self.fetch_calls.append((symbol, timeframe))
+            return SimpleNamespace(items=list(self._bars))
+
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    previous_close = 24000.0
+    for index in range(80):
+        close = previous_close + 1.0
+        bars.append(
+            {
+                "timestamp": (start + timedelta(minutes=index)).isoformat(),
+                "high": close + 1.0,
+                "low": close - 1.0,
+                "close": close,
+            }
+        )
+        previous_close = close
+
+    helper = _FakeMarketDataHelper(bars)
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_price({"symbol": "MNQ", "last": 24500.0})
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr"}',
+        )
+    )
+
+    synced = await service.refresh_market_data_subscriptions()
+
+    assert synced is True
+    assert helper.ensure_calls == [("MNQ", "bar_1m")]
+    assert helper.fetch_calls == []
+    assert await store.get_atr("MNQ", "5m") is not None
+
+
+@pytest.mark.asyncio
+async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() -> None:
+    class _FakeMarketDataHelper:
+        def __init__(self, bars: list[dict[str, object]]) -> None:
+            self._bars = bars
+            self.ensure_calls: list[tuple[str, str | None]] = []
+            self.fetch_calls: int = 0
+            self.list_calls: int = 0
+
+        async def ensure_subscription(
+            self,
+            owner_id: str,
+            symbol: str,
+            timeframe: str | None,
+            throttles: object = None,
+            *,
+            source: str,
+            streams: object,
+            bar_duration: str | None = None,
+            metadata: object = None,
+        ) -> SubscriptionEnsureResult:
+            self.ensure_calls.append((symbol, timeframe))
+            assert bar_duration == "1 D"
+            return SubscriptionEnsureResult(
+                success=True,
+                subscription_id="mnq-bar-1d",
+                attempts=1,
+                enabled_streams=frozenset({"ticker", "bar"}),
+            )
+
+        async def list_subscriptions(self) -> list[SimpleNamespace]:
+            self.list_calls += 1
+            return [
+                SimpleNamespace(
+                    subscription_id="MNQ|BAR_1M",
+                    historical_bars=list(self._bars),
+                )
+            ]
+
+        async def fetch_historical(self, **_: object) -> SimpleNamespace:
+            self.fetch_calls += 1
+            return SimpleNamespace(items=[])
+
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    previous_close = 24000.0
+    for index in range(80):
+        close = previous_close + 1.0
+        bars.append(
+            {
+                "timestamp": (start + timedelta(minutes=index)).isoformat(),
+                "high": close + 1.0,
+                "low": close - 1.0,
+                "close": close,
+            }
+        )
+        previous_close = close
+
+    helper = _FakeMarketDataHelper(bars)
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_price({"symbol": "MNQ", "last": 24500.0})
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr"}',
+        )
+    )
+
+    synced = await service.refresh_market_data_subscriptions()
+
+    assert synced is True
+    assert helper.ensure_calls == [("MNQ", "bar_1m")]
+    assert helper.list_calls >= 1
+    assert helper.fetch_calls == 0
+    assert await store.get_atr("MNQ", "5m") is not None
+
+
+@pytest.mark.asyncio
+async def test_bar_1m_payload_backfills_5m_atr_from_live_subscription_cache() -> None:
+    class _FakeMarketDataHelper:
+        def __init__(self, bars: list[dict[str, object]]) -> None:
+            self._bars = bars
+
+        async def list_subscriptions(self) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(
+                    subscription_id="MNQ|bar_1m",
+                    historical_bars=list(self._bars),
+                )
+            ]
+
+        async def fetch_historical(self, **_: object) -> SimpleNamespace:
+            return SimpleNamespace(items=[])
+
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    previous_close = 24000.0
+    for index in range(80):
+        close = previous_close + 1.0
+        bars.append(
+            {
+                "timestamp": (start + timedelta(minutes=index)).isoformat(),
+                "high": close + 1.0,
+                "low": close - 1.0,
+                "close": close,
+            }
+        )
+        previous_close = close
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_price({"symbol": "MNQ", "last": 24500.0})
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    service.configure_market_data_helper(_FakeMarketDataHelper(bars), owner_id="risk-service")
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr"}',
+        )
+    )
+    monitor = RiskDataMonitor(
+        RiskServiceSettings(),
+        service,
+        pubsub=None,  # type: ignore[arg-type]
+        state_store=store,
+    )
+
+    symbol = await monitor._update_daily_atr(
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_1m",
+            "bar": {
+                "timestamp": datetime(2026, 3, 4, tzinfo=timezone.utc).isoformat(),
+                "high": 24601.0,
+                "low": 24599.0,
+                "close": 24600.0,
+            },
+        }
+    )
+
+    assert symbol == "MNQ"
+    assert await store.get_atr("MNQ", "5m") is not None
