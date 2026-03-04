@@ -927,6 +927,25 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return True
 
         if self._dispatch_event is None or self._pubsub is None:
+            manager = getattr(self, "strategy_manager", None)
+            dependencies = getattr(manager, "_dependencies", None)
+            if isinstance(dependencies, Mapping):
+                updates: dict[str, Any] = {}
+                for key in (
+                    "pubsub",
+                    "event_dispatcher",
+                    "candle_history_loader",
+                    "data_layer_manager",
+                    "background_event_loop",
+                    "market_data_subscription_health",
+                ):
+                    value = dependencies.get(key)
+                    if value is not None:
+                        updates[key] = value
+                if updates:
+                    self.set_dependencies(**updates)
+        
+        if self._dispatch_event is None or self._pubsub is None:
             self.logger.warning(
                 "CandleSubscriptionStrategy missing pubsub/event dispatcher dependencies"
             )
@@ -1555,6 +1574,30 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if details:
             payload["details"] = dict(details)
         self._last_order_block = payload
+        try:
+            extra: dict[str, Any] = {
+                "event": "strategy.order.blocked_local",
+                "strategy": self.name,
+                "symbol": self.symbol,
+                "block_code": code,
+            }
+            if message:
+                extra["block_message"] = message
+            if details:
+                extra["block_details"] = dict(details)
+            self.logger.warning(
+                "Order blocked for strategy %s (%s)", self.name, code, extra=extra
+            )
+        except Exception:
+            pass
+        self._telemetry_log(
+            "Order blocked",
+            level="WARN",
+            tone="warning",
+            phase=self._PHASE_DISPATCH,
+            deduplicate=False,
+            details=payload,
+        )
 
     # ------------------------------------------------------------------
     def pop_last_order_block(self) -> Mapping[str, Any] | None:
