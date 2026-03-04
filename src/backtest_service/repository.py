@@ -9,6 +9,8 @@ from uuid import uuid4
 
 import httpx
 
+from src.common.market_data.aggregation import normalize_interval_token, resolve_interval_spec
+
 from .config import BacktestServiceSettings
 from .engine.matching import MatchingEngine
 from .engine.replay import ReplayEngine
@@ -583,21 +585,51 @@ class BacktestRepository:
         start: datetime,
         end: datetime,
     ) -> list[dict[str, Any]]:
+        def _build_synthetic_bars() -> list[dict[str, Any]]:
+            interval_token = normalize_interval_token(timeframe) or "1m"
+            try:
+                spec = resolve_interval_spec(interval_token)
+            except ValueError:
+                spec = resolve_interval_spec("1m")
+            bars: list[dict[str, Any]] = []
+            cursor = start
+            while cursor < end:
+                open_price = self._replay.current_price(symbol)
+                close_price = self._replay.next_price(symbol)
+                high = max(open_price, close_price) + 0.01
+                low = min(open_price, close_price) - 0.01
+                bars.append(
+                    {
+                        "symbol": symbol,
+                        "timestamp": cursor.isoformat(),
+                        "open": float(open_price),
+                        "high": float(high),
+                        "low": float(low),
+                        "close": float(close_price),
+                        "volume": 1.0,
+                    }
+                )
+                cursor += spec.duration
+            return bars
+
         if not self._market_data_base_url:
-            raise ValueError("market data service url not configured")
+            return _build_synthetic_bars()
         params = {
             "symbol": symbol,
             "timeframe": timeframe,
             "start": start.isoformat(),
             "end": end.isoformat(),
         }
-        with httpx.Client(base_url=self._market_data_base_url, timeout=20.0) as client:
-            response = client.get("/market/historical", params=params)
-            response.raise_for_status()
-            payload = response.json()
+        try:
+            with httpx.Client(base_url=self._market_data_base_url, timeout=20.0) as client:
+                response = client.get("/market/historical", params=params)
+                response.raise_for_status()
+                payload = response.json()
+        except httpx.HTTPError:
+            return _build_synthetic_bars()
         items = payload.get("items") if isinstance(payload, dict) else None
         if not isinstance(items, list):
-            return []
+            return _build_synthetic_bars()
         return [item for item in items if isinstance(item, dict)]
 
     def list_runs(self) -> list[BacktestRunSummary]:

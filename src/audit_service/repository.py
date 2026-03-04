@@ -14,10 +14,10 @@ from .schemas import AuditAiReport, AuditEvent, AuditFunnelResponse, AuditFunnel
 _STAGE_ORDER = [
     "infra",
     "broker_connectivity",
-    "market_data_pipeline",
-    "strategy_pipeline",
-    "risk_pipeline",
-    "order_pipeline",
+    "market_data",
+    "strategy",
+    "risk",
+    "order",
     "performance",
     "news",
 ]
@@ -51,14 +51,14 @@ def _extract_upstream_event_id(event: AuditEvent) -> str | None:
 
 def _canonical_stage(stage: str | None) -> str:
     token = (stage or "").strip().lower()
-    if token in {"market_data", "market"}:
-        return "market_data_pipeline"
-    if token == "strategy":
-        return "strategy_pipeline"
-    if token == "risk":
-        return "risk_pipeline"
-    if token == "order":
-        return "order_pipeline"
+    if token in {"market_data_pipeline", "market_data", "market"}:
+        return "market_data"
+    if token in {"strategy_pipeline", "strategy"}:
+        return "strategy"
+    if token in {"risk_pipeline", "risk"}:
+        return "risk"
+    if token in {"order_pipeline", "order"}:
+        return "order"
     if token == "broker":
         return "broker_connectivity"
     if token in _STAGE_ORDER:

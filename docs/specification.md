@@ -119,6 +119,7 @@
   - `GET /readyz`
   - `POST /sim/estimate`
   - `GET /sim/runs`
+  - `GET /sim/runs/detailed`
   - `POST /sim/runs`
   - `GET /sim/runs/{sim_run_id}`
   - `GET /sim/runs/{sim_run_id}/result`
@@ -159,6 +160,10 @@
   - `scenario_matrix[]`
   - `execution_plan_preview`
   - `evaluated_at`
+- `Order Flow Studio` 当前还支持两组可持久化覆盖规则：
+  - `symbol_overrides.rules`
+  - `strategy_overrides.rules`
+  - 两者均以 JSON object 形式存储在配置中心中，用于按标的/策略覆盖全局参数。
 - 前端统一工作台当前包含以下与仿真相关的一级标签页：
   - `Overview`
   - `Order Flow Studio`

@@ -44,6 +44,7 @@
 - 前端入口：`http://127.0.0.1:5173/exit-engine`
 - `Order Flow Studio`：
   - 可编辑并保存订单流节点参数
+  - 可编辑 `symbol / strategy` 覆盖规则（JSON）
   - 可点击流程节点查看节点级输入/输出/状态
   - 可执行“校验当前配置”与“场景试跑”
 - `概率仿真`：
@@ -63,6 +64,7 @@
   - `POST http://127.0.0.1:8000/config/order-flow/dry-run`
   - `GET http://127.0.0.1:8000/sim/templates`
   - `GET http://127.0.0.1:8000/sim/runs`
+  - `GET http://127.0.0.1:8000/sim/runs/detailed`
 - 前端：
   - 打开 `/exit-engine`
   - 在 `Templates` 中安装默认模板并编辑保存一套模板

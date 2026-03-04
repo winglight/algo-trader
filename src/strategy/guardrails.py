@@ -51,6 +51,7 @@ class GuardrailRuntimeState:
 
 @dataclass(slots=True, frozen=True)
 class StrategyGuardrailsConfig:
+    enabled: bool = True
     dom_enabled: bool = True
     candle_enabled: bool = False
     entry_enabled: bool = True
@@ -182,6 +183,8 @@ class StrategyGuardrails:
         return None
 
     def _is_guardrails_enabled_for_strategy(self, strategy: BaseStrategy) -> bool:
+        if not self._config.enabled:
+            return False
         family = self._strategy_family(strategy)
         if family == "dom":
             return bool(self._config.dom_enabled)

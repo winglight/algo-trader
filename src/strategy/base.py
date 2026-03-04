@@ -841,6 +841,114 @@ class BaseStrategy:
         return order_payload, exit_label
 
     # ------------------------------------------------------------------
+    def _resolve_exit_trigger(
+        self,
+        *,
+        position: float,
+        market_price: float,
+        stop_price: float | None,
+        take_profit: float | None,
+    ) -> tuple[bool, bool]:
+        direction = 1.0 if position > 0 else -1.0
+        triggered_sl = False
+        triggered_tp = False
+        if direction > 0:
+            if stop_price is not None and market_price <= stop_price:
+                triggered_sl = True
+            if take_profit is not None and market_price >= take_profit:
+                triggered_tp = True
+        else:
+            if stop_price is not None and market_price >= stop_price:
+                triggered_sl = True
+            if take_profit is not None and market_price <= take_profit:
+                triggered_tp = True
+        return triggered_sl, triggered_tp
+
+    # ------------------------------------------------------------------
+    def _process_exit_trigger(
+        self,
+        *,
+        position: float,
+        entry_price: float | None,
+        exit_targets: ExitEvaluationResult | None,
+        trigger_price: float | None = None,
+        trigger_evaluator: Callable[[], tuple[bool, bool, float | None]] | None = None,
+        dispatch_flag_attr: str = "_base_exit_dispatched",
+        reason_prefix: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if abs(float(position)) <= 1e-9:
+            try:
+                setattr(self, dispatch_flag_attr, False)
+            except Exception:
+                pass
+            return False
+
+        if exit_targets is None:
+            return False
+
+        stop_price = exit_targets.stop_loss
+        take_profit = exit_targets.take_profit
+        if stop_price is None and take_profit is None:
+            return False
+
+        if trigger_evaluator is not None:
+            triggered_sl, triggered_tp, estimated_fill = trigger_evaluator()
+        else:
+            if trigger_price is None:
+                return False
+            triggered_sl, triggered_tp = self._resolve_exit_trigger(
+                position=float(position),
+                market_price=float(trigger_price),
+                stop_price=stop_price,
+                take_profit=take_profit,
+            )
+            estimated_fill = float(trigger_price)
+
+        if not (triggered_sl or triggered_tp):
+            return False
+        if bool(getattr(self, dispatch_flag_attr, False)):
+            return False
+
+        order_payload, exit_label = self._build_exit_order_payload(
+            position=position,
+            entry_price=entry_price,
+            exit_targets=exit_targets,
+            triggered_tp=triggered_tp,
+            triggered_sl=triggered_sl,
+            reason_prefix=reason_prefix,
+            metadata=metadata,
+        )
+        if not self.queue_order(order_payload):  # type: ignore[attr-defined]
+            return False
+
+        try:
+            setattr(self, dispatch_flag_attr, True)
+        except Exception:
+            pass
+        telemetry_payload = {
+            "side": order_payload.get("side"),
+            "quantity": float(order_payload.get("quantity") or 0.0),
+            "trigger": "take_profit" if triggered_tp else "stop_loss",
+        }
+        if estimated_fill is not None:
+            telemetry_payload["estimated_fill"] = estimated_fill
+        log_telemetry = getattr(self, "_telemetry_log", None)
+        if callable(log_telemetry):
+            try:
+                log_telemetry(
+                    exit_label,
+                    level="INFO",
+                    tone="positive",
+                    phase=getattr(self, "_PHASE_SIGNALS", None),
+                    details=telemetry_payload,
+                    deduplicate=False,
+                )
+            except Exception:
+                pass
+        return True
+
+    # ------------------------------------------------------------------
     def _schedule_background_task(
         self,
         awaitable: Awaitable[Any],
