@@ -341,6 +341,8 @@ def _normalize_interval_token(value: object) -> str | None:
     token = str(value).strip().lower()
     if not token:
         return None
+    if token.startswith("bar_"):
+        token = token[4:]
     if token == "1mo":
         return "1mo"
     return token

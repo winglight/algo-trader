@@ -112,6 +112,28 @@
 - 相关模块的详细说明（如日志模块）需在 `docs/` 下维护专题文档，并在本规范中保留引用。
 - 如规范有新增或调整，需同步更新本文件并在提交说明中强调。
 
+## 9.1 Simulation Service（Phase 0 / 1）补充约定
+- 新增 `Simulation Service` 作为独立后端服务，默认端口 `8111`，应用工厂入口为 `src.sim_service.application:create_app`。
+- `Simulation Service` 首期必须支持：
+  - `GET /healthz`
+  - `GET /readyz`
+  - `POST /sim/estimate`
+  - `POST /sim/runs`
+  - `GET /sim/runs/{sim_run_id}`
+  - `GET /sim/runs/{sim_run_id}/result`
+  - `POST /sim/runs/{sim_run_id}/cancel`
+- Phase 1 采用 dry-run 集成：
+  - Risk 服务在记录 Exit Intent 时可以调用 `Simulation Service`。
+  - 默认仅产出建议执行计划与审计事件，不得直接改变真实订单流。
+  - 是否真正影响订单流必须继续受 `SIM_SERVICE_ENABLED` 与 `SIM_SERVICE_DRY_RUN` 双开关控制。
+- 多模块联动约定：
+  - `risk_service`、`sim_service`、主程序网关、`public/docker-compose.yml`、环境生成脚本的修改，均属于跨模块规格变更。
+  - 发生此类变更时，必须同步更新本文件与对应运行文档。
+- 本地 Docker 挂载运行约定：
+  - 新增服务必须支持“容器内运行 + 项目目录挂载”模式。
+  - 启动阶段要自动生成 `config/sim_service.env`，并将容器内 Redis/服务地址替换为容器网络可达地址。
+  - 日志仍统一落到 `logs/` 目录，服务注册发现继续使用 `services:registry`。
+
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。
 

@@ -35,6 +35,7 @@ _EXPORTS = {
     "MarketSubscriptionCoordinator": "src.server.market_subscriptions",
     "MarketDataBackfillWorker": "src.server.backfill_worker",
     "RiskServiceClient": "src.server.risk",
+    "SimulationServiceClient": "src.server.simulation",
     "StrategyServiceClient": "src.server.strategy",
 }
 
@@ -78,5 +79,6 @@ __all__ = [
     "MarketSubscriptionStreamManager",
     "MarketDataBackfillWorker",
     "RiskServiceClient",
+    "SimulationServiceClient",
     "StrategyServiceClient",
 ]

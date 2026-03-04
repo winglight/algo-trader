@@ -325,6 +325,21 @@ flowchart TB
 - `scripts/env/generate_sim_env.py`（新，仿照 orders env 生成器）
 - `public/docker-compose.yml` 增加 `algo-trader-sim` service block
 
+**本地运行约定（Docker 挂载项目目录，定稿）**
+
+- 当前本地运行环境采用 Docker 容器方式，并将项目目录挂载进容器；新增服务必须保持和现有服务一致的开发/运行方式。
+- Simulation Service 与相关前端页面必须支持“容器内运行、代码目录来自宿主机挂载”的模式，避免形成单独的运行惯例。
+- 新增服务启动时必须自动生成或校验 env 配置文件：
+  - 若缺少服务专属 env，则在容器启动阶段自动执行 env 生成脚本。
+  - 生成时要自动替换容器名、服务名、容器内可访问 host，避免沿用宿主机 `localhost` 导致容器间不可达。
+- 服务启动后必须完成以下一致性要求：
+  - 按统一规范注册到服务发现（含服务名、健康检查地址、TTL）。
+  - 被主程序纳入统一转发或聚合入口，避免前端直接依赖容器内部地址。
+  - 日志写入挂载后的 `logs` 目录，便于宿主机直接查看与归档。
+  - 启动脚本风格与现有 `scripts/run/backend.sh`、`scripts/run/frontend.sh` 保持一致，支持本地单服务启动、重启、状态检查。
+  - 优先复用现有公共模块（配置、日志、发现、数据层、Redis 客户端、队列、共享 schema），不要在新服务内重复造轮子。
+- 前端若新增 dev server 或 build 入口，也要遵循同一容器挂载模式，确保热更新、日志和环境变量注入方式与现有前端一致。
+
 ### 缓存与队列行为（低延迟 + 幂等 + 限流）
 
 **缓存键（cache_key）建议：**
@@ -895,17 +910,18 @@ def build_execution_plan(intent, candidate, config):
 ### 可视化 mock（示例：决策链时间线）
 
 ```mermaid
-timeline
-  title Decision Trace Timeline (example)
-  2026-03-02 23:15:01 : strategy.signal_generated
-  2026-03-02 23:15:01 : strategy.exit_intent_delegated
-  2026-03-02 23:15:01 : risk.intent_received (decision_trace_id)
-  2026-03-02 23:15:01 : sim.estimate_started
-  2026-03-02 23:15:01 : sim.estimate_finished (sim_run_id)
-  2026-03-02 23:15:01 : risk.exec_plan_persisted (exec_plan_id)
-  2026-03-02 23:15:02 : orders.submitted (order_id)
-  2026-03-02 23:15:05 : orders.filled (avg_fill_price)
-  2026-03-02 23:15:05 : outcome.attributed (slippage_actual vs predicted)
+flowchart TB
+  T1["2026-03-02 23:15:01<br/>strategy.signal_generated"]
+  T2["2026-03-02 23:15:01<br/>strategy.exit_intent_delegated"]
+  T3["2026-03-02 23:15:01<br/>risk.intent_received<br/>decision_trace_id assigned"]
+  T4["2026-03-02 23:15:01<br/>sim.estimate_started"]
+  T5["2026-03-02 23:15:01<br/>sim.estimate_finished<br/>sim_run_id assigned"]
+  T6["2026-03-02 23:15:01<br/>risk.exec_plan_persisted<br/>exec_plan_id assigned"]
+  T7["2026-03-02 23:15:02<br/>orders.submitted<br/>order_id assigned"]
+  T8["2026-03-02 23:15:05<br/>orders.filled<br/>avg_fill_price finalized"]
+  T9["2026-03-02 23:15:05<br/>outcome.attributed<br/>slippage_actual vs predicted"]
+
+  T1 --> T2 --> T3 --> T4 --> T5 --> T6 --> T7 --> T8 --> T9
 ```
 
 ### 反事实分析 API 与离线 replay 作业设计
@@ -977,6 +993,14 @@ UI 输出（示例 widget）：
 
 ### 阶段化路线图与任务拆解
 
+阶段性交付统一要求（所有阶段都必须满足）：
+
+- 每个阶段完成时，除了代码变更，还必须同步交付技术文档、使用说明、验证方法。
+- 技术文档至少包含：架构变化、接口变化、配置变化、数据结构变化、兼容性影响。
+- 使用说明至少包含：如何启动、如何配置、如何查看日志、如何关闭或降级。
+- 验证方法至少包含：最小可复现实验步骤、预期结果、失败排查入口、回归检查点。
+- 若阶段内涉及多个模块（前端、主程序、Risk、Orders、Simulation、Audit）的联动，必须在同阶段提交时给出联调说明。
+
 | 阶段 | 里程碑 | 代码/文件变更（路径） | 测试 | 估计工作量 | 主要风险与缓解 |
 |---|---|---|---|---|---|
 | Phase 0 | 契约与脚手架 | 新增 `src/sim_service/`（application/api/schemas/config/engine）；新增 `docker/Dockerfile.sim`；更新 `public/docker-compose.yml` 增加 sim；新增 `config/sim_service.env.example`、`scripts/env/generate_sim_env.py`；新增 `agent.md` | 单元测试（schemas/config）；compose 健康检查 e2e | 中 | 服务发现/依赖不一致 → 复用 `RedisServiceDiscovery` 与统一 `/healthz` |
@@ -990,6 +1014,12 @@ UI 输出（示例 widget）：
 - 必须包含 `SIM_SERVICE_DRY_RUN=true` 的完整链路。
 - 仿真结果必须进入 Audit，并能在前端查看 dry-run 绩效对比。
 - 首期不要求仿真结果真正影响真实订单流。
+
+文档同步要求（正式要求）：
+
+- 所有涉及多个模块的前后端联动改动，必须同步更新 `docs/specification.md`，作为跨模块规格的统一落点。
+- 所有涉及运行环境、脚本、容器启动、env 生成、服务发现、日志路径等公共约定，必须同步更新 `agent.md`。
+- 若某阶段只改了单一服务内部实现，且不改变跨模块契约，可以只更新服务内文档；但一旦影响跨模块接口或运行约定，`docs/specification.md` 与 `agent.md` 的同步更新就是必选项。
 
 ### 需要新增/修改的关键文件清单（以仓库路径为准）
 
@@ -1078,6 +1108,15 @@ UI 输出（示例 widget）：
 5) **CI/CD 注意事项**  
    - 单元测试命令、lint、镜像发布（仿照现有 services）  
    - feature flags 默认关闭，避免未配置就上交易路径
+
+6) **文档同步职责**  
+   - 涉及跨模块前后端规格的变更，必须同步更新 `docs/specification.md`
+   - 涉及运行环境、脚本、容器、日志、服务发现的公共约定，必须同步更新 `agent.md`
+
+7) **容器本地运行约定**  
+   - 说明本地环境采用 Docker 容器挂载项目目录的方式运行
+   - 说明启动阶段如何自动生成 env，并自动替换容器名/容器内访问地址
+   - 说明新服务如何接入主程序转发、服务发现、日志目录与统一启动脚本
 
 （同时在现有 `agents.md` 顶部加一句“Simulation Service onboarding 见 agent.md”。）
 
