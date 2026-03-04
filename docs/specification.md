@@ -118,6 +118,7 @@
   - `GET /healthz`
   - `GET /readyz`
   - `POST /sim/estimate`
+  - `GET /sim/runs`
   - `POST /sim/runs`
   - `GET /sim/runs/{sim_run_id}`
   - `GET /sim/runs/{sim_run_id}/result`
@@ -133,6 +134,44 @@
   - 新增服务必须支持“容器内运行 + 项目目录挂载”模式。
   - 启动阶段要自动生成 `config/sim_service.env`，并将容器内 Redis/服务地址替换为容器网络可达地址。
   - 日志仍统一落到 `logs/` 目录，服务注册发现继续使用 `services:registry`。
+
+### Order Flow Studio（当前实现补充）
+- 主程序配置中心当前已提供以下接口：
+  - `GET /config/order-flow`
+  - `PUT /config/order-flow`
+  - `POST /config/order-flow/validate`
+  - `POST /config/order-flow/dry-run`
+- `POST /config/order-flow/validate` 用于校验当前 Redis 中的订单流配置，返回：
+  - `ok`
+  - `errors[]`
+  - `warnings[]`
+  - `validated_at`
+- `POST /config/order-flow/dry-run` 用于基于当前配置做一次前端可视化试跑，输入至少包含：
+  - `symbol`
+  - `side`
+  - `quantity`
+  - `strategy_id`
+  - `reason`
+  - 可选 `mark_price`、`entry_price`
+- `POST /config/order-flow/dry-run` 返回：
+  - `highlighted_stage`
+  - `path_replay[]`
+  - `scenario_matrix[]`
+  - `execution_plan_preview`
+  - `evaluated_at`
+- 前端统一工作台当前包含以下与仿真相关的一级标签页：
+  - `Overview`
+  - `Order Flow Studio`
+  - `概率仿真`
+  - `Templates`
+  - `Feature Flags`
+  - `Sim Runs`
+  - `Counterfactual`
+  - `Dry-Run 对比`
+- 当前前端支持：
+  - 在 `Templates` 中对 Simulation 模板进行安装默认模板、编辑、保存、删除
+  - 在 `Order Flow Studio` 中执行配置校验与场景试跑
+  - 在 `Sim Runs` 中查看最近运行的 `sim_run_id / exec_plan_id / EV / P(loss)`
 
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。

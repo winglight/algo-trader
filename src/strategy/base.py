@@ -13,6 +13,7 @@ from .exit import ExitConfig, ExitEvaluationResult, ExitMode, ExitRuntimeState
 
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
 from .types import StrategyIdentifier, normalize_strategy_identifier
+from src.common.orders import OrderSide
 
 __all__ = [
     "StrategyError",
@@ -110,9 +111,125 @@ class BaseStrategy:
 
     # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
-        """Produce orders based on the internal signal state."""
+        signals = getattr(self, "_signals", None)
+        if not signals:
+            return []
 
-        return []
+        orders: list[Mapping[str, Any]] = []
+        current_position = 0.0
+        current_position_provider = getattr(self, "current_position", None)
+        if callable(current_position_provider):
+            try:
+                resolved = current_position_provider()
+                if inspect.isawaitable(resolved):
+                    resolved = await resolved
+                current_position = float(resolved)
+            except Exception:
+                current_position = 0.0
+        else:
+            fallback_position, _ = self._resolve_position_state(use_strategy_position=True)
+            current_position = float(fallback_position)
+
+        virtual_position = float(current_position)
+        has_opened_in_batch = False
+
+        while signals:
+            signal = signals.popleft()
+            if hasattr(signal, "as_dict"):
+                payload = signal.as_dict()
+            else:
+                payload = dict(signal or {})
+
+            metadata = payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                metadata = dict(metadata)
+            else:
+                metadata = {}
+            payload["metadata"] = metadata
+
+            if metadata.get("close_position"):
+                if abs(virtual_position) <= 1e-9:
+                    fallback_position, _ = self._resolve_position_state(
+                        use_strategy_position=False
+                    )
+                    virtual_position = float(fallback_position)
+
+                if abs(virtual_position) <= 1e-9:
+                    fallback_quantity = self._coerce_float(payload.get("quantity") or 0.0)
+                    side_value = str(payload.get("side", "")).strip().upper()
+                    if fallback_quantity and side_value in {
+                        OrderSide.BUY.value,
+                        OrderSide.SELL.value,
+                    }:
+                        virtual_position = (
+                            fallback_quantity
+                            if side_value == OrderSide.BUY.value
+                            else -fallback_quantity
+                        )
+
+                if abs(virtual_position) <= 1e-9:
+                    continue
+
+                payload["side"] = (
+                    OrderSide.SELL.value if virtual_position > 0 else OrderSide.BUY.value
+                )
+                payload["quantity"] = abs(float(virtual_position))
+                metadata.setdefault("close_position", True)
+                metadata.setdefault("exit_intent", "close_position")
+                orders.append(payload)
+                virtual_position = 0.0
+                continue
+
+            raw_quantity = float(payload.get("quantity", 0) or 0.0)
+            if raw_quantity <= 0:
+                continue
+
+            side_value = str(payload.get("side", "")).strip().upper()
+            is_buy = side_value == OrderSide.BUY.value
+            signed_change = raw_quantity if is_buy else -raw_quantity
+
+            is_increasing = False
+            if virtual_position == 0:
+                is_increasing = True
+            elif virtual_position > 0 and is_buy:
+                is_increasing = True
+            elif virtual_position < 0 and not is_buy:
+                is_increasing = True
+
+            if is_increasing:
+                if has_opened_in_batch:
+                    continue
+                has_opened_in_batch = True
+
+            entry_hint = metadata.get("entry_price_hint")
+            exit_targets = self.evaluate_exit_signal(
+                position=signed_change,
+                entry_price=self._coerce_float(entry_hint),
+                account_equity=getattr(self, "account_equity", None),
+                is_dom=getattr(self, "_is_dom_strategy", False),
+            )
+
+            if exit_targets is not None:
+                metadata["exit_mode"] = exit_targets.mode.value
+                if exit_targets.stop_loss is not None:
+                    metadata["evaluated_stop_loss"] = float(exit_targets.stop_loss)
+                if exit_targets.take_profit is not None:
+                    metadata["evaluated_take_profit"] = float(exit_targets.take_profit)
+
+            orders.append(payload)
+            virtual_position += signed_change
+
+            self.logger.info(
+                "Strategy generated order",
+                extra={
+                    "symbol": payload.get("symbol"),
+                    "side": payload.get("side"),
+                    "quantity": payload.get("quantity"),
+                    "reason": payload.get("reason"),
+                },
+            )
+
+        return orders
 
     # ------------------------------------------------------------------
     async def recover_streams(self, streams: set[str], reason: str | None = None) -> None:

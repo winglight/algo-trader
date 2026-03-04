@@ -18,6 +18,7 @@ __all__ = [
     "SimEstimateRequest",
     "SimEstimateResponse",
     "SimRunCreateRequest",
+    "SimRunDetailResponse",
     "SimRunStatusResponse",
     "SimRunResultResponse",
     "SimTemplatePayload",
@@ -75,6 +76,18 @@ class SimRunStatusResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class SimRunDetailResponse(BaseModel):
+    """Detailed status payload for recent simulation runs."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    sim_run_id: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    result: SimEstimateResponse | None = None
 
 
 class SimRunResultResponse(BaseModel):
@@ -185,6 +198,42 @@ class SimulationServiceClient:
             json=payload.model_dump(mode="json", exclude_none=True),
         )
         return SimRunStatusResponse.model_validate(data or {})
+
+    async def list_runs(self, *, limit: int = 20) -> list[SimRunStatusResponse]:
+        data = await self._request("GET", "/sim/runs", params={"limit": limit})
+        if data is None:
+            return []
+        items: Sequence[Any]
+        if isinstance(data, Sequence) and not isinstance(data, (str, bytes, bytearray)):
+            items = data
+        else:
+            raise SimulationServiceResponseError(
+                200,
+                "Simulation service returned an unexpected payload",
+            )
+        return [
+            SimRunStatusResponse.model_validate(item)
+            for item in items
+            if isinstance(item, Mapping)
+        ]
+
+    async def list_run_details(self, *, limit: int = 20) -> list[SimRunDetailResponse]:
+        data = await self._request("GET", "/sim/runs/detailed", params={"limit": limit})
+        if data is None:
+            return []
+        items: Sequence[Any]
+        if isinstance(data, Sequence) and not isinstance(data, (str, bytes, bytearray)):
+            items = data
+        else:
+            raise SimulationServiceResponseError(
+                200,
+                "Simulation service returned an unexpected payload",
+            )
+        return [
+            SimRunDetailResponse.model_validate(item)
+            for item in items
+            if isinstance(item, Mapping)
+        ]
 
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse:
         data = await self._request("GET", f"/sim/runs/{sim_run_id}")

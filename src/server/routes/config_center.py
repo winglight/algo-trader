@@ -34,6 +34,32 @@ class OrderFlowConfigPayload(BaseModel):
     config: dict[str, OrderFlowNodeConfig] = Field(default_factory=dict)
 
 
+class OrderFlowValidateResponse(BaseModel):
+    ok: bool
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    validated_at: str
+
+
+class OrderFlowDryRunRequest(BaseModel):
+    symbol: str = "MNQ"
+    side: str = "SELL"
+    quantity: float = Field(default=1.0, gt=0)
+    strategy_id: str = "workspace"
+    reason: str = "workspace-dry-run"
+    mark_price: float | None = None
+    entry_price: float | None = None
+
+
+class OrderFlowDryRunResponse(BaseModel):
+    mode: str
+    highlighted_stage: str
+    path_replay: list[dict[str, Any]] = Field(default_factory=list)
+    scenario_matrix: list[dict[str, Any]] = Field(default_factory=list)
+    execution_plan_preview: dict[str, Any] = Field(default_factory=dict)
+    evaluated_at: str
+
+
 def _default_order_flow_config() -> OrderFlowConfigPayload:
     now = datetime.now(timezone.utc).isoformat()
     return OrderFlowConfigPayload(
@@ -103,6 +129,26 @@ def _default_order_flow_config() -> OrderFlowConfigPayload:
                     "tags": ["order-flow-studio"],
                 }
             ),
+            "symbol_overrides": OrderFlowNodeConfig(
+                params={
+                    "rules": {
+                        "MNQ": {
+                            "sim_timeout_ms": 80,
+                            "plan_slices": 3,
+                        }
+                    }
+                }
+            ),
+            "strategy_overrides": OrderFlowNodeConfig(
+                params={
+                    "rules": {
+                        "workspace": {
+                            "reduce_only": True,
+                            "max_slippage": 2.0,
+                        }
+                    }
+                }
+            ),
         },
     )
 
@@ -126,16 +172,7 @@ async def _get_redis_client(request: Request) -> Any:
         ) from exc
 
 
-@router.get(
-    "/order-flow",
-    response_model=OrderFlowConfigPayload,
-    summary="Fetch the Order Flow Studio configuration",
-)
-async def get_order_flow_config(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> OrderFlowConfigPayload:
-    client = await _get_redis_client(request)
+async def _load_order_flow_payload(client: Any) -> OrderFlowConfigPayload:
     raw = await client.get(_ORDER_FLOW_CONFIG_KEY)
     if not raw:
         payload = _default_order_flow_config()
@@ -158,6 +195,19 @@ async def get_order_flow_config(
         )
         return payload
     return OrderFlowConfigPayload.model_validate(decoded)
+
+
+@router.get(
+    "/order-flow",
+    response_model=OrderFlowConfigPayload,
+    summary="Fetch the Order Flow Studio configuration",
+)
+async def get_order_flow_config(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderFlowConfigPayload:
+    client = await _get_redis_client(request)
+    return await _load_order_flow_payload(client)
 
 
 @router.put(
@@ -196,6 +246,162 @@ async def update_order_flow_config(
         json.dumps(next_payload.model_dump(mode="json"), ensure_ascii=False),
     )
     return next_payload
+
+
+@router.post(
+    "/order-flow/validate",
+    response_model=OrderFlowValidateResponse,
+    summary="Validate the current Order Flow Studio configuration",
+)
+async def validate_order_flow_config(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderFlowValidateResponse:
+    client = await _get_redis_client(request)
+    payload = await _load_order_flow_payload(client)
+    config = payload.config
+    errors: list[str] = []
+    warnings: list[str] = []
+    required_nodes = (
+        "intent_ingest",
+        "risk_gate",
+        "sim_estimate",
+        "plan_builder",
+        "orders_emit",
+        "audit_trace",
+    )
+    for node_name in required_nodes:
+        if node_name not in config:
+            errors.append(f"missing node: {node_name}")
+    sim_params = config.get("sim_estimate", OrderFlowNodeConfig()).params
+    timeout_ms = int(sim_params.get("timeout_ms") or 0)
+    mc_paths = int(sim_params.get("mc_paths") or 0)
+    if timeout_ms <= 0:
+        errors.append("sim_estimate.timeout_ms must be > 0")
+    elif timeout_ms > 250:
+        warnings.append("sim_estimate.timeout_ms is high for Phase 1 dry-run")
+    if mc_paths <= 0:
+        errors.append("sim_estimate.mc_paths must be > 0")
+    elif mc_paths < 1000:
+        warnings.append("sim_estimate.mc_paths is below the recommended baseline")
+    plan_params = config.get("plan_builder", OrderFlowNodeConfig()).params
+    slices = int(plan_params.get("slices") or 0)
+    if slices <= 0:
+        errors.append("plan_builder.slices must be > 0")
+    elif slices > 8:
+        warnings.append("plan_builder.slices is high and may reduce fill probability")
+    orders_params = config.get("orders_emit", OrderFlowNodeConfig()).params
+    max_slippage = float(orders_params.get("max_slippage") or 0)
+    if max_slippage <= 0:
+        warnings.append("orders_emit.max_slippage should be positive")
+    for override_node in ("symbol_overrides", "strategy_overrides"):
+        override_params = config.get(override_node, OrderFlowNodeConfig()).params
+        rules = override_params.get("rules")
+        if rules is not None and not isinstance(rules, dict):
+            errors.append(f"{override_node}.rules must be an object")
+    return OrderFlowValidateResponse(
+        ok=not errors,
+        errors=errors,
+        warnings=warnings,
+        validated_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+@router.post(
+    "/order-flow/dry-run",
+    response_model=OrderFlowDryRunResponse,
+    summary="Run a configuration-center dry-run preview for the current order flow",
+)
+async def dry_run_order_flow(
+    payload: OrderFlowDryRunRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderFlowDryRunResponse:
+    client = await _get_redis_client(request)
+    config = (await _load_order_flow_payload(client)).config
+    risk_params = config.get("risk_gate", OrderFlowNodeConfig()).params
+    sim_params = config.get("sim_estimate", OrderFlowNodeConfig()).params
+    plan_params = config.get("plan_builder", OrderFlowNodeConfig()).params
+    orders_params = config.get("orders_emit", OrderFlowNodeConfig()).params
+    cooldown_hit = False
+    p_loss = min(
+        0.95,
+        round(
+            0.08
+            + min(float(payload.quantity), 10.0) * 0.03
+            + max(
+                0.0,
+                abs(float(payload.mark_price or payload.entry_price or 0.0) - float(payload.entry_price or 0.0)),
+            )
+            * 0.01,
+            4,
+        ),
+    )
+    sim_timeout = int(sim_params.get("timeout_ms") or 0) > 200
+    p_loss_breach = p_loss >= 0.25
+    order_type = "MARKET" if p_loss_breach else str(plan_params.get("fallback_order_type") or "LIMIT")
+    highlighted_stage = "Audit Trace" if sim_timeout else "Plan Builder"
+    path_replay = [
+        {
+            "stage": "Intent Ingest",
+            "status": "hit",
+            "input": f"{payload.symbol} / {payload.side} / qty={payload.quantity}",
+            "output": f"strategy_id={payload.strategy_id}",
+        },
+        {
+            "stage": "Risk Gate",
+            "status": "hit",
+            "input": f"cooldown={risk_params.get('cooldown_seconds')} / reduce_only={risk_params.get('reduce_only')}",
+            "output": "continue" if not cooldown_hit else "blocked",
+        },
+        {
+            "stage": "Sim Estimate",
+            "status": "degraded" if sim_timeout else "hit",
+            "input": f"timeout={sim_params.get('timeout_ms')} / mc_paths={sim_params.get('mc_paths')}",
+            "output": f"p_loss={p_loss}",
+        },
+        {
+            "stage": "Plan Builder",
+            "status": "hit",
+            "input": f"slices={plan_params.get('slices')} / interval={plan_params.get('slice_interval_s')}",
+            "output": f"order_type={order_type}",
+        },
+        {
+            "stage": "Orders Emit",
+            "status": "dry-run",
+            "input": f"tif={orders_params.get('tif')} / retry={orders_params.get('retry_count')}",
+            "output": "skip submit",
+        },
+        {
+            "stage": "Audit Trace",
+            "status": "hit",
+            "input": f"sample_rate={config.get('audit_trace', OrderFlowNodeConfig()).params.get('sample_rate')}",
+            "output": "counterfactual candidate recorded",
+        },
+    ]
+    scenario_matrix = [
+        {"name": "sim_timeout", "active": sim_timeout, "outcome": "fallback current flow"},
+        {"name": "p_loss_breach", "active": p_loss_breach, "outcome": "raise urgency / market fallback"},
+        {"name": "cooldown_hit", "active": cooldown_hit, "outcome": "block downstream orders"},
+    ]
+    execution_plan_preview = {
+        "run_mode": sim_params.get("run_mode"),
+        "timeout_ms": sim_params.get("timeout_ms"),
+        "mc_paths": sim_params.get("mc_paths"),
+        "slices": plan_params.get("slices"),
+        "slice_interval_s": plan_params.get("slice_interval_s"),
+        "order_type": order_type,
+        "limit_offset_ticks": plan_params.get("limit_offset_ticks"),
+        "fallback": plan_params.get("fallback_order_type"),
+    }
+    return OrderFlowDryRunResponse(
+        mode="dry-run",
+        highlighted_stage=highlighted_stage,
+        path_replay=path_replay,
+        scenario_matrix=scenario_matrix,
+        execution_plan_preview=execution_plan_preview,
+        evaluated_at=datetime.now(timezone.utc).isoformat(),
+    )
 
 
 compat_router.include_router(router)

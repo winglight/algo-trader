@@ -1503,54 +1503,7 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
-        pending_signals = len(self._signals)
-        if not pending_signals:
-            self.logger.debug("No pending DOM signals to convert into orders")
-            return []
-        orders: list[Mapping[str, Any]] = []
-        while self._signals:
-            signal = self._signals.popleft()
-            order = signal.as_dict()
-            
-            if order["metadata"].get("close_position"):
-                # Construct a direct close position order
-                current_position = self._current_position()
-                if abs(current_position) <= 1e-9:
-                    continue
-                
-                # Close order uses MARKET type and reduce_only
-                order.update({
-                    "type": "MARKET",
-                    "quantity": abs(current_position),
-                    "reduce_only": True,
-                })
-                orders.append(order)
-                self.logger.debug("Converted DOM signal to CLOSE order payload: %s", order)
-                continue
-
-            exit_targets = self.evaluate_exit_signal(
-                position=float(signal.quantity)
-                * (1.0 if signal.side.upper() == OrderSide.BUY.value else -1.0),
-                entry_price=self._coerce_float(signal.metadata.get("entry_price_hint")),
-                account_equity=getattr(self, "account_equity", None),
-                is_dom=True,
-            )
-            if exit_targets is not None:
-                order["metadata"]["exit_mode"] = exit_targets.mode.value
-                if exit_targets.stop_loss is not None:
-                    order["metadata"]["evaluated_stop_loss"] = float(
-                        exit_targets.stop_loss
-                    )
-                if exit_targets.take_profit is not None:
-                    order["metadata"]["evaluated_take_profit"] = float(
-                        exit_targets.take_profit
-                    )
-            orders.append(order)
-            self.logger.debug("Converted DOM signal to order payload: %s", order)
-        self.logger.info(
-            "Generated %d order(s) from DOM signals", len(orders)
-        )
-        return orders
+        return await super().generate_orders()
 
     def reset_signals(self, reason: str) -> None:
         self._signals.clear()

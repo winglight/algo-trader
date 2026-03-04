@@ -9,6 +9,7 @@ from src.server.simulation import (
     SimEstimateRequest,
     SimEstimateResponse,
     SimRunCreateRequest,
+    SimRunDetailResponse,
     SimRunResultResponse,
     SimRunStatusResponse,
     SimTemplatePayload,
@@ -76,6 +77,50 @@ async def create_run(
     client = _get_simulation_client(request)
     try:
         return await client.create_run(payload)
+    except SimulationServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except SimulationServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/runs",
+    response_model=list[SimRunStatusResponse],
+    summary="List recent simulation runs",
+)
+async def list_runs(
+    request: Request,
+    limit: int = 20,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[SimRunStatusResponse]:
+    client = _get_simulation_client(request)
+    try:
+        return await client.list_runs(limit=limit)
+    except SimulationServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except SimulationServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/runs/detailed",
+    response_model=list[SimRunDetailResponse],
+    summary="List recent simulation runs with result payloads",
+)
+async def list_run_details(
+    request: Request,
+    limit: int = 20,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[SimRunDetailResponse]:
+    client = _get_simulation_client(request)
+    try:
+        return await client.list_run_details(limit=limit)
     except SimulationServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

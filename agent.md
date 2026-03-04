@@ -39,3 +39,33 @@
   - 通过 Risk Exit Intent 入口触发一次退出意图
   - 验证返回的 exit intent 记录中包含 `decision_trace_id`，并在有仿真服务可达时包含 `simulation` 摘要
   - 验证真实订单流未被改变，仅新增审计/日志事件
+
+## 前端使用说明（当前工作台）
+- 前端入口：`http://127.0.0.1:5173/exit-engine`
+- `Order Flow Studio`：
+  - 可编辑并保存订单流节点参数
+  - 可点击流程节点查看节点级输入/输出/状态
+  - 可执行“校验当前配置”与“场景试跑”
+- `概率仿真`：
+  - 支持从持仓/最近交易中选择 `symbol`
+  - 优先读取市场服务最新价格，拿不到时回退到账户持仓的 `markPrice`
+  - 可将 Simulation 模板应用到当前仿真参数
+- `Templates`：
+  - 支持安装默认 Simulation 模板
+  - 支持 Simulation 模板的创建、修改、删除
+- `Sim Runs`：
+  - 用于查看最近仿真运行记录、状态、`sim_run_id / exec_plan_id / EV / P(loss)`
+
+## 当前建议验证步骤
+- 后端：
+  - `GET http://127.0.0.1:8000/config/order-flow`
+  - `POST http://127.0.0.1:8000/config/order-flow/validate`
+  - `POST http://127.0.0.1:8000/config/order-flow/dry-run`
+  - `GET http://127.0.0.1:8000/sim/templates`
+  - `GET http://127.0.0.1:8000/sim/runs`
+- 前端：
+  - 打开 `/exit-engine`
+  - 在 `Templates` 中安装默认模板并编辑保存一套模板
+  - 在 `Order Flow Studio` 中点击节点、执行校验、执行场景试跑
+  - 在 `概率仿真` 中确认 `Market Price` 有值，并触发一次仿真
+  - 在 `Sim Runs` 中确认出现最近仿真记录
