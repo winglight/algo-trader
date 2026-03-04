@@ -32,7 +32,7 @@ from src.common.market_data.bootstrap import (
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
 from src.common.market_data.api import MarketDataServiceUnavailable
-from src.orders.models import OrderSource
+from src.orders.models import OrderSource, OrderType
 from src.redis_client.manager import RedisClientManager
 from src.risk.engine import (
     OrderEvaluationContext,
@@ -750,6 +750,20 @@ class RiskService:
             )
             if simulation is not None:
                 normalised["simulation"] = simulation
+                exec_plan_id = self._to_text(simulation.get("exec_plan_id"))
+                if exec_plan_id:
+                    normalised["exec_plan_id"] = exec_plan_id
+                if self.settings.sim_service_enabled and not self.settings.sim_service_dry_run:
+                    order = await self._submit_strategy_intent_order(
+                        symbol=symbol,
+                        strategy_id=strategy_id,
+                        correlation_id=correlation_id,
+                        decision_trace_id=decision_trace_id,
+                        payload=payload,
+                        simulation=simulation,
+                    )
+                    if order is not None:
+                        normalised["order"] = order
         async with self._lock:
             self._exit_intents.append(normalised)
             self._stats_for_symbol(symbol).strategy_signals_processed += 1
@@ -1208,12 +1222,14 @@ class RiskService:
             }
 
         sim_run_id = self._to_text(response.get("sim_run_id"))
+        exec_plan_id = self._to_text(response.get("exec_plan_id"))
         summary = response.get("summary")
         recommendations = response.get("recommendations")
         simulation_payload = {
             "status": self._to_text(response.get("status")) or "ok",
             "dry_run": self.settings.sim_service_dry_run,
             "sim_run_id": sim_run_id,
+            "exec_plan_id": exec_plan_id,
             "summary": dict(summary) if isinstance(summary, Mapping) else {},
             "recommendations": (
                 dict(recommendations) if isinstance(recommendations, Mapping) else {}
@@ -1228,6 +1244,7 @@ class RiskService:
                 "correlation_id": correlation_id,
                 "decision_trace_id": decision_trace_id,
                 "sim_run_id": sim_run_id,
+                "exec_plan_id": exec_plan_id,
                 "dry_run": self.settings.sim_service_dry_run,
                 "status": simulation_payload["status"],
             },
@@ -1247,6 +1264,7 @@ class RiskService:
                 params={
                     "decision_trace_id": decision_trace_id,
                     "sim_run_id": sim_run_id,
+                    "exec_plan_id": exec_plan_id,
                     "dry_run": self.settings.sim_service_dry_run,
                     "enabled": self.settings.sim_service_enabled,
                     "summary": simulation_payload["summary"],
@@ -1254,6 +1272,166 @@ class RiskService:
                 },
             )
         return simulation_payload
+
+    async def _submit_strategy_intent_order(
+        self,
+        *,
+        symbol: str,
+        strategy_id: str | int | None,
+        correlation_id: str,
+        decision_trace_id: str,
+        payload: Mapping[str, Any],
+        simulation: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        client = self._orders_client
+        if client is None:
+            self._append_exit_log(
+                symbol=symbol,
+                event="simulation.execute.skipped",
+                level="WARN",
+                details={
+                    "reason": "orders_client_not_configured",
+                    "decision_trace_id": decision_trace_id,
+                    "sim_run_id": self._to_text(simulation.get("sim_run_id")),
+                    "exec_plan_id": self._to_text(simulation.get("exec_plan_id")),
+                },
+            )
+            return None
+
+        side_value = self._to_text(payload.get("side"))
+        if side_value is None:
+            self._append_exit_log(
+                symbol=symbol,
+                event="simulation.execute.skipped",
+                level="WARN",
+                details={
+                    "reason": "missing_side",
+                    "decision_trace_id": decision_trace_id,
+                },
+            )
+            return None
+        try:
+            side = OrderSide(side_value.upper())
+        except ValueError:
+            self._append_exit_log(
+                symbol=symbol,
+                event="simulation.execute.skipped",
+                level="WARN",
+                details={
+                    "reason": "invalid_side",
+                    "side": side_value,
+                    "decision_trace_id": decision_trace_id,
+                },
+            )
+            return None
+
+        quantity = self._to_float(payload.get("quantity"))
+        if quantity is None or quantity <= 0:
+            self._append_exit_log(
+                symbol=symbol,
+                event="simulation.execute.skipped",
+                level="WARN",
+                details={
+                    "reason": "missing_quantity",
+                    "quantity": payload.get("quantity"),
+                    "decision_trace_id": decision_trace_id,
+                },
+            )
+            return None
+
+        metadata = payload.get("metadata")
+        metadata_map = dict(metadata) if isinstance(metadata, Mapping) else {}
+        recommendations = simulation.get("recommendations")
+        recommendations_map = (
+            dict(recommendations) if isinstance(recommendations, Mapping) else {}
+        )
+        suggested_plan = recommendations_map.get("suggested_exec_plan")
+        plan = dict(suggested_plan) if isinstance(suggested_plan, Mapping) else {}
+
+        requested_order_type = self._to_text(plan.get("order_type")) or "MARKET"
+        order_type = OrderType.MARKET
+        limit_price = None
+        if requested_order_type.upper() == "LIMIT":
+            base_limit = (
+                self._to_float(payload.get("limit_price"))
+                or self._to_float(metadata_map.get("market_price"))
+                or self._to_float(metadata_map.get("entry_price"))
+            )
+            if base_limit is not None:
+                limit_price = base_limit
+                order_type = OrderType.LIMIT
+
+        raw_payload: dict[str, Any] = dict(payload)
+        existing_raw_payload = payload.get("raw_payload")
+        if isinstance(existing_raw_payload, Mapping):
+            raw_payload.update(existing_raw_payload)
+        raw_payload["correlation_id"] = correlation_id
+        raw_payload["decision_trace_id"] = decision_trace_id
+        sim_run_id = self._to_text(simulation.get("sim_run_id"))
+        exec_plan_id = self._to_text(simulation.get("exec_plan_id"))
+        if sim_run_id:
+            raw_payload["sim_run_id"] = sim_run_id
+        if exec_plan_id:
+            raw_payload["exec_plan_id"] = exec_plan_id
+        raw_payload.setdefault("simulation_summary", simulation.get("summary"))
+        raw_payload.setdefault("simulation_plan", plan)
+
+        submission = OrderSubmissionRequest(
+            symbol=symbol,
+            side=side,
+            quantity=abs(quantity),
+            order_type=order_type,
+            limit_price=limit_price,
+            order_source=OrderSource.RISK,
+            strategy=self._to_text(strategy_id),
+            decision_trace_id=decision_trace_id,
+            sim_run_id=sim_run_id,
+            exec_plan_id=exec_plan_id,
+            notes=self._to_text(payload.get("reason")) or "simulation_execution",
+            raw_payload=raw_payload,
+        )
+
+        try:
+            order = await client.submit_order(submission)
+        except OrdersClientUnavailable:
+            self._append_exit_log(
+                symbol=symbol,
+                event="simulation.execute.failed",
+                level="WARN",
+                details={
+                    "reason": "orders_service_unavailable",
+                    "decision_trace_id": decision_trace_id,
+                    "sim_run_id": sim_run_id,
+                    "exec_plan_id": exec_plan_id,
+                },
+            )
+            return None
+        except OrdersClientResponseError as exc:
+            self._append_exit_log(
+                symbol=symbol,
+                event="simulation.execute.rejected",
+                level="WARN",
+                details={
+                    "error": str(exc),
+                    "decision_trace_id": decision_trace_id,
+                    "sim_run_id": sim_run_id,
+                    "exec_plan_id": exec_plan_id,
+                },
+            )
+            return None
+
+        self._append_exit_log(
+            symbol=symbol,
+            event="simulation.execute.submitted",
+            details={
+                "decision_trace_id": decision_trace_id,
+                "sim_run_id": sim_run_id,
+                "exec_plan_id": exec_plan_id,
+                "order_id": self._to_text(order.get("id")),
+                "status": self._to_text(order.get("status")),
+            },
+        )
+        return dict(order)
 
     async def list_strategy_intents(
         self,

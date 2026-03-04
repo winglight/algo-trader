@@ -172,6 +172,9 @@ class OrderRecord(BaseModel):
     account: str | None = None
     source: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    decision_trace_id: str | None = None
+    sim_run_id: str | None = None
+    exec_plan_id: str | None = None
     metrics_owner_id: str | None = None
     is_deleted: bool = False
 
@@ -215,6 +218,9 @@ class OrderRecord(BaseModel):
         "account": "account",
         "source": "source",
         "raw_payload": "raw_payload",
+        "decision_trace_id": "decision_trace_id",
+        "sim_run_id": "sim_run_id",
+        "exec_plan_id": "exec_plan_id",
         "metrics_owner_id": "metrics_owner_id",
         "is_deleted": "is_deleted",
     }

@@ -984,3 +984,122 @@ CREATE TABLE IF NOT EXISTS algo_trader_backtest.backtest_reports (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_backtest_reports_run_id UNIQUE KEY (run_id)
 );
+
+CREATE TABLE IF NOT EXISTS sim_runs (
+    sim_run_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    correlation_id VARCHAR(191) NOT NULL,
+    decision_trace_id VARCHAR(191) NULL,
+    run_mode VARCHAR(32) NOT NULL DEFAULT 'sync',
+    status VARCHAR(32) NOT NULL DEFAULT 'completed',
+    priority INT NOT NULL DEFAULT 0,
+    timeout_ms INT NULL,
+    budget_json JSON NULL,
+    model_version_map_json JSON NULL,
+    trade_candidate_json JSON NULL,
+    payoff_spec_json JSON NULL,
+    exec_plan_id VARCHAR(191) NULL,
+    error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'sim_runs'
+      AND INDEX_NAME = 'idx_sim_runs_correlation_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_sim_runs_correlation_id ON sim_runs (correlation_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'sim_runs'
+      AND INDEX_NAME = 'idx_sim_runs_decision_trace_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_sim_runs_decision_trace_id ON sim_runs (decision_trace_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'sim_runs'
+      AND INDEX_NAME = 'idx_sim_runs_exec_plan_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_sim_runs_exec_plan_id ON sim_runs (exec_plan_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS sim_results (
+    sim_run_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    status VARCHAR(32) NOT NULL DEFAULT 'completed',
+    summary_json JSON NULL,
+    recommendations_json JSON NULL,
+    diagnostics_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_sim_results_runs FOREIGN KEY (sim_run_id)
+        REFERENCES sim_runs(sim_run_id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS sim_templates (
+    template_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    config_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS exec_plans (
+    exec_plan_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    sim_run_id VARCHAR(191) NULL,
+    decision_trace_id VARCHAR(191) NULL,
+    symbol VARCHAR(64) NULL,
+    side VARCHAR(16) NULL,
+    quantity DOUBLE NULL,
+    plan_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_exec_plans_runs FOREIGN KEY (sim_run_id)
+        REFERENCES sim_runs(sim_run_id)
+        ON DELETE SET NULL
+        ON UPDATE CASCADE
+);
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'exec_plans'
+      AND INDEX_NAME = 'idx_exec_plans_sim_run_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_exec_plans_sim_run_id ON exec_plans (sim_run_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'exec_plans'
+      AND INDEX_NAME = 'idx_exec_plans_decision_trace_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_exec_plans_decision_trace_id ON exec_plans (decision_trace_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

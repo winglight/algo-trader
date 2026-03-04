@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlparse
-from typing import Mapping
+from typing import Callable, Mapping
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,6 +21,8 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.database.engine import AsyncEngine, create_async_engine
+from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.settings import RedisSettings
 from src.redis_client.service_registry import (
@@ -32,6 +34,8 @@ from src.server.middleware import RequestIdMiddleware
 
 from .api import router
 from .config import SimulationServiceSettings, load_sim_service_settings
+from .repository import SimulationRepository
+from .resources import SimulationServiceResources
 from .service import SimulationService
 
 __all__ = ["create_app"]
@@ -90,6 +94,25 @@ def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
     return "SIM_REDIS_URL" in env or "REDIS_URL" in env
 
 
+def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
+    return "MARIADB_URL" in env
+
+
+def _build_database_factory_from_env(
+    env: Mapping[str, str]
+) -> Callable[[], AsyncEngine] | None:
+    try:
+        settings = DatabaseSettings.from_env(env=env)
+    except Exception as exc:  # pragma: no cover
+        LOGGER.warning("Failed to load Simulation database settings from environment: %s", exc)
+        return None
+
+    def factory() -> AsyncEngine:
+        return create_async_engine(settings)
+
+    return factory
+
+
 def _build_registration_metadata(settings: SimulationServiceSettings) -> dict[str, str]:
     config = ServiceConfigMetadata(
         rest=ServiceRestConfig(
@@ -117,16 +140,25 @@ def _build_registration_metadata(settings: SimulationServiceSettings) -> dict[st
     )
 
 
-def create_app() -> FastAPI:
-    env_map = dict(os.environ)
-    settings = load_sim_service_settings(env_map)
-    logging_config = build_logging_config(
-        module_name="sim_service",
-        app_name=settings.app_name,
-        fallback_module_name="simulation_service",
-    )
+def create_app(
+    settings: SimulationServiceSettings | None = None,
+    resources: SimulationServiceResources | None = None,
+) -> FastAPI:
+    env_map: dict[str, str] = dict(os.environ)
+    if settings is None:
+        settings = load_sim_service_settings(env_map)
+    provided_resources = resources
+    resources = resources or SimulationServiceResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="sim_service",
+            app_name=settings.app_name,
+            fallback_module_name="simulation_service",
+        )
+
+    logging_config = resources.logging_config
     audit_reporter = build_audit_reporter_from_env(env_map, service="simulation")
-    simulation_service = SimulationService(settings)
 
     redis_manager: RedisClientManager | None = None
     if _should_auto_configure_redis(env_map):
@@ -136,29 +168,44 @@ def create_app() -> FastAPI:
                 redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
             except ValueError as exc:
                 LOGGER.warning("Skipping Simulation Redis auto-configuration: %s", exc)
+    if resources.redis_manager is None:
+        resources.redis_manager = redis_manager
+
+    if resources.database_factory is None and _should_auto_configure_database(env_map):
+        auto_factory = _build_database_factory_from_env(env_map)
+        if auto_factory is not None:
+            resources.database_factory = auto_factory
+        else:
+            LOGGER.warning(
+                "Simulation database factory was not provided and automatic configuration failed"
+            )
+
+    repository = resources.repository
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        logger = setup_logging(logging_config)
-        app.state.logger = logger
+        logger = None
+        if logging_config is not None:
+            logger = setup_logging(logging_config)
+            app.state.logger = logger
         if audit_reporter is not None:
             await audit_reporter.start()
         app.state.audit_reporter = audit_reporter
-        app.state.simulation_service = simulation_service
 
         registrar: ServiceRegistrar | None = None
-        if redis_manager is not None:
+        redis_manager_obj = resources.redis_manager
+        if redis_manager_obj is not None:
             try:
-                await redis_manager.init_pool()
+                await redis_manager_obj.init_pool()
             except RedisDependencyError as exc:  # pragma: no cover
                 raise RuntimeError("Redis dependency is unavailable for Simulation service") from exc
             except Exception:
                 LOGGER.exception("Failed to initialise Simulation Redis client")
             else:
-                app.state.redis_client = await redis_manager.get_client()
+                app.state.redis_client = await redis_manager_obj.get_client()
                 if settings.service_registry_enabled:
                     registrar = ServiceRegistrar(
-                        redis_manager,
+                        redis_manager_obj,
                         ServiceRegistrationConfig(
                             name=settings.service_registry_name,
                             registry_key=settings.service_registry_key,
@@ -178,6 +225,26 @@ def create_app() -> FastAPI:
                         LOGGER.exception("Failed to start Simulation service registrar")
                         registrar = None
 
+        database_engine = None
+        repository_obj = repository
+        if repository_obj is None:
+            if resources.database_factory is None:
+                raise RuntimeError(
+                    "Simulation service requires a database factory or explicit repository"
+                )
+            database_engine = resources.database_factory()
+            app.state.database_engine = database_engine
+            repository_obj = SimulationRepository(database_engine.session_factory())
+
+        resources.repository = repository_obj
+        simulation_service = SimulationService(settings, repository=repository_obj)
+        app.state.simulation_service = simulation_service
+        app.state.resources = resources
+        app.state.settings = settings
+        app.state.redis_manager = resources.redis_manager
+        app.state.database_factory = resources.database_factory
+        app.state.simulation_repository = repository_obj
+
         yield
 
         if registrar is not None:
@@ -187,8 +254,10 @@ def create_app() -> FastAPI:
                 LOGGER.exception("Failed to unregister Simulation service from Redis")
         if audit_reporter is not None:
             await audit_reporter.aclose()
-        if redis_manager is not None:
-            await redis_manager.close()
+        if resources.redis_manager is not None:
+            await resources.redis_manager.close()
+        if database_engine is not None:
+            await database_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,

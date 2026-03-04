@@ -113,6 +113,9 @@ class OrderSubmissionRequest:
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    decision_trace_id: str | None = None
+    sim_run_id: str | None = None
+    exec_plan_id: str | None = None
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None

@@ -1,14 +1,13 @@
-"""In-memory orchestration for the Simulation service."""
+"""Database-backed orchestration for the Simulation service."""
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
 from .config import SimulationServiceSettings
+from .repository import SimulationRepository
 from .schemas import (
     SimEstimateRequest,
     SimEstimateResponse,
@@ -21,26 +20,41 @@ from .schemas import (
 __all__ = ["SimulationService"]
 
 
-@dataclass(slots=True)
-class _StoredRun:
-    status: str
-    created_at: datetime
-    updated_at: datetime
-    result: SimEstimateResponse | None = None
-
-
 class SimulationService:
-    """Provide deterministic lightweight simulation estimates for Phase 0/1."""
+    """Provide deterministic simulation estimates backed by persistent storage."""
 
-    def __init__(self, settings: SimulationServiceSettings | None = None) -> None:
+    def __init__(
+        self,
+        settings: SimulationServiceSettings | None = None,
+        repository: SimulationRepository | None = None,
+    ) -> None:
         self.settings = settings or SimulationServiceSettings()
-        self._lock = asyncio.Lock()
-        self._runs: dict[str, _StoredRun] = {}
-        self._templates: dict[str, SimTemplatePayload] = {}
+        if repository is None:
+            raise RuntimeError("SimulationService requires a database-backed repository")
+        self._repository = repository
 
     async def estimate(self, payload: SimEstimateRequest) -> SimEstimateResponse:
+        return await self._estimate_with_priority(payload, priority=0)
+
+    async def create_run(self, payload: SimRunCreateRequest) -> SimRunStatusResponse:
+        result = await self._estimate_with_priority(
+            payload.request,
+            priority=payload.priority or 0,
+        )
+        status = await self._repository.get_run(result.sim_run_id)
+        if status is None:
+            raise RuntimeError("Simulation run was not persisted")
+        return status
+
+    async def _estimate_with_priority(
+        self,
+        payload: SimEstimateRequest,
+        *,
+        priority: int,
+    ) -> SimEstimateResponse:
         now = datetime.now(timezone.utc)
         sim_run_id = f"sr_{uuid4().hex[:12]}"
+        exec_plan_id = f"ep_{uuid4().hex[:12]}"
         quantity = self._to_float(payload.trade_candidate.get("quantity"), default=0.0)
         entry_price = self._to_float(payload.trade_candidate.get("entry_price"), default=0.0)
         mark_price = self._to_float(payload.trade_candidate.get("mark_price"), default=entry_price)
@@ -85,71 +99,30 @@ class SimulationService:
                 "warnings": [],
                 "evaluated_at": now.isoformat(),
             },
+            exec_plan_id=exec_plan_id,
         )
-        async with self._lock:
-            self._runs[sim_run_id] = _StoredRun(
-                status="completed",
-                created_at=now,
-                updated_at=now,
-                result=result,
-            )
+        await self._repository.create_completed_run(
+            request=payload,
+            result=result,
+            priority=priority,
+        )
         return result
 
-    async def create_run(self, payload: SimRunCreateRequest) -> SimRunStatusResponse:
-        result = await self.estimate(payload.request)
-        stored = self._runs[result.sim_run_id]
-        return SimRunStatusResponse(
-            sim_run_id=result.sim_run_id,
-            status=stored.status,  # type: ignore[arg-type]
-            created_at=stored.created_at,
-            updated_at=stored.updated_at,
-        )
-
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
-        async with self._lock:
-            stored = self._runs.get(sim_run_id)
-            if stored is None:
-                return None
-            return SimRunStatusResponse(
-                sim_run_id=sim_run_id,
-                status=stored.status,  # type: ignore[arg-type]
-                created_at=stored.created_at,
-                updated_at=stored.updated_at,
-            )
+        return await self._repository.get_run(sim_run_id)
 
     async def get_run_result(self, sim_run_id: str) -> SimRunResultResponse | None:
-        async with self._lock:
-            stored = self._runs.get(sim_run_id)
-            if stored is None:
-                return None
-            return SimRunResultResponse(
-                sim_run_id=sim_run_id,
-                status=stored.status if stored.status in {"completed", "cancelled", "failed"} else "failed",
-                result=stored.result,
-            )
+        return await self._repository.get_run_result(sim_run_id)
 
     async def cancel_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
-        async with self._lock:
-            stored = self._runs.get(sim_run_id)
-            if stored is None:
-                return None
-            stored.status = "cancelled"
-            stored.updated_at = datetime.now(timezone.utc)
-            return SimRunStatusResponse(
-                sim_run_id=sim_run_id,
-                status="cancelled",
-                created_at=stored.created_at,
-                updated_at=stored.updated_at,
-            )
+        return await self._repository.cancel_run(sim_run_id)
 
     async def list_templates(self) -> list[SimTemplatePayload]:
-        async with self._lock:
-            return list(self._templates.values())
+        return await self._repository.list_templates()
 
     async def upsert_template(self, payload: SimTemplatePayload) -> SimTemplatePayload:
-        async with self._lock:
-            self._templates[payload.template_id] = payload
-            return payload
+        return await self._repository.upsert_template(payload)
+
 
     @staticmethod
     def _to_float(value: Any, *, default: float) -> float:

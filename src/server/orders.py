@@ -65,6 +65,15 @@ class OrderRecordPayload(BaseModel):
     strategy_name: str | None = Field(None, description="Human-readable strategy name")
     rule_id: str | None = Field(None, description="Rule identifier for risk-driven orders")
     notes: str | None = Field(None, description="Additional context displayed in UI order cards")
+    decision_trace_id: str | None = Field(
+        None, description="Decision trace identifier propagated from Risk/Simulation"
+    )
+    sim_run_id: str | None = Field(
+        None, description="Simulation run identifier associated with the order"
+    )
+    exec_plan_id: str | None = Field(
+        None, description="Execution plan identifier applied to the order"
+    )
 
 
 class OrderListResponse(BaseModel):

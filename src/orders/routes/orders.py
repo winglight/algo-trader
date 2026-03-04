@@ -52,6 +52,9 @@ class OrderSubmissionPayload(BaseModel):
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: dict[str, Any] | None = None
+    decision_trace_id: str | None = None
+    sim_run_id: str | None = None
+    exec_plan_id: str | None = None
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
@@ -235,6 +238,9 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
             notes=payload.notes,
             account=payload.account,
             raw_payload=payload.raw_payload,
+            decision_trace_id=payload.decision_trace_id,
+            sim_run_id=payload.sim_run_id,
+            exec_plan_id=payload.exec_plan_id,
             rejection_reason=str(exc) or None,
         )
         try:

@@ -176,6 +176,9 @@ class OrderSubmission:
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    decision_trace_id: str | None = None
+    sim_run_id: str | None = None
+    exec_plan_id: str | None = None
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
@@ -1670,6 +1673,30 @@ class OrderExecutionService:
         raw_payload: Mapping[str, Any] | None = None
         if isinstance(submission.raw_payload, Mapping):
             raw_payload = dict(submission.raw_payload)
+        decision_trace_id = _truncate_varchar(
+            getattr(submission, "decision_trace_id", None)
+            or (
+                raw_payload.get("decision_trace_id")
+                if isinstance(raw_payload, Mapping)
+                else None
+            )
+        )
+        sim_run_id = _truncate_varchar(
+            getattr(submission, "sim_run_id", None)
+            or (
+                raw_payload.get("sim_run_id")
+                if isinstance(raw_payload, Mapping)
+                else None
+            )
+        )
+        exec_plan_id = _truncate_varchar(
+            getattr(submission, "exec_plan_id", None)
+            or (
+                raw_payload.get("exec_plan_id")
+                if isinstance(raw_payload, Mapping)
+                else None
+            )
+        )
 
         strategy_value = _truncate_varchar(submission.strategy)
         strategy_name_value = _truncate_varchar(submission.strategy_name)
@@ -1708,6 +1735,9 @@ class OrderExecutionService:
             invoker_type=invoker_type_value,
             invoker_price=submission.invoker_price,
             raw_payload=raw_payload,
+            decision_trace_id=decision_trace_id,
+            sim_run_id=sim_run_id,
+            exec_plan_id=exec_plan_id,
             metrics_owner_id=metrics_owner_value,
         )
 
