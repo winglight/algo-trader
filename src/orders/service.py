@@ -22,6 +22,10 @@ from src.ib.exceptions import IBOrderError
 from src.ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
+from src.common.pricing_defaults import (
+    resolve_crypto_future_multiplier,
+    resolve_index_future_point_value,
+)
 from src.common.orders import OrderSide
 from .config import OrdersServiceSettings
 from .models import (
@@ -643,19 +647,73 @@ class OrderExecutionService:
         return None
 
     def _resolve_contract_multiplier(self, order: OrderRecord, update: TradeUpdate) -> float:
+        metadata = (
+            update.message.get("contract")
+            if isinstance(update.message, Mapping)
+            else None
+        )
+        if isinstance(metadata, Mapping):
+            for key in ("multiplier", "contract_multiplier", "point_value"):
+                candidate = self._safe_float(metadata.get(key))
+                if candidate is not None and candidate > 0 and math.isfinite(candidate):
+                    return candidate
+        point_value = resolve_index_future_point_value(order.symbol)
+        if point_value is not None and point_value > 0 and math.isfinite(point_value):
+            return point_value
+        crypto_multiplier = resolve_crypto_future_multiplier(order.symbol)
+        if (
+            crypto_multiplier is not None
+            and crypto_multiplier > 0
+            and math.isfinite(crypto_multiplier)
+        ):
+            return crypto_multiplier
         try:
-            metadata = update.message.get("contract") if isinstance(update.message, Mapping) else None
             normalizer = PriceNormalizer()
             ctx = normalizer.resolve(
                 order.symbol,
                 order.sec_type or "",
                 metadata if isinstance(metadata, Mapping) else None,
             )
-            if ctx.scale and math.isfinite(float(ctx.scale)):
-                return float(ctx.scale)
+            scale = self._safe_float(getattr(ctx, "scale", None))
+            if scale is not None and scale > 0 and math.isfinite(scale):
+                return 1.0 / scale
         except Exception:
             pass
         return 1.0
+
+    def _is_pnl_estimated(self, raw_payload: Mapping[str, Any] | None) -> bool:
+        if not isinstance(raw_payload, Mapping):
+            return False
+        metadata = raw_payload.get("metadata")
+        if not isinstance(metadata, Mapping):
+            return False
+        value = metadata.get("pnl_estimated")
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            token = value.strip().lower()
+            if token in {"1", "true", "yes", "on"}:
+                return True
+            if token in {"0", "false", "no", "off"}:
+                return False
+        return False
+
+    def _build_raw_payload_with_pnl_marker(
+        self, order: OrderRecord, *, estimated: bool
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = (
+            dict(order.raw_payload)
+            if isinstance(order.raw_payload, Mapping)
+            else {}
+        )
+        metadata_raw = payload.get("metadata")
+        metadata: dict[str, Any] = (
+            dict(metadata_raw) if isinstance(metadata_raw, Mapping) else {}
+        )
+        metadata["pnl_estimated"] = bool(estimated)
+        metadata["pnl_source"] = "local_estimate" if estimated else "broker_reported"
+        payload["metadata"] = metadata
+        return payload
 
     async def _monitor_zombie_orders(self) -> None:
         """Periodically check for stuck orders that lack broker identifiers."""
@@ -4612,6 +4670,7 @@ class OrderExecutionService:
         updates: dict[str, Any] = {}
         trade_metric_fields = {"commission", "pnl", "realized_pnl", "unrealized_pnl"}
         trade_metrics_applied = False
+        local_pnl_estimated_applied = False
         metrics_only = bool(getattr(update, "metrics_only", False))
         if not metrics_only:
             new_status = self._coerce_status(update.status)
@@ -5443,6 +5502,20 @@ class OrderExecutionService:
                                 realized = gross - (commission_value or 0.0)
                                 updates["realized_pnl"] = realized
                                 updates["pnl"] = realized
+                                local_pnl_estimated_applied = True
+
+        if local_pnl_estimated_applied:
+            updates["raw_payload"] = self._build_raw_payload_with_pnl_marker(
+                order, estimated=True
+            )
+        elif (
+            not metrics_only
+            and ("realized_pnl" in updates or "pnl" in updates)
+            and self._is_pnl_estimated(order.raw_payload)
+        ):
+            updates["raw_payload"] = self._build_raw_payload_with_pnl_marker(
+                order, estimated=False
+            )
 
         if not updates:
             return order
@@ -5774,6 +5847,7 @@ class OrderExecutionService:
             "parent_order_id": record.parent_order_id,
             "account": record.account,
             "metrics_owner_id": record.metrics_owner_id,
+            "pnl_estimated": self._is_pnl_estimated(record.raw_payload),
             "timestamp": event_time.isoformat(),
         }
         raw_payload = record.raw_payload
