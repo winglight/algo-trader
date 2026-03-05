@@ -19,6 +19,7 @@ from scripts.env._env_shared import (
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
+    resolve_service_registry_host,
     render_env_template,
 )
 from src.sim_service.config import load_sim_service_settings
@@ -46,7 +47,10 @@ def _default_content() -> str:
         "SIM_SERVICE_REGISTRY_ENABLED": settings.service_registry_enabled,
         "SIM_SERVICE_REGISTRY_NAME": settings.service_registry_name,
         "SIM_SERVICE_REGISTRY_SCHEME": settings.service_registry_scheme,
-        "SIM_SERVICE_REGISTRY_HOST": settings.service_registry_host,
+        "SIM_SERVICE_REGISTRY_HOST": resolve_service_registry_host(
+            settings.service_registry_host,
+            "algo-trader-sim",
+        ),
         "SIM_SERVICE_REGISTRY_PORT": settings.service_registry_port,
         "SIM_SERVICE_REGISTRY_URL": settings.service_registry_url or "",
         "SIM_SERVICE_REGISTRY_KEY": settings.service_registry_key,

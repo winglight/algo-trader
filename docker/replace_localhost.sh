@@ -131,7 +131,7 @@ for file in $files_to_process; do
     sedi 's|^MARKET_DATA_SERVICE_REGISTRY_HOST=.*|MARKET_DATA_SERVICE_REGISTRY_HOST=market-data-service|g' "$file"
     sedi 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"
     sedi 's|^STRATEGY_SERVICE_REGISTRY_HOST=.*|STRATEGY_SERVICE_REGISTRY_HOST=strategy-service|g' "$file"
-    sedi 's|^SIM_SERVICE_REGISTRY_HOST=.*|SIM_SERVICE_REGISTRY_HOST=simulation-service|g' "$file"
+    sedi 's|^SIM_SERVICE_REGISTRY_HOST=.*|SIM_SERVICE_REGISTRY_HOST=algo-trader-sim|g' "$file"
 
     echo "  完成替换: $file"
   else
