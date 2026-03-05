@@ -64,3 +64,12 @@ def test_submit_order_fallback_keeps_source_and_simulation_metadata(monkeypatch)
     assert payload["sim_run_id"] == "sr_1"
     assert payload["decision_trace_id"] == "dt_1"
     assert payload["raw_payload"] == {"sim_run_id": "sr_1", "source": "simulation"}
+
+
+def test_record_payload_exposes_pnl_estimated_flag() -> None:
+    record = OrderRecord(
+        symbol="MNQ",
+        raw_payload={"metadata": {"pnl_estimated": True, "pnl_source": "local_estimate"}},
+    )
+    payload = orders_routes._record_payload(record)
+    assert payload["pnl_estimated"] is True

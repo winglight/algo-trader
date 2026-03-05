@@ -516,3 +516,34 @@ async def test_apply_trade_update_local_metric_fallback_for_futures_close_positi
     assert updated.commission == pytest.approx(0.62, abs=1e-9)
     assert updated.realized_pnl == pytest.approx(-121.74, abs=0.02)
     assert updated.pnl == pytest.approx(-121.74, abs=0.02)
+    assert isinstance(updated.raw_payload, dict)
+    assert isinstance(updated.raw_payload.get("metadata"), dict)
+    assert updated.raw_payload["metadata"]["pnl_estimated"] is True
+
+
+def test_resolve_contract_multiplier_prefers_contract_metadata_multiplier() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(symbol="MNQ", sec_type="FUT")
+    update = TradeUpdate(
+        ib_order_id="test-1",
+        message={"contract": {"multiplier": "2"}},
+    )
+    multiplier = service._resolve_contract_multiplier(order, update)
+    assert multiplier == pytest.approx(2.0, abs=1e-9)
+
+
+def test_resolve_contract_multiplier_inverts_price_scale_for_futures() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(symbol="MNQ", sec_type="FUT")
+    update = TradeUpdate(
+        ib_order_id="test-2",
+        message={"contract": {"price_scale": 0.5}},
+    )
+    multiplier = service._resolve_contract_multiplier(order, update)
+    assert multiplier == pytest.approx(2.0, abs=1e-9)

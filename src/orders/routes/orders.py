@@ -126,6 +126,30 @@ def _get_repository(request: Request) -> OrderRepository:
     return repository
 
 
+def _extract_pnl_estimated(raw_payload: Any) -> bool:
+    if not isinstance(raw_payload, dict):
+        return False
+    metadata = raw_payload.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    value = metadata.get("pnl_estimated")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"1", "true", "yes", "on"}:
+            return True
+        if token in {"0", "false", "no", "off"}:
+            return False
+    return False
+
+
+def _record_payload(record: OrderRecord) -> dict[str, Any]:
+    payload = record.as_dict()
+    payload["pnl_estimated"] = _extract_pnl_estimated(payload.get("raw_payload"))
+    return payload
+
+
 def _combine_status_filters(request: Request, initial: List[OrderStatus]) -> List[OrderStatus]:
     filters = list(initial)
     for key in ("status", "statuses"):
@@ -198,7 +222,7 @@ async def list_orders(
     records = await repository.list(query)
     total = await repository.count(query)
     return {
-        "items": [record.as_dict() for record in records],
+        "items": [_record_payload(record) for record in records],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -263,8 +287,8 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
                     record = created
         except Exception:
             pass
-        return {"order": record.as_dict()}
-    return {"order": record.as_dict()}
+        return {"order": _record_payload(record)}
+    return {"order": _record_payload(record)}
 
 
 
@@ -292,7 +316,7 @@ async def cancel_order(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return {"order": record.as_dict()}
+    return {"order": _record_payload(record)}
 
 
 @router.post(
@@ -316,7 +340,7 @@ async def cancel_order_with_payload(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return {"order": record.as_dict()}
+    return {"order": _record_payload(record)}
 
 
 @router.post("/orders/cancel_all", summary="Cancel all active orders")

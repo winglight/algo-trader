@@ -174,9 +174,22 @@ def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(currency, str) and currency.strip():
         normalized["currency"] = currency.strip().upper()
 
-    order_source = normalized.get("order_source")
-    if isinstance(order_source, str) and order_source.strip():
-        normalized["order_source"] = order_source.strip().lower()
+    order_source_value = normalized.get("order_source")
+    if not (isinstance(order_source_value, str) and order_source_value.strip()):
+        order_source_value = normalized.get("source")
+    order_source = (
+        str(order_source_value).strip().lower()
+        if isinstance(order_source_value, str) and order_source_value.strip()
+        else ""
+    )
+    if order_source in {"manual", "dashboard", "ui", "user", "operator"}:
+        normalized["order_source"] = "manual"
+    elif order_source in {"strategy", "risk", "system"}:
+        normalized["order_source"] = order_source
+    elif order_source:
+        normalized["order_source"] = order_source
+    else:
+        normalized["order_source"] = "manual"
 
     return normalized
 

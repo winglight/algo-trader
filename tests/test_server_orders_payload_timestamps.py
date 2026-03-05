@@ -1,4 +1,5 @@
 from src.server.orders import OrderRecordPayload
+from src.server.routes.orders import _normalise_submission_payload
 
 
 def test_order_payload_normalizes_executed_at_like_other_timestamps() -> None:
@@ -17,3 +18,26 @@ def test_order_payload_normalizes_executed_at_like_other_timestamps() -> None:
     assert serialised["created_at"] == "2026-02-12T00:27:32"
     assert serialised["updated_at"] == "2026-02-12T04:14:49"
     assert serialised["executed_at"] == "2026-02-12T00:27:33"
+
+
+def test_submission_payload_defaults_order_source_to_manual() -> None:
+    payload = {
+        "symbol": "mnq",
+        "side": "buy",
+        "quantity": 1,
+        "order_type": "mkt",
+    }
+    normalized = _normalise_submission_payload(payload)
+    assert normalized["order_source"] == "manual"
+
+
+def test_submission_payload_maps_dashboard_source_to_manual() -> None:
+    payload = {
+        "symbol": "mnq",
+        "side": "buy",
+        "quantity": 1,
+        "order_type": "mkt",
+        "source": "dashboard",
+    }
+    normalized = _normalise_submission_payload(payload)
+    assert normalized["order_source"] == "manual"
