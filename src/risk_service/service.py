@@ -3616,9 +3616,12 @@ class RiskService:
             if rule_note and rule_note != descriptor:
                 note_parts.append(rule_note)
 
-        fallback_note = action.description or event.message
-        if fallback_note:
-            text = str(fallback_note).strip()
+        if event.message:
+            text = str(event.message).strip()
+            if text and text not in note_parts:
+                note_parts.append(text)
+        elif action.description:
+            text = str(action.description).strip()
             if text and text not in note_parts:
                 note_parts.append(text)
 
@@ -3679,11 +3682,23 @@ class RiskService:
         if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
             metadata["close_position"] = True
             metadata["reduce_only"] = True
+            metrics = event.metrics or {}
+            for key in (
+                "stop_threshold",
+                "take_profit_threshold",
+                "market_price",
+                "avg_cost",
+                "position",
+                "daily_atr",
+                "atr_value",
+            ):
+                value = self._to_float(metrics.get(key))
+                if value is not None:
+                    metadata[key] = value
             entry_price_hint = None
             if position is not None:
                 entry_price_hint = self._to_float(position.avg_cost)
             if entry_price_hint is None:
-                metrics = event.metrics or {}
                 entry_price_hint = self._to_float(
                     metrics.get("avg_cost")
                     or metrics.get("entry_price")
@@ -3761,15 +3776,21 @@ class RiskService:
                     return "TP"
         if any(keyword in combined for keyword in ("take-profit", "take profit")):
             return "TP"
+        if any(keyword in combined for keyword in ("stop-loss", "stop loss", "stop threshold")):
+            return "SL"
         if any(keyword in combined for keyword in ("time limit", "held for", "timeout")):
             return "TIME"
         metrics = event.metrics or {}
+        if "stop_threshold" in metrics:
+            return "SL"
+        if "take_profit_threshold" in metrics:
+            return "TP"
         metric_keys = " ".join(metrics.keys()).lower()
         if "take_profit" in metric_keys:
             return "TP"
         if "time" in metric_keys and "span" in metric_keys:
             return "TIME"
-        return "SL"
+        return "EXIT"
 
     @staticmethod
     def _derive_rule_strategy_name(rule: RiskRule) -> str:

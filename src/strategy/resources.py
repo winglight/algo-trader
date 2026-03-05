@@ -3581,6 +3581,12 @@ class StrategyServiceResources:
     _market_data_publish_min_interval: float = field(
         default=5.0, init=False, repr=False
     )
+    _synced_fixed_exit_rule_signatures: dict[str, tuple[object, ...]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _template_managed_exit_symbols: set[str] = field(
+        default_factory=set, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         self._market_data_snapshot_lock = threading.Lock()
@@ -6917,6 +6923,40 @@ class StrategyServiceResources:
         normalised_stop_offset = stop_offset
         normalised_take_offset = take_offset
         rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
+        if symbol in self._template_managed_exit_symbols:
+            try:
+                setattr(strategy, "use_risk_service_exit", True)
+            except Exception:
+                pass
+            return
+        if rule_id not in self._synced_fixed_exit_rule_signatures and hasattr(client, "list_rules"):
+            try:
+                response = await client.list_rules()
+                items = getattr(response, "items", []) if response is not None else []
+                for item in items:
+                    item_symbol = str(getattr(item, "symbol", "") or "").strip().upper()
+                    if item_symbol != symbol:
+                        continue
+                    if str(getattr(item, "rule_type", "") or "").strip().lower() != "strategy_exit":
+                        continue
+                    if not bool(getattr(item, "enabled", False)):
+                        continue
+                    notes_value = str(getattr(item, "notes", "") or "").strip()
+                    if not notes_value.startswith("exit_config:"):
+                        continue
+                    raw_payload = notes_value.split(":", 1)[1].strip()
+                    if not raw_payload:
+                        continue
+                    payload = json.loads(raw_payload)
+                    if isinstance(payload, Mapping) and str(payload.get("template_id") or "").strip():
+                        self._template_managed_exit_symbols.add(symbol)
+                        try:
+                            setattr(strategy, "use_risk_service_exit", True)
+                        except Exception:
+                            pass
+                        return
+            except Exception:
+                LOGGER.debug("Failed to inspect existing exit rules for %s", symbol, exc_info=True)
         notes = None
         try:
             mode_value = getattr(result, "mode", None)
@@ -6972,7 +7012,22 @@ class StrategyServiceResources:
             payload = RiskRuleCreatePayload.model_validate(rule_dict)
         except Exception:
             pass
+        signature: tuple[object, ...] = (
+            payload.symbol,
+            payload.enabled,
+            payload.rule_type,
+            payload.stop_loss_offset,
+            payload.take_profit_offset,
+            payload.notes,
+        )
+        if self._synced_fixed_exit_rule_signatures.get(rule_id) == signature:
+            try:
+                setattr(strategy, "use_risk_service_exit", True)
+            except Exception:
+                pass
+            return
         await client.create_rule(payload)
+        self._synced_fixed_exit_rule_signatures[rule_id] = signature
         try:
             setattr(strategy, "use_risk_service_exit", True)
         except Exception:
@@ -6997,7 +7052,10 @@ class StrategyServiceResources:
         client = self.risk_client
         if client is None:
             return
+        if symbol in self._template_managed_exit_symbols:
+            return
         rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
+        self._synced_fixed_exit_rule_signatures.pop(rule_id, None)
         payload = RiskRulePayload(
             id=rule_id,
             symbol=symbol,
