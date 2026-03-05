@@ -493,6 +493,18 @@ class OrderExecutionService:
             if target.status in active_target_statuses:
                 if not existing_has_execution_history and delta_seconds <= 300:
                     return "stale_unfilled_reuse"
+                # Broker order ids can be recycled quickly after reconnect.
+                # For older terminal orders, allow rebinding to the newer
+                # active target so fills are not attached to stale rows.
+                if (
+                    delta_seconds >= 900
+                    and (
+                        target_perm is None
+                        or existing_perm is None
+                        or existing_perm != target_perm
+                    )
+                ):
+                    return "terminal_order_id_recycled_active_target"
                 # A new submission can stay in Submitted briefly while IB has
                 # already recycled the numeric orderId from an older filled
                 # order. If the prior owner is materially older, release the
