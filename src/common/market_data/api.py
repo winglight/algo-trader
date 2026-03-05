@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import logging
 import math
 import re
+import time as time_module
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 import httpx
@@ -1008,6 +1009,10 @@ class MarketDataServiceClient:
         timeout: float | httpx.Timeout = 20.0,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        readiness_timeout: float = 1.5,
+        readiness_retry_backoff: float = 0.5,
+        readiness_max_wait: float = 8.0,
+        readiness_cache_ttl: float = 1.0,
     ) -> None:
         self._base_url = self._normalize_base_url(base_url) or ""
         self._timeout = timeout
@@ -1018,6 +1023,11 @@ class MarketDataServiceClient:
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
         self._request_id_manager = ContextRequestIdManager()
+        self._readiness_timeout = max(0.1, float(readiness_timeout))
+        self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
+        self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
+        self._readiness_cache_ttl = max(0.0, float(readiness_cache_ttl))
+        self._ready_until = 0.0
 
     @property
     def base_url(self) -> str:
@@ -2475,6 +2485,7 @@ class MarketDataServiceClient:
             return exc.__class__.__name__
 
         await self._maybe_refresh_base_url()
+        await self._wait_until_ready()
         client = await self._ensure_client()
         request_headers = self._build_request_headers()
         target_path = path.strip()
@@ -2625,6 +2636,53 @@ class MarketDataServiceClient:
             )
 
         return data
+
+    async def _wait_until_ready(self) -> None:
+        now = time_module.monotonic()
+        if now < self._ready_until:
+            return
+        deadline = now + self._readiness_max_wait
+        attempt = 0
+        while True:
+            await self._maybe_refresh_base_url()
+            if await self._probe_ready():
+                self._ready_until = time_module.monotonic() + self._readiness_cache_ttl
+                return
+            attempt += 1
+            now = time_module.monotonic()
+            if now >= deadline:
+                raise MarketDataServiceUnavailable("Market data service is not ready")
+            delay = min(2.0, self._readiness_retry_backoff * (2 ** max(0, attempt - 1)))
+            await asyncio.sleep(min(delay, max(0.0, deadline - now)))
+
+    async def _probe_ready(self) -> bool:
+        if not self._base_url:
+            return False
+        timeout_value = self._readiness_timeout
+        timeout = httpx.Timeout(
+            connect=timeout_value,
+            read=timeout_value,
+            write=timeout_value,
+            pool=timeout_value,
+        )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=timeout,
+                transport=self._transport,
+            ) as probe:
+                response = await probe.get("healthz")
+        except Exception:
+            return False
+        if response.status_code >= 500:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        if not isinstance(payload, Mapping):
+            return False
+        return str(payload.get("status") or "").strip().lower() == "ok"
 
     def _build_request_headers(self) -> dict[str, str]:
         request_id = self._request_id_manager.get_request_id()

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import asyncio
 from datetime import datetime
 import logging
+import time as time_module
 from typing import Any, Mapping, Sequence, Callable, Awaitable
 
 import httpx
@@ -193,6 +194,13 @@ class AccountServiceClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        retry_attempts: int = 2,
+        retry_backoff: float = 0.25,
+        retry_max_backoff: float = 2.0,
+        readiness_timeout: float = 1.5,
+        readiness_retry_backoff: float = 0.5,
+        readiness_max_wait: float = 8.0,
+        readiness_cache_ttl: float = 1.0,
     ) -> None:
         self._base_url = self.normalize_base_url(base_url)
         self._timeout = timeout
@@ -201,6 +209,14 @@ class AccountServiceClient:
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
         self._request_id_manager = ContextRequestIdManager()
+        self._retry_attempts = max(0, int(retry_attempts))
+        self._retry_backoff = max(0.0, float(retry_backoff))
+        self._retry_max_backoff = max(0.0, float(retry_max_backoff))
+        self._readiness_timeout = max(0.1, float(readiness_timeout))
+        self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
+        self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
+        self._readiness_cache_ttl = max(0.0, float(readiness_cache_ttl))
+        self._ready_until = 0.0
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -276,23 +292,37 @@ class AccountServiceClient:
         json: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         await self._maybe_refresh_base_url()
-        client = await self._ensure_client()
+        await self._wait_until_ready()
         request_headers: dict[str, str] = {}
         request_id = self._request_id_manager.get_request_id()
         if request_id:
             request_headers["X-Request-ID"] = request_id
-        try:
-            response = await client.request(
-                method,
-                path,
-                params=params,
-                json=json,
-                headers=request_headers or None,
-            )
-        except httpx.RequestError as exc:
+        response: httpx.Response | None = None
+        last_exc: httpx.RequestError | None = None
+        for attempt in range(self._retry_attempts + 1):
+            if attempt > 0:
+                await self._maybe_refresh_base_url()
+            client = await self._ensure_client()
+            try:
+                response = await client.request(
+                    method,
+                    path,
+                    params=params,
+                    json=json,
+                    headers=request_headers or None,
+                )
+                break
+            except httpx.RequestError as exc:
+                last_exc = exc
+                if attempt >= self._retry_attempts:
+                    break
+                delay = min(self._retry_max_backoff, self._retry_backoff * (2**attempt))
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        if response is None:
             LOGGER.warning(
                 "Account service request failed",
-                exc_info=exc,
+                exc_info=last_exc,
                 extra={
                     "account_service.base_url": self._base_url,
                     "account_service.method": method,
@@ -300,7 +330,7 @@ class AccountServiceClient:
                     "account_service.params": params or {},
                 },
             )
-            raise AccountServiceUnavailable("Account service request failed") from exc
+            raise AccountServiceUnavailable("Account service request failed") from last_exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
@@ -333,6 +363,53 @@ class AccountServiceClient:
             )
 
         return data
+
+    async def _wait_until_ready(self) -> None:
+        now = time_module.monotonic()
+        if now < self._ready_until:
+            return
+        deadline = now + self._readiness_max_wait
+        attempt = 0
+        while True:
+            await self._maybe_refresh_base_url()
+            if await self._probe_ready():
+                self._ready_until = time_module.monotonic() + self._readiness_cache_ttl
+                return
+            attempt += 1
+            now = time_module.monotonic()
+            if now >= deadline:
+                raise AccountServiceUnavailable("Account service is not ready")
+            delay = min(2.0, self._readiness_retry_backoff * (2 ** max(0, attempt - 1)))
+            await asyncio.sleep(min(delay, max(0.0, deadline - now)))
+
+    async def _probe_ready(self) -> bool:
+        if not self._base_url:
+            return False
+        timeout_value = self._readiness_timeout
+        timeout = httpx.Timeout(
+            connect=timeout_value,
+            read=timeout_value,
+            write=timeout_value,
+            pool=timeout_value,
+        )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=timeout,
+                transport=self._transport,
+            ) as probe:
+                response = await probe.get("/healthz")
+        except Exception:
+            return False
+        if response.status_code >= 500:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        return str(payload.get("status") or "").strip().lower() == "ok"
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:

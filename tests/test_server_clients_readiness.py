@@ -1,0 +1,105 @@
+import pytest
+import httpx
+
+from src.server.account import AccountServiceClient, AccountServiceUnavailable
+from src.server.orders import OrderServiceClient, OrderServiceUnavailable
+
+
+@pytest.mark.asyncio
+async def test_account_client_waits_until_health_ready_before_request() -> None:
+    health_attempts = 0
+    subscribe_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_attempts, subscribe_attempts
+        if request.url.path == "/healthz":
+            health_attempts += 1
+            status = "degraded" if health_attempts == 1 else "ok"
+            return httpx.Response(200, json={"status": status})
+        if request.url.path == "/account/subscribe":
+            subscribe_attempts += 1
+            return httpx.Response(200, json={"status": "subscribed", "subscriptions": 1})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = AccountServiceClient(
+        "http://account-service:8100",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    result = await client.subscribe()
+
+    assert result.status == "subscribed"
+    assert health_attempts >= 2
+    assert subscribe_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_orders_client_waits_until_health_ready_before_request() -> None:
+    health_attempts = 0
+    request_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_attempts, request_attempts
+        if request.url.path == "/healthz":
+            health_attempts += 1
+            status = "degraded" if health_attempts == 1 else "ok"
+            return httpx.Response(200, json={"status": status})
+        if request.url.path == "/trade_logs":
+            request_attempts += 1
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = OrderServiceClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    result = await client.list_trade_logs()
+
+    assert isinstance(result, dict)
+    assert health_attempts >= 2
+    assert request_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_account_client_raises_when_health_never_ready() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "degraded"})
+        return httpx.Response(200, json={"status": "subscribed", "subscriptions": 1})
+
+    client = AccountServiceClient(
+        "http://account-service:8100",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=0.2,
+    )
+
+    with pytest.raises(AccountServiceUnavailable):
+        await client.subscribe()
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_orders_client_raises_when_health_never_ready() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "degraded"})
+        return httpx.Response(200, json={"items": []})
+
+    client = OrderServiceClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=0.2,
+    )
+
+    with pytest.raises(OrderServiceUnavailable):
+        await client.list_trade_logs()
+    await client.aclose()
