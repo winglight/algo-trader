@@ -943,6 +943,7 @@ def create_app(
             settings.risk_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=settings.risk_service_base_url,
         )
 
         app.state.orders_config_resolver = orders_config_resolver
@@ -1146,15 +1147,30 @@ def create_app(
             await account_endpoint.refresh(force=True)
         if risk_endpoint is not None:
             await risk_endpoint.refresh(force=True)
-        risk_url = risk_config.base_url if risk_config is not None else None
+        risk_url = await _resolve_endpoint_url(
+            risk_endpoint, settings.risk_service_base_url
+        )
         risk_client = resources.risk_client
+        risk_resolver = (
+            risk_endpoint.resolve
+            if risk_endpoint is not None and hasattr(risk_endpoint, "resolve")
+            else None
+        )
         if risk_client is None and risk_url:
             try:
-                risk_client = RiskServiceClient(risk_url)
+                risk_client = RiskServiceClient(
+                    risk_url,
+                    base_url_resolver=risk_resolver,
+                )
                 resources.risk_client = risk_client
                 resources.risk_config_resolver = risk_config_resolver
             except Exception:
                 LOGGER.debug("Failed to initialise risk service client", exc_info=True)
+        elif risk_client is not None and hasattr(risk_client, "set_base_url_resolver"):
+            try:
+                risk_client.set_base_url_resolver(risk_resolver)
+            except Exception:
+                LOGGER.debug("Failed to update risk service base URL resolver", exc_info=True)
         if risk_client is not None:
             app.state.risk_client = risk_client
 

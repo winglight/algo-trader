@@ -113,6 +113,7 @@ class StrategyServiceSettings:
     account_service_timeout: float = 30.0
     account_channel_prefix: str | None = None
     account_positions_channel: str | None = "account.positions"
+    risk_service_base_url: str | None = None
     exit_cooldown_seconds: float = 0.0
     reverse_signal_min_hold_seconds: float = 0.0
     exit_position_epsilon: float = 1e-4
@@ -380,6 +381,7 @@ def load_strategy_example_defaults() -> dict[str, str]:
             defaults.account_service_base_url or "http://127.0.0.1:8100"
         ),
         "STRATEGY_ACCOUNT_TIMEOUT": defaults.account_service_timeout,
+        "STRATEGY_RISK_BASE_URL": defaults.risk_service_base_url or "",
         "STRATEGY_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "STRATEGY_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "STRATEGY_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
@@ -760,6 +762,20 @@ def load_strategy_service_settings(
     if account_service_timeout is None or account_service_timeout <= 0:
         account_service_timeout = defaults.account_service_timeout
 
+    risk_service_base_url_raw = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_RISK_BASE_URL",
+            "RISK_BASE_URL",
+            "RISK_SERVICE_URL",
+        )
+    )
+    if risk_service_base_url_raw is None:
+        risk_service_base_url_raw = defaults.risk_service_base_url
+    risk_service_base_url = (
+        risk_service_base_url_raw.rstrip("/") if risk_service_base_url_raw else None
+    )
+
     # Account channel configuration
     account_channel_prefix = _coerce_optional_str(
         _select_env_value(
@@ -994,6 +1010,7 @@ def load_strategy_service_settings(
         account_service_timeout=account_service_timeout,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
+        risk_service_base_url=risk_service_base_url,
         exit_cooldown_seconds=exit_cooldown_seconds,
         reverse_signal_min_hold_seconds=reverse_signal_min_hold_seconds,
         exit_position_epsilon=exit_position_epsilon,
