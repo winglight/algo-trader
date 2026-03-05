@@ -208,6 +208,35 @@ def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_pe
     assert reason == "terminal_order_id_recycled_active_target"
 
 
+def test_reuse_reason_allows_terminal_recycle_for_medium_stale_active_target() -> None:
+    service = _service()
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=301,
+        symbol="MES",
+        side=OrderSide.BUY,
+        ib_order_id="20",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(minutes=19),
+    )
+    target = _order(
+        id=302,
+        symbol="MES",
+        side=OrderSide.SELL,
+        ib_perm_id="new-perm-302",
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+
+    reason = service._reuse_reassignment_reason(
+        existing=existing,
+        target=target,
+        identifier="20",
+    )
+
+    assert reason == "terminal_order_id_recycled_active_target"
+
+
 def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_owner() -> None:
     service = _service()
     now = datetime.now(timezone.utc)

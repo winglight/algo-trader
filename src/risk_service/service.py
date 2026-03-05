@@ -307,6 +307,9 @@ class RiskService:
         self._exit_position_epsilon = max(
             0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
         )
+        self._exit_order_guard_seconds = max(
+            1.0, float(getattr(self.settings, "exit_order_guard_seconds", 30.0) or 30.0)
+        )
         self._exit_cooldown_cache: dict[str, datetime] = {}
         self._alert_dedup_seconds = max(
             0.0, float(getattr(self.settings, "alert_dedup_seconds", 0.0) or 0.0)
@@ -2513,7 +2516,7 @@ class RiskService:
         now = datetime.now(timezone.utc)
         if (
             guard is not None
-            and (now - guard.submitted_at).total_seconds() <= 5.0
+            and (now - guard.submitted_at).total_seconds() <= self._exit_order_guard_seconds
             and abs(current_position - guard.observed_position) <= epsilon
             and abs(target_abs - guard.target_abs) <= epsilon
         ):
@@ -2639,7 +2642,7 @@ class RiskService:
         now = datetime.now(timezone.utc)
         if (
             guard is not None
-            and (now - guard.submitted_at).total_seconds() <= 5.0
+            and (now - guard.submitted_at).total_seconds() <= self._exit_order_guard_seconds
             and abs(current_position - guard.observed_position) <= epsilon
             and guard.side == expected_side
         ):
@@ -3147,8 +3150,28 @@ class RiskService:
                             ) from exc
                     raise RiskRuleConflictError(rule.symbol, rule.id) from exc
             self.engine.upsert_rule(stored)
+            disabled_rule_ids: list[str] = []
+            normalized_symbol = self._normalize_symbol(stored.symbol)
             if (
-                self._normalize_symbol(stored.symbol)
+                normalized_symbol
+                and (stored.rule_type or "").lower() == "strategy_exit"
+                and stored.enabled
+            ):
+                for existing in self.engine.list_rules():
+                    if existing.id == stored.id or not existing.enabled:
+                        continue
+                    if (existing.rule_type or "").strip().lower() != "strategy_exit":
+                        continue
+                    if self._normalize_symbol(existing.symbol) != normalized_symbol:
+                        continue
+                    pending = replace(existing, enabled=False)
+                    deactivated = pending
+                    if self._repository is not None:
+                        deactivated = await self._repository.upsert_rule(pending)
+                    self.engine.upsert_rule(deactivated)
+                    disabled_rule_ids.append(deactivated.id)
+            if (
+                normalized_symbol
                 and (stored.rule_type or "").lower() == "strategy_exit"
             ):
                 self._stats_for_symbol(stored.symbol).exit_price_updates += 1
@@ -3162,6 +3185,7 @@ class RiskService:
                         "stop_loss_offset": stored.stop_loss_offset,
                         "take_profit_offset": stored.take_profit_offset,
                         "enabled": stored.enabled,
+                        "disabled_rule_ids": disabled_rule_ids,
                     },
                 )
         self._request_market_data_refresh()

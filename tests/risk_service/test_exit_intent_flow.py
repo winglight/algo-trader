@@ -171,3 +171,32 @@ def test_strategy_exit_submission_uses_rule_id_not_strategy_name() -> None:
     assert submission.strategy_name == "Dom1"
     assert submission.metrics_owner_id == "7"
     assert submission.rule_id == "Exit Rule: Fixed Rr"
+
+
+@pytest.mark.asyncio
+async def test_upsert_strategy_exit_rule_disables_other_enabled_rules_for_same_symbol() -> None:
+    service = RiskService(RiskServiceSettings())
+    first = await service.upsert_rule(
+        RiskRule(
+            id="mes:strategy_exit:1",
+            symbol="MES",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"template_id":"t1","exit_mode":"fixed_rr"}',
+        )
+    )
+    second = await service.upsert_rule(
+        RiskRule(
+            id="mes:strategy_exit:2",
+            symbol="MES",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"template_id":"t2","exit_mode":"fixed_rr"}',
+        )
+    )
+
+    rules = await service.list_rules()
+    first_rule = next(rule for rule in rules if rule.id == first.id)
+    second_rule = next(rule for rule in rules if rule.id == second.id)
+    assert first_rule.enabled is False
+    assert second_rule.enabled is True
