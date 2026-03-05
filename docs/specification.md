@@ -118,8 +118,8 @@
   - `GET /healthz`
   - `GET /readyz`
   - `POST /sim/estimate`
-  - `GET /sim/runs`
-  - `GET /sim/runs/detailed`
+  - `GET /sim/runs`（支持 `limit/status/symbol/strategy_id/created_from/created_to`）
+  - `GET /sim/runs/detailed`（支持 `limit/status/symbol/strategy_id/created_from/created_to`）
   - `GET /sim/analytics/counterfactual`
   - `GET /sim/analytics/dry-run`
   - `GET /sim/analytics/audit`
@@ -186,8 +186,10 @@
 - 当前前端支持：
   - 在 `Templates` 中对 Simulation 模板进行安装默认模板、编辑、保存、删除
   - 在 `Order Flow Studio` 中执行配置校验与场景试跑
+  - 在 `Order Flow Studio` 中点击节点并编辑该节点“全量参数 JSON”，可直接回写配置中心
   - 在 `Sim Runs` 中查看最近运行的 `sim_run_id / exec_plan_id / EV / P(loss)`
-  - 在 `Sim Runs` 中按 `status / symbol / strategy / time range` 进行本地筛选，并查看当前选中运行的详情
+  - 在 `Sim Runs` 中按 `status / symbol / strategy / time range` 进行后端筛选，并查看当前选中运行的详情
+  - 在 `概率仿真` 中显示 `Market Price` 数据来源（`market_data.ticker` / `account.position_mark_price`）及更新时间
   - `Counterfactual / Dry-Run / Audit` 优先使用主程序 `/sim/analytics/*` 的后端聚合结果，而不是只在前端临时拼装
 
 ## 10. PnL Calendar 验收口径

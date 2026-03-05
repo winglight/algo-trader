@@ -104,11 +104,23 @@ async def create_run(
 async def list_runs(
     request: Request,
     limit: int = 20,
+    status: str | None = None,
+    symbol: str | None = None,
+    strategy_id: str | None = None,
+    created_from: str | None = None,
+    created_to: str | None = None,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> list[SimRunStatusResponse]:
     client = _get_simulation_client(request)
     try:
-        return await client.list_runs(limit=limit)
+        return await client.list_runs(
+            limit=limit,
+            status=status,
+            symbol=symbol,
+            strategy_id=strategy_id,
+            created_from=created_from,
+            created_to=created_to,
+        )
     except SimulationServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -126,11 +138,23 @@ async def list_runs(
 async def list_run_details(
     request: Request,
     limit: int = 20,
+    status: str | None = None,
+    symbol: str | None = None,
+    strategy_id: str | None = None,
+    created_from: str | None = None,
+    created_to: str | None = None,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> list[SimRunDetailResponse]:
     client = _get_simulation_client(request)
     try:
-        return await client.list_run_details(limit=limit)
+        return await client.list_run_details(
+            limit=limit,
+            status=status,
+            symbol=symbol,
+            strategy_id=strategy_id,
+            created_from=created_from,
+            created_to=created_to,
+        )
     except SimulationServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -299,11 +323,12 @@ async def counterfactual_analytics(
             else {}
         )
         fallback = plan.get("fallback", {}) if isinstance(plan, dict) else {}
+        trade_candidate = run.trade_candidate if isinstance(run.trade_candidate, dict) else {}
         rows.append(
             {
                 "id": run.sim_run_id,
-                "decision_trace_id": "-",
-                "symbol": "-",
+                "decision_trace_id": run.decision_trace_id or "-",
+                "symbol": str(trade_candidate.get("symbol") or "-"),
                 "delta_expected_pnl": summary.get("ev_pnl", summary.get("expected_value")),
                 "delta_expected_slippage": summary.get("expected_slippage"),
                 "delta_fill_prob": summary.get("fill_prob_30s", summary.get("fill_prob")),
@@ -343,11 +368,21 @@ async def dry_run_analytics(
             intents = await risk_client.list_exit_intents(limit=limit)
         except Exception:
             intents = ()
+    intent_by_sim_run_id: dict[str, Any] = {}
+    for intent in intents:
+        simulation = getattr(intent, "simulation", None)
+        if not isinstance(simulation, dict):
+            continue
+        sim_run_id = str(simulation.get("sim_run_id") or "").strip()
+        if sim_run_id:
+            intent_by_sim_run_id[sim_run_id] = intent
     comparison_rows: list[dict[str, Any]] = []
     dry_run_count = 0
     for index, run in enumerate(runs):
         summary = run.result.summary if run.result else {}
-        matching_intent = intents[index] if index < len(intents) else None
+        matching_intent = intent_by_sim_run_id.get(run.sim_run_id)
+        if matching_intent is None:
+            matching_intent = intents[index] if index < len(intents) else None
         is_dry_run = bool(
             matching_intent
             and matching_intent.simulation
@@ -450,9 +485,19 @@ async def audit_analytics(
             intents = await risk_client.list_exit_intents(limit=limit)
         except Exception:
             intents = ()
+    intent_by_sim_run_id: dict[str, Any] = {}
+    for intent in intents:
+        simulation = getattr(intent, "simulation", None)
+        if not isinstance(simulation, dict):
+            continue
+        sim_run_id = str(simulation.get("sim_run_id") or "").strip()
+        if sim_run_id:
+            intent_by_sim_run_id[sim_run_id] = intent
     items: list[dict[str, Any]] = []
     for index, run in enumerate(runs):
-        intent = intents[index] if index < len(intents) else None
+        intent = intent_by_sim_run_id.get(run.sim_run_id)
+        if intent is None:
+            intent = intents[index] if index < len(intents) else None
         items.append(
             {
                 "sim_run_id": run.sim_run_id,

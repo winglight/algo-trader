@@ -44,6 +44,7 @@
 - 前端入口：`http://127.0.0.1:5173/exit-engine`
 - `Order Flow Studio`：
   - 可编辑并保存订单流节点参数
+  - 支持按“选中节点”编辑该节点全量 JSON 参数并回写配置
   - 可编辑 `symbol / strategy` 覆盖规则（JSON）
   - 可点击流程节点查看节点级输入/输出/状态
   - 可执行“校验当前配置”与“场景试跑”
@@ -51,13 +52,14 @@
 - `概率仿真`：
   - 支持从持仓/最近交易中选择 `symbol`
   - 优先读取市场服务最新价格，拿不到时回退到账户持仓的 `markPrice`
+  - 展示行情来源与更新时间，支持手动刷新行情快照
   - 可将 Simulation 模板应用到当前仿真参数
 - `Templates`：
   - 支持安装默认 Simulation 模板
   - 支持 Simulation 模板的创建、修改、删除
 - `Sim Runs`：
   - 用于查看最近仿真运行记录、状态、`sim_run_id / exec_plan_id / EV / P(loss)`
-  - 支持按 `status / symbol / strategy / time range` 筛选，并查看当前选中运行详情
+  - 支持按 `status / symbol / strategy / time range` 后端筛选，并查看当前选中运行详情
 - `Counterfactual / Dry-Run / Audit`：
   - 优先读取主程序聚合接口 `/sim/analytics/*`
   - 不再只依赖前端临时聚合
@@ -73,6 +75,7 @@
   - `GET http://127.0.0.1:8000/sim/templates`
   - `GET http://127.0.0.1:8000/sim/runs`
   - `GET http://127.0.0.1:8000/sim/runs/detailed`
+  - `GET http://127.0.0.1:8000/sim/runs?status=completed&symbol=MNQ&strategy_id=workspace&created_from=2026-03-05%2000:00:00`
   - `GET http://127.0.0.1:8000/sim/analytics/counterfactual`
   - `GET http://127.0.0.1:8000/sim/analytics/dry-run`
   - `GET http://127.0.0.1:8000/sim/analytics/audit`

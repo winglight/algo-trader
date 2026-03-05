@@ -663,14 +663,25 @@ class AccountDataService:
             if not self._resubscription_registered:
                 supervisor.add_resub_task(self._republish_after_reconnect)
                 self._resubscription_registered = True
-            try:
-                await supervisor.start()
-            except Exception as exc:
-                LOGGER.error("Failed to start IB supervisor during startup: %s", exc)
-                if self._settings.ib_connection_required and not self._settings.allow_degraded_mode:
-                    raise AccountServiceError("Failed to connect to IB Gateway") from exc
-                LOGGER.warning("Continuing in degraded mode without IB connection")
-                return
+            if self._settings.allow_degraded_mode and not self._settings.ib_connection_required:
+                async def _start_supervisor() -> None:
+                    try:
+                        await supervisor.start()
+                    except Exception as exc:
+                        LOGGER.error(
+                            "IB supervisor startup failed in background: %s", exc
+                        )
+
+                asyncio.create_task(_start_supervisor())
+            else:
+                try:
+                    await supervisor.start()
+                except Exception as exc:
+                    LOGGER.error("Failed to start IB supervisor during startup: %s", exc)
+                    if self._settings.ib_connection_required and not self._settings.allow_degraded_mode:
+                        raise AccountServiceError("Failed to connect to IB Gateway") from exc
+                    LOGGER.warning("Continuing in degraded mode without IB connection")
+                    return
             if not self._settings.publish_on_startup:
                 return
             try:
@@ -1645,7 +1656,14 @@ class AccountDataService:
             supervisor = self._ib_supervisor
             if supervisor is not None:
                 try:
-                    self._ib_client = await supervisor.ensure_client()
+                    if self._settings.allow_degraded_mode and not self._settings.ib_connection_required:
+                        timeout = max(0.5, float(self._settings.ib_connection_timeout))
+                        self._ib_client = await asyncio.wait_for(
+                            supervisor.ensure_client(),
+                            timeout=timeout,
+                        )
+                    else:
+                        self._ib_client = await supervisor.ensure_client()
                 except Exception as exc:
                     raise AccountDataUnavailable("IB supervisor is not available") from exc
             else:

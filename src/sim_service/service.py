@@ -112,11 +112,43 @@ class SimulationService:
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
         return await self._repository.get_run(sim_run_id)
 
-    async def list_runs(self, *, limit: int = 20) -> list[SimRunStatusResponse]:
-        return await self._repository.list_runs(limit=limit)
+    async def list_runs(
+        self,
+        *,
+        limit: int = 20,
+        status: str | None = None,
+        symbol: str | None = None,
+        strategy_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> list[SimRunStatusResponse]:
+        return await self._repository.list_runs(
+            limit=limit,
+            status=status,
+            symbol=symbol,
+            strategy_id=strategy_id,
+            created_from=created_from,
+            created_to=created_to,
+        )
 
-    async def list_run_details(self, *, limit: int = 20) -> list[SimRunDetailResponse]:
-        return await self._repository.list_run_details(limit=limit)
+    async def list_run_details(
+        self,
+        *,
+        limit: int = 20,
+        status: str | None = None,
+        symbol: str | None = None,
+        strategy_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> list[SimRunDetailResponse]:
+        return await self._repository.list_run_details(
+            limit=limit,
+            status=status,
+            symbol=symbol,
+            strategy_id=strategy_id,
+            created_from=created_from,
+            created_to=created_to,
+        )
 
     async def get_run_result(self, sim_run_id: str) -> SimRunResultResponse | None:
         return await self._repository.get_run_result(sim_run_id)

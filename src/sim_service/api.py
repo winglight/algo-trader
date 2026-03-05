@@ -52,9 +52,24 @@ async def create_run(payload: SimRunCreateRequest, request: Request) -> SimRunSt
 
 
 @router.get("/sim/runs", response_model=list[SimRunStatusResponse], summary="List recent simulation runs")
-async def list_runs(request: Request, limit: int = 20) -> list[SimRunStatusResponse]:
+async def list_runs(
+    request: Request,
+    limit: int = 20,
+    status: str | None = None,
+    symbol: str | None = None,
+    strategy_id: str | None = None,
+    created_from: str | None = None,
+    created_to: str | None = None,
+) -> list[SimRunStatusResponse]:
     service = _service(request)
-    return await service.list_runs(limit=limit)
+    return await service.list_runs(
+        limit=limit,
+        status=status,
+        symbol=symbol,
+        strategy_id=strategy_id,
+        created_from=created_from,
+        created_to=created_to,
+    )
 
 
 @router.get(
@@ -62,9 +77,24 @@ async def list_runs(request: Request, limit: int = 20) -> list[SimRunStatusRespo
     response_model=list[SimRunDetailResponse],
     summary="List recent simulation runs with result payloads",
 )
-async def list_run_details(request: Request, limit: int = 20) -> list[SimRunDetailResponse]:
+async def list_run_details(
+    request: Request,
+    limit: int = 20,
+    status: str | None = None,
+    symbol: str | None = None,
+    strategy_id: str | None = None,
+    created_from: str | None = None,
+    created_to: str | None = None,
+) -> list[SimRunDetailResponse]:
     service = _service(request)
-    return await service.list_run_details(limit=limit)
+    return await service.list_run_details(
+        limit=limit,
+        status=status,
+        symbol=symbol,
+        strategy_id=strategy_id,
+        created_from=created_from,
+        created_to=created_to,
+    )
 
 
 @router.get("/sim/runs/{sim_run_id}", response_model=SimRunStatusResponse, summary="Get simulation run status")

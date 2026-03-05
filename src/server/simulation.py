@@ -202,8 +202,28 @@ class SimulationServiceClient:
         )
         return SimRunStatusResponse.model_validate(data or {})
 
-    async def list_runs(self, *, limit: int = 20) -> list[SimRunStatusResponse]:
-        data = await self._request("GET", "/sim/runs", params={"limit": limit})
+    async def list_runs(
+        self,
+        *,
+        limit: int = 20,
+        status: str | None = None,
+        symbol: str | None = None,
+        strategy_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> list[SimRunStatusResponse]:
+        params: dict[str, Any] = {"limit": limit}
+        if status:
+            params["status"] = status
+        if symbol:
+            params["symbol"] = symbol
+        if strategy_id:
+            params["strategy_id"] = strategy_id
+        if created_from:
+            params["created_from"] = created_from
+        if created_to:
+            params["created_to"] = created_to
+        data = await self._request("GET", "/sim/runs", params=params)
         if data is None:
             return []
         items: Sequence[Any]
@@ -220,8 +240,28 @@ class SimulationServiceClient:
             if isinstance(item, Mapping)
         ]
 
-    async def list_run_details(self, *, limit: int = 20) -> list[SimRunDetailResponse]:
-        data = await self._request("GET", "/sim/runs/detailed", params={"limit": limit})
+    async def list_run_details(
+        self,
+        *,
+        limit: int = 20,
+        status: str | None = None,
+        symbol: str | None = None,
+        strategy_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> list[SimRunDetailResponse]:
+        params: dict[str, Any] = {"limit": limit}
+        if status:
+            params["status"] = status
+        if symbol:
+            params["symbol"] = symbol
+        if strategy_id:
+            params["strategy_id"] = strategy_id
+        if created_from:
+            params["created_from"] = created_from
+        if created_to:
+            params["created_to"] = created_to
+        data = await self._request("GET", "/sim/runs/detailed", params=params)
         if data is None:
             return []
         items: Sequence[Any]

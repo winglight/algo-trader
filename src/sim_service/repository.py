@@ -161,15 +161,37 @@ class SimulationRepository(BaseRepository):
             updated_at=self._parse_datetime(row.get("updated_at")),
         )
 
-    async def list_runs(self, *, limit: int = 20) -> list[SimRunStatusResponse]:
+    async def list_runs(
+        self,
+        *,
+        limit: int = 20,
+        sim_run_id: str | None = None,
+        decision_trace_id: str | None = None,
+        status: str | None = None,
+        symbol: str | None = None,
+        strategy_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> list[SimRunStatusResponse]:
         bounded_limit = max(1, min(int(limit or 20), 100))
+        where_sql, params = self._build_run_filters(
+            sim_run_id=sim_run_id,
+            decision_trace_id=decision_trace_id,
+            status=status,
+            symbol=symbol,
+            strategy_id=strategy_id,
+            created_from=created_from,
+            created_to=created_to,
+        )
         rows = await self.fetch_all(
             f"""
             SELECT sim_run_id, status, created_at, updated_at
-            FROM sim_runs
+            FROM sim_runs r
+            {where_sql}
             ORDER BY created_at DESC, sim_run_id DESC
             LIMIT {bounded_limit}
-            """
+            """,
+            params,
         )
         return [
             SimRunStatusResponse(
@@ -221,8 +243,28 @@ class SimulationRepository(BaseRepository):
             result=result,
         )
 
-    async def list_run_details(self, *, limit: int = 20) -> list[SimRunDetailResponse]:
+    async def list_run_details(
+        self,
+        *,
+        limit: int = 20,
+        sim_run_id: str | None = None,
+        decision_trace_id: str | None = None,
+        status: str | None = None,
+        symbol: str | None = None,
+        strategy_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+    ) -> list[SimRunDetailResponse]:
         bounded_limit = max(1, min(int(limit or 20), 100))
+        where_sql, params = self._build_run_filters(
+            sim_run_id=sim_run_id,
+            decision_trace_id=decision_trace_id,
+            status=status,
+            symbol=symbol,
+            strategy_id=strategy_id,
+            created_from=created_from,
+            created_to=created_to,
+        )
         rows = await self.fetch_all(
             f"""
             SELECT
@@ -238,9 +280,11 @@ class SimulationRepository(BaseRepository):
                 s.diagnostics_json
             FROM sim_runs r
             LEFT JOIN sim_results s ON s.sim_run_id = r.sim_run_id
+            {where_sql}
             ORDER BY r.created_at DESC, r.sim_run_id DESC
             LIMIT {bounded_limit}
-            """
+            """,
+            params,
         )
         items: list[SimRunDetailResponse] = []
         for row in rows:
@@ -446,3 +490,52 @@ class SimulationRepository(BaseRepository):
         else:
             parsed = parsed.astimezone(timezone.utc)
         return parsed
+
+    @staticmethod
+    def _build_run_filters(
+        *,
+        sim_run_id: str | None,
+        decision_trace_id: str | None,
+        status: str | None,
+        symbol: str | None,
+        strategy_id: str | None,
+        created_from: str | None,
+        created_to: str | None,
+    ) -> tuple[str, tuple[Any, ...]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        run_id_text = (sim_run_id or "").strip()
+        if run_id_text:
+            clauses.append("r.sim_run_id = ?")
+            params.append(run_id_text)
+        decision_trace_text = (decision_trace_id or "").strip()
+        if decision_trace_text:
+            clauses.append("r.decision_trace_id = ?")
+            params.append(decision_trace_text)
+        status_text = (status or "").strip().lower()
+        if status_text:
+            clauses.append("LOWER(r.status) = ?")
+            params.append(status_text)
+        symbol_text = (symbol or "").strip().upper()
+        if symbol_text:
+            clauses.append(
+                "UPPER(JSON_UNQUOTE(JSON_EXTRACT(r.trade_candidate_json, '$.symbol'))) = ?"
+            )
+            params.append(symbol_text)
+        strategy_text = (strategy_id or "").strip()
+        if strategy_text:
+            clauses.append(
+                "JSON_UNQUOTE(JSON_EXTRACT(r.trade_candidate_json, '$.strategy_id')) = ?"
+            )
+            params.append(strategy_text)
+        from_text = (created_from or "").strip()
+        if from_text:
+            clauses.append("r.created_at >= ?")
+            params.append(from_text)
+        to_text = (created_to or "").strip()
+        if to_text:
+            clauses.append("r.created_at <= ?")
+            params.append(to_text)
+        if not clauses:
+            return "", tuple()
+        return f"WHERE {' AND '.join(clauses)}", tuple(params)
