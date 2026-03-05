@@ -40,3 +40,10 @@ def test_candle_symbol_alias_matching_accepts_futures_contract_symbol() -> None:
     assert strategy._accept_tick({"symbol": "MYMZ6"}) is True
     assert strategy._accept_tick({"symbol": "FUT:MYMZ6"}) is True
     assert strategy._accept_tick({"symbol": "MNQZ6"}) is False
+
+
+def test_candle_symbol_aliases_refresh_after_symbol_parameter_update() -> None:
+    strategy = CandleSubscriptionStrategy(name="AliasRefresh", symbol="MYM", interval="1m")
+    strategy.apply_parameter_updates({"symbol": "MNQ"})
+    assert strategy._accept_tick({"symbol": "MNQ"}) is True
+    assert strategy._accept_tick({"symbol": "MNQZ6"}) is True
