@@ -116,6 +116,8 @@ class SimulationService:
         self,
         *,
         limit: int = 20,
+        sim_run_id: str | None = None,
+        decision_trace_id: str | None = None,
         status: str | None = None,
         symbol: str | None = None,
         strategy_id: str | None = None,
@@ -124,6 +126,8 @@ class SimulationService:
     ) -> list[SimRunStatusResponse]:
         return await self._repository.list_runs(
             limit=limit,
+            sim_run_id=sim_run_id,
+            decision_trace_id=decision_trace_id,
             status=status,
             symbol=symbol,
             strategy_id=strategy_id,
@@ -135,6 +139,8 @@ class SimulationService:
         self,
         *,
         limit: int = 20,
+        sim_run_id: str | None = None,
+        decision_trace_id: str | None = None,
         status: str | None = None,
         symbol: str | None = None,
         strategy_id: str | None = None,
@@ -143,6 +149,8 @@ class SimulationService:
     ) -> list[SimRunDetailResponse]:
         return await self._repository.list_run_details(
             limit=limit,
+            sim_run_id=sim_run_id,
+            decision_trace_id=decision_trace_id,
             status=status,
             symbol=symbol,
             strategy_id=strategy_id,

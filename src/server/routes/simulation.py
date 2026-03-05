@@ -104,6 +104,8 @@ async def create_run(
 async def list_runs(
     request: Request,
     limit: int = 20,
+    sim_run_id: str | None = None,
+    decision_trace_id: str | None = None,
     status: str | None = None,
     symbol: str | None = None,
     strategy_id: str | None = None,
@@ -115,6 +117,8 @@ async def list_runs(
     try:
         return await client.list_runs(
             limit=limit,
+            sim_run_id=sim_run_id,
+            decision_trace_id=decision_trace_id,
             status=status,
             symbol=symbol,
             strategy_id=strategy_id,
@@ -138,6 +142,8 @@ async def list_runs(
 async def list_run_details(
     request: Request,
     limit: int = 20,
+    sim_run_id: str | None = None,
+    decision_trace_id: str | None = None,
     status: str | None = None,
     symbol: str | None = None,
     strategy_id: str | None = None,
@@ -149,6 +155,8 @@ async def list_run_details(
     try:
         return await client.list_run_details(
             limit=limit,
+            sim_run_id=sim_run_id,
+            decision_trace_id=decision_trace_id,
             status=status,
             symbol=symbol,
             strategy_id=strategy_id,
@@ -454,6 +462,12 @@ async def dry_run_analytics(
             ),
             "would_reduce": dry_run_count,
             "would_block": 0,
+            "would_accelerate_exit": sum(
+                1
+                for run in runs
+                if run.result
+                and str(run.result.recommendations.get("exit_urgency", "")).lower() == "high"
+            ),
         },
         "items": comparison_rows,
     }

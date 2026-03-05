@@ -55,6 +55,7 @@ class OrderFlowDryRunRequest(BaseModel):
     quantity: float = Field(default=1.0, gt=0)
     strategy_id: str = "workspace"
     reason: str = "workspace-dry-run"
+    scenario_preset: str | None = None
     mark_price: float | None = None
     entry_price: float | None = None
 
@@ -399,6 +400,15 @@ async def dry_run_order_flow(
     plan_params = config.get("plan_builder", OrderFlowNodeConfig()).params
     orders_params = config.get("orders_emit", OrderFlowNodeConfig()).params
     cooldown_hit = False
+    scenario_preset = (payload.scenario_preset or "").strip().lower()
+    effective_entry_price = float(payload.entry_price or 0.0)
+    effective_mark_price = float(payload.mark_price or payload.entry_price or 0.0)
+    if scenario_preset == "p_loss_breach":
+        if effective_entry_price <= 0:
+            effective_entry_price = 21000.0
+        effective_mark_price = max(0.0, effective_entry_price - 18.0)
+    if scenario_preset == "cooldown_hit":
+        cooldown_hit = True
     p_loss = min(
         0.95,
         round(
@@ -406,16 +416,21 @@ async def dry_run_order_flow(
             + min(float(payload.quantity), 10.0) * 0.03
             + max(
                 0.0,
-                abs(float(payload.mark_price or payload.entry_price or 0.0) - float(payload.entry_price or 0.0)),
+                abs(effective_mark_price - effective_entry_price),
             )
             * 0.01,
             4,
         ),
     )
-    sim_timeout = int(sim_params.get("timeout_ms") or 0) > 200
+    sim_timeout = int(sim_params.get("timeout_ms") or 0) > 200 or scenario_preset == "sim_timeout"
     p_loss_breach = p_loss >= 0.25
+    orders_reject = scenario_preset == "orders_reject"
     order_type = "MARKET" if p_loss_breach else str(plan_params.get("fallback_order_type") or "LIMIT")
     highlighted_stage = "Audit Trace" if sim_timeout else "Plan Builder"
+    if cooldown_hit:
+        highlighted_stage = "Risk Gate"
+    elif orders_reject:
+        highlighted_stage = "Orders Emit"
     path_replay = [
         {
             "stage": "Intent Ingest",
@@ -443,9 +458,9 @@ async def dry_run_order_flow(
         },
         {
             "stage": "Orders Emit",
-            "status": "dry-run",
+            "status": "rejected" if orders_reject else "dry-run",
             "input": f"tif={orders_params.get('tif')} / retry={orders_params.get('retry_count')}",
-            "output": "skip submit",
+            "output": "simulated reject" if orders_reject else "skip submit",
         },
         {
             "stage": "Audit Trace",
@@ -458,6 +473,7 @@ async def dry_run_order_flow(
         {"name": "sim_timeout", "active": sim_timeout, "outcome": "fallback current flow"},
         {"name": "p_loss_breach", "active": p_loss_breach, "outcome": "raise urgency / market fallback"},
         {"name": "cooldown_hit", "active": cooldown_hit, "outcome": "block downstream orders"},
+        {"name": "orders_reject", "active": orders_reject, "outcome": "orders reject -> audit replay"},
     ]
     execution_plan_preview = {
         "run_mode": sim_params.get("run_mode"),

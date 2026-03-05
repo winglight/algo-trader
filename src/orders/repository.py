@@ -598,6 +598,15 @@ class OrderRepository(BaseRepository):
         if query.strategy and "strategy" in available:
             identifier_conditions.append("strategy = ?")
             identifier_params.append(query.strategy)
+        if query.decision_trace_id and "decision_trace_id" in available:
+            conditions.append("decision_trace_id = ?")
+            params.append(query.decision_trace_id)
+        if query.sim_run_id and "sim_run_id" in available:
+            conditions.append("sim_run_id = ?")
+            params.append(query.sim_run_id)
+        if query.exec_plan_id and "exec_plan_id" in available:
+            conditions.append("exec_plan_id = ?")
+            params.append(query.exec_plan_id)
         owner_value = query.metrics_owner_id
         if owner_value and "metrics_owner_id" in available:
             identifier_conditions.append("metrics_owner_id = ?")
@@ -921,6 +930,74 @@ class OrderRepository(BaseRepository):
                 columns = set(OrderRecord._COLUMN_MAP.values())
             self._orders_columns = columns
             return columns
+
+    async def ensure_sim_persistence_columns(self) -> None:
+        """Ensure simulation-related explicit columns exist for orders persistence."""
+
+        available = await self._get_available_columns()
+        alter_sql: list[str] = []
+        if "decision_trace_id" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN decision_trace_id VARCHAR(191) NULL")
+        if "sim_run_id" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN sim_run_id VARCHAR(191) NULL")
+        if "exec_plan_id" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN exec_plan_id VARCHAR(191) NULL")
+        for sql in alter_sql:
+            try:
+                await self.execute(sql)
+            except Exception:
+                self._LOGGER.exception("Failed to apply orders schema migration sql=%s", sql)
+
+        # Best-effort backfill from raw_payload.
+        try:
+            await self.execute(
+                """
+                UPDATE orders
+                SET decision_trace_id = NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.decision_trace_id'), '"', ''))), '')
+                WHERE decision_trace_id IS NULL
+                  AND raw_payload IS NOT NULL
+                  AND JSON_EXTRACT(raw_payload, '$.decision_trace_id') IS NOT NULL
+                """
+            )
+        except Exception:
+            pass
+        try:
+            await self.execute(
+                """
+                UPDATE orders
+                SET sim_run_id = NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.sim_run_id'), '"', ''))), '')
+                WHERE sim_run_id IS NULL
+                  AND raw_payload IS NOT NULL
+                  AND JSON_EXTRACT(raw_payload, '$.sim_run_id') IS NOT NULL
+                """
+            )
+        except Exception:
+            pass
+        try:
+            await self.execute(
+                """
+                UPDATE orders
+                SET exec_plan_id = NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.exec_plan_id'), '"', ''))), '')
+                WHERE exec_plan_id IS NULL
+                  AND raw_payload IS NOT NULL
+                  AND JSON_EXTRACT(raw_payload, '$.exec_plan_id') IS NOT NULL
+                """
+            )
+        except Exception:
+            pass
+
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_orders_decision_trace_id ON orders (decision_trace_id)",
+            "CREATE INDEX IF NOT EXISTS idx_orders_sim_run_id ON orders (sim_run_id)",
+            "CREATE INDEX IF NOT EXISTS idx_orders_exec_plan_id ON orders (exec_plan_id)",
+        ):
+            try:
+                await self.execute(idx_sql)
+            except Exception:
+                pass
+
+        self._orders_columns = None
+        await self._get_available_columns()
 
     async def _get_fill_table_columns(self) -> set[str]:
         columns: set[str] = set()

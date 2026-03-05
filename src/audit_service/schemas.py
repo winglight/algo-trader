@@ -227,3 +227,30 @@ class AuditToolRunResponse(BaseModel):
     summary: str
     output_lines: list[str] = Field(default_factory=list)
     result: dict[str, Any] = Field(default_factory=dict)
+
+
+class AuditCounterfactualJobCreateRequest(BaseModel):
+    from_time: datetime | None = Field(default=None, alias="from")
+    to_time: datetime | None = Field(default=None, alias="to")
+    strategy_id: str | None = None
+    symbol: str | None = None
+    limit: int = Field(default=200, ge=1, le=5000)
+    scenario: str = "default"
+
+
+class AuditCounterfactualJobSummary(BaseModel):
+    job_id: str
+    status: str
+    scenario: str
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    requested_by: str | None = None
+    rows_count: int = 0
+    error: str | None = None
+
+
+class AuditCounterfactualJobResult(BaseModel):
+    job: AuditCounterfactualJobSummary
+    summary: dict[str, Any] = Field(default_factory=dict)
+    items: list[dict[str, Any]] = Field(default_factory=list)

@@ -206,6 +206,8 @@ class SimulationServiceClient:
         self,
         *,
         limit: int = 20,
+        sim_run_id: str | None = None,
+        decision_trace_id: str | None = None,
         status: str | None = None,
         symbol: str | None = None,
         strategy_id: str | None = None,
@@ -213,6 +215,10 @@ class SimulationServiceClient:
         created_to: str | None = None,
     ) -> list[SimRunStatusResponse]:
         params: dict[str, Any] = {"limit": limit}
+        if sim_run_id:
+            params["sim_run_id"] = sim_run_id
+        if decision_trace_id:
+            params["decision_trace_id"] = decision_trace_id
         if status:
             params["status"] = status
         if symbol:
@@ -244,6 +250,8 @@ class SimulationServiceClient:
         self,
         *,
         limit: int = 20,
+        sim_run_id: str | None = None,
+        decision_trace_id: str | None = None,
         status: str | None = None,
         symbol: str | None = None,
         strategy_id: str | None = None,
@@ -251,6 +259,10 @@ class SimulationServiceClient:
         created_to: str | None = None,
     ) -> list[SimRunDetailResponse]:
         params: dict[str, Any] = {"limit": limit}
+        if sim_run_id:
+            params["sim_run_id"] = sim_run_id
+        if decision_trace_id:
+            params["decision_trace_id"] = decision_trace_id
         if status:
             params["status"] = status
         if symbol:

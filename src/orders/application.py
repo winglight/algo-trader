@@ -416,6 +416,11 @@ def create_app(
         resources.trade_log_repository = trade_log_repository
         resources.publisher = publisher_obj
 
+        try:
+            await repository_obj.ensure_sim_persistence_columns()
+        except Exception:
+            LOGGER.exception("Failed to ensure simulation persistence columns on orders table")
+
         service = OrderExecutionService(
             repository_obj,
             settings,

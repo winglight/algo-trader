@@ -403,6 +403,9 @@ class OrderQuery:
     symbol: str | None = None
     statuses: Sequence[OrderStatus] | None = None
     strategy: str | None = None
+    decision_trace_id: str | None = None
+    sim_run_id: str | None = None
+    exec_plan_id: str | None = None
     metrics_owner_id: str | None = None
     order_source: OrderSource | None = None
     rule_id: str | None = None
