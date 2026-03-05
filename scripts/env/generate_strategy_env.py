@@ -112,15 +112,12 @@ def _default_content() -> str:
     )
     ib_client_id = os.environ.get("IB_CLIENT_ID")
     if ib_client_id is None or ib_client_id == "":
-        example_env = load_env_file(ROOT_DIR / ".env.example", keep_quotes=True)
-        ib_client_id = example_env.get("IB_CLIENT_ID")
+        ib_client_id = template_values.get("IB_CLIENT_ID")
     if ib_client_id is not None and ib_client_id != "":
         shared_env["IB_CLIENT_ID"] = ib_client_id
     ib_client_fallbacks = os.environ.get("IB_CLIENT_ID_FALLBACKS")
     if ib_client_fallbacks is None or ib_client_fallbacks == "":
-        if "example_env" not in locals():
-            example_env = load_env_file(ROOT_DIR / ".env.example", keep_quotes=True)
-        ib_client_fallbacks = example_env.get("IB_CLIENT_ID_FALLBACKS")
+        ib_client_fallbacks = template_values.get("IB_CLIENT_ID_FALLBACKS")
     if ib_client_fallbacks is not None and ib_client_fallbacks != "":
         shared_env["IB_CLIENT_ID_FALLBACKS"] = ib_client_fallbacks
     mariadb_echo = env.get("MARIADB_ECHO")
