@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+import time as time_module
 from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 import httpx
@@ -536,6 +537,14 @@ class RiskServiceClient:
         transport: httpx.AsyncBaseTransport | None = None,
         price_normalizer: PriceNormalizer | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        retry_attempts: int = 2,
+        retry_backoff: float = 0.25,
+        retry_max_backoff: float = 2.0,
+        evaluation_retry_attempts: int = 2,
+        readiness_timeout: float = 1.5,
+        readiness_retry_backoff: float = 0.5,
+        readiness_max_wait: float = 8.0,
+        readiness_cache_ttl: float = 1.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -545,6 +554,15 @@ class RiskServiceClient:
         self._normalizer = price_normalizer or PriceNormalizer()
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
+        self._retry_attempts = max(0, int(retry_attempts))
+        self._retry_backoff = max(0.0, float(retry_backoff))
+        self._retry_max_backoff = max(0.0, float(retry_max_backoff))
+        self._evaluation_retry_attempts = max(0, int(evaluation_retry_attempts))
+        self._readiness_timeout = max(0.1, float(readiness_timeout))
+        self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
+        self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
+        self._readiness_cache_ttl = max(0.0, float(readiness_cache_ttl))
+        self._ready_until = 0.0
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -616,6 +634,7 @@ class RiskServiceClient:
             "POST",
             "/risk/evaluate/order",
             json=payload.model_dump(mode="json"),
+            retry_attempts=self._evaluation_retry_attempts,
         )
         normalised = self._normalise_events_envelope(response, key="events")
         return OrderEvaluationResponse.model_validate(normalised)
@@ -627,6 +646,7 @@ class RiskServiceClient:
             "POST",
             "/risk/evaluate/position",
             json=payload.model_dump(mode="json"),
+            retry_attempts=self._evaluation_retry_attempts,
         )
         normalised = self._normalise_events_envelope(response, key="events")
         return PositionEvaluationResponse.model_validate(normalised)
@@ -828,23 +848,48 @@ class RiskServiceClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
+        retry_attempts: int | None = None,
     ) -> Mapping[str, Any] | None:
         await self._refresh_base_url()
-        client = await self._ensure_client()
-        try:
-            request_headers: dict[str, str] = {}
-            request_id = self._request_id_manager.get_request_id()
-            if request_id:
-                request_headers["X-Request-ID"] = request_id
-            response = await client.request(
-                method,
-                path,
-                params=params,
-                json=json,
-                headers=request_headers or None,
-            )
-        except httpx.RequestError as exc:
-            raise RiskServiceUnavailable("Risk service request failed") from exc
+        await self._wait_until_ready()
+        request_headers: dict[str, str] = {}
+        request_id = self._request_id_manager.get_request_id()
+        if request_id:
+            request_headers["X-Request-ID"] = request_id
+        normalized_method = method.upper().strip()
+        if retry_attempts is not None:
+            effective_retries = max(0, int(retry_attempts))
+        elif normalized_method in {"GET", "HEAD", "OPTIONS"}:
+            effective_retries = self._retry_attempts
+        else:
+            effective_retries = 0
+        response: httpx.Response | None = None
+        last_exc: httpx.RequestError | None = None
+        for attempt in range(effective_retries + 1):
+            if attempt > 0:
+                await self._refresh_base_url()
+            client = await self._ensure_client()
+            try:
+                response = await client.request(
+                    method,
+                    path,
+                    params=params,
+                    json=json,
+                    headers=request_headers or None,
+                )
+                break
+            except httpx.RequestError as exc:
+                last_exc = exc
+                if attempt >= effective_retries:
+                    break
+                delay = min(
+                    self._retry_max_backoff,
+                    self._retry_backoff * (2**attempt),
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        if response is None:
+            raise RiskServiceUnavailable("Risk service request failed") from last_exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
@@ -868,6 +913,53 @@ class RiskServiceClient:
             )
 
         return data
+
+    async def _wait_until_ready(self) -> None:
+        now = time_module.monotonic()
+        if now < self._ready_until:
+            return
+        deadline = now + self._readiness_max_wait
+        attempt = 0
+        while True:
+            await self._refresh_base_url()
+            if await self._probe_ready():
+                self._ready_until = time_module.monotonic() + self._readiness_cache_ttl
+                return
+            attempt += 1
+            now = time_module.monotonic()
+            if now >= deadline:
+                raise RiskServiceUnavailable("Risk service is not ready")
+            delay = min(2.0, self._readiness_retry_backoff * (2 ** max(0, attempt - 1)))
+            await asyncio.sleep(min(delay, max(0.0, deadline - now)))
+
+    async def _probe_ready(self) -> bool:
+        if not self._base_url:
+            return False
+        timeout_value = self._readiness_timeout
+        timeout = httpx.Timeout(
+            connect=timeout_value,
+            read=timeout_value,
+            write=timeout_value,
+            pool=timeout_value,
+        )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=timeout,
+                transport=self._transport,
+            ) as probe:
+                response = await probe.get("/healthz")
+        except Exception:
+            return False
+        if response.status_code >= 500:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        if not isinstance(payload, Mapping):
+            return False
+        return str(payload.get("status") or "").strip().lower() == "ok"
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:

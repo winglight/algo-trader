@@ -605,6 +605,8 @@ async def forward_redis_events(
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
+                        if _is_pubsub_timeout_error(exc):
+                            continue
                         status and status.mark_failure(exc)
                         if _is_transport_closed_error(exc):
                             LOGGER.debug("Redis Pub/Sub transport closed: %s", exc)
@@ -659,6 +661,8 @@ async def forward_redis_events(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if _is_pubsub_timeout_error(exc):
+                continue
             status and status.mark_failure(exc)
             if _is_transport_closed_error(exc):
                 LOGGER.debug("Redis Pub/Sub transport closed: %s", exc)
@@ -713,6 +717,15 @@ def _is_transport_closed_error(exc: BaseException) -> bool:
     ):
         return True
     if isinstance(exc, (ConnectionError, BrokenPipeError, ConnectionResetError)):
+        return True
+    return False
+
+
+def _is_pubsub_timeout_error(exc: BaseException) -> bool:
+    text = str(exc).strip().lower()
+    if "timeout reading from redis" in text:
+        return True
+    if isinstance(exc, TimeoutError):
         return True
     return False
 
