@@ -639,6 +639,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 for interval, history in self._candles.items():
                     self._candles[interval] = deque(history, maxlen=limit)
         symbol_changed = "symbol" in applied and self.symbol != previous_symbol
+        if symbol_changed:
+            normalized_symbol = (self.symbol or "").strip().upper()
+            self.symbol = normalized_symbol
+            self._symbol_aliases = set(build_symbol_aliases(normalized_symbol))
         if (symbol_changed or interval_changed) and self.active and self._use_unified_data:
             self._schedule_coroutine(self._resubscribe_unified(reason="parameter_change"))
         return applied

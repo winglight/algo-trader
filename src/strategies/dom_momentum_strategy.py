@@ -9,10 +9,12 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Deque, Dict, Mapping, Sequence
 
-from src.common.orders import OrderSide
-from src.strategy.exit import ExitMode
 from src.strategies.dom import DOMSubscriptionStrategy
-from src.strategies.templates import StrategyTemplate, _extract_contract_metadata
+from src.strategies.templates import (
+    StrategySignal,
+    StrategyTemplate,
+    _extract_contract_metadata,
+)
 from src.strategies.adaptive_threshold import AdaptiveThresholdState
 from src.strategy.types import StrategyIdentifier
 from src.strategies.buy_the_dip import DEFAULT_INSTRUMENT_DETAILS

@@ -17,11 +17,11 @@ from src.market_data.dom_metrics import DOMAnalyticsProcessor
 from src.common.orders import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
 from src.strategy.runtime import DomRuntimeTelemetryService
-from src.strategy.exit import ExitMode
 from src.strategy.types import StrategyIdentifier
 from src.strategies.adaptive_threshold import AdaptiveThresholdState, ThresholdModelClient
 from src.strategies.dom import DOMSubscriptionStrategy
 from .templates import (
+    StrategySignal,
     StrategyTemplate,
     _DEFAULT_REGIME_CONDITION_OVERRIDES,
     _extract_contract_metadata,
