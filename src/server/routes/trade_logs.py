@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from io import StringIO
 from typing import Any, Mapping
 import csv
+import hashlib
 import json
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -128,12 +129,30 @@ def _handle_response_error(exc: OrderServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
-def _extract_identity_headers(request: Request) -> dict[str, str]:
+def _normalize_identity_header_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.isascii():
+        return text
+    digest = hashlib.sha256(text.encode("utf-8")).digest()[:8]
+    return str(int.from_bytes(digest, "big", signed=False))
+
+
+def _extract_identity_headers(
+    request: Request, user: AuthenticatedUser | None = None
+) -> dict[str, str]:
     headers: dict[str, str] = {}
     for header_name in ("X-User-Id", "X-Account-Id"):
-        value = request.headers.get(header_name)
+        value = _normalize_identity_header_value(request.headers.get(header_name))
         if value:
             headers[header_name] = value
+    if "X-User-Id" not in headers and user is not None:
+        fallback = _normalize_identity_header_value(user.username)
+        if fallback:
+            headers["X-User-Id"] = fallback
     return headers
 
 
@@ -386,10 +405,9 @@ async def list_trade_logs(
     account_id: int | None = Query(None, description="Filter by account identifier"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
-    del user
     client = _get_orders_client(request)
     params = _build_query_params(start, end, user_id, account_id)
-    headers = _extract_identity_headers(request)
+    headers = _extract_identity_headers(request, user)
     try:
         return await client.list_trade_logs(params=params, headers=headers)
     except OrderServiceUnavailable as exc:
@@ -410,10 +428,9 @@ async def get_trade_log(
     account_id: int | None = Query(None, description="Account identifier"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
-    del user
     client = _get_orders_client(request)
     params = _build_query_params(None, None, user_id, account_id)
-    headers = _extract_identity_headers(request)
+    headers = _extract_identity_headers(request, user)
     try:
         return await client.get_trade_log(log_id, params=params, headers=headers)
     except OrderServiceUnavailable as exc:
@@ -434,10 +451,9 @@ async def create_trade_log(
     account_id: int | None = Query(None, description="Account identifier"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
-    del user
     client = _get_orders_client(request)
     params = _build_query_params(None, None, user_id, account_id)
-    headers = _extract_identity_headers(request)
+    headers = _extract_identity_headers(request, user)
     try:
         return await client.create_trade_log(payload, params=params, headers=headers)
     except OrderServiceUnavailable as exc:
@@ -459,10 +475,9 @@ async def update_trade_log(
     account_id: int | None = Query(None, description="Account identifier"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
-    del user
     client = _get_orders_client(request)
     params = _build_query_params(None, None, user_id, account_id)
-    headers = _extract_identity_headers(request)
+    headers = _extract_identity_headers(request, user)
     try:
         return await client.update_trade_log(log_id, payload, params=params, headers=headers)
     except OrderServiceUnavailable as exc:
@@ -487,10 +502,9 @@ async def delete_trade_log(
     account_id: int | None = Query(None, description="Account identifier"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    del user
     client = _get_orders_client(request)
     params = _build_query_params(None, None, user_id, account_id)
-    headers = _extract_identity_headers(request)
+    headers = _extract_identity_headers(request, user)
     try:
         await client.delete_trade_log(log_id, params=params, headers=headers)
     except OrderServiceUnavailable as exc:
@@ -517,7 +531,6 @@ async def generate_trade_log_by_ai(
     body: TradeLogAiGenerateRequest = Body(...),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StreamingResponse:
-    del user
     period_type = body.period_type.strip().lower()
     if period_type not in _SUPPORTED_PERIODS:
         raise HTTPException(
@@ -530,7 +543,7 @@ async def generate_trade_log_by_ai(
 
     orders_client = _get_orders_client(request)
     strategy_client = _get_strategy_client(request)
-    headers = _extract_identity_headers(request)
+    headers = _extract_identity_headers(request, user)
     if strategy_client is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
