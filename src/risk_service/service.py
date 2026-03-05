@@ -331,6 +331,7 @@ class RiskService:
         self._intent_cooldown_cache: dict[str, datetime] = {}
         self._strategy_entry_seen_at: dict[str, datetime] = {}
         self._reduce_order_guards: dict[str, _ReduceOrderGuard] = {}
+        self._close_order_guards: dict[str, _CloseOrderGuard] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -2434,6 +2435,14 @@ class RiskService:
         normalized_account = (account or "").strip().upper() or "default"
         return f"risk.reduce.guard:{normalized_account}:{normalized_symbol}"
 
+    def _close_order_guard_key(self, symbol: str, account: str | None) -> str:
+        normalized_symbol = (symbol or "").strip().upper() or symbol
+        normalized_account = (account or "").strip().upper() or "default"
+        return f"risk.close.guard:{normalized_account}:{normalized_symbol}"
+
+    def _clear_close_order_guard(self, *, symbol: str, account: str | None) -> None:
+        self._close_order_guards.pop(self._close_order_guard_key(symbol, account), None)
+
     def _clear_reduce_order_guard(self, *, symbol: str, account: str | None) -> None:
         self._reduce_order_guards.pop(self._reduce_order_guard_key(symbol, account), None)
 
@@ -2559,6 +2568,132 @@ class RiskService:
             account=position.account,
         )
         return True, None
+
+    async def _prepare_close_order(
+        self,
+        pending: "_PendingOrder",
+    ) -> tuple[bool, str | None, str | None]:
+        store = self._state_store
+        symbol = pending.submission.symbol
+        if store is None:
+            return True, None, None
+
+        position = await store.get_position(symbol)
+        if position is None:
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "position_flat_or_unavailable",
+                },
+            )
+            LOGGER.warning(
+                "Skipping risk close for %s; account position is flat or unavailable",
+                symbol,
+                extra={
+                    "event": "risk.exit.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "position_flat_or_unavailable",
+                },
+            )
+            return False, "position_flat_or_unavailable", None
+
+        current_position = float(position.quantity)
+        epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
+        if abs(current_position) <= epsilon:
+            self._clear_close_order_guard(symbol=symbol, account=position.account)
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "position_flat_or_unavailable",
+                },
+            )
+            LOGGER.warning(
+                "Skipping risk close for %s; account position is flat or unavailable",
+                symbol,
+                extra={
+                    "event": "risk.exit.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "position_flat_or_unavailable",
+                },
+            )
+            return False, "position_flat_or_unavailable", position.account
+
+        expected_side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
+        close_quantity = abs(current_position)
+        guard_key = self._close_order_guard_key(symbol, position.account)
+        guard = self._close_order_guards.get(guard_key)
+        now = datetime.now(timezone.utc)
+        if (
+            guard is not None
+            and (now - guard.submitted_at).total_seconds() <= 5.0
+            and abs(current_position - guard.observed_position) <= epsilon
+            and guard.side == expected_side
+        ):
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "close_guard_active",
+                    "current_position": current_position,
+                    "expected_side": expected_side.value,
+                },
+            )
+            LOGGER.warning(
+                "Skipping duplicate risk close for %s; position has not changed since last close submission",
+                symbol,
+                extra={
+                    "event": "risk.close.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "close_guard_active",
+                    "current_position": current_position,
+                    "expected_side": expected_side.value,
+                },
+            )
+            return False, "close_guard_active", position.account
+
+        pending.submission.side = expected_side
+        pending.submission.quantity = close_quantity
+        pending.submission.account = position.account or pending.submission.account
+        if position.currency:
+            pending.submission.currency = position.currency
+        if position.sec_type:
+            pending.submission.sec_type = position.sec_type
+        if position.exchange:
+            pending.submission.exchange = position.exchange
+        pending.action = RiskAction(
+            action=pending.action.action,
+            symbol=pending.action.symbol,
+            side=expected_side,
+            quantity=close_quantity,
+            description=pending.action.description,
+        )
+        pending.close_guard = _CloseOrderGuard(
+            observed_position=current_position,
+            side=expected_side,
+            submitted_at=now,
+            account=position.account,
+        )
+        return True, None, position.account
 
     async def _acquire_exit_cooldown(
         self,
@@ -3543,8 +3678,7 @@ class RiskService:
         metadata: dict[str, Any] = {}
         if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
             metadata["close_position"] = True
-            if action.action is RiskActionType.REDUCE_POSITION:
-                metadata["reduce_only"] = True
+            metadata["reduce_only"] = True
             entry_price_hint = None
             if position is not None:
                 entry_price_hint = self._to_float(position.avg_cost)
@@ -3691,33 +3825,10 @@ class RiskService:
                     break
                 cooldown_account: str | None = None
                 if pending.action.action is RiskActionType.CLOSE_POSITION:
-                    symbol = pending.submission.symbol
-                    position = await self._state_store.get_position(symbol)
-                    if position is None or abs(position.quantity) <= self._exit_position_epsilon:
-                        stats = self._stats_for_symbol(symbol)
-                        stats.blocked_orders += 1
-                        stats.intercepted_orders += 1
-                        self._append_exit_log(
-                            symbol=symbol,
-                            event="exit.order.blocked",
-                            level="WARN",
-                            details={
-                                "rule_id": pending.event.rule_id,
-                                "reason": "position_flat_or_unavailable",
-                            },
-                        )
-                        LOGGER.warning(
-                            "Skipping risk close for %s; account position is flat or unavailable",
-                            symbol,
-                            extra={
-                                "event": "risk.exit.blocked",
-                                "rule_id": pending.event.rule_id,
-                                "symbol": symbol,
-                                "reason": "position_flat_or_unavailable",
-                            },
-                        )
+                    allowed, _reason, cooldown_account = await self._prepare_close_order(pending)
+                    if not allowed:
                         continue
-                    cooldown_account = position.account
+                    symbol = pending.submission.symbol
                     exit_cooldown_seconds = await self._resolve_rule_exit_cooldown_seconds(
                         rule_id=pending.event.rule_id,
                         symbol=symbol,
@@ -3817,6 +3928,13 @@ class RiskService:
                     self._order_queue.appendleft(pending)
                     break
                 else:
+                    if pending.action.action is RiskActionType.CLOSE_POSITION and pending.close_guard is not None:
+                        self._close_order_guards[
+                            self._close_order_guard_key(
+                                pending.submission.symbol,
+                                pending.close_guard.account,
+                            )
+                        ] = pending.close_guard
                     if pending.action.action is RiskActionType.REDUCE_POSITION and pending.reduce_guard is not None:
                         self._reduce_order_guards[
                             self._reduce_order_guard_key(
@@ -3864,6 +3982,7 @@ class _PendingOrder:
     event: RiskEvent
     action: RiskAction
     submission: "OrderSubmissionRequest"
+    close_guard: "_CloseOrderGuard | None" = None
     reduce_guard: "_ReduceOrderGuard | None" = None
 
 
@@ -3871,5 +3990,13 @@ class _PendingOrder:
 class _ReduceOrderGuard:
     observed_position: float
     target_abs: float
+    submitted_at: datetime
+    account: str | None = None
+
+
+@dataclass(slots=True)
+class _CloseOrderGuard:
+    observed_position: float
+    side: OrderSide
     submitted_at: datetime
     account: str | None = None
