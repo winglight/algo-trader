@@ -71,18 +71,6 @@ def _default_content() -> str:
     base_defaults.update(load_market_data_example_defaults())
     base_defaults.update(template_defaults)
     base_defaults.update(project_env)
-    ib_gateway_keys = (
-        "IB_GATEWAY_HOST",
-        "IB_GATEWAY_PORT",
-        "IB_CLIENT_ID",
-        "IB_CLIENT_ID_FALLBACKS",
-        "IB_CONNECT_TIMEOUT",
-        "IB_READ_ONLY",
-    )
-    for key in ib_gateway_keys:
-        value = project_env.get(key)
-        if value is not None and value != "":
-            base_defaults[key] = value
     for key, value in base_defaults.items():
         if key not in env and value is not None and value != "":
             env[key] = value
@@ -102,24 +90,10 @@ def _default_content() -> str:
             "MARIADB_POOL_SIZE",
             "MARIADB_MAX_OVERFLOW",
             "MARIADB_POOL_RECYCLE",
-            "IB_GATEWAY_HOST",
-            "IB_GATEWAY_PORT",
-            "IB_CONNECT_TIMEOUT",
-            "IB_READ_ONLY",
         ),
         keep_quotes=True,
         prefer_env=False,
     )
-    ib_client_id = os.environ.get("IB_CLIENT_ID")
-    if ib_client_id is None or ib_client_id == "":
-        ib_client_id = template_values.get("IB_CLIENT_ID")
-    if ib_client_id is not None and ib_client_id != "":
-        shared_env["IB_CLIENT_ID"] = ib_client_id
-    ib_client_fallbacks = os.environ.get("IB_CLIENT_ID_FALLBACKS")
-    if ib_client_fallbacks is None or ib_client_fallbacks == "":
-        ib_client_fallbacks = template_values.get("IB_CLIENT_ID_FALLBACKS")
-    if ib_client_fallbacks is not None and ib_client_fallbacks != "":
-        shared_env["IB_CLIENT_ID_FALLBACKS"] = ib_client_fallbacks
     mariadb_echo = env.get("MARIADB_ECHO")
     if mariadb_echo is None:
         mariadb_echo = template_defaults.get("MARIADB_ECHO", "false")

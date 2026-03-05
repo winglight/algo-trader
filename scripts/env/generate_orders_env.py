@@ -100,7 +100,8 @@ def _default_content() -> str:
         keep_quotes=True,
         prefer_env=False,
     )
-    ib_client_id = os.environ.get("IB_CLIENT_ID")
+    # Keep per-service client ids isolated from root .env defaults.
+    ib_client_id = os.environ.get("ORDERS_IB_CLIENT_ID")
     if ib_client_id is None or ib_client_id == "":
         ib_client_id = template_values.get("IB_CLIENT_ID")
     if ib_client_id is not None and ib_client_id != "":
