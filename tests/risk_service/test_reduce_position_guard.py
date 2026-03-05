@@ -8,7 +8,12 @@ from src.common.orders import OrderSide
 from src.orders.models import OrderSource
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.config import RiskServiceSettings
-from src.risk_service.service import RiskService, _PendingOrder, _ReduceOrderGuard
+from src.risk_service.service import (
+    RiskService,
+    _CloseOrderGuard,
+    _PendingOrder,
+    _ReduceOrderGuard,
+)
 from src.risk_service.state import RiskStateStore
 from src.strategy.orders_client import OrderSubmissionRequest
 
@@ -37,6 +42,31 @@ def _reduce_pending_order(*, side: OrderSide, quantity: float) -> _PendingOrder:
         level=RiskEventLevel.WARNING,
         created_at=datetime.now(timezone.utc),
         metrics={"position": float(quantity), "target_position": 1.0, "excess": float(quantity - 1.0)},
+        actions=(action,),
+    )
+    submission = OrderSubmissionRequest(
+        symbol="M2K",
+        side=side,
+        quantity=quantity,
+        order_source=OrderSource.RISK,
+    )
+    return _PendingOrder(event=event, action=action, submission=submission)
+
+
+def _close_pending_order(*, side: OrderSide, quantity: float) -> _PendingOrder:
+    action = RiskAction(
+        action=RiskActionType.CLOSE_POSITION,
+        symbol="M2K",
+        side=side,
+        quantity=quantity,
+        description="Exit position due to risk rule",
+    )
+    event = RiskEvent(
+        rule_id="13",
+        symbol="M2K",
+        message="Stop loss triggered",
+        level=RiskEventLevel.WARNING,
+        created_at=datetime.now(timezone.utc),
         actions=(action,),
     )
     submission = OrderSubmissionRequest(
@@ -114,6 +144,78 @@ async def test_reduce_position_skips_duplicate_when_position_is_unchanged() -> N
         account="DU123",
     )
     service._order_queue.append(_reduce_pending_order(side=OrderSide.SELL, quantity=4.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_close_position_recomputes_side_from_live_position() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=1.0))
+
+    await service._process_order_queue(orders)
+
+    assert len(orders.submissions) == 1
+    submission = orders.submissions[0]
+    assert submission.side is OrderSide.BUY
+    assert submission.quantity == 2.0
+    assert submission.account == "DU123"
+
+
+@pytest.mark.asyncio
+async def test_close_position_skips_duplicate_when_position_is_unchanged() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
+        observed_position=-2.0,
+        side=OrderSide.BUY,
+        submitted_at=datetime.now(timezone.utc),
+        account="DU123",
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.BUY, quantity=2.0))
 
     await service._process_order_queue(orders)
 
