@@ -46,6 +46,48 @@ def _load_mapping(raw: Any) -> Mapping[str, Any] | None:
     return None
 
 
+def _extract_exit_config_from_notes(notes: Any) -> Mapping[str, Any] | None:
+    if not isinstance(notes, str):
+        return None
+    text = notes.strip()
+    if not text.startswith("exit_config:"):
+        return None
+    payload = text.split(":", 1)[1].strip()
+    if not payload:
+        return None
+    data = _load_mapping(payload)
+    if isinstance(data, Mapping):
+        return data
+    return None
+
+
+def _extract_strategy_identity_from_notes(notes: Any) -> str | None:
+    payload = _extract_exit_config_from_notes(notes)
+    if not isinstance(payload, Mapping):
+        return None
+    for key in ("strategy_id", "metrics_owner_id"):
+        value = payload.get(key)
+        if value is None:
+            continue
+        token = str(value).strip()
+        if token:
+            return token
+    return None
+
+
+def _extract_strategy_identity_from_rule_id(rule_id: Any) -> str | None:
+    if not isinstance(rule_id, str):
+        return None
+    token = rule_id.strip()
+    if not token or not token.endswith(":fixed-exit"):
+        return None
+    parts = token.split(":")
+    if len(parts) < 3:
+        return None
+    identity = parts[0].strip()
+    return identity or None
+
+
 def _serialize_dataclass(instance: Any) -> str | None:
     if instance is None:
         return None
@@ -234,6 +276,29 @@ class RiskRuleRepository(BaseRepository):
             existing = await self.get_rule(rule.symbol)
             if existing is not None:
                 target_id = existing.db_id
+        if (
+            target_id is None
+            and rule.symbol
+            and (rule.rule_type or "").strip().lower() == "strategy_exit"
+        ):
+            strategy_identity = (
+                _extract_strategy_identity_from_notes(rule.notes)
+                or _extract_strategy_identity_from_rule_id(rule.id)
+            )
+            if strategy_identity:
+                rows = await self.fetch_all(
+                    "SELECT id, notes FROM risk_rules "
+                    "WHERE symbol = ? AND rule_type = ? "
+                    "ORDER BY id DESC",
+                    (rule.symbol, "strategy_exit"),
+                )
+                for row in rows:
+                    existing_identity = _extract_strategy_identity_from_notes(row.get("notes"))
+                    if existing_identity != strategy_identity:
+                        continue
+                    target_id = _coerce_optional_int(row.get("id"))
+                    if target_id is not None:
+                        break
 
         if target_id is not None:
             result = await self.execute(update_sql, [*update_params, target_id])

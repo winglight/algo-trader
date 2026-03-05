@@ -18,6 +18,9 @@ class _DummyRiskClient:
     async def update_rule(self, rule_id, payload):
         self.updated_rules.append((rule_id, payload))
 
+    async def list_rules(self):
+        return SimpleNamespace(items=[])
+
 
 class _DummyStrategy:
     def __init__(self, name: str, identifier: str, symbol: str) -> None:
@@ -86,3 +89,6 @@ async def test_sync_exit_rule_updates_risk_service_for_account_position():
     assert rule.take_profit_offset == pytest.approx(30.0)
     assert rule.stop_loss_offset == pytest.approx(10.0)
     assert rule.id == f"{strategy.identifier}:MNQH4:fixed-exit"
+
+    await resources._sync_exit_rules_for_strategy(strategy)
+    assert len(resources.risk_client.created_rules) == 1
