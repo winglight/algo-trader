@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
+from src.config import load_project_env
 from src.database import DatabaseSettings, create_async_engine
 
 from .ai import AuditAiService
@@ -43,6 +44,7 @@ def create_app() -> FastAPI:
         session_factory = None
         nonlocal engine
         try:
+            load_project_env()
             db_settings = DatabaseSettings.from_env()
             engine = create_async_engine(db_settings)
             session_factory = engine.session_factory()
@@ -68,6 +70,7 @@ def create_app() -> FastAPI:
         app.state.audit_llm_api_timeout_seconds = settings.llm_api_timeout_seconds
         app.state.audit_orders_service_url = settings.orders_service_url
         app.state.audit_account_service_url = settings.account_service_url
+        app.state.audit_session_factory = session_factory
         yield
         if engine is not None:
             await engine.dispose()

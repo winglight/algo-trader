@@ -55,6 +55,8 @@ async def create_run(payload: SimRunCreateRequest, request: Request) -> SimRunSt
 async def list_runs(
     request: Request,
     limit: int = 20,
+    sim_run_id: str | None = None,
+    decision_trace_id: str | None = None,
     status: str | None = None,
     symbol: str | None = None,
     strategy_id: str | None = None,
@@ -64,6 +66,8 @@ async def list_runs(
     service = _service(request)
     return await service.list_runs(
         limit=limit,
+        sim_run_id=sim_run_id,
+        decision_trace_id=decision_trace_id,
         status=status,
         symbol=symbol,
         strategy_id=strategy_id,
@@ -80,6 +84,8 @@ async def list_runs(
 async def list_run_details(
     request: Request,
     limit: int = 20,
+    sim_run_id: str | None = None,
+    decision_trace_id: str | None = None,
     status: str | None = None,
     symbol: str | None = None,
     strategy_id: str | None = None,
@@ -89,6 +95,8 @@ async def list_run_details(
     service = _service(request)
     return await service.list_run_details(
         limit=limit,
+        sim_run_id=sim_run_id,
+        decision_trace_id=decision_trace_id,
         status=status,
         symbol=symbol,
         strategy_id=strategy_id,

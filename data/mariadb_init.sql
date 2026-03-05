@@ -824,6 +824,47 @@ CREATE TABLE IF NOT EXISTS audit_config_changes (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS audit_counterfactual_jobs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    job_id VARCHAR(191) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    scenario VARCHAR(64) NOT NULL DEFAULT 'default',
+    request_json JSON NULL,
+    result_json JSON NULL,
+    rows_count INT NOT NULL DEFAULT 0,
+    requested_by VARCHAR(191) NULL,
+    error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_audit_counterfactual_jobs_job_id UNIQUE KEY (job_id)
+);
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'audit_counterfactual_jobs'
+      AND index_name = 'idx_audit_counterfactual_jobs_status'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_audit_counterfactual_jobs_status ON audit_counterfactual_jobs (status)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'audit_counterfactual_jobs'
+      AND index_name = 'idx_audit_counterfactual_jobs_created_at'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_audit_counterfactual_jobs_created_at ON audit_counterfactual_jobs (created_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- =========================================================
 -- Backtest isolated schema and tables
 -- =========================================================

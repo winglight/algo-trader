@@ -48,6 +48,7 @@
   - 可编辑 `symbol / strategy` 覆盖规则（JSON）
   - 可点击流程节点查看节点级输入/输出/状态
   - 可执行“校验当前配置”与“场景试跑”
+  - 场景试跑支持预设：`sim_timeout / p_loss_breach / cooldown_hit / orders_reject`
   - 配置保存后可在 `Feature Flags` 查看最近配置快照
 - `概率仿真`：
   - 支持从持仓/最近交易中选择 `symbol`
@@ -56,12 +57,13 @@
   - 可将 Simulation 模板应用到当前仿真参数
 - `Templates`：
   - 支持安装默认 Simulation 模板
-  - 支持 Simulation 模板的创建、修改、删除
+  - 支持 Simulation 模板的创建、修改、删除、克隆
 - `Sim Runs`：
   - 用于查看最近仿真运行记录、状态、`sim_run_id / exec_plan_id / EV / P(loss)`
-  - 支持按 `status / symbol / strategy / time range` 后端筛选，并查看当前选中运行详情
+  - 支持按 `sim_run_id / decision_trace_id / status / symbol / strategy / time range` 后端筛选，并查看当前选中运行详情
 - `Counterfactual / Dry-Run / Audit`：
   - 优先读取主程序聚合接口 `/sim/analytics/*`
+  - 支持 Counterfactual 作业接口：`/audit/counterfactual/jobs*`
   - 不再只依赖前端临时聚合
 - `Feature Flags`：
   - 支持编辑灰度范围（symbol / strategy / template allowlist 与 rollout percent）
@@ -79,6 +81,10 @@
   - `GET http://127.0.0.1:8000/sim/analytics/counterfactual`
   - `GET http://127.0.0.1:8000/sim/analytics/dry-run`
   - `GET http://127.0.0.1:8000/sim/analytics/audit`
+  - `POST http://127.0.0.1:8000/audit/counterfactual/jobs`
+  - `GET http://127.0.0.1:8000/audit/counterfactual/jobs/{job_id}`
+  - `GET http://127.0.0.1:8000/audit/counterfactual/jobs/{job_id}/result`
+  - `GET http://127.0.0.1:8101/orders?decision_trace_id=...&sim_run_id=...&exec_plan_id=...`
 - 前端：
   - 打开 `/exit-engine`
   - 在 `Templates` 中安装默认模板并编辑保存一套模板

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from collections import Counter, defaultdict
+from inspect import isawaitable
 from typing import Any, Mapping, Sequence
 from urllib import request as urllib_request
 from urllib.parse import urlparse
@@ -41,6 +43,9 @@ from .schemas import (
     AuditIssueResolveResponse,
     AuditIssueBulkResolveResponse,
     AuditEventListResponse,
+    AuditCounterfactualJobCreateRequest,
+    AuditCounterfactualJobSummary,
+    AuditCounterfactualJobResult,
 )
 
 router = APIRouter(tags=["audit"])
@@ -398,6 +403,101 @@ def _map_llm_template(payload: Mapping[str, Any]) -> AuditAiPromptTemplate | Non
         enabled=bool(payload.get("enabled", True)),
         updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or "") or None,
     )
+
+
+def _get_audit_session_factory(request: Request):
+    session_factory = getattr(request.app.state, "audit_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audit database session is unavailable",
+        )
+    return session_factory
+
+
+async def _consume_result_rows(result: Any, *, many: bool) -> list[dict[str, Any]]:
+    if hasattr(result, "mappings"):
+        mapping_result = result.mappings()
+        rows = mapping_result.all() if many else [mapping_result.first()]
+        if isawaitable(rows):
+            rows = await rows
+        if not many:
+            rows = [item for item in rows if item is not None]
+        return [dict(row) for row in rows]
+
+    fetcher = result.fetchall if many else result.fetchone
+    fetched = fetcher()
+    if isawaitable(fetched):
+        fetched = await fetched
+    if not many:
+        fetched = [] if fetched is None else [fetched]
+    if not fetched:
+        return []
+    rows: list[dict[str, Any]] = []
+    for row in fetched:
+        if row is None:
+            continue
+        if isinstance(row, Mapping):
+            rows.append(dict(row))
+            continue
+        if hasattr(row, "_mapping"):
+            rows.append(dict(row._mapping))
+            continue
+        if hasattr(row, "keys") and callable(getattr(row, "keys")):
+            keys = list(row.keys())
+            rows.append({key: row[key] for key in keys})
+            continue
+        rows.append({})
+    return rows
+
+
+async def _db_execute(request: Request, sql: str, parameters: Sequence[Any] | None = None) -> None:
+    session_factory = _get_audit_session_factory(request)
+    async with session_factory() as session:
+        await session.execute(sql, tuple(parameters or ()))
+        await session.commit()
+
+
+async def _db_fetch_all(
+    request: Request, sql: str, parameters: Sequence[Any] | None = None
+) -> list[dict[str, Any]]:
+    session_factory = _get_audit_session_factory(request)
+    async with session_factory() as session:
+        result = await session.execute(sql, tuple(parameters or ()))
+        return await _consume_result_rows(result, many=True)
+
+
+async def _db_fetch_one(
+    request: Request, sql: str, parameters: Sequence[Any] | None = None
+) -> dict[str, Any] | None:
+    rows = await _db_fetch_all(request, sql, parameters)
+    return rows[0] if rows else None
+
+
+async def _ensure_counterfactual_tables(request: Request) -> None:
+    await _db_execute(
+        request,
+        """
+        CREATE TABLE IF NOT EXISTS audit_counterfactual_jobs (
+            job_id VARCHAR(191) PRIMARY KEY,
+            status VARCHAR(32) NOT NULL,
+            scenario VARCHAR(64) NOT NULL,
+            request_json TEXT NULL,
+            result_json TEXT NULL,
+            rows_count INT NOT NULL DEFAULT 0,
+            requested_by VARCHAR(191) NULL,
+            error TEXT NULL,
+            created_at DATETIME NOT NULL,
+            started_at DATETIME NULL,
+            finished_at DATETIME NULL,
+            updated_at DATETIME NOT NULL
+        )
+        """,
+    )
+
+
+def _iso_utc_now() -> str:
+    return datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _map_llm_log(payload: Mapping[str, Any]) -> AuditAiLogEntry | None:
@@ -1599,6 +1699,259 @@ async def run_toolbox_tool(payload: AuditToolRunRequest, request: Request) -> Au
         summary=summary,
         output_lines=output_lines[-400:],
         result=result,
+    )
+
+
+def _load_json_text(value: Any) -> dict[str, Any]:
+    if not value:
+        return {}
+    if isinstance(value, Mapping):
+        return dict(value)
+    text = str(value).strip()
+    if not text:
+        return {}
+    try:
+        decoded = json.loads(text)
+    except Exception:
+        return {}
+    return dict(decoded) if isinstance(decoded, Mapping) else {}
+
+
+def _normalise_counterfactual_job(row: Mapping[str, Any]) -> AuditCounterfactualJobSummary:
+    return AuditCounterfactualJobSummary(
+        job_id=str(row.get("job_id") or ""),
+        status=str(row.get("status") or "unknown"),
+        scenario=str(row.get("scenario") or "default"),
+        created_at=row.get("created_at"),
+        started_at=row.get("started_at"),
+        finished_at=row.get("finished_at"),
+        requested_by=str(row.get("requested_by") or "") or None,
+        rows_count=int(row.get("rows_count") or 0),
+        error=str(row.get("error") or "") or None,
+    )
+
+
+def _build_counterfactual_result_rows(
+    sim_rows: Sequence[Mapping[str, Any]],
+    *,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    symbol_text = (symbol_filter or "").strip().upper()
+    strategy_text = (strategy_filter or "").strip()
+    items: list[dict[str, Any]] = []
+    for row in sim_rows:
+        trade_candidate = _load_json_text(row.get("trade_candidate_json"))
+        summary = _load_json_text(row.get("summary_json"))
+        recommendations = _load_json_text(row.get("recommendations_json"))
+        fallback = recommendations.get("suggested_exec_plan", {})
+        if not isinstance(fallback, Mapping):
+            fallback = {}
+        fallback_node = fallback.get("fallback", {})
+        if not isinstance(fallback_node, Mapping):
+            fallback_node = {}
+        symbol = str(trade_candidate.get("symbol") or "-").strip().upper()
+        strategy_id = str(trade_candidate.get("strategy_id") or "").strip()
+        if symbol_text and symbol != symbol_text:
+            continue
+        if strategy_text and strategy_id != strategy_text:
+            continue
+        items.append(
+            {
+                "id": str(row.get("sim_run_id") or ""),
+                "sim_run_id": str(row.get("sim_run_id") or ""),
+                "decision_trace_id": str(row.get("decision_trace_id") or "-"),
+                "symbol": symbol or "-",
+                "strategy_id": strategy_id or "-",
+                "delta_expected_pnl": summary.get("ev_pnl", summary.get("expected_value")),
+                "delta_expected_slippage": summary.get("expected_slippage"),
+                "delta_fill_prob": summary.get("fill_prob_30s", summary.get("fill_prob")),
+                "delta_p_loss": summary.get("p_loss"),
+                "market_fallback": str(fallback_node.get("order_type") or "").upper() == "MARKET",
+                "created_at": row.get("created_at"),
+            }
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
+def _build_counterfactual_summary(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def _avg(key: str) -> float | None:
+        values: list[float] = []
+        for row in items:
+            value = row.get(key)
+            if value is None:
+                continue
+            try:
+                values.append(float(value))
+            except (TypeError, ValueError):
+                continue
+        return (sum(values) / len(values)) if values else None
+
+    return {
+        "total": len(items),
+        "avg_delta_expected_pnl": _avg("delta_expected_pnl"),
+        "avg_delta_expected_slippage": _avg("delta_expected_slippage"),
+        "avg_delta_fill_prob": _avg("delta_fill_prob"),
+        "avg_delta_p_loss": _avg("delta_p_loss"),
+        "market_fallback_ratio": (
+            sum(1 for row in items if bool(row.get("market_fallback"))) / len(items)
+            if items
+            else None
+        ),
+    }
+
+
+@router.post("/audit/counterfactual/jobs", response_model=AuditCounterfactualJobSummary)
+async def create_counterfactual_job(
+    payload: AuditCounterfactualJobCreateRequest,
+    request: Request,
+) -> AuditCounterfactualJobSummary:
+    await _ensure_counterfactual_tables(request)
+    now = _iso_utc_now()
+    job_id = f"cfj_{uuid.uuid4().hex[:12]}"
+    scenario = (payload.scenario or "default").strip() or "default"
+    requested_by = request.headers.get("x-user-id") or request.headers.get("x-request-id")
+    await _db_execute(
+        request,
+        """
+        INSERT INTO audit_counterfactual_jobs (
+            job_id, status, scenario, request_json, requested_by, created_at, started_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            job_id,
+            "running",
+            scenario,
+            json.dumps(payload.model_dump(mode="json", by_alias=True), ensure_ascii=False),
+            requested_by,
+            now,
+            now,
+            now,
+        ),
+    )
+    try:
+        where_clauses: list[str] = []
+        params: list[Any] = []
+        if payload.from_time is not None:
+            where_clauses.append("r.created_at >= ?")
+            params.append(payload.from_time.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S"))
+        if payload.to_time is not None:
+            where_clauses.append("r.created_at <= ?")
+            params.append(payload.to_time.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S"))
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        raw_rows = await _db_fetch_all(
+            request,
+            f"""
+            SELECT
+                r.sim_run_id,
+                r.decision_trace_id,
+                r.trade_candidate_json,
+                r.created_at,
+                s.summary_json,
+                s.recommendations_json
+            FROM sim_runs r
+            LEFT JOIN sim_results s ON s.sim_run_id = r.sim_run_id
+            {where_sql}
+            ORDER BY r.created_at DESC, r.sim_run_id DESC
+            LIMIT ?
+            """,
+            [*params, max(int(payload.limit or 200) * 3, 200)],
+        )
+        items = _build_counterfactual_result_rows(
+            raw_rows,
+            symbol_filter=payload.symbol,
+            strategy_filter=payload.strategy_id,
+            limit=payload.limit,
+        )
+        summary = _build_counterfactual_summary(items)
+        result_payload = {
+            "summary": summary,
+            "items": items,
+        }
+        await _db_execute(
+            request,
+            """
+            UPDATE audit_counterfactual_jobs
+            SET status = ?, result_json = ?, rows_count = ?, error = NULL, finished_at = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            (
+                "completed",
+                json.dumps(result_payload, ensure_ascii=False, default=str),
+                len(items),
+                now,
+                now,
+                job_id,
+            ),
+        )
+    except Exception as exc:
+        error_text = str(exc)
+        await _db_execute(
+            request,
+            """
+            UPDATE audit_counterfactual_jobs
+            SET status = ?, error = ?, finished_at = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            ("failed", error_text, now, now, job_id),
+        )
+    row = await _db_fetch_one(
+        request,
+        """
+        SELECT job_id, status, scenario, created_at, started_at, finished_at, requested_by, rows_count, error
+        FROM audit_counterfactual_jobs
+        WHERE job_id = ?
+        """,
+        (job_id,),
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Counterfactual job not found after creation")
+    return _normalise_counterfactual_job(row)
+
+
+@router.get("/audit/counterfactual/jobs/{job_id}", response_model=AuditCounterfactualJobSummary)
+async def get_counterfactual_job(job_id: str, request: Request) -> AuditCounterfactualJobSummary:
+    await _ensure_counterfactual_tables(request)
+    row = await _db_fetch_one(
+        request,
+        """
+        SELECT job_id, status, scenario, created_at, started_at, finished_at, requested_by, rows_count, error
+        FROM audit_counterfactual_jobs
+        WHERE job_id = ?
+        """,
+        (job_id,),
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Counterfactual job not found")
+    return _normalise_counterfactual_job(row)
+
+
+@router.get("/audit/counterfactual/jobs/{job_id}/result", response_model=AuditCounterfactualJobResult)
+async def get_counterfactual_job_result(job_id: str, request: Request) -> AuditCounterfactualJobResult:
+    await _ensure_counterfactual_tables(request)
+    row = await _db_fetch_one(
+        request,
+        """
+        SELECT
+            job_id, status, scenario, created_at, started_at, finished_at,
+            requested_by, rows_count, error, result_json
+        FROM audit_counterfactual_jobs
+        WHERE job_id = ?
+        """,
+        (job_id,),
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Counterfactual job not found")
+    payload = _load_json_text(row.get("result_json"))
+    items = payload.get("items")
+    summary = payload.get("summary")
+    return AuditCounterfactualJobResult(
+        job=_normalise_counterfactual_job(row),
+        summary=dict(summary) if isinstance(summary, Mapping) else {},
+        items=[dict(item) for item in items if isinstance(item, Mapping)] if isinstance(items, list) else [],
     )
 
 

@@ -111,6 +111,7 @@
 - 完成任一开发里程碑后必须更新《开发计划》首部的进度表，记录状态变更与关键备注。
 - 相关模块的详细说明（如日志模块）需在 `docs/` 下维护专题文档，并在本规范中保留引用。
 - 如规范有新增或调整，需同步更新本文件并在提交说明中强调。
+- Exit & Simulation Workspace 的阶段任务跟踪见 `docs/exit_sim_workspace_12_tasks.md`。
 
 ## 9.1 Simulation Service（Phase 0 / 1）补充约定
 - 新增 `Simulation Service` 作为独立后端服务，默认端口 `8111`，应用工厂入口为 `src.sim_service.application:create_app`。
@@ -118,11 +119,14 @@
   - `GET /healthz`
   - `GET /readyz`
   - `POST /sim/estimate`
-  - `GET /sim/runs`（支持 `limit/status/symbol/strategy_id/created_from/created_to`）
-  - `GET /sim/runs/detailed`（支持 `limit/status/symbol/strategy_id/created_from/created_to`）
+  - `GET /sim/runs`（支持 `limit/sim_run_id/decision_trace_id/status/symbol/strategy_id/created_from/created_to`）
+  - `GET /sim/runs/detailed`（支持 `limit/sim_run_id/decision_trace_id/status/symbol/strategy_id/created_from/created_to`）
   - `GET /sim/analytics/counterfactual`
   - `GET /sim/analytics/dry-run`
   - `GET /sim/analytics/audit`
+  - `POST /audit/counterfactual/jobs`
+  - `GET /audit/counterfactual/jobs/{job_id}`
+  - `GET /audit/counterfactual/jobs/{job_id}/result`
   - `POST /sim/runs`
   - `GET /sim/runs/{sim_run_id}`
   - `GET /sim/runs/{sim_run_id}/result`
@@ -157,6 +161,7 @@
   - `quantity`
   - `strategy_id`
   - `reason`
+  - 可选 `scenario_preset`（`sim_timeout/p_loss_breach/cooldown_hit/orders_reject`）
   - 可选 `mark_price`、`entry_price`
 - `POST /config/order-flow/dry-run` 返回：
   - `highlighted_stage`
@@ -185,12 +190,19 @@
   - `Dry-Run 对比`
 - 当前前端支持：
   - 在 `Templates` 中对 Simulation 模板进行安装默认模板、编辑、保存、删除
+  - 在 `Templates` 中支持“克隆当前模板后再编辑”
   - 在 `Order Flow Studio` 中执行配置校验与场景试跑
   - 在 `Order Flow Studio` 中点击节点并编辑该节点“全量参数 JSON”，可直接回写配置中心
   - 在 `Sim Runs` 中查看最近运行的 `sim_run_id / exec_plan_id / EV / P(loss)`
   - 在 `Sim Runs` 中按 `status / symbol / strategy / time range` 进行后端筛选，并查看当前选中运行的详情
   - 在 `概率仿真` 中显示 `Market Price` 数据来源（`market_data.ticker` / `account.position_mark_price`）及更新时间
+  - 在 `Counterfactual` 中创建作业并读取 `/audit/counterfactual/jobs*` 结果
+  - 在 `Dry-Run` 中展示 `would_accelerate_exit` 与解释文案
   - `Counterfactual / Dry-Run / Audit` 优先使用主程序 `/sim/analytics/*` 的后端聚合结果，而不是只在前端临时拼装
+
+### Orders（Phase 2 显式字段）
+- `GET /orders` 支持按 `decision_trace_id`、`sim_run_id`、`exec_plan_id` 过滤。
+- 以上字段在 orders 表中为独立列，不依赖 `raw_payload` 解析。
 
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。

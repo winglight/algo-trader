@@ -146,6 +146,9 @@ def _combine_status_filters(request: Request, initial: List[OrderStatus]) -> Lis
 async def list_orders(
     request: Request,
     symbol: str | None = Query(None, description="Filter by symbol"),
+    decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
+    sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
+    exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
     status: List[OrderStatus] = Query(default_factory=list, description="Filter by status"),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
     metrics_owner_id: str | None = Query(
@@ -178,6 +181,9 @@ async def list_orders(
         symbol=symbol,
         statuses=statuses or None,
         strategy=strategy,
+        decision_trace_id=decision_trace_id,
+        sim_run_id=sim_run_id,
+        exec_plan_id=exec_plan_id,
         metrics_owner_id=metrics_owner_id,
         order_source=order_source,
         rule_id=rule_id,
