@@ -34,3 +34,9 @@ async def test_check_bar_stream_health_skips_heavy_recovery_when_stream_active()
 
     assert called is False
 
+
+def test_candle_symbol_alias_matching_accepts_futures_contract_symbol() -> None:
+    strategy = CandleSubscriptionStrategy(name="AliasCheck", symbol="MYM", interval="5m")
+    assert strategy._accept_tick({"symbol": "MYMZ6"}) is True
+    assert strategy._accept_tick({"symbol": "FUT:MYMZ6"}) is True
+    assert strategy._accept_tick({"symbol": "MNQZ6"}) is False
