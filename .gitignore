@@ -248,7 +248,7 @@ docker/tmp/
 .claude
 data/*.json
 
-public/middle/data/
+public/
 reports/*
 !reports/index.html
 !reports/manifest.json
