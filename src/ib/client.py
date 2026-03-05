@@ -1,5 +1,6 @@
 """Client abstraction built on top of :mod:`ib_async`."""
 
+import atexit
 import asyncio
 import copy
 import inspect
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import random
+import weakref
 from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
@@ -188,6 +190,8 @@ class IBAsyncClient:
         ] = []
         self._pending_reconnect_reason: str | None = None
         self._connected_host: str | None = None
+        self._atexit_cleanup = self._build_atexit_cleanup()
+        atexit.register(self._atexit_cleanup)
 
     @staticmethod
     def _call_async_with_timeout(
@@ -296,6 +300,47 @@ class IBAsyncClient:
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception("IB connection state listener failed")
 
+    def _build_atexit_cleanup(self) -> Callable[[], None]:
+        client_ref = weakref.ref(self)
+
+        def _cleanup() -> None:
+            client = client_ref()
+            if client is None:
+                return
+            client._disconnect_sync_best_effort("process_exit")
+
+        return _cleanup
+
+    def _disconnect_sync_best_effort(self, reason: str | None = None) -> None:
+        ib = self._ib
+        if ib is None:
+            return
+        self._ib = None
+        self._connected.clear()
+        self._connected_since = None
+        self._connected_host = None
+        with suppress(Exception):
+            self._notify_connection_state("disconnected", reconnect_reason=reason)
+        with suppress(Exception):
+            self._remove_order_listeners(ib)
+        with suppress(Exception):
+            self._remove_core_listeners(ib)
+        with suppress(Exception):
+            ib.disconnect()
+        self._loop = None
+
+    async def _release_conflicting_client_id(self, client_id: int) -> bool:
+        released = False
+        if self._reconnect_task is not None and not self._reconnect_task.done():
+            self._reconnect_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._reconnect_task
+        if self._ib is not None:
+            released = True
+            await self.disconnect(reason=f"client_id_conflict:{client_id}")
+            await asyncio.sleep(0.2)
+        return released
+
     async def connect(self) -> None:
         """Connect to the configured IB gateway."""
 
@@ -311,12 +356,20 @@ class IBAsyncClient:
             )
             candidate_queue: deque[int] = deque()
             seen_ids: set[int] = set()
+            conflict_release_attempted: set[int] = set()
 
             def enqueue(candidate: int) -> bool:
                 if candidate < 0 or candidate in seen_ids:
                     return False
                 seen_ids.add(candidate)
                 candidate_queue.append(candidate)
+                return True
+
+            def enqueue_front(candidate: int) -> bool:
+                if candidate < 0 or candidate in seen_ids:
+                    return False
+                seen_ids.add(candidate)
+                candidate_queue.appendleft(candidate)
                 return True
 
             enqueue(base_client_id)
@@ -382,7 +435,26 @@ class IBAsyncClient:
 
                         if self._should_retry_with_client_id_fallback(error_records, exc):
                             client_id_conflicted = True
-                            if candidate_queue:
+                            released = False
+                            if client_id not in conflict_release_attempted:
+                                conflict_release_attempted.add(client_id)
+                                released = await self._release_conflicting_client_id(client_id)
+                                if released:
+                                    enqueue_front(client_id)
+                            fallback_client_id = client_id + 1
+                            fallback_enqueued = enqueue(fallback_client_id)
+                            if released:
+                                LOGGER.warning(
+                                    "IB client id %s conflict detected; released previous local connection and retrying same id",
+                                    client_id,
+                                )
+                            elif fallback_enqueued:
+                                LOGGER.warning(
+                                    "IB client id %s appears to be in use; retrying fallback client id %s",
+                                    client_id,
+                                    fallback_client_id,
+                                )
+                            elif candidate_queue:
                                 LOGGER.warning(
                                     "IB client id %s appears to be in use; retrying with alternative client id %s",
                                     client_id,
@@ -453,9 +525,9 @@ class IBAsyncClient:
 
         ib: IB | None = None
         async with self._connect_lock:
-            if self._connected.is_set():
-                ib = self._ib
-                self._ib = None
+            ib = self._ib
+            self._ib = None
+            if self._connected.is_set() or ib is not None:
                 self._connected.clear()
                 self._connected_since = None
                 self._connected_host = None
