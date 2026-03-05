@@ -2115,7 +2115,39 @@ def create_app(
                 except Exception:
                     instance = None
                 if instance is not None:
-                    return build_service_url(instance)
+                    resolved = build_service_url(instance)
+                    normalized_resolved = normalize_service_url(resolved) or resolved
+                    fallback_map = {
+                        "account": settings.account_service_url,
+                        "orders": settings.orders_service_url,
+                        "market-data": settings.market_data_service_url,
+                        "risk": settings.risk_service_url,
+                        "simulation": settings.simulation_service_url,
+                        "strategy": settings.strategy_service_url,
+                        "ai-model-ops": settings.ai_model_ops_service_url,
+                        "news-service": settings.news_service_url,
+                        "audit": settings.audit_service_url,
+                    }
+                    fallback = fallback_map.get(name)
+                    normalized_fallback = normalize_service_url(fallback) or fallback
+
+                    def _is_localhost_url(value: str | None) -> bool:
+                        if not value:
+                            return False
+                        text = value.strip().lower()
+                        return (
+                            text.startswith("http://127.0.0.1")
+                            or text.startswith("https://127.0.0.1")
+                            or text.startswith("http://localhost")
+                            or text.startswith("https://localhost")
+                        )
+
+                    if _is_localhost_url(normalized_resolved):
+                        if not _is_localhost_url(normalized_fallback):
+                            return normalized_fallback
+                        if name == "simulation":
+                            return "http://simulation-service:8111"
+                    return normalized_resolved
                 if attempts > 0 and attempt >= attempts:
                     return None
                 await asyncio.sleep(delay)
@@ -2291,25 +2323,35 @@ def create_app(
         async def _resolve_simulation_base_url() -> str | None:
             return await _resolve_discovered_service_url("simulation")
 
-        if simulation_client is None and settings.simulation_service_url:
-            simulation_client = SimulationServiceClient(
-                settings.simulation_service_url,
-                timeout=settings.simulation_request_timeout,
-                base_url_resolver=_resolve_simulation_base_url
-                if simulation_resolver_available
-                else None,
-            )
-            resources.simulation_client = simulation_client
+        configured_simulation_url = (
+            settings.simulation_service_url.rstrip("/")
+            if settings.simulation_service_url
+            else ""
+        )
+        normalized_simulation_url = configured_simulation_url.lower()
+        if normalized_simulation_url.startswith("http://127.0.0.1") or normalized_simulation_url.startswith(
+            "http://localhost"
+        ) or normalized_simulation_url.startswith("https://127.0.0.1") or normalized_simulation_url.startswith(
+            "https://localhost"
+        ):
+            configured_simulation_url = "http://simulation-service:8111"
+
+        if simulation_client is None:
+            if configured_simulation_url or simulation_resolver_available:
+                simulation_client = SimulationServiceClient(
+                    configured_simulation_url,
+                    timeout=settings.simulation_request_timeout,
+                    base_url_resolver=_resolve_simulation_base_url
+                    if simulation_resolver_available
+                    else None,
+                )
+                resources.simulation_client = simulation_client
         elif simulation_client is not None:
             if simulation_resolver_available and hasattr(
                 simulation_client, "set_base_url_resolver"
             ):
                 simulation_client.set_base_url_resolver(_resolve_simulation_base_url)
-            target_url = (
-                settings.simulation_service_url.rstrip("/")
-                if settings.simulation_service_url
-                else None
-            )
+            target_url = configured_simulation_url or None
             current_url = getattr(simulation_client, "_base_url", None)
             if target_url and current_url and target_url != current_url:
                 _close_async_client(simulation_client)

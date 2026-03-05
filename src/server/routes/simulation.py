@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from src.server.risk import RiskServiceClient
 from src.server.security import AuthenticatedUser, get_current_user
@@ -106,7 +106,7 @@ async def list_runs(
     limit: int = 20,
     sim_run_id: str | None = None,
     decision_trace_id: str | None = None,
-    status: str | None = None,
+    run_status: str | None = Query(default=None, alias="status"),
     symbol: str | None = None,
     strategy_id: str | None = None,
     created_from: str | None = None,
@@ -119,7 +119,7 @@ async def list_runs(
             limit=limit,
             sim_run_id=sim_run_id,
             decision_trace_id=decision_trace_id,
-            status=status,
+            status=run_status,
             symbol=symbol,
             strategy_id=strategy_id,
             created_from=created_from,
@@ -144,7 +144,7 @@ async def list_run_details(
     limit: int = 20,
     sim_run_id: str | None = None,
     decision_trace_id: str | None = None,
-    status: str | None = None,
+    run_status: str | None = Query(default=None, alias="status"),
     symbol: str | None = None,
     strategy_id: str | None = None,
     created_from: str | None = None,
@@ -157,7 +157,7 @@ async def list_run_details(
             limit=limit,
             sim_run_id=sim_run_id,
             decision_trace_id=decision_trace_id,
-            status=status,
+            status=run_status,
             symbol=symbol,
             strategy_id=strategy_id,
             created_from=created_from,

@@ -363,7 +363,9 @@ class SimulationServiceClient:
                 headers=request_headers or None,
             )
         except httpx.RequestError as exc:
-            raise SimulationServiceUnavailable("Simulation service request failed") from exc
+            raise SimulationServiceUnavailable(
+                f"Simulation service request failed: base_url={self._base_url} path={path} error={exc}"
+            ) from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
