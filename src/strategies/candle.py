@@ -40,6 +40,7 @@ from src.data_layer import (
 )
 from src.common.market_data.history import HistoryReplayConfig
 from src.common.market_data.history_chunks import load_history_with_backoff
+from src.common.symbols import build_symbol_aliases
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
@@ -302,6 +303,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _inactivity_recovery_next_attempt: float = field(default=0.0, init=False, repr=False)
     _inactivity_recovery_backoff: float = field(default=30.0, init=False, repr=False)
     _suppress_order_queue: bool = field(default=False, init=False, repr=False)
+    _symbol_aliases: set[str] = field(default_factory=set, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -374,6 +376,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         super().__post_init__()
         if self.symbol:
             self.symbol = self.symbol.upper()
+        self._symbol_aliases = set(build_symbol_aliases(self.symbol))
         
         # Normalize self.interval first
         interval_hint = (
@@ -1205,9 +1208,20 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _accept_tick(self, tick: Mapping[str, Any]) -> bool:
         symbol = str(tick.get("symbol", "")).strip().upper()
-        if symbol and symbol != (self.symbol or "").upper():
+        if symbol and not self._matches_symbol(symbol):
             return False
         return True
+
+    # ------------------------------------------------------------------
+    def _matches_symbol(self, symbol: str | None) -> bool:
+        strategy_symbol = (self.symbol or "").strip().upper()
+        if not strategy_symbol:
+            return True
+        incoming_aliases = set(build_symbol_aliases(symbol))
+        if not incoming_aliases:
+            return False
+        aliases = self._symbol_aliases or set(build_symbol_aliases(strategy_symbol))
+        return not aliases.isdisjoint(incoming_aliases)
 
     # ------------------------------------------------------------------
     async def _process_tick(self, tick: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
@@ -2489,7 +2503,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             if not candle:
                                 continue
                             symbol = str(candle.get("symbol") or "").upper()
-                            if symbol and symbol != self.symbol:
+                            if symbol and not self._matches_symbol(symbol):
                                 continue
                             normalised = self._normalise_candle(
                                 candle, is_closed=True, interval_label=interval
@@ -2702,7 +2716,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         symbol_hint: str | None = None,
     ) -> None:
         symbol = (payload.get("symbol") or symbol_hint or "").upper()
-        if symbol and symbol != self.symbol:
+        if symbol and not self._matches_symbol(symbol):
             try:
                 self._telemetry_log(
                     "Incoming bar symbol mismatch; skipping",
