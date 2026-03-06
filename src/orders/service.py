@@ -894,7 +894,45 @@ class OrderExecutionService:
             return
         self._exec_match_cache.pop(exec_id, None)
 
-    async def _enforce_global_risk_gate(self) -> None:
+    @staticmethod
+    def _boolish(value: Any) -> bool | None:
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return None
+        text = str(value).strip().lower()
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off"}:
+            return False
+        return None
+
+    def _is_reduce_only_submission(self, submission: OrderSubmission | None) -> bool:
+        if submission is None:
+            return False
+        raw_payload = submission.raw_payload
+        if not isinstance(raw_payload, Mapping):
+            return False
+        containers: list[Mapping[str, Any]] = [raw_payload]
+        metadata = raw_payload.get("metadata")
+        if isinstance(metadata, Mapping):
+            containers.append(metadata)
+        for container in containers:
+            close_flag = self._boolish(container.get("close_position"))
+            if close_flag is not None:
+                return close_flag
+            reduce_flag = self._boolish(
+                container.get("reduce_only")
+                if "reduce_only" in container
+                else container.get("reduceOnly")
+            )
+            if reduce_flag is not None:
+                return reduce_flag
+        return False
+
+    async def _enforce_global_risk_gate(self, submission: OrderSubmission | None = None) -> None:
+        if self._is_reduce_only_submission(submission):
+            return
         manager = getattr(self, "_redis_manager", None)
         if manager is None:
             return
@@ -1131,7 +1169,7 @@ class OrderExecutionService:
         """Submit an order to IBKR and persist the initial record."""
 
         # Global risk gate check from Redis
-        await self._enforce_global_risk_gate()
+        await self._enforce_global_risk_gate(submission)
 
         try:
             quantity = float(submission.quantity)
