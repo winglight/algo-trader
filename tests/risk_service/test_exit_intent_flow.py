@@ -200,3 +200,32 @@ async def test_upsert_strategy_exit_rule_disables_other_enabled_rules_for_same_s
     second_rule = next(rule for rule in rules if rule.id == second.id)
     assert first_rule.enabled is False
     assert second_rule.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_upsert_strategy_managed_exit_rule_does_not_disable_template_managed_rule() -> None:
+    service = RiskService(RiskServiceSettings())
+    template_rule = await service.upsert_rule(
+        RiskRule(
+            id="13",
+            symbol="M2K",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"template_id":"12","exit_mode":"fixed_rr"}',
+        )
+    )
+    strategy_rule = await service.upsert_rule(
+        RiskRule(
+            id="1:M2K:fixed-exit",
+            symbol="M2K",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"strategy_id":"1","strategy_name":"Dom1","metrics_owner_id":"1","exit_mode":"fixed_rr"}',
+        )
+    )
+
+    rules = await service.list_rules()
+    template_stored = next(rule for rule in rules if rule.id == template_rule.id)
+    strategy_stored = next(rule for rule in rules if rule.id == strategy_rule.id)
+    assert template_stored.enabled is True
+    assert strategy_stored.enabled is True
