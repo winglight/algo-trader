@@ -222,6 +222,68 @@ async def _compose_restart_action(*, timeout: float) -> dict[str, object]:
     }
 
 
+async def _restart_runtime_via_docker_api(settings, *, timeout: float) -> dict[str, object]:
+    steps: list[dict[str, object]] = []
+    ib_container = settings.ib_gateway_docker_container or "ib-gateway"
+    if ib_container:
+        ib_host = _normalize_docker_host(settings.ib_gateway_docker_host)
+        result = await _docker_container_action(
+            host=ib_host, container_id=ib_container, action="restart", timeout=timeout
+        )
+        result["step"] = "ib-gateway"
+        steps.append(result)
+
+    for service in settings.managed_services:
+        if service.name == "api":
+            continue
+        if not service.docker_container:
+            continue
+        host = _normalize_docker_host(service.docker_host)
+        result = await _docker_container_action(
+            host=host,
+            container_id=service.docker_container,
+            action="restart",
+            timeout=timeout,
+        )
+        result["step"] = service.name
+        steps.append(result)
+
+    app_service = next(
+        (service for service in settings.managed_services if service.name == "api"),
+        None,
+    )
+    if app_service and app_service.docker_container:
+        host = _normalize_docker_host(app_service.docker_host)
+        result = await _docker_container_action(
+            host=host,
+            container_id=app_service.docker_container,
+            action="restart",
+            timeout=timeout,
+        )
+        result["step"] = "api"
+        steps.append(result)
+
+    succeeded = all(step.get("succeeded") for step in steps) if steps else False
+    failed_steps = [
+        str(step.get("step"))
+        for step in steps
+        if not step.get("succeeded") and step.get("step")
+    ]
+    detail = (
+        "已通过 Docker API 重启系统容器"
+        if succeeded
+        else f"Docker API 重启失败：{', '.join(failed_steps) if failed_steps else '未知步骤'}"
+    )
+    return {
+        "container": "runtime",
+        "action": "restart",
+        "succeeded": succeeded,
+        "status_code": 200 if succeeded else 503,
+        "detail": detail,
+        "steps": steps,
+    }
+
+
 async def _probe_tcp(host: str, port: int, timeout: float) -> bool:
     if not host or port <= 0:
         return False
@@ -676,7 +738,20 @@ async def restart_ib_gateway(request: Request) -> dict[str, object]:
 async def restart_runtime(request: Request) -> dict[str, object]:
     settings = request.app.state.settings
     timeout = max(float(getattr(settings, "service_restart_timeout", 5.0)), 60.0)
-    return await _compose_restart_action(timeout=timeout)
+    result = await _compose_restart_action(timeout=timeout)
+    if result.get("succeeded"):
+        return result
+    if result.get("status_code") == 127:
+        fallback = await _restart_runtime_via_docker_api(settings, timeout=timeout)
+        detail = str(result.get("detail") or "").strip()
+        fallback_detail = str(fallback.get("detail") or "").strip()
+        fallback["detail"] = (
+            f"{detail}；已自动切换为 Docker API 方式：{fallback_detail}"
+            if detail
+            else fallback_detail
+        )
+        return fallback
+    return result
 
 
 @router.post("/runtime/shutdown", summary="Shutdown runtime containers")
