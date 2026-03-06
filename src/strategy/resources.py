@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import copy
 import inspect
-import json
 import logging
 import re
 import time
@@ -6647,8 +6646,8 @@ class StrategyServiceResources:
                                 )
                         _emit_telemetry(
                             "DOM service declined refresh request",
-                            level="WARN" if dom_refresh_success else "ERROR",
-                            tone="warning" if dom_refresh_success else "negative",
+                            level="INFO" if dom_refresh_success else "ERROR",
+                            tone="neutral" if dom_refresh_success else "negative",
                             cause_code=(
                                 "strategy/dom_refresh_rejected"
                                 if dom_refresh_success

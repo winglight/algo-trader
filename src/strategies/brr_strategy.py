@@ -116,13 +116,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.entry_timeframe = "1m"
         self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
         self.intervals = [self._entry_interval, self._trend_interval]
-        
         super().__post_init__()
-
-    def _bar_inactivity_threshold_seconds(self) -> float:
-        return max(super()._bar_inactivity_threshold_seconds(), 300.0)
         self._refresh_interval_state()
-        
+
         self.default_quantity = max(1, int(self.default_quantity))
         self.entry_timeframe = (self.entry_timeframe or "1m").lower()
         if self.entry_timeframe not in {"1m", "5m"}:
@@ -150,6 +146,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.file_path = "src/strategies/brr_strategy.py"
         self._setup_state()
         self._register_parameters()
+
+    def _bar_inactivity_threshold_seconds(self) -> float:
+        return max(super()._bar_inactivity_threshold_seconds(), 300.0)
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         applied = super().apply_parameter_updates(updates)
@@ -524,6 +523,14 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if normalized is None:
             return
         entry_interval, trend_interval = self._resolve_mode_intervals()
+        if entry_interval not in self._history:
+            self._history[entry_interval] = deque(maxlen=1200)
+        if trend_interval not in self._history:
+            self._history[trend_interval] = deque(maxlen=400)
+        if trend_interval not in self._trend_trackers:
+            self._trend_trackers[trend_interval] = {period: EmaTracker(period) for period in (21, 50)}
+        if trend_interval not in self._trend_bias:
+            self._trend_bias[trend_interval] = None
         interval = normalize_interval_token(normalized.get("interval")) or entry_interval
         if interval == entry_interval:
             self._history[entry_interval].append(normalized)
