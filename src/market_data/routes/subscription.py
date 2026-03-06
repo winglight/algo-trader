@@ -954,19 +954,31 @@ async def get_latest_bar(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
-    if subscription_id and not symbol:
-        snapshot = await _locate_snapshot(service, subscription_id=subscription_id)
-        if snapshot is None:
+    if subscription_id:
+        try:
+            latest = await service.get_latest_bar(
+                subscription_id,
+                force_refresh=force_refresh,
+            )
+        except RealTimeDataUnavailableError as exc:
+            if exc.reason == "subscription_missing":
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Subscription not found",
+                ) from exc
+            detail: dict[str, Any] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
+            ) from exc
+        if latest is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subscription not found",
+                detail="No bar data available for subscription",
             )
-        config = snapshot.config
-        symbol = config.symbol
-        sec_type = sec_type or config.sec_type
-        exchange = exchange or config.exchange
-        currency = currency or config.currency
-        local_symbol = local_symbol or config.local_symbol
+        return dict(latest)
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
         _resolve_symbol_params(
             subscription_id=subscription_id,
@@ -1023,19 +1035,32 @@ async def get_latest_ticker(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
-    if subscription_id and not symbol:
-        snapshot = await _locate_snapshot(service, subscription_id=subscription_id)
-        if snapshot is None:
+    if subscription_id:
+        try:
+            latest = await service.get_latest_price(
+                subscription_id,
+                force_refresh=True,
+                snapshot=snapshot,
+            )
+        except RealTimeDataUnavailableError as exc:
+            if exc.reason == "subscription_missing":
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Subscription not found",
+                ) from exc
+            detail: dict[str, Any] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
+            ) from exc
+        if latest is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subscription not found",
+                detail="No ticker data available for subscription",
             )
-        config = snapshot.config
-        symbol = config.symbol
-        sec_type = sec_type or config.sec_type
-        exchange = exchange or config.exchange
-        currency = currency or config.currency
-        local_symbol = local_symbol or config.local_symbol
+        return dict(latest)
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
         _resolve_symbol_params(
             subscription_id=subscription_id,
@@ -1094,19 +1119,52 @@ async def get_latest_dom(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
-    if subscription_id and not symbol:
-        snapshot = await _locate_snapshot(service, subscription_id=subscription_id)
-        if snapshot is None:
+    if subscription_id:
+        try:
+            latest = await service.get_latest_dom(
+                subscription_id,
+                force_refresh=ensure_snapshot,
+                depth_rows=depth_rows,
+            )
+        except RealTimeDataUnavailableError as exc:
+            if exc.reason == "subscription_missing":
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Subscription not found",
+                ) from exc
+            detail: dict[str, Any] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
+            ) from exc
+        except asyncio.CancelledError as exc:
+            LOGGER.warning(
+                "DOM latest lookup cancelled for subscription_id=%s",
+                subscription_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="DOM snapshot request interrupted, please retry",
+            ) from exc
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as exc:
+            LOGGER.exception(
+                "Unexpected base exception during DOM lookup: subscription_id=%s",
+                subscription_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Market data service temporarily unavailable",
+            ) from exc
+        if latest is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subscription not found",
+                detail="No DOM data available for subscription",
             )
-        config = snapshot.config
-        symbol = config.symbol
-        sec_type = sec_type or config.sec_type
-        exchange = exchange or config.exchange
-        currency = currency or config.currency
-        local_symbol = local_symbol or config.local_symbol
+        return dict(latest)
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
         _resolve_symbol_params(
             subscription_id=subscription_id,
