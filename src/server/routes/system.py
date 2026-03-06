@@ -224,14 +224,6 @@ async def _compose_restart_action(*, timeout: float) -> dict[str, object]:
 
 async def _restart_runtime_via_docker_api(settings, *, timeout: float) -> dict[str, object]:
     steps: list[dict[str, object]] = []
-    ib_container = settings.ib_gateway_docker_container or "ib-gateway"
-    if ib_container:
-        ib_host = _normalize_docker_host(settings.ib_gateway_docker_host)
-        result = await _docker_container_action(
-            host=ib_host, container_id=ib_container, action="restart", timeout=timeout
-        )
-        result["step"] = "ib-gateway"
-        steps.append(result)
 
     for service in settings.managed_services:
         if service.name == "api":
@@ -270,7 +262,7 @@ async def _restart_runtime_via_docker_api(settings, *, timeout: float) -> dict[s
         if not step.get("succeeded") and step.get("step")
     ]
     detail = (
-        "已通过 Docker API 重启系统容器"
+        "已通过 Docker API 重启系统容器（不含 IB Gateway）"
         if succeeded
         else f"Docker API 重启失败：{', '.join(failed_steps) if failed_steps else '未知步骤'}"
     )
