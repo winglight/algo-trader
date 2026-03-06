@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -22,6 +23,43 @@ __all__ = ["SimulationRepository"]
 
 class SimulationRepository(BaseRepository):
     """Persist simulation runs, results, templates, and execution plans."""
+
+    def __init__(self, session_factory, retry_policy=None) -> None:
+        super().__init__(session_factory, retry_policy)
+        self._table_columns: dict[str, set[str]] = {}
+        self._columns_lock = asyncio.Lock()
+
+    async def ensure_compat_schema(self) -> None:
+        run_columns = await self._get_table_columns("sim_runs")
+        run_alters: list[str] = []
+        if "decision_trace_id" not in run_columns:
+            run_alters.append("ALTER TABLE sim_runs ADD COLUMN decision_trace_id VARCHAR(191) NULL")
+        if "exec_plan_id" not in run_columns:
+            run_alters.append("ALTER TABLE sim_runs ADD COLUMN exec_plan_id VARCHAR(191) NULL")
+        if "updated_at" not in run_columns:
+            run_alters.append("ALTER TABLE sim_runs ADD COLUMN updated_at DATETIME NULL")
+        for sql in run_alters:
+            try:
+                await self.execute(sql)
+            except Exception:
+                pass
+
+        template_columns = await self._get_table_columns("sim_templates")
+        template_alters: list[str] = []
+        if "config_json" not in template_columns:
+            template_alters.append("ALTER TABLE sim_templates ADD COLUMN config_json JSON NULL")
+        if "updated_at" not in template_columns:
+            template_alters.append("ALTER TABLE sim_templates ADD COLUMN updated_at DATETIME NULL")
+        for sql in template_alters:
+            try:
+                await self.execute(sql)
+            except Exception:
+                pass
+
+        self._table_columns.pop("sim_runs", None)
+        self._table_columns.pop("sim_templates", None)
+        await self._get_table_columns("sim_runs")
+        await self._get_table_columns("sim_templates")
 
     async def create_completed_run(
         self,
@@ -144,9 +182,11 @@ class SimulationRepository(BaseRepository):
             )
 
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
+        columns = await self._get_table_columns("sim_runs")
+        updated_expr = "updated_at" if "updated_at" in columns else "created_at"
         row = await self.fetch_one(
-            """
-            SELECT sim_run_id, status, created_at, updated_at
+            f"""
+            SELECT sim_run_id, status, created_at, {updated_expr} AS updated_at
             FROM sim_runs
             WHERE sim_run_id = ?
             """,
@@ -174,7 +214,9 @@ class SimulationRepository(BaseRepository):
         created_to: str | None = None,
     ) -> list[SimRunStatusResponse]:
         bounded_limit = max(1, min(int(limit or 20), 100))
+        columns = await self._get_table_columns("sim_runs")
         where_sql, params = self._build_run_filters(
+            sim_runs_columns=columns,
             sim_run_id=sim_run_id,
             decision_trace_id=decision_trace_id,
             status=status,
@@ -183,9 +225,10 @@ class SimulationRepository(BaseRepository):
             created_from=created_from,
             created_to=created_to,
         )
+        updated_expr = "updated_at" if "updated_at" in columns else "created_at"
         rows = await self.fetch_all(
             f"""
-            SELECT sim_run_id, status, created_at, updated_at
+            SELECT sim_run_id, status, created_at, {updated_expr} AS updated_at
             FROM sim_runs r
             {where_sql}
             ORDER BY created_at DESC, sim_run_id DESC
@@ -256,7 +299,9 @@ class SimulationRepository(BaseRepository):
         created_to: str | None = None,
     ) -> list[SimRunDetailResponse]:
         bounded_limit = max(1, min(int(limit or 20), 100))
+        run_columns = await self._get_table_columns("sim_runs")
         where_sql, params = self._build_run_filters(
+            sim_runs_columns=run_columns,
             sim_run_id=sim_run_id,
             decision_trace_id=decision_trace_id,
             status=status,
@@ -265,16 +310,28 @@ class SimulationRepository(BaseRepository):
             created_from=created_from,
             created_to=created_to,
         )
+        decision_trace_expr = (
+            "r.decision_trace_id"
+            if "decision_trace_id" in run_columns
+            else "NULL AS decision_trace_id"
+        )
+        exec_plan_expr = "r.exec_plan_id" if "exec_plan_id" in run_columns else "NULL AS exec_plan_id"
+        trade_candidate_expr = (
+            "r.trade_candidate_json"
+            if "trade_candidate_json" in run_columns
+            else "NULL AS trade_candidate_json"
+        )
+        updated_expr = "r.updated_at" if "updated_at" in run_columns else "r.created_at AS updated_at"
         rows = await self.fetch_all(
             f"""
             SELECT
                 r.sim_run_id,
                 r.status,
-                r.decision_trace_id,
-                r.exec_plan_id,
-                r.trade_candidate_json,
+                {decision_trace_expr},
+                {exec_plan_expr},
+                {trade_candidate_expr},
                 r.created_at,
-                r.updated_at,
+                {updated_expr},
                 s.summary_json,
                 s.recommendations_json,
                 s.diagnostics_json
@@ -349,11 +406,16 @@ class SimulationRepository(BaseRepository):
         )
 
     async def list_templates(self) -> list[SimTemplatePayload]:
+        columns = await self._get_table_columns("sim_templates")
+        config_expr = (
+            "config_json" if "config_json" in columns else "NULL AS config_json"
+        )
+        order_by = "updated_at DESC, template_id DESC" if "updated_at" in columns else "template_id DESC"
         rows = await self.fetch_all(
-            """
-            SELECT template_id, name, enabled, config_json
+            f"""
+            SELECT template_id, name, enabled, {config_expr}
             FROM sim_templates
-            ORDER BY updated_at DESC, template_id DESC
+            ORDER BY {order_by}
             """
         )
         items: list[SimTemplatePayload] = []
@@ -419,6 +481,9 @@ class SimulationRepository(BaseRepository):
         return True
 
     async def _load_exec_plan_id(self, sim_run_id: str) -> str | None:
+        columns = await self._get_table_columns("sim_runs")
+        if "exec_plan_id" not in columns:
+            return None
         row = await self.fetch_one(
             """
             SELECT exec_plan_id
@@ -494,6 +559,7 @@ class SimulationRepository(BaseRepository):
     @staticmethod
     def _build_run_filters(
         *,
+        sim_runs_columns: set[str],
         sim_run_id: str | None,
         decision_trace_id: str | None,
         status: str | None,
@@ -509,7 +575,7 @@ class SimulationRepository(BaseRepository):
             clauses.append("r.sim_run_id = ?")
             params.append(run_id_text)
         decision_trace_text = (decision_trace_id or "").strip()
-        if decision_trace_text:
+        if decision_trace_text and "decision_trace_id" in sim_runs_columns:
             clauses.append("r.decision_trace_id = ?")
             params.append(decision_trace_text)
         status_text = (status or "").strip().lower()
@@ -517,13 +583,13 @@ class SimulationRepository(BaseRepository):
             clauses.append("LOWER(r.status) = ?")
             params.append(status_text)
         symbol_text = (symbol or "").strip().upper()
-        if symbol_text:
+        if symbol_text and "trade_candidate_json" in sim_runs_columns:
             clauses.append(
                 "UPPER(JSON_UNQUOTE(JSON_EXTRACT(r.trade_candidate_json, '$.symbol'))) = ?"
             )
             params.append(symbol_text)
         strategy_text = (strategy_id or "").strip()
-        if strategy_text:
+        if strategy_text and "trade_candidate_json" in sim_runs_columns:
             clauses.append(
                 "JSON_UNQUOTE(JSON_EXTRACT(r.trade_candidate_json, '$.strategy_id')) = ?"
             )
@@ -539,3 +605,32 @@ class SimulationRepository(BaseRepository):
         if not clauses:
             return "", tuple()
         return f"WHERE {' AND '.join(clauses)}", tuple(params)
+
+    async def _get_table_columns(self, table_name: str) -> set[str]:
+        cached = self._table_columns.get(table_name)
+        if cached is not None:
+            return cached
+        async with self._columns_lock:
+            cached = self._table_columns.get(table_name)
+            if cached is not None:
+                return cached
+            columns: set[str] = set()
+            try:
+                pragma_rows = await self.fetch_all(f"PRAGMA table_info({table_name})")
+            except Exception:
+                pragma_rows = []
+            for row in pragma_rows or []:
+                name = row.get("name")
+                if isinstance(name, str) and name:
+                    columns.add(name)
+            if not columns:
+                try:
+                    describe_rows = await self.fetch_all(f"SHOW COLUMNS FROM {table_name}")
+                except Exception:
+                    describe_rows = []
+                for row in describe_rows or []:
+                    field = row.get("Field") or row.get("field")
+                    if isinstance(field, str) and field:
+                        columns.add(field)
+            self._table_columns[table_name] = columns
+            return columns
