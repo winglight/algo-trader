@@ -93,7 +93,6 @@ from src.server.account import AccountServiceClient
 from src.server.risk import (
     ExitIntentPayload,
     RiskServiceClient,
-    RiskRulePayload,
 )
 from src.common.orders import OrderSide
 from src.risk.strategy_manager import (
@@ -3579,12 +3578,6 @@ class StrategyServiceResources:
     _market_data_publish_min_interval: float = field(
         default=5.0, init=False, repr=False
     )
-    _synced_fixed_exit_rule_signatures: dict[str, tuple[object, ...]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _template_managed_exit_symbols: set[str] = field(
-        default_factory=set, init=False, repr=False
-    )
 
     def __post_init__(self) -> None:
         self._market_data_snapshot_lock = threading.Lock()
@@ -4941,15 +4934,6 @@ class StrategyServiceResources:
                                             loss_duration=entry.loss_duration,
                                             avg_entry_price=entry.avg_entry_price,
                                         )
-                                        try:
-                                            if strategy_obj is not None:
-                                                await self._resources._sync_exit_rules_for_strategy(strategy_obj)
-                                        except Exception:
-                                            LOGGER.debug(
-                                                "Failed to sync exit rules after position update for strategy %s",
-                                                strategy_id,
-                                                exc_info=True,
-                                            )
                                     except Exception:
                                         LOGGER.exception(
                                             "Failed to update risk manager for strategy %s",
@@ -6779,10 +6763,6 @@ class StrategyServiceResources:
                     "Failed to resume risk supervision for strategy %s", strategy.name
                 )
             try:
-                await self._sync_exit_rules_for_strategy(strategy)
-            except Exception:
-                LOGGER.exception("Failed to sync exit rules for strategy %s", strategy.name)
-            try:
                 await self.refresh_risk_settings()
             except Exception:
                 LOGGER.exception(
@@ -6804,120 +6784,9 @@ class StrategyServiceResources:
                 LOGGER.exception(
                     "Failed to suspend risk supervision for strategy %s", strategy.name
                 )
-            try:
-                await self._disable_exit_rule_for_strategy(strategy)
-            except Exception:
-                LOGGER.exception("Failed to disable exit rule for strategy %s", strategy.name)
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
         self._risk_handlers_attached = True
-
-    async def _sync_exit_rules_for_strategy(self, strategy: BaseStrategy) -> None:
-        client = self.risk_client
-        if client is None:
-            return
-        demand = self.derive_subscription_target(strategy)
-        symbol = demand.symbol
-        if not symbol:
-            return
-        has_enabled_template_rule = False
-        strategy_managed_rule_ids: list[str] = []
-        if hasattr(client, "list_rules"):
-            try:
-                response = await client.list_rules()
-                items = getattr(response, "items", []) if response is not None else []
-                for item in items:
-                    item_symbol = str(getattr(item, "symbol", "") or "").strip().upper()
-                    if item_symbol != symbol:
-                        continue
-                    if str(getattr(item, "rule_type", "") or "").strip().lower() != "strategy_exit":
-                        continue
-                    notes_value = str(getattr(item, "notes", "") or "").strip()
-                    config_payload: Mapping[str, Any] = {}
-                    if notes_value.startswith("exit_config:"):
-                        raw_payload = notes_value.split(":", 1)[1].strip()
-                        if raw_payload:
-                            parsed = json.loads(raw_payload)
-                            if isinstance(parsed, Mapping):
-                                config_payload = parsed
-                    has_template_id = bool(str(config_payload.get("template_id") or "").strip())
-                    has_strategy_owner = bool(
-                        str(
-                            config_payload.get("strategy_id")
-                            or config_payload.get("metrics_owner_id")
-                            or ""
-                        ).strip()
-                    )
-                    enabled = bool(getattr(item, "enabled", False))
-                    if has_template_id and enabled:
-                        has_enabled_template_rule = True
-                    if has_strategy_owner and not has_template_id and enabled:
-                        item_id = str(getattr(item, "id", "") or "").strip()
-                        if item_id:
-                            strategy_managed_rule_ids.append(item_id)
-            except Exception:
-                LOGGER.debug("Failed to inspect existing exit rules for %s", symbol, exc_info=True)
-        for rule_id in strategy_managed_rule_ids:
-            try:
-                await client.update_rule(
-                    rule_id,
-                    RiskRulePayload(
-                        id=rule_id,
-                        symbol=symbol,
-                        enabled=False,
-                    ),
-                )
-            except Exception:
-                LOGGER.exception(
-                    "Failed to disable auto-synced strategy exit rule | symbol=%s rule_id=%s",
-                    symbol,
-                    rule_id,
-                )
-        if has_enabled_template_rule:
-            self._template_managed_exit_symbols.add(symbol)
-        else:
-            self._template_managed_exit_symbols.discard(symbol)
-        stale_rule_ids = [
-            key
-            for key in self._synced_fixed_exit_rule_signatures.keys()
-            if key.endswith(f":{symbol}:fixed-exit")
-        ]
-        for rule_id in stale_rule_ids:
-            self._synced_fixed_exit_rule_signatures.pop(rule_id, None)
-        try:
-            setattr(strategy, "use_risk_service_exit", has_enabled_template_rule)
-        except Exception:
-            pass
-
-    async def _disable_exit_rule_for_strategy(self, strategy: BaseStrategy) -> None:
-        client = self.risk_client
-        if client is None:
-            return
-        demand = self.derive_subscription_target(strategy)
-        symbol = demand.symbol
-        if not symbol:
-            return
-        identifier = self._resolve_strategy_risk_identifier(strategy)
-        await self._disable_exit_rule(symbol, identifier)
-        try:
-            setattr(strategy, "use_risk_service_exit", False)
-        except Exception:
-            pass
-
-    async def _disable_exit_rule(self, symbol: str, identifier: StrategyIdentifier | str) -> None:
-        client = self.risk_client
-        if client is None:
-            return
-        if symbol in self._template_managed_exit_symbols:
-            return
-        rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
-        self._synced_fixed_exit_rule_signatures.pop(rule_id, None)
-        payload = RiskRulePayload(
-            id=rule_id,
-            symbol=symbol,
-            enabled=False,
-        )
-        await client.update_rule(rule_id, payload)
 
     def attach_metrics_scheduler_handlers(self, runner: StrategyRunner) -> None:
         scheduler = self.metrics_scheduler

@@ -137,7 +137,7 @@ async def test_start_position_subscriber_without_symbol_mapping_starts_listener(
 
 
 @pytest.mark.asyncio
-async def test_position_events_update_risk_and_exit(monkeypatch):
+async def test_position_events_update_risk_and_exit():
     strategy = _DummyStrategy("demo-strategy", "s-1", "ES")
     resources = StrategyServiceResources()
     resources._settings = SimpleNamespace(
@@ -180,19 +180,7 @@ async def test_position_events_update_risk_and_exit(monkeypatch):
     resources._index_strategy_config(config)
     resources._record_strategy_identity(strategy.name, config.id)
 
-    sync_exit = AsyncMock()
-
-    async def _proxy_sync(self, target_strategy):
-        await sync_exit(self, target_strategy)
-
-    monkeypatch.setattr(
-        StrategyServiceResources, "_sync_exit_rules_for_strategy", _proxy_sync
-    )
-
     resources.position_subscriber = resources._create_position_subscriber()
-
-    await resources._sync_exit_rules_for_strategy(strategy)
-    sync_exit.reset_mock()
 
     await resources.start_position_subscriber()
     await asyncio.wait_for(resources.position_subscriber._listener_task, timeout=1)
@@ -201,9 +189,6 @@ async def test_position_events_update_risk_and_exit(monkeypatch):
     assert resources.risk_manager.record_execution.await_args.kwargs["net_position"] == 2
     assert resources.risk_manager.record_execution.await_args.kwargs["unrealized_pnl"] == -15.5
     assert strategy.avg_entry_price == 4300.0
-    assert sync_exit.await_count == 1
-    _, synced_strategy = sync_exit.await_args.args
-    assert synced_strategy is strategy
     assert resources._position_subscriber_last_message_at is not None
 
 

@@ -20,7 +20,7 @@ class _DummyClient:
 
 @dataclass
 class _DummyStrategy(BaseStrategy):
-    use_risk_service_exit: bool = True
+    pass
 
 
 @pytest.mark.asyncio
@@ -144,8 +144,8 @@ async def test_exit_intent_delegates_when_metadata_exit_intent_is_present() -> N
 
 
 @pytest.mark.asyncio
-async def test_exit_intent_delegates_even_when_strategy_flag_is_disabled() -> None:
-    strategy = _DummyStrategy(name="dom1", use_risk_service_exit=False)
+async def test_exit_intent_delegates_without_strategy_exit_switch() -> None:
+    strategy = _DummyStrategy(name="dom1")
     delegated_payloads = []
 
     async def _recorder(payload):
