@@ -5655,7 +5655,10 @@ class OrderExecutionService:
                 order.id,
             )
             fallback_reason = reason or "Cancelled before broker acknowledgement"
-            updates: dict[str, Any] = {"status": OrderStatus.API_CANCELLED}
+            updates: dict[str, Any] = {
+                "status": OrderStatus.API_CANCELLED,
+                "remaining_quantity": 0.0,
+            }
             merged_notes = self._merge_notes(order.notes, fallback_reason)
             if merged_notes is not None and merged_notes != (order.notes or "").strip():
                 updates["notes"] = merged_notes
