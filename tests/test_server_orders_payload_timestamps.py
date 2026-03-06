@@ -1,5 +1,7 @@
+from types import SimpleNamespace
+
 from src.server.orders import OrderRecordPayload
-from src.server.routes.orders import _normalise_submission_payload
+from src.server.routes.orders import _build_order_from_position, _normalise_submission_payload
 
 
 def test_order_payload_normalizes_executed_at_like_other_timestamps() -> None:
@@ -41,3 +43,22 @@ def test_submission_payload_maps_dashboard_source_to_manual() -> None:
     }
     normalized = _normalise_submission_payload(payload)
     assert normalized["order_source"] == "manual"
+
+
+def test_build_close_position_payload_marks_reduce_only_flags() -> None:
+    position = SimpleNamespace(
+        symbol="MES",
+        position=2.0,
+        sec_type="FUT",
+        account="DU123",
+        currency="USD",
+        exchange="CME",
+    )
+    payload = _build_order_from_position(
+        position,
+        requested_symbol="MES",
+        double_quantity=False,
+        source_tag="close-position",
+    )
+    assert payload["close_position"] is True
+    assert payload["reduce_only"] is True

@@ -7,8 +7,10 @@ from typing import Any
 
 import pytest
 
+from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
-from src.orders.service import OrderExecutionError, OrderExecutionService
+from src.orders.models import OrderType
+from src.orders.service import OrderExecutionError, OrderExecutionService, OrderSubmission
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.global_state import GlobalRiskCache, GlobalRiskRuntime
 
@@ -66,7 +68,27 @@ async def test_order_service_risk_gate_handles_redis_bytes_payload() -> None:
     )
 
     with pytest.raises(OrderExecutionError):
-        await service._enforce_global_risk_gate()
+        await service._enforce_global_risk_gate(None)
+
+
+@pytest.mark.asyncio
+async def test_order_service_risk_gate_allows_close_position_submission_when_halted() -> None:
+    client = _FakeRedisClient()
+    client.store["risk:global:halt:daily_active"] = "1"
+    service = OrderExecutionService(
+        repository=SimpleNamespace(),
+        settings=OrdersServiceSettings(),
+        redis_manager=_FakeRedisManager(client),
+    )
+    submission = OrderSubmission(
+        symbol="MES",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        raw_payload={"close_position": True},
+    )
+
+    await service._enforce_global_risk_gate(submission)
 
 
 class _SpyCache:

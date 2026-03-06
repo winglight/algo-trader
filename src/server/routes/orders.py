@@ -328,6 +328,8 @@ def _build_order_from_position(
     elif source_tag == "close-position":
         payload["strategy_name"] = "close order"
         payload["strategy"] = "close order"
+        payload["close_position"] = True
+        payload["reduce_only"] = True
 
     sec_type = (position.sec_type or "STK").strip().upper()
     if sec_type:
@@ -453,7 +455,7 @@ async def submit_order(
 
 @router.post(
     "/close_position",
-    status_code=status.HTTP_201_CREATED,
+    status_code=status.HTTP_200_OK,
     response_model=OrderResponse,
     summary="Close an open position",
 )
