@@ -11,6 +11,7 @@ class _DummyRiskClient:
     def __init__(self) -> None:
         self.created_rules = []
         self.updated_rules = []
+        self._items = []
 
     async def create_rule(self, payload):
         self.created_rules.append(payload)
@@ -19,7 +20,7 @@ class _DummyRiskClient:
         self.updated_rules.append((rule_id, payload))
 
     async def list_rules(self):
-        return SimpleNamespace(items=[])
+        return SimpleNamespace(items=self._items)
 
 
 class _TemplateAwareRiskClient(_DummyRiskClient):
@@ -56,7 +57,7 @@ class _DummyStrategy:
 
 
 @pytest.mark.asyncio
-async def test_sync_exit_rule_updates_risk_service_for_account_position():
+async def test_sync_exit_rule_does_not_create_strategy_managed_rule():
     resources = StrategyServiceResources()
     resources.risk_manager = StrategyRiskManager()
     resources.risk_client = _DummyRiskClient()
@@ -84,36 +85,32 @@ async def test_sync_exit_rule_updates_risk_service_for_account_position():
         )
     )
 
-    await resources.risk_manager.record_execution(
-        strategy.identifier,
-        symbol="MNQH4",
-        net_position=1.0,
-        avg_entry_price=100.0,
-    )
-
     await resources._sync_exit_rules_for_strategy(strategy)
 
-    assert len(resources.risk_client.created_rules) == 1
-    rule = resources.risk_client.created_rules[0]
-    assert rule.take_profit_offset == pytest.approx(30.0)
-    assert rule.stop_loss_offset == pytest.approx(10.0)
-    assert rule.id == f"{strategy.identifier}:MNQH4:fixed-exit"
-
-    await resources._sync_exit_rules_for_strategy(strategy)
-    assert len(resources.risk_client.created_rules) == 1
+    assert resources.risk_client.created_rules == []
+    assert resources.risk_client.updated_rules == []
+    assert getattr(strategy, "use_risk_service_exit", False) is False
 
 
 @pytest.mark.asyncio
-async def test_sync_exit_rule_skips_creation_when_template_rule_exists_even_if_disabled():
+async def test_sync_exit_rule_disables_strategy_managed_rule_when_template_rule_enabled():
     resources = StrategyServiceResources()
     resources.risk_manager = StrategyRiskManager()
     resources.risk_client = _TemplateAwareRiskClient(
         [
             SimpleNamespace(
+                id="10",
                 symbol="M2K",
                 rule_type="strategy_exit",
-                enabled=False,
+                enabled=True,
                 notes='exit_config: {"template_id":"12","exit_mode":"fixed_rr"}',
+            ),
+            SimpleNamespace(
+                id="1387",
+                symbol="M2K",
+                rule_type="strategy_exit",
+                enabled=True,
+                notes='exit_config: {"strategy_id":"1","strategy_name":"Dom1","metrics_owner_id":"1","exit_mode":"fixed_rr"}',
             )
         ]
     )
@@ -140,17 +137,11 @@ async def test_sync_exit_rule_skips_creation_when_template_rule_exists_even_if_d
             stop_reason="test",
         )
     )
-    await resources.risk_manager.record_execution(
-        strategy.identifier,
-        symbol="M2K",
-        net_position=1.0,
-        avg_entry_price=100.0,
-    )
-
     await resources._sync_exit_rules_for_strategy(strategy)
 
     assert resources.risk_client.created_rules == []
     assert len(resources.risk_client.updated_rules) == 1
     rule_id, payload = resources.risk_client.updated_rules[0]
-    assert rule_id == "1:M2K:fixed-exit"
+    assert rule_id == "1387"
     assert payload.enabled is False
+    assert getattr(strategy, "use_risk_service_exit", False) is True

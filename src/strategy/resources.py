@@ -93,10 +93,8 @@ from src.server.account import AccountServiceClient
 from src.server.risk import (
     ExitIntentPayload,
     RiskServiceClient,
-    RiskRuleCreatePayload,
     RiskRulePayload,
 )
-from src.server.pricing import PriceNormalizer
 from src.common.orders import OrderSide
 from src.risk.strategy_manager import (
     StopHandler,
@@ -6818,118 +6816,13 @@ class StrategyServiceResources:
         client = self.risk_client
         if client is None:
             return
-        try:
-            config_model = self.get_strategy_config(strategy.name)
-        except Exception:
-            config_model = None
-        if config_model is not None:
-            try:
-                params = dict(getattr(config_model, "parameters", {}) or {})
-            except Exception:
-                params = {}
-            exit_payload = params.get("exit_config")
-            if isinstance(exit_payload, Mapping):
-                try:
-                    strategy.configure_exit(exit_payload)
-                except Exception:
-                    LOGGER.debug(
-                        "Failed to synchronise exit configuration for %s", strategy.name, exc_info=True
-                    )
         demand = self.derive_subscription_target(strategy)
         symbol = demand.symbol
         if not symbol:
             return
-        identifier = self._resolve_strategy_risk_identifier(strategy)
-        risk = self.risk_manager
-        position = 0.0
-        entry_price: float | None = None
-        try:
-            setattr(strategy, "use_risk_service_exit", False)
-        except Exception:
-            pass
-        if risk is not None:
-            try:
-                state = risk.current_state(identifier)
-            except Exception:
-                state = None
-            if isinstance(state, Mapping):
-                try:
-                    position = float(state.get("net_position", 0.0) or 0.0)
-                except Exception:
-                    position = 0.0
-                try:
-                    entry_val = state.get("avg_entry_price") or state.get("entry_price")
-                    entry_price = float(entry_val) if entry_val is not None else None
-                except Exception:
-                    entry_price = None
-        if abs(position) <= 1e-9 or entry_price is None:
-            try:
-                LOGGER.info(
-                    "Exit rule disabled | symbol=%s position=%s entry_price=%s reason=%s",
-                    symbol,
-                    position,
-                    entry_price,
-                    "empty_position_or_missing_entry",
-                )
-            except Exception:
-                pass
-            await self._disable_exit_rule(symbol, identifier)
-            try:
-                setattr(strategy, "use_risk_service_exit", False)
-            except Exception:
-                pass
-            return
-        is_dom = bool("dom" in demand.streams)
-        result = strategy.evaluate_exit_signal(
-            position=float(position),
-            entry_price=entry_price,
-            account_equity=getattr(strategy, "account_equity", None),
-            bar=None,
-            is_dom=is_dom,
-        )
-        if result is None:
-            try:
-                LOGGER.info(
-                    "Exit evaluation unavailable | symbol=%s position=%s entry_price=%s",
-                    symbol,
-                    position,
-                    entry_price,
-                )
-            except Exception:
-                pass
-            await self._disable_exit_rule(symbol, identifier)
-            try:
-                setattr(strategy, "use_risk_service_exit", False)
-            except Exception:
-                pass
-            return
-        stop_price = result.stop_loss
-        take_profit = result.take_profit
-
-        normalizer = PriceNormalizer()
-        ctx = normalizer.resolve(symbol, None, None)
-        stop_offset = None
-        take_offset = None
-        if stop_price is not None and entry_price is not None:
-            try:
-                stop_offset = abs(float(entry_price) - float(stop_price))
-            except Exception:
-                stop_offset = None
-        if take_profit is not None and entry_price is not None:
-            try:
-                take_offset = abs(float(take_profit) - float(entry_price))
-            except Exception:
-                take_offset = None
-        normalised_stop_offset = stop_offset
-        normalised_take_offset = take_offset
-        rule_id = f"{str(identifier)}:{symbol}:fixed-exit"
-        if symbol in self._template_managed_exit_symbols:
-            try:
-                setattr(strategy, "use_risk_service_exit", True)
-            except Exception:
-                pass
-            return
-        if rule_id not in self._synced_fixed_exit_rule_signatures and hasattr(client, "list_rules"):
+        has_enabled_template_rule = False
+        strategy_managed_rule_ids: list[str] = []
+        if hasattr(client, "list_rules"):
             try:
                 response = await client.list_rules()
                 items = getattr(response, "items", []) if response is not None else []
@@ -6940,102 +6833,59 @@ class StrategyServiceResources:
                     if str(getattr(item, "rule_type", "") or "").strip().lower() != "strategy_exit":
                         continue
                     notes_value = str(getattr(item, "notes", "") or "").strip()
-                    if not notes_value.startswith("exit_config:"):
-                        continue
-                    raw_payload = notes_value.split(":", 1)[1].strip()
-                    if not raw_payload:
-                        continue
-                    payload = json.loads(raw_payload)
-                    if isinstance(payload, Mapping) and str(payload.get("template_id") or "").strip():
-                        try:
-                            await self._disable_exit_rule(symbol, identifier)
-                        except Exception:
-                            LOGGER.debug(
-                                "Failed to disable synced fixed-exit rule for template-managed symbol %s",
-                                symbol,
-                                exc_info=True,
-                            )
-                        self._template_managed_exit_symbols.add(symbol)
-                        try:
-                            setattr(strategy, "use_risk_service_exit", True)
-                        except Exception:
-                            pass
-                        return
+                    config_payload: Mapping[str, Any] = {}
+                    if notes_value.startswith("exit_config:"):
+                        raw_payload = notes_value.split(":", 1)[1].strip()
+                        if raw_payload:
+                            parsed = json.loads(raw_payload)
+                            if isinstance(parsed, Mapping):
+                                config_payload = parsed
+                    has_template_id = bool(str(config_payload.get("template_id") or "").strip())
+                    has_strategy_owner = bool(
+                        str(
+                            config_payload.get("strategy_id")
+                            or config_payload.get("metrics_owner_id")
+                            or ""
+                        ).strip()
+                    )
+                    enabled = bool(getattr(item, "enabled", False))
+                    if has_template_id and enabled:
+                        has_enabled_template_rule = True
+                    if has_strategy_owner and not has_template_id and enabled:
+                        item_id = str(getattr(item, "id", "") or "").strip()
+                        if item_id:
+                            strategy_managed_rule_ids.append(item_id)
             except Exception:
                 LOGGER.debug("Failed to inspect existing exit rules for %s", symbol, exc_info=True)
-        notes = None
-        try:
-            mode_value = getattr(result, "mode", None)
-            mode_label = str(getattr(mode_value, "value", mode_value or "")).strip().lower() if mode_value else "fixed_rr"
-            strategy_identifier = str(identifier)
-            strategy_name = (
-                str(getattr(strategy, "name", "")).strip() or strategy_identifier
-            )
-            exit_note_payload: dict[str, Any] = {
-                "strategy_id": strategy_identifier,
-                "strategy_name": strategy_name,
-                "metrics_owner_id": strategy_identifier,
-                "exit_mode": mode_label or "fixed_rr",
-            }
-            if normalised_stop_offset is not None:
-                exit_note_payload["stop_loss_mode"] = "offset"
-                exit_note_payload["stop_loss_offset"] = float(normalised_stop_offset)
-            if normalised_take_offset is not None:
-                exit_note_payload["take_profit_mode"] = "offset"
-                exit_note_payload["take_profit_offset"] = float(normalised_take_offset)
-            notes = f"exit_config: {json.dumps(exit_note_payload, ensure_ascii=True)}"
-        except Exception:
-            notes = None
-        try:
-            LOGGER.info(
-                "Syncing fixed RR exit rule | symbol=%s rule_id=%s position=%s entry_price=%s sl_offset=%s tp_offset=%s normalised_sl_offset=%s normalised_tp_offset=%s price_scale=%s",
-                symbol,
-                rule_id,
-                position,
-                entry_price,
-                stop_offset,
-                take_offset,
-                normalised_stop_offset,
-                normalised_take_offset,
-                ctx.scale,
-            )
-        except Exception:
-            pass
-
-        payload = RiskRuleCreatePayload(
-            id=rule_id,
-            symbol=symbol,
-            enabled=True,
-            stop_loss_offset=float(normalised_stop_offset) if normalised_stop_offset is not None else None,
-            take_profit_offset=float(normalised_take_offset) if normalised_take_offset is not None else None,
-            rule_type="strategy_exit",
-            notes=notes,
-        )
-        try:
-            rule_dict = payload.model_dump(mode="json", exclude_none=False)
-            rule_dict["price_scale"] = float(ctx.scale)
-            rule_dict["price_scale_source"] = str(ctx.source)
-            payload = RiskRuleCreatePayload.model_validate(rule_dict)
-        except Exception:
-            pass
-        signature: tuple[object, ...] = (
-            payload.symbol,
-            payload.enabled,
-            payload.rule_type,
-            payload.stop_loss_offset,
-            payload.take_profit_offset,
-            payload.notes,
-        )
-        if self._synced_fixed_exit_rule_signatures.get(rule_id) == signature:
+        for rule_id in strategy_managed_rule_ids:
             try:
-                setattr(strategy, "use_risk_service_exit", True)
+                await client.update_rule(
+                    rule_id,
+                    RiskRulePayload(
+                        id=rule_id,
+                        symbol=symbol,
+                        enabled=False,
+                    ),
+                )
             except Exception:
-                pass
-            return
-        await client.create_rule(payload)
-        self._synced_fixed_exit_rule_signatures[rule_id] = signature
+                LOGGER.exception(
+                    "Failed to disable auto-synced strategy exit rule | symbol=%s rule_id=%s",
+                    symbol,
+                    rule_id,
+                )
+        if has_enabled_template_rule:
+            self._template_managed_exit_symbols.add(symbol)
+        else:
+            self._template_managed_exit_symbols.discard(symbol)
+        stale_rule_ids = [
+            key
+            for key in self._synced_fixed_exit_rule_signatures.keys()
+            if key.endswith(f":{symbol}:fixed-exit")
+        ]
+        for rule_id in stale_rule_ids:
+            self._synced_fixed_exit_rule_signatures.pop(rule_id, None)
         try:
-            setattr(strategy, "use_risk_service_exit", True)
+            setattr(strategy, "use_risk_service_exit", has_enabled_template_rule)
         except Exception:
             pass
 
