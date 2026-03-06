@@ -13,6 +13,7 @@ from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.config import load_project_env
 from src.database import DatabaseSettings, create_async_engine
+from src.server.middleware import RequestIdMiddleware
 
 from .ai import AuditAiService
 from .api import router
@@ -91,6 +92,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(RequestIdMiddleware)
 
     app.include_router(router, prefix=settings.api_prefix)
 

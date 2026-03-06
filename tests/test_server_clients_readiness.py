@@ -7,7 +7,11 @@ from src.server.market_data import (
     MarketDataServiceUnavailable,
 )
 from src.server.orders import OrderServiceClient, OrderServiceUnavailable
-from src.server.simulation import SimulationServiceClient, SimulationServiceUnavailable
+from src.server.simulation import (
+    SimulationServiceClient,
+    SimulationServiceResponseError,
+    SimulationServiceUnavailable,
+)
 
 
 @pytest.mark.asyncio
@@ -217,4 +221,37 @@ async def test_simulation_client_raises_when_health_never_ready() -> None:
 
     with pytest.raises(SimulationServiceUnavailable):
         await client.list_templates()
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_simulation_client_preserves_stacktrace_payload_from_upstream() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/sim/templates":
+            return httpx.Response(
+                500,
+                json={
+                    "detail": "Simulation service returned an error",
+                    "stacktrace": "Traceback (most recent call last): ...",
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = SimulationServiceClient(
+        "http://simulation-service:8111",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    with pytest.raises(SimulationServiceResponseError) as exc_info:
+        await client.list_templates()
+
+    error = exc_info.value
+    assert error.status_code == 500
+    assert isinstance(error.detail, dict)
+    assert error.detail.get("message") == "Simulation service returned an error"
+    assert error.detail.get("stacktrace") == "Traceback (most recent call last): ..."
     await client.aclose()

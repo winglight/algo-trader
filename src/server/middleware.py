@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import traceback
 import uuid
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from typing import Sequence
 
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
 if find_spec("app_logging") is not None:
@@ -117,6 +118,21 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         self._header_name = header_name
         self._manager = ContextRequestIdManager()
 
+    @staticmethod
+    def _build_stacktrace_response(
+        *,
+        status_code: int,
+        message: str,
+        stacktrace_text: str | None = None,
+        exc_type: str | None = None,
+    ) -> JSONResponse:
+        payload: dict[str, object] = {"detail": message}
+        if stacktrace_text:
+            payload["stacktrace"] = stacktrace_text
+        if exc_type:
+            payload["exception_type"] = exc_type
+        return JSONResponse(status_code=status_code, content=payload)
+
     async def dispatch(self, request, call_next):  # type: ignore[override]
         header_value = request.headers.get(self._header_name)
         request_id = header_value or uuid.uuid4().hex
@@ -153,14 +169,26 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
             )
             response = Response(status_code=503)
         except Exception:
+            stacktrace_text = traceback.format_exc().strip()
+            message = "Unhandled server exception"
+            if stacktrace_text:
+                message = f"{message}\n{stacktrace_text}"
             LOGGER.exception(
                 "Unhandled request exception: method=%s path=%s request_id=%s",
                 request.method,
                 request.url.path,
                 request_id,
             )
-            response = Response(status_code=500)
+            response = self._build_stacktrace_response(
+                status_code=500,
+                message=message,
+                stacktrace_text=stacktrace_text,
+            )
         except BaseException as exc:
+            stacktrace_text = traceback.format_exc().strip()
+            message = f"Unhandled request base exception: {type(exc).__name__}"
+            if stacktrace_text:
+                message = f"{message}\n{stacktrace_text}"
             LOGGER.critical(
                 "Unhandled request base exception: method=%s path=%s request_id=%s type=%s",
                 request.method,
@@ -168,7 +196,12 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
                 request_id,
                 type(exc).__name__,
             )
-            response = Response(status_code=500)
+            response = self._build_stacktrace_response(
+                status_code=500,
+                message=message,
+                stacktrace_text=stacktrace_text,
+                exc_type=type(exc).__name__,
+            )
         finally:
             self._manager.reset(token)
         if response is None:
