@@ -39,6 +39,16 @@ _NON_ACTIONABLE_MESSAGE_FRAGMENTS = (
     "projected position",
 )
 
+_TRANSIENT_HTTP_STATUS_CODES = {502, 503, 504}
+_TRANSIENT_FAILURE_CATEGORIES = {
+    "dependency_not_ready_or_unavailable",
+    "dependency_timeout",
+    "service_not_ready",
+    "upstream_timeout",
+    "upstream_unavailable",
+    "subscription_reensure_failed",
+}
+
 
 def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
     issues: list[AuditIssue] = []
@@ -60,6 +70,7 @@ def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
             if isinstance(caller, str) and caller.strip():
                 caller_service = caller.strip()
         category, recommendation, fix_steps = _classify_issue(event)
+        params_payload = _sanitize_params(event.params)
         signature = f"{event.stage}|{event.service}|{event.event_name}|{route or '-'}"
         issue = AuditIssue(
             id=f"issue:{event.event_id}",
@@ -81,7 +92,7 @@ def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
                 "upstream_event_id": event.upstream_event_id,
                 "caller_service": caller_service,
                 "category": category,
-                "params": dict(event.params),
+                "params": params_payload,
                 "recommendation": recommendation,
                 "fix_steps": fix_steps,
             },
@@ -107,8 +118,20 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
         return False
     if "http.request" in name:
         route = str(params.get("route") or "").strip().lower()
-        status_code = params.get("status_code")
-        if route == "/risk/exit/templates" and int(status_code or 0) == 503:
+        status_code = int(params.get("status_code") or 0)
+        failure_category = str(params.get("failure_category") or "").strip().lower()
+        error_detail = str(params.get("error_detail") or "").strip().lower()
+        if route == "/risk/exit/templates" and status_code == 503:
+            return False
+        if (
+            status_code in _TRANSIENT_HTTP_STATUS_CODES
+            and (
+                failure_category in _TRANSIENT_FAILURE_CATEGORIES
+                or "not ready" in error_detail
+                or "timeout" in error_detail
+                or "subscription_reensure_failed" in error_detail
+            )
+        ):
             return False
     if event.level.lower() == "warn" and any(token in message for token in _NON_ACTIONABLE_WARNING_MESSAGES):
         return False
@@ -127,11 +150,11 @@ def _classify_issue(event: AuditEvent) -> tuple[str, str, list[str]]:
         category = "http_request_failure"
         recommendation = (
             f"接口调用异常：{method or 'UNKNOWN'} {route or '(unknown)'} status={status_code or '-'}。"
-            "优先检查调用方重试策略、依赖服务可用性与超时配置。"
+            "调用方应统一先检查 readiness，再按退避策略重试。"
         )
         return category, recommendation, [
             "确认下游服务健康状态与启动时序（healthz、依赖 DB/Redis）。",
-            "检查请求超时、连接池与重试策略，避免雪崩重试。",
+            "统一使用服务客户端的 readiness + 重试封装，避免各处自行实现。",
             f"若 failure_category={failure_category or 'unknown'}，按该类别执行专项排查。",
         ]
     if name == "log.warning":
@@ -225,3 +248,36 @@ def format_ai_summary(
         "Track post-fix error-rate trend over 24h windows.",
     ]
     return summary, suggestions
+
+
+def _sanitize_params(params: dict | None) -> dict:
+    if not isinstance(params, dict):
+        return {}
+    sanitized: dict = {}
+    for key, value in params.items():
+        if isinstance(value, str):
+            sanitized[key] = _compact_error_text(value)
+            continue
+        if key in {"exception", "error_detail", "error"}:
+            sanitized[key] = _compact_error_text(str(value))
+            continue
+        sanitized[key] = value
+    return sanitized
+
+
+def _compact_error_text(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    traceback_index = lowered.find("traceback")
+    if traceback_index >= 0:
+        prefix = cleaned[:traceback_index].strip()
+        if prefix:
+            cleaned = prefix
+        else:
+            lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+            cleaned = lines[0] if lines else cleaned
+    if len(cleaned) > 400:
+        return cleaned[:397].rstrip() + "..."
+    return cleaned

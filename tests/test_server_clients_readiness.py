@@ -7,6 +7,7 @@ from src.server.market_data import (
     MarketDataServiceUnavailable,
 )
 from src.server.orders import OrderServiceClient, OrderServiceUnavailable
+from src.server.simulation import SimulationServiceClient, SimulationServiceUnavailable
 
 
 @pytest.mark.asyncio
@@ -156,4 +157,64 @@ async def test_server_market_data_client_raises_when_health_never_ready() -> Non
 
     with pytest.raises(MarketDataServiceUnavailable):
         await client.list_subscriptions()
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_simulation_client_waits_until_health_ready_before_request() -> None:
+    health_attempts = 0
+    request_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_attempts, request_attempts
+        if request.url.path == "/healthz":
+            health_attempts += 1
+            status = "degraded" if health_attempts == 1 else "ok"
+            return httpx.Response(200, json={"status": status})
+        if request.url.path == "/sim/templates":
+            request_attempts += 1
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "template_id": "default",
+                        "name": "default",
+                        "enabled": True,
+                        "config": {},
+                    }
+                ],
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = SimulationServiceClient(
+        "http://simulation-service:8111",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    templates = await client.list_templates()
+
+    assert len(templates) == 1
+    assert health_attempts >= 2
+    assert request_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_simulation_client_raises_when_health_never_ready() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "degraded"})
+        return httpx.Response(200, json=[])
+
+    client = SimulationServiceClient(
+        "http://simulation-service:8111",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=0.2,
+    )
+
+    with pytest.raises(SimulationServiceUnavailable):
+        await client.list_templates()
     await client.aclose()

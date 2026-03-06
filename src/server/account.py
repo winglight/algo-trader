@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence, Callable, Awaitable
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+from .service_client_retry import await_service_readiness, request_with_retry
 try:
     from app_logging.context import ContextRequestIdManager
 except Exception:  # pragma: no cover
@@ -297,32 +298,24 @@ class AccountServiceClient:
         request_id = self._request_id_manager.get_request_id()
         if request_id:
             request_headers["X-Request-ID"] = request_id
-        response: httpx.Response | None = None
-        last_exc: httpx.RequestError | None = None
-        for attempt in range(self._retry_attempts + 1):
-            if attempt > 0:
-                await self._maybe_refresh_base_url()
-            client = await self._ensure_client()
-            try:
-                response = await client.request(
-                    method,
-                    path,
+        try:
+            response = await request_with_retry(
+                send_request=lambda: self._send_request(
+                    method=method,
+                    path=path,
                     params=params,
                     json=json,
                     headers=request_headers or None,
-                )
-                break
-            except httpx.RequestError as exc:
-                last_exc = exc
-                if attempt >= self._retry_attempts:
-                    break
-                delay = min(self._retry_max_backoff, self._retry_backoff * (2**attempt))
-                if delay > 0:
-                    await asyncio.sleep(delay)
-        if response is None:
+                ),
+                refresh_base_url=self._maybe_refresh_base_url,
+                retry_attempts=self._retry_attempts,
+                retry_backoff=self._retry_backoff,
+                retry_max_backoff=self._retry_max_backoff,
+            )
+        except httpx.RequestError as exc:
             LOGGER.warning(
                 "Account service request failed",
-                exc_info=last_exc,
+                exc_info=exc,
                 extra={
                     "account_service.base_url": self._base_url,
                     "account_service.method": method,
@@ -330,7 +323,7 @@ class AccountServiceClient:
                     "account_service.params": params or {},
                 },
             )
-            raise AccountServiceUnavailable("Account service request failed") from last_exc
+            raise AccountServiceUnavailable("Account service request failed") from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
@@ -365,22 +358,33 @@ class AccountServiceClient:
         return data
 
     async def _wait_until_ready(self) -> None:
-        now = time_module.monotonic()
-        if now < self._ready_until:
-            return
-        deadline = now + self._readiness_max_wait
-        attempt = 0
-        while True:
-            await self._maybe_refresh_base_url()
-            if await self._probe_ready():
-                self._ready_until = time_module.monotonic() + self._readiness_cache_ttl
-                return
-            attempt += 1
-            now = time_module.monotonic()
-            if now >= deadline:
-                raise AccountServiceUnavailable("Account service is not ready")
-            delay = min(2.0, self._readiness_retry_backoff * (2 ** max(0, attempt - 1)))
-            await asyncio.sleep(min(delay, max(0.0, deadline - now)))
+        self._ready_until = await await_service_readiness(
+            ready_until=self._ready_until,
+            refresh_base_url=self._maybe_refresh_base_url,
+            probe_ready=self._probe_ready,
+            readiness_max_wait=self._readiness_max_wait,
+            readiness_retry_backoff=self._readiness_retry_backoff,
+            readiness_cache_ttl=self._readiness_cache_ttl,
+            unavailable_error_factory=lambda: AccountServiceUnavailable("Account service is not ready"),
+        )
+
+    async def _send_request(
+        self,
+        *,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
+        client = await self._ensure_client()
+        return await client.request(
+            method,
+            path,
+            params=params,
+            json=json,
+            headers=headers,
+        )
 
     async def _probe_ready(self) -> bool:
         if not self._base_url:

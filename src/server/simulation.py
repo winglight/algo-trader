@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+from .service_client_retry import await_service_readiness, request_with_retry
 
 try:
     from app_logging.context import ContextRequestIdManager
@@ -141,6 +142,13 @@ class SimulationServiceClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        retry_attempts: int = 2,
+        retry_backoff: float = 0.25,
+        retry_max_backoff: float = 2.0,
+        readiness_timeout: float = 1.5,
+        readiness_retry_backoff: float = 0.5,
+        readiness_max_wait: float = 8.0,
+        readiness_cache_ttl: float = 1.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -149,6 +157,14 @@ class SimulationServiceClient:
         self._request_id_manager = ContextRequestIdManager()
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
+        self._retry_attempts = max(0, int(retry_attempts))
+        self._retry_backoff = max(0.0, float(retry_backoff))
+        self._retry_max_backoff = max(0.0, float(retry_max_backoff))
+        self._readiness_timeout = max(0.1, float(readiness_timeout))
+        self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
+        self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
+        self._readiness_cache_ttl = max(0.0, float(readiness_cache_ttl))
+        self._ready_until = 0.0
 
     @property
     def base_url(self) -> str:
@@ -349,18 +365,28 @@ class SimulationServiceClient:
         json: Mapping[str, Any] | None = None,
     ) -> Any:
         await self._refresh_base_url()
-        client = await self._ensure_client()
+        await self._wait_until_ready()
+        request_headers: dict[str, str] = {}
+        request_id = self._request_id_manager.get_request_id()
+        if request_id:
+            request_headers["X-Request-ID"] = request_id
+        normalized_method = method.upper().strip()
+        effective_retries = (
+            self._retry_attempts if normalized_method in {"GET", "HEAD", "OPTIONS"} else 0
+        )
         try:
-            request_headers: dict[str, str] = {}
-            request_id = self._request_id_manager.get_request_id()
-            if request_id:
-                request_headers["X-Request-ID"] = request_id
-            response = await client.request(
-                method,
-                path,
-                params=params,
-                json=json,
-                headers=request_headers or None,
+            response = await request_with_retry(
+                send_request=lambda: self._send_request(
+                    method=method,
+                    path=path,
+                    params=params,
+                    json=json,
+                    headers=request_headers or None,
+                ),
+                refresh_base_url=self._refresh_base_url,
+                retry_attempts=effective_retries,
+                retry_backoff=self._retry_backoff,
+                retry_max_backoff=self._retry_max_backoff,
             )
         except httpx.RequestError as exc:
             raise SimulationServiceUnavailable(
@@ -389,6 +415,64 @@ class SimulationServiceClient:
         raise SimulationServiceResponseError(
             response.status_code,
             "Simulation service returned an unexpected payload",
+        )
+
+    async def _wait_until_ready(self) -> None:
+        self._ready_until = await await_service_readiness(
+            ready_until=self._ready_until,
+            refresh_base_url=self._refresh_base_url,
+            probe_ready=self._probe_ready,
+            readiness_max_wait=self._readiness_max_wait,
+            readiness_retry_backoff=self._readiness_retry_backoff,
+            readiness_cache_ttl=self._readiness_cache_ttl,
+            unavailable_error_factory=lambda: SimulationServiceUnavailable("Simulation service is not ready"),
+        )
+
+    async def _probe_ready(self) -> bool:
+        if not self._base_url:
+            return False
+        timeout_value = self._readiness_timeout
+        timeout = httpx.Timeout(
+            connect=timeout_value,
+            read=timeout_value,
+            write=timeout_value,
+            pool=timeout_value,
+        )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=timeout,
+                transport=self._transport,
+            ) as probe:
+                response = await probe.get("/healthz")
+        except Exception:
+            return False
+        if response.status_code >= 500:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        if not isinstance(payload, Mapping):
+            return False
+        return str(payload.get("status") or "").strip().lower() == "ok"
+
+    async def _send_request(
+        self,
+        *,
+        method: str,
+        path: str,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
+        client = await self._ensure_client()
+        return await client.request(
+            method,
+            path,
+            params=params,
+            json=json,
+            headers=headers,
         )
 
     @staticmethod

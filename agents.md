@@ -106,7 +106,7 @@
 - Candle 策略允许订阅多个目标周期（不超过 10 个），通过 `intervals` 参数声明；基类负责计算源周期订阅并按周期聚合推送。
 - 历史查询与回放/backfill 统一使用基础周期；若请求为 `5m` 等非基础周期，自动映射到 `1m` 源数据后再聚合。
 
-## 容器化运行（可选）
+## 容器化运行
 
 - 组合启动：`./scripts/run/run_local_compose.sh` 或使用 `docker/docker-compose.yml`。
 
