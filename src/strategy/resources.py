@@ -317,6 +317,40 @@ def _normalise_timeframe(value: str | None) -> str | None:
     return cleaned
 
 
+def _infer_timeframe_from_subscription_payload(config: Any, symbol: str) -> str | None:
+    timeframe_value = getattr(config, "timeframe", None)
+    if timeframe_value is not None:
+        timeframe_text = str(timeframe_value).strip()
+        if timeframe_text:
+            return _normalise_timeframe(timeframe_text)
+
+    metadata_value = getattr(config, "metadata", None)
+    if isinstance(metadata_value, Mapping):
+        candidate = metadata_value.get("timeframe") or metadata_value.get("bar_timeframe")
+        if candidate is not None:
+            candidate_text = str(candidate).strip()
+            if candidate_text:
+                normalised = _normalise_timeframe(candidate_text)
+                if normalised:
+                    return normalised
+
+    channels_value = getattr(config, "channels", None)
+    if isinstance(channels_value, Sequence) and not isinstance(channels_value, (str, bytes)):
+        symbol_upper = symbol.strip().upper()
+        bar_prefix = f"market.bar-{symbol_upper}-"
+        for item in channels_value:
+            channel_text = str(item or "").strip()
+            if not channel_text:
+                continue
+            lowered = channel_text.lower()
+            if lowered.startswith(bar_prefix.lower()):
+                interval = channel_text[len(bar_prefix) :].strip()
+                normalised = _normalise_timeframe(interval)
+                if normalised:
+                    return normalised
+    return None
+
+
 def _canonical_stream_name(value: Any) -> str | None:
     if isinstance(value, str):
         cleaned = value.strip().lower()
@@ -2110,21 +2144,7 @@ class StrategyMarketDataCoordinator:
             if not symbol:
                 continue
 
-            timeframe_value = getattr(config, "timeframe", None)
-            if timeframe_value is not None:
-                timeframe_text = str(timeframe_value).strip()
-            else:
-                timeframe_text = ""
-            if not timeframe_text:
-                metadata_value = getattr(config, "metadata", None)
-                if isinstance(metadata_value, Mapping):
-                    candidate = (
-                        metadata_value.get("timeframe")
-                        or metadata_value.get("bar_timeframe")
-                    )
-                    if candidate is not None:
-                        timeframe_text = str(candidate).strip()
-            timeframe = timeframe_text or None
+            timeframe = _infer_timeframe_from_subscription_payload(config, symbol)
 
             dom_owned = self._extract_owned_subscribers(getattr(config, "dom_subscribers", []))
             ticker_owned = self._extract_owned_subscribers(
