@@ -106,7 +106,28 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
     if name in _NON_ACTIONABLE_EVENT_NAMES:
         return False
     params = event.params if isinstance(event.params, dict) else {}
+    telemetry_details = params.get("telemetry_details")
+    telemetry_payload = telemetry_details if isinstance(telemetry_details, dict) else {}
     message = str(params.get("message") or "").strip().lower()
+    cause_code = str(
+        params.get("cause_code")
+        or telemetry_payload.get("cause_code")
+        or ""
+    ).strip().lower()
+    refresh_reason = str(
+        params.get("refresh_reason")
+        or telemetry_payload.get("refresh_reason")
+        or ""
+    ).strip().lower()
+    coordinator_refresh_succeeded = bool(
+        params.get("coordinator_refresh_succeeded")
+        or telemetry_payload.get("coordinator_refresh_succeeded")
+    )
+    if (
+        cause_code == "strategy/dom_refresh_rejected"
+        and (coordinator_refresh_succeeded or refresh_reason == "awaiting first dom snapshot")
+    ):
+        return False
     if any(fragment in message for fragment in _NON_ACTIONABLE_MESSAGE_FRAGMENTS):
         return False
     block_message = str(params.get("block_message") or "").strip().lower()

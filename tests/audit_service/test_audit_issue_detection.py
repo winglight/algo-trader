@@ -19,6 +19,27 @@ def _issue_event(event_id: str, level: str = "error") -> dict[str, object]:
     }
 
 
+def _dom_refresh_rejected_warn_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "log.warning",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "strategy",
+        "stage": "strategy_pipeline",
+        "level": "warn",
+        "params": {
+            "message": "DOM service declined refresh request",
+            "telemetry_details": {
+                "refresh_reason": "Awaiting first DOM snapshot",
+                "coordinator_refresh_attempted": True,
+                "coordinator_refresh_succeeded": True,
+                "cause_code": "strategy/dom_refresh_rejected",
+                "cause_category": "strategy",
+            },
+        },
+    }
+
+
 def test_issue_detection_and_resolve() -> None:
     app = create_app()
 
@@ -55,3 +76,19 @@ def test_resolve_missing_issue_returns_404() -> None:
     with TestClient(app) as client:
         response = client.post("/audit/issues/issue:missing/resolve")
         assert response.status_code == 404
+
+
+def test_dom_refresh_recovered_warning_not_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_dom_refresh_rejected_warn_event("dom-warn-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 0
