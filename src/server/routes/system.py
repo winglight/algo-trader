@@ -70,6 +70,10 @@ def _normalize_docker_host(value: str | None) -> str:
     return "http://localhost:2375"
 
 
+def _project_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
 async def _docker_request(
     method: str,
     *,
@@ -164,6 +168,56 @@ async def _docker_container_action(
         "action": action,
         "succeeded": succeeded,
         "status_code": response.status_code,
+        "detail": detail,
+    }
+
+
+async def _compose_restart_action(*, timeout: float) -> dict[str, object]:
+    command = ("docker", "compose", "-f", "docker/docker-compose.yml", "restart")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=str(_project_root()),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        return {
+            "container": "runtime",
+            "action": "restart",
+            "succeeded": False,
+            "status_code": 127,
+            "detail": "未找到 docker 命令",
+        }
+
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.communicate()
+        return {
+            "container": "runtime",
+            "action": "restart",
+            "succeeded": False,
+            "status_code": 408,
+            "detail": f"执行超时（{timeout:.0f}s）",
+        }
+
+    stdout_text = stdout.decode("utf-8", errors="ignore").strip()
+    stderr_text = stderr.decode("utf-8", errors="ignore").strip()
+    succeeded = process.returncode == 0
+    detail = stdout_text or stderr_text
+    if not detail:
+        detail = (
+            "执行成功"
+            if succeeded
+            else f"执行失败（退出码 {process.returncode if process.returncode is not None else -1}）"
+        )
+    return {
+        "container": "runtime",
+        "action": "restart",
+        "succeeded": succeeded,
+        "status_code": process.returncode if process.returncode is not None else -1,
         "detail": detail,
     }
 
@@ -600,6 +654,29 @@ async def stop_ib_gateway(request: Request) -> dict[str, object]:
     return await _docker_container_action(
         host=host, container_id=container_id, action="stop", timeout=timeout
     )
+
+
+@router.post("/runtime/ib-gateway/restart", summary="Restart ib-gateway container")
+async def restart_ib_gateway(request: Request) -> dict[str, object]:
+    settings = request.app.state.settings
+    container_id = settings.ib_gateway_docker_container or "ib-gateway"
+    if not container_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="未配置 IB Gateway 容器",
+        )
+    host = _normalize_docker_host(settings.ib_gateway_docker_host)
+    timeout = float(getattr(settings, "service_restart_timeout", 5.0))
+    return await _docker_container_action(
+        host=host, container_id=container_id, action="restart", timeout=timeout
+    )
+
+
+@router.post("/runtime/restart", summary="Restart runtime containers")
+async def restart_runtime(request: Request) -> dict[str, object]:
+    settings = request.app.state.settings
+    timeout = max(float(getattr(settings, "service_restart_timeout", 5.0)), 60.0)
+    return await _compose_restart_action(timeout=timeout)
 
 
 @router.post("/runtime/shutdown", summary="Shutdown runtime containers")
