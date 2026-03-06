@@ -127,7 +127,20 @@ class GlobalRiskCache:
 
     async def set_daily_halt(self, active: bool) -> None:
         client = await self._client()
-        await client.set(_KEY_HALT_DAILY, "1" if active else "0")
+        if not active:
+            await client.delete(_KEY_HALT_DAILY)
+            return
+        await client.set(_KEY_HALT_DAILY, "1")
+
+    async def set_daily_halt_with_ttl(self, active: bool, *, until: datetime | None) -> None:
+        client = await self._client()
+        if not active:
+            await client.delete(_KEY_HALT_DAILY)
+            return
+        await client.set(_KEY_HALT_DAILY, "1")
+        ttl_seconds = self._ttl_until(until)
+        if ttl_seconds is not None:
+            await client.expire(_KEY_HALT_DAILY, ttl_seconds)
 
     async def is_daily_halt(self) -> bool:
         client = await self._client()
@@ -142,6 +155,9 @@ class GlobalRiskCache:
         client = await self._client()
         if until_iso:
             await client.set(_KEY_HALT_UNTIL, until_iso)
+            ttl_seconds = self._ttl_from_iso(until_iso)
+            if ttl_seconds is not None:
+                await client.expire(_KEY_HALT_UNTIL, ttl_seconds)
         else:
             await client.delete(_KEY_HALT_UNTIL)
 
@@ -169,9 +185,15 @@ class GlobalRiskCache:
         text = str(raw).strip()
         return text or None
 
-    async def set_halt_notification(self, scope: str, token: str) -> None:
+    async def set_halt_notification(
+        self, scope: str, token: str, *, until: datetime | None = None
+    ) -> None:
         client = await self._client()
-        await client.set(f"{_KEY_HALT_NOTIFY}:{scope}", token)
+        key = f"{_KEY_HALT_NOTIFY}:{scope}"
+        await client.set(key, token)
+        ttl_seconds = self._ttl_until(until)
+        if ttl_seconds is not None:
+            await client.expire(key, ttl_seconds)
 
     async def get_halt_notification(self, scope: str) -> str | None:
         client = await self._client()
@@ -197,6 +219,29 @@ class GlobalRiskCache:
         text = str(raw).strip()
         return text or None
 
+    @staticmethod
+    def _ttl_until(until: datetime | None) -> int | None:
+        if until is None:
+            return None
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        remaining = (until.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+        if remaining <= 0:
+            return 1
+        return max(1, int(remaining))
+
+    @classmethod
+    def _ttl_from_iso(cls, value: str | None) -> int | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except Exception:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return cls._ttl_until(parsed)
+
 
 class GlobalRiskRuntime:
     def __init__(
@@ -216,6 +261,11 @@ class GlobalRiskRuntime:
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown = asyncio.Event()
         self._latest_positions: dict[str, Mapping[str, Any]] = {}
+
+    def _next_day_boundary_utc(self) -> datetime:
+        now = datetime.now(self._tz)
+        next_boundary = datetime(now.year, now.month, now.day, tzinfo=self._tz) + timedelta(days=1)
+        return next_boundary.astimezone(timezone.utc)
 
     async def start(self) -> None:
         if self._tasks:
@@ -416,7 +466,9 @@ class GlobalRiskRuntime:
                 now = datetime.now(self._tz)
                 day_key = now.strftime("%Y-%m-%d")
                 prev = await self._cache.get_day_date()
-                if prev != day_key:
+                if prev is None:
+                    await self._cache.set_day_date(day_key)
+                elif prev != day_key:
                     await self._cache.set_day_date(day_key)
                     await self._reset_daily_halt()
                     await self._evaluate_loss_streak_days()
@@ -454,7 +506,11 @@ class GlobalRiskRuntime:
                         # Set halt until next Monday
                         until = self._compute_halt_until(3) # Ensure passing weekend
                         await self._cache.set_halt_until(until)
-                        await self._cache.set_daily_halt(True)
+                        try:
+                            until_dt = datetime.fromisoformat(str(until))
+                        except Exception:
+                            until_dt = None
+                        await self._cache.set_daily_halt_with_ttl(True, until=until_dt)
                         
                         if self._orders_client:
                             await self._orders_client.cancel_all(reason="weekend_force_close")
@@ -496,7 +552,8 @@ class GlobalRiskRuntime:
                 should_halt = True
 
         was_halted = await self._cache.is_daily_halt()
-        await self._cache.set_daily_halt(should_halt)
+        halt_ttl_until = self._next_day_boundary_utc() if should_halt else None
+        await self._cache.set_daily_halt_with_ttl(should_halt, until=halt_ttl_until)
         if should_halt and not was_halted:
             await self._publish_global_halt_notification("daily")
 
@@ -691,7 +748,17 @@ class GlobalRiskRuntime:
             previous = await self._cache.get_halt_notification(scope)
             if previous == token:
                 return
-            await self._cache.set_halt_notification(scope, token)
+            notification_until = None
+            if until_iso:
+                try:
+                    notification_until = datetime.fromisoformat(str(until_iso))
+                except Exception:
+                    notification_until = None
+            elif scope == "daily":
+                notification_until = self._next_day_boundary_utc()
+            await self._cache.set_halt_notification(
+                scope, token, until=notification_until
+            )
             message, event_metrics = await self._build_halt_notification_payload(
                 scope, until_iso
             )
