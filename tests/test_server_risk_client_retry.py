@@ -65,3 +65,32 @@ async def test_risk_client_raises_after_retry_exhausted() -> None:
 
     assert attempts == 3
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_risk_client_allows_degraded_health_for_order_evaluation() -> None:
+    attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "degraded"})
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            200,
+            json={"permitted": True, "reason": None, "events": []},
+        )
+
+    client = RiskServiceClient(
+        "http://risk-service:8103",
+        transport=httpx.MockTransport(_handler),
+        retry_backoff=0.0,
+        retry_max_backoff=0.0,
+    )
+    payload = OrderEvaluationRequest(symbol="MNQ", side="BUY", quantity=1.0)
+
+    result = await client.evaluate_order(payload)
+
+    assert result.permitted is True
+    assert attempts == 1
+    await client.aclose()

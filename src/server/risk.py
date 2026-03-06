@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
-import time as time_module
 from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 import httpx
@@ -547,7 +546,7 @@ class RiskServiceClient:
         readiness_max_wait: float = 8.0,
         readiness_cache_ttl: float = 1.0,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._base_url = self.normalize_base_url(base_url)
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -587,7 +586,7 @@ class RiskServiceClient:
                 return
             if not resolved:
                 return
-            normalized = resolved.strip().rstrip("/")
+            normalized = self.normalize_base_url(resolved)
             if not normalized or normalized == self._base_url:
                 return
             self._base_url = normalized
@@ -831,7 +830,8 @@ class RiskServiceClient:
             return False
         if not isinstance(payload, Mapping):
             return False
-        return str(payload.get("status") or "").strip().lower() == "ok"
+        status = str(payload.get("status") or "").strip().lower()
+        return status in {"ok", "ready", "healthy", "up", "degraded"}
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -957,10 +957,22 @@ class RiskServiceClient:
         try:
             payload = response.json()
         except ValueError:
-            return False
+            return response.status_code < 500
         if not isinstance(payload, Mapping):
+            return response.status_code < 500
+        status = str(payload.get("status") or "").strip().lower()
+        if not status:
+            return response.status_code < 500
+        if status in {"ok", "ready", "healthy", "up", "degraded"}:
+            return True
+        if status in {"down", "error", "unavailable", "failed", "critical"}:
             return False
-        return str(payload.get("status") or "").strip().lower() == "ok"
+        return response.status_code < 500
+
+    @staticmethod
+    def normalize_base_url(base_url: str) -> str:
+        normalized = base_url.rstrip("/")
+        return normalized or "/"
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:
