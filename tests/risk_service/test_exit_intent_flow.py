@@ -203,7 +203,7 @@ async def test_upsert_strategy_exit_rule_disables_other_enabled_rules_for_same_s
 
 
 @pytest.mark.asyncio
-async def test_upsert_strategy_managed_exit_rule_does_not_disable_template_managed_rule() -> None:
+async def test_upsert_strategy_managed_exit_rule_is_forced_disabled() -> None:
     service = RiskService(RiskServiceSettings())
     template_rule = await service.upsert_rule(
         RiskRule(
@@ -228,4 +228,40 @@ async def test_upsert_strategy_managed_exit_rule_does_not_disable_template_manag
     template_stored = next(rule for rule in rules if rule.id == template_rule.id)
     strategy_stored = next(rule for rule in rules if rule.id == strategy_rule.id)
     assert template_stored.enabled is True
-    assert strategy_stored.enabled is True
+    assert strategy_stored.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_startup_normalizes_multiple_enabled_strategy_exit_rules_per_symbol() -> None:
+    service = RiskService(RiskServiceSettings())
+    service.engine.upsert_rule(
+        RiskRule(
+            id="10",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"template_id":"12","exit_mode":"atr"}',
+        )
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="1387",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"strategy_id":"1","strategy_name":"Dom1","metrics_owner_id":"1","exit_mode":"fixed_rr"}',
+        )
+    )
+
+    await service.startup()
+
+    rules = await service.list_rules()
+    enabled_mnq_rules = [
+        rule
+        for rule in rules
+        if (rule.symbol or "").upper() == "MNQ"
+        and (rule.rule_type or "").lower() == "strategy_exit"
+        and rule.enabled
+    ]
+    assert len(enabled_mnq_rules) == 1
+    assert enabled_mnq_rules[0].id == "10"

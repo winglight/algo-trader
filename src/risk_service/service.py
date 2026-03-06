@@ -692,7 +692,55 @@ class RiskService:
             if self._repository is not None:
                 rules = await self._repository.list_rules()
                 self.engine.replace_rules(rules)
+            disabled_rule_ids = await self._normalize_strategy_exit_enabled_rules_locked()
+            if disabled_rule_ids:
+                self._append_exit_log(
+                    symbol=None,
+                    event="exit.rules.normalized",
+                    details={
+                        "disabled_rule_ids": disabled_rule_ids,
+                    },
+                )
             await self._sync_market_data_subscriptions_locked()
+
+    async def _normalize_strategy_exit_enabled_rules_locked(self) -> list[str]:
+        enabled_rules_by_symbol: dict[str, list[RiskRule]] = {}
+        for rule in self.engine.list_rules():
+            if (rule.rule_type or "").strip().lower() != "strategy_exit":
+                continue
+            if not rule.enabled:
+                continue
+            normalized_symbol = self._normalize_symbol(rule.symbol)
+            if not normalized_symbol:
+                continue
+            enabled_rules_by_symbol.setdefault(normalized_symbol, []).append(rule)
+        disabled_rule_ids: list[str] = []
+        for rules in enabled_rules_by_symbol.values():
+            if len(rules) <= 1:
+                continue
+            keep = max(
+                rules,
+                key=lambda candidate: (
+                    1
+                    if str(
+                        self._extract_exit_config_from_notes(candidate.notes).get("template_id")
+                        or ""
+                    ).strip()
+                    else 0,
+                    candidate.db_id if candidate.db_id is not None else -1,
+                    str(candidate.id),
+                ),
+            )
+            for candidate in rules:
+                if candidate.id == keep.id:
+                    continue
+                pending = replace(candidate, enabled=False)
+                deactivated = pending
+                if self._repository is not None:
+                    deactivated = await self._repository.upsert_rule(pending)
+                self.engine.upsert_rule(deactivated)
+                disabled_rule_ids.append(deactivated.id)
+        return disabled_rule_ids
 
     def record_subscription_failure(self) -> None:
         """Record a failed attempt to establish a market data subscription."""
@@ -3157,14 +3205,32 @@ class RiskService:
                 if (stored.rule_type or "").lower() == "strategy_exit"
                 else {}
             )
-            stored_is_template_managed = bool(
+            stored_has_template_id = bool(
                 str(stored_exit_config.get("template_id") or "").strip()
             )
+            stored_has_strategy_owner = bool(
+                str(
+                    stored_exit_config.get("strategy_id")
+                    or stored_exit_config.get("metrics_owner_id")
+                    or ""
+                ).strip()
+            )
+            if (
+                (stored.rule_type or "").lower() == "strategy_exit"
+                and stored.enabled
+                and stored_has_strategy_owner
+                and not stored_has_template_id
+            ):
+                pending = replace(stored, enabled=False)
+                if self._repository is not None:
+                    stored = await self._repository.upsert_rule(pending)
+                else:
+                    stored = pending
+                self.engine.upsert_rule(stored)
             if (
                 normalized_symbol
                 and (stored.rule_type or "").lower() == "strategy_exit"
                 and stored.enabled
-                and stored_is_template_managed
             ):
                 for existing in self.engine.list_rules():
                     if existing.id == stored.id or not existing.enabled:
