@@ -72,9 +72,9 @@ def _extract_error_detail(response: Any) -> str | None:
         if isinstance(decoded, Mapping):
             detail = decoded.get("detail")
             if isinstance(detail, str) and detail.strip():
-                return detail.strip()[:2000]
+                return _sanitize_error_text(detail.strip())
         return text[:2000]
-    return text[:2000]
+    return _sanitize_error_text(text[:2000])
 
 
 def _classify_failure(stage: str, status_code: int, detail: str | None) -> str | None:
@@ -86,12 +86,40 @@ def _classify_failure(stage: str, status_code: int, detail: str | None) -> str |
             return "dependency_not_ready_or_unavailable"
         if "timeout" in detail_text:
             return "dependency_timeout"
+        if "not ready" in detail_text:
+            return "service_not_ready"
         return "risk_service_503"
+    if stage == "market_data_pipeline" and status_code == 503:
+        if "subscription_reensure_failed" in detail_text:
+            return "subscription_reensure_failed"
+        if "timeout" in detail_text:
+            return "upstream_timeout"
+        if "not ready" in detail_text or "unavailable" in detail_text:
+            return "upstream_unavailable"
+    if stage == "infra" and status_code == 503:
+        if "simulation service is not ready" in detail_text:
+            return "service_not_ready"
     if status_code >= 500:
         return "server_error"
     if status_code >= 400:
         return "client_error"
     return None
+
+
+def _sanitize_error_text(text: str) -> str:
+    value = text.strip()
+    if not value:
+        return value
+    lowered = value.lower()
+    traceback_index = lowered.find("traceback")
+    if traceback_index >= 0:
+        prefix = value[:traceback_index].strip()
+        if prefix:
+            value = prefix
+        else:
+            lines = [line.strip() for line in value.splitlines() if line.strip()]
+            value = lines[0] if lines else value
+    return value[:500]
 
 
 def install_audit_http_middleware(
