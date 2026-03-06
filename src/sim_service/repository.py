@@ -30,6 +30,8 @@ class SimulationRepository(BaseRepository):
         self._columns_lock = asyncio.Lock()
 
     async def ensure_compat_schema(self) -> None:
+        await self._ensure_base_tables()
+
         run_columns = await self._get_table_columns("sim_runs")
         run_alters: list[str] = []
         if "decision_trace_id" not in run_columns:
@@ -56,10 +58,30 @@ class SimulationRepository(BaseRepository):
             except Exception:
                 pass
 
+        result_columns = await self._get_table_columns("sim_results")
+        result_alters: list[str] = []
+        if "status" not in result_columns:
+            result_alters.append("ALTER TABLE sim_results ADD COLUMN status VARCHAR(32) NULL")
+        if "summary_json" not in result_columns:
+            result_alters.append("ALTER TABLE sim_results ADD COLUMN summary_json JSON NULL")
+        if "recommendations_json" not in result_columns:
+            result_alters.append("ALTER TABLE sim_results ADD COLUMN recommendations_json JSON NULL")
+        if "diagnostics_json" not in result_columns:
+            result_alters.append("ALTER TABLE sim_results ADD COLUMN diagnostics_json JSON NULL")
+        if "updated_at" not in result_columns:
+            result_alters.append("ALTER TABLE sim_results ADD COLUMN updated_at DATETIME NULL")
+        for sql in result_alters:
+            try:
+                await self.execute(sql)
+            except Exception:
+                pass
+
         self._table_columns.pop("sim_runs", None)
         self._table_columns.pop("sim_templates", None)
+        self._table_columns.pop("sim_results", None)
         await self._get_table_columns("sim_runs")
         await self._get_table_columns("sim_templates")
+        await self._get_table_columns("sim_results")
 
     async def create_completed_run(
         self,
@@ -247,14 +269,26 @@ class SimulationRepository(BaseRepository):
         ]
 
     async def get_run_result(self, sim_run_id: str) -> SimRunResultResponse | None:
+        result_columns = await self._get_table_columns("sim_results")
+        summary_expr = (
+            "s.summary_json" if "summary_json" in result_columns else "NULL AS summary_json"
+        )
+        recommendations_expr = (
+            "s.recommendations_json"
+            if "recommendations_json" in result_columns
+            else "NULL AS recommendations_json"
+        )
+        diagnostics_expr = (
+            "s.diagnostics_json" if "diagnostics_json" in result_columns else "NULL AS diagnostics_json"
+        )
         row = await self.fetch_one(
-            """
+            f"""
             SELECT
                 r.sim_run_id,
                 r.status,
-                s.summary_json,
-                s.recommendations_json,
-                s.diagnostics_json
+                {summary_expr},
+                {recommendations_expr},
+                {diagnostics_expr}
             FROM sim_runs r
             LEFT JOIN sim_results s ON s.sim_run_id = r.sim_run_id
             WHERE r.sim_run_id = ?
@@ -300,6 +334,7 @@ class SimulationRepository(BaseRepository):
     ) -> list[SimRunDetailResponse]:
         bounded_limit = max(1, min(int(limit or 20), 100))
         run_columns = await self._get_table_columns("sim_runs")
+        result_columns = await self._get_table_columns("sim_results")
         where_sql, params = self._build_run_filters(
             sim_runs_columns=run_columns,
             sim_run_id=sim_run_id,
@@ -322,6 +357,17 @@ class SimulationRepository(BaseRepository):
             else "NULL AS trade_candidate_json"
         )
         updated_expr = "r.updated_at" if "updated_at" in run_columns else "r.created_at AS updated_at"
+        summary_expr = (
+            "s.summary_json" if "summary_json" in result_columns else "NULL AS summary_json"
+        )
+        recommendations_expr = (
+            "s.recommendations_json"
+            if "recommendations_json" in result_columns
+            else "NULL AS recommendations_json"
+        )
+        diagnostics_expr = (
+            "s.diagnostics_json" if "diagnostics_json" in result_columns else "NULL AS diagnostics_json"
+        )
         rows = await self.fetch_all(
             f"""
             SELECT
@@ -332,9 +378,9 @@ class SimulationRepository(BaseRepository):
                 {trade_candidate_expr},
                 r.created_at,
                 {updated_expr},
-                s.summary_json,
-                s.recommendations_json,
-                s.diagnostics_json
+                {summary_expr},
+                {recommendations_expr},
+                {diagnostics_expr}
             FROM sim_runs r
             LEFT JOIN sim_results s ON s.sim_run_id = r.sim_run_id
             {where_sql}
@@ -634,3 +680,67 @@ class SimulationRepository(BaseRepository):
                         columns.add(field)
             self._table_columns[table_name] = columns
             return columns
+
+    async def _ensure_base_tables(self) -> None:
+        create_sql = (
+            """
+            CREATE TABLE IF NOT EXISTS sim_runs (
+                sim_run_id VARCHAR(191) NOT NULL PRIMARY KEY,
+                correlation_id VARCHAR(191) NULL,
+                decision_trace_id VARCHAR(191) NULL,
+                run_mode VARCHAR(32) NULL,
+                status VARCHAR(32) NOT NULL,
+                priority INTEGER NULL,
+                timeout_ms INTEGER NULL,
+                budget_json JSON NULL,
+                model_version_map_json JSON NULL,
+                trade_candidate_json JSON NULL,
+                payoff_spec_json JSON NULL,
+                exec_plan_id VARCHAR(191) NULL,
+                created_at DATETIME NULL,
+                started_at DATETIME NULL,
+                finished_at DATETIME NULL,
+                updated_at DATETIME NULL,
+                error TEXT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS sim_results (
+                sim_run_id VARCHAR(191) NOT NULL PRIMARY KEY,
+                status VARCHAR(32) NULL,
+                summary_json JSON NULL,
+                recommendations_json JSON NULL,
+                diagnostics_json JSON NULL,
+                created_at DATETIME NULL,
+                updated_at DATETIME NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS sim_templates (
+                template_id VARCHAR(191) NOT NULL PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                enabled TINYINT(1) NOT NULL DEFAULT 1,
+                config_json JSON NULL,
+                created_at DATETIME NULL,
+                updated_at DATETIME NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS exec_plans (
+                exec_plan_id VARCHAR(191) NOT NULL PRIMARY KEY,
+                sim_run_id VARCHAR(191) NULL,
+                decision_trace_id VARCHAR(191) NULL,
+                symbol VARCHAR(64) NULL,
+                side VARCHAR(16) NULL,
+                quantity DOUBLE NULL,
+                plan_json JSON NULL,
+                created_at DATETIME NULL,
+                updated_at DATETIME NULL
+            )
+            """,
+        )
+        for sql in create_sql:
+            try:
+                await self.execute(sql)
+            except Exception:
+                pass
