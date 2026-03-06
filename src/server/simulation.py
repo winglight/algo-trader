@@ -126,8 +126,17 @@ class SimulationServiceUnavailable(SimulationServiceError):
 class SimulationServiceResponseError(SimulationServiceError):
     """Raised when the Simulation service returns an invalid response."""
 
-    def __init__(self, status_code: int, detail: str | None = None) -> None:
-        super().__init__(detail or f"Simulation service returned HTTP {status_code}")
+    def __init__(self, status_code: int, detail: Any = None) -> None:
+        message = f"Simulation service returned HTTP {status_code}"
+        if isinstance(detail, str) and detail.strip():
+            message = detail.strip()
+        elif isinstance(detail, Mapping):
+            candidate = detail.get("message")
+            if not isinstance(candidate, str) or not candidate.strip():
+                candidate = detail.get("detail")
+            if isinstance(candidate, str) and candidate.strip():
+                message = candidate.strip()
+        super().__init__(message)
         self.status_code = status_code
         self.detail = detail
 
@@ -476,13 +485,35 @@ class SimulationServiceClient:
         )
 
     @staticmethod
-    def _extract_error_detail(response: httpx.Response) -> str | None:
+    def _extract_error_detail(response: httpx.Response) -> Any:
         try:
             payload = response.json()
         except ValueError:
             return response.text or None
         if isinstance(payload, Mapping):
             detail = payload.get("detail")
+            normalized: dict[str, Any] = {}
             if isinstance(detail, str):
-                return detail
+                text = detail.strip()
+                if text:
+                    normalized["message"] = text
+            elif isinstance(detail, Mapping):
+                normalized.update(detail)
+            elif detail is not None:
+                normalized["detail"] = detail
+            stacktrace = payload.get("stacktrace")
+            if not isinstance(stacktrace, str) or not stacktrace.strip():
+                stacktrace = payload.get("traceback")
+            if isinstance(stacktrace, str) and stacktrace.strip():
+                normalized["stacktrace"] = stacktrace
+            if not normalized:
+                message = payload.get("message")
+                if not isinstance(message, str) or not message.strip():
+                    message = payload.get("error")
+                if isinstance(message, str) and message.strip():
+                    normalized["message"] = message.strip()
+            if normalized:
+                if set(normalized.keys()) == {"message"}:
+                    return normalized["message"]
+                return normalized
         return response.text or None
