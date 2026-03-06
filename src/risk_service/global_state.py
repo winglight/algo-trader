@@ -576,6 +576,104 @@ class GlobalRiskRuntime:
             if previous_until != until:
                 await self._publish_global_halt_notification("global", until)
 
+    @staticmethod
+    def _fmt_percent(value: Any) -> str:
+        try:
+            return f"{float(value) * 100:.2f}%"
+        except (TypeError, ValueError):
+            return "—"
+
+    @staticmethod
+    def _fmt_number(value: Any) -> str:
+        try:
+            return f"{float(value):.2f}"
+        except (TypeError, ValueError):
+            return "—"
+
+    @staticmethod
+    def _fmt_negative_abs(value: Any) -> str:
+        try:
+            return f"-{abs(float(value)):.2f}"
+        except (TypeError, ValueError):
+            return "—"
+
+    async def _build_halt_notification_payload(
+        self, scope: str, until_iso: str | None
+    ) -> tuple[str, dict[str, float | int | str | None]]:
+        diagnostics = await self.describe_halt_status()
+        thresholds = diagnostics.get("thresholds")
+        metrics = diagnostics.get("metrics")
+        triggers = diagnostics.get("triggers")
+        thresholds_map = thresholds if isinstance(thresholds, Mapping) else {}
+        metrics_map = metrics if isinstance(metrics, Mapping) else {}
+        triggers_map = triggers if isinstance(triggers, Mapping) else {}
+
+        reasons: list[str] = []
+        if bool(triggers_map.get("drawdown")):
+            reasons.append(
+                "回撤率 "
+                f"{self._fmt_percent(metrics_map.get('drawdown_ratio'))} ≥ 阈值 "
+                f"{self._fmt_percent(thresholds_map.get('max_drawdown_ratio'))}"
+            )
+        if bool(triggers_map.get("loss_streak_trades")):
+            reasons.append(
+                "连续亏损笔数 "
+                f"{self._fmt_number(metrics_map.get('loss_streak_trades'))} ≥ 阈值 "
+                f"{self._fmt_number(thresholds_map.get('max_loss_streak_trades'))}"
+            )
+        if bool(triggers_map.get("daily_max_loss")):
+            reasons.append(
+                "当日PnL "
+                f"{self._fmt_number(metrics_map.get('daily_pnl'))} ≤ 阈值 "
+                f"{self._fmt_negative_abs(thresholds_map.get('daily_max_loss'))}"
+            )
+        if bool(triggers_map.get("loss_streak_days")):
+            reasons.append(
+                "连续亏损天数 "
+                f"{self._fmt_number(metrics_map.get('loss_streak_days'))} ≥ 阈值 "
+                f"{self._fmt_number(thresholds_map.get('consecutive_loss_days_threshold'))}"
+            )
+        if not reasons:
+            reasons.append("命中全局风险停交易保护条件")
+
+        scope_text = scope or "global"
+        message = (
+            f"全局停交易已触发（范围：{scope_text}）"
+            f"{f'，恢复时间：{until_iso}' if until_iso else ''}。"
+            f"\n触发规则：{'；'.join(reasons)}。"
+            "\n处理结果：停止新开仓与下单。"
+        )
+        payload_metrics: dict[str, float | int | str | None] = {
+            "event": "GLOBAL_TRADING_HALTED",
+            "scope": scope,
+            "until": until_iso,
+            "drawdown_ratio": metrics_map.get("drawdown_ratio"),
+            "daily_pnl": metrics_map.get("daily_pnl"),
+            "loss_streak_trades": metrics_map.get("loss_streak_trades"),
+            "loss_streak_days": metrics_map.get("loss_streak_days"),
+            "max_drawdown_ratio": thresholds_map.get("max_drawdown_ratio"),
+            "max_loss_streak_trades": thresholds_map.get("max_loss_streak_trades"),
+            "consecutive_loss_days_threshold": thresholds_map.get(
+                "consecutive_loss_days_threshold"
+            ),
+            "daily_max_loss": thresholds_map.get("daily_max_loss"),
+            "single_trade_max_loss": thresholds_map.get("single_trade_max_loss"),
+            "trigger_drawdown": 1 if bool(triggers_map.get("drawdown")) else 0,
+            "trigger_loss_streak_trades": 1
+            if bool(triggers_map.get("loss_streak_trades"))
+            else 0,
+            "trigger_daily_max_loss": 1
+            if bool(triggers_map.get("daily_max_loss"))
+            else 0,
+            "trigger_loss_streak_days": 1
+            if bool(triggers_map.get("loss_streak_days"))
+            else 0,
+            "trigger_reason_1": reasons[0] if len(reasons) > 0 else None,
+            "trigger_reason_2": reasons[1] if len(reasons) > 1 else None,
+            "trigger_reason_3": reasons[2] if len(reasons) > 2 else None,
+        }
+        return message, payload_metrics
+
     def _compute_halt_until(self, duration_days: int) -> str:
         now = datetime.now(self._tz)
         until = now + timedelta(days=max(1, int(duration_days)))
@@ -594,16 +692,16 @@ class GlobalRiskRuntime:
             if previous == token:
                 return
             await self._cache.set_halt_notification(scope, token)
-            message = "Global trading halted"
-            if until_iso:
-                message = f"{message} until {until_iso}"
+            message, event_metrics = await self._build_halt_notification_payload(
+                scope, until_iso
+            )
             event = RiskEvent(
                 rule_id=f"global_halt:{scope or 'global'}",
                 symbol=scope or "GLOBAL",
                 message=message,
                 level=RiskEventLevel.CRITICAL,
                 created_at=datetime.now(timezone.utc),
-                metrics={"event": "GLOBAL_TRADING_HALTED", "scope": scope, "until": until_iso},
+                metrics=event_metrics,
                 actions=(),
             )
             await self._pubsub.publish(
