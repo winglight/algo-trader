@@ -235,6 +235,7 @@ def create_app(
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
             repository_obj = SimulationRepository(database_engine.session_factory())
+        await repository_obj.ensure_compat_schema()
 
         resources.repository = repository_obj
         simulation_service = SimulationService(settings, repository=repository_obj)
