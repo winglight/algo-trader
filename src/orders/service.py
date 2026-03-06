@@ -908,16 +908,29 @@ class OrderExecutionService:
         except Exception:
             daily_raw = None
             until_raw = None
-        daily_halt = str(daily_raw).strip() == "1"
+        daily_halt = self._decode_redis_text(daily_raw) == "1"
         is_global_halt = False
         if until_raw:
             try:
-                until = datetime.fromisoformat(str(until_raw))
+                until_text = self._decode_redis_text(until_raw)
+                until = datetime.fromisoformat(until_text) if until_text else None
+                if until is None:
+                    raise ValueError("invalid halt until timestamp")
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
                 is_global_halt = datetime.now(timezone.utc) < until.astimezone(timezone.utc)
             except Exception:
                 is_global_halt = False
         if daily_halt or is_global_halt:
             raise OrderExecutionError("risk_global_halt")
+
+    @staticmethod
+    def _decode_redis_text(value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="ignore").strip()
+        return str(value).strip()
 
     @staticmethod
     def _extract_fill_marker(message: Mapping[str, Any] | None) -> str | None:

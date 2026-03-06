@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from src.orders.config import OrdersServiceSettings
+from src.orders.service import OrderExecutionError, OrderExecutionService
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.global_state import GlobalRiskCache, GlobalRiskRuntime
+
+
+class _FakeRedisClient:
+    def __init__(self) -> None:
+        self.store: dict[str, Any] = {}
+        self.expire_calls: list[tuple[str, int]] = []
+
+    async def set(self, key: str, value: Any) -> None:
+        self.store[key] = value
+
+    async def get(self, key: str) -> Any:
+        return self.store.get(key)
+
+    async def delete(self, key: str) -> None:
+        self.store.pop(key, None)
+
+    async def expire(self, key: str, seconds: int) -> None:
+        self.expire_calls.append((key, int(seconds)))
+
+
+class _FakeRedisManager:
+    def __init__(self, client: _FakeRedisClient) -> None:
+        self.client = client
+
+    async def get_client(self) -> _FakeRedisClient:
+        return self.client
+
+
+@pytest.mark.asyncio
+async def test_global_halt_cache_applies_ttl_for_until_and_daily_halt() -> None:
+    client = _FakeRedisClient()
+    cache = GlobalRiskCache(_FakeRedisManager(client))
+
+    until = datetime.now(timezone.utc) + timedelta(minutes=7)
+    await cache.set_halt_until(until.isoformat())
+    await cache.set_daily_halt_with_ttl(True, until=until)
+
+    expire_by_key = dict(client.expire_calls)
+    assert "risk:global:halt:until" in expire_by_key
+    assert "risk:global:halt:daily_active" in expire_by_key
+    assert 1 <= expire_by_key["risk:global:halt:until"] <= 420
+    assert 1 <= expire_by_key["risk:global:halt:daily_active"] <= 420
+
+
+@pytest.mark.asyncio
+async def test_order_service_risk_gate_handles_redis_bytes_payload() -> None:
+    client = _FakeRedisClient()
+    client.store["risk:global:halt:daily_active"] = b"1"
+    service = OrderExecutionService(
+        repository=SimpleNamespace(),
+        settings=OrdersServiceSettings(),
+        redis_manager=_FakeRedisManager(client),
+    )
+
+    with pytest.raises(OrderExecutionError):
+        await service._enforce_global_risk_gate()
+
+
+class _SpyCache:
+    def __init__(self) -> None:
+        self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
+
+    async def load_settings(self):
+        return SimpleNamespace(
+            max_drawdown_ratio=0.05,
+            max_loss_streak_trades=3,
+            daily_max_loss=None,
+        )
+
+    async def get_drawdown_ratio(self) -> float:
+        return 0.2
+
+    async def get_loss_streak_trades(self) -> int:
+        return 0
+
+    async def is_daily_halt(self) -> bool:
+        return False
+
+    async def set_daily_halt_with_ttl(
+        self, active: bool, *, until: datetime | None
+    ) -> None:
+        self.daily_halt_calls.append((active, until))
+
+    async def get_day_date(self) -> str | None:
+        return None
+
+    async def set_day_date(self, date_key: str) -> None:
+        self.day_date = date_key
+
+
+@pytest.mark.asyncio
+async def test_evaluate_daily_halt_sets_ttl_boundary_when_halted() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    published = {"count": 0}
+
+    async def _fake_publish(scope: str, until_iso: str | None = None) -> None:
+        published["count"] += 1
+
+    runtime._publish_global_halt_notification = _fake_publish  # type: ignore[method-assign]
+
+    await runtime._evaluate_daily_halt()
+
+    assert published["count"] == 1
+    assert spy_cache.daily_halt_calls
+    active, until = spy_cache.daily_halt_calls[-1]
+    assert active is True
+    assert isinstance(until, datetime)
+    assert until.tzinfo is not None
+    assert until > datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_day_boundary_watcher_bootstrap_does_not_clear_existing_halt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    reset_calls = {"count": 0}
+
+    async def _fake_reset_daily_halt() -> None:
+        reset_calls["count"] += 1
+
+    runtime._reset_daily_halt = _fake_reset_daily_halt  # type: ignore[method-assign]
+
+    sleep_calls = {"count": 0}
+
+    async def _fake_sleep(_: float) -> None:
+        sleep_calls["count"] += 1
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("src.risk_service.global_state.asyncio.sleep", _fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await runtime._day_boundary_watcher()
+
+    assert sleep_calls["count"] == 1
+    assert reset_calls["count"] == 0
