@@ -1321,17 +1321,7 @@ class DomStructureStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         )
         if exit_targets is None:
             return
-        if getattr(self, "use_risk_service_exit", False):
-            return
-        self._process_exit_trigger(
-            position=float(position),
-            entry_price=entry_price,
-            exit_targets=exit_targets,
-            trigger_price=float(price),
-            dispatch_flag_attr="_exit_dispatched",
-            reason_prefix="dom_structure",
-            metadata={"entry_price_hint": entry_price if entry_price is not None else None},
-        )
+        return
 
     # ------------------------------------------------------------------
     async def _dispatch_signal_event(

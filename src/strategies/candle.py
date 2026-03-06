@@ -3463,8 +3463,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
         if not getattr(self, "use_base_exit", True):
             return
-        if getattr(self, "use_risk_service_exit", False):
-            return
         if getattr(self, "_history_replay_in_progress", False):
             return
         
