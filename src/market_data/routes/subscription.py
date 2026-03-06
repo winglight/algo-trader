@@ -954,6 +954,19 @@ async def get_latest_bar(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    if subscription_id and not symbol:
+        snapshot = await _locate_snapshot(service, subscription_id=subscription_id)
+        if snapshot is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Subscription not found",
+            )
+        config = snapshot.config
+        symbol = config.symbol
+        sec_type = sec_type or config.sec_type
+        exchange = exchange or config.exchange
+        currency = currency or config.currency
+        local_symbol = local_symbol or config.local_symbol
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
         _resolve_symbol_params(
             subscription_id=subscription_id,
@@ -1010,6 +1023,19 @@ async def get_latest_ticker(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    if subscription_id and not symbol:
+        snapshot = await _locate_snapshot(service, subscription_id=subscription_id)
+        if snapshot is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Subscription not found",
+            )
+        config = snapshot.config
+        symbol = config.symbol
+        sec_type = sec_type or config.sec_type
+        exchange = exchange or config.exchange
+        currency = currency or config.currency
+        local_symbol = local_symbol or config.local_symbol
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
         _resolve_symbol_params(
             subscription_id=subscription_id,
@@ -1068,6 +1094,19 @@ async def get_latest_dom(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    if subscription_id and not symbol:
+        snapshot = await _locate_snapshot(service, subscription_id=subscription_id)
+        if snapshot is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Subscription not found",
+            )
+        config = snapshot.config
+        symbol = config.symbol
+        sec_type = sec_type or config.sec_type
+        exchange = exchange or config.exchange
+        currency = currency or config.currency
+        local_symbol = local_symbol or config.local_symbol
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = (
         _resolve_symbol_params(
             subscription_id=subscription_id,

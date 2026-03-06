@@ -2142,11 +2142,35 @@ def create_app(
                             or text.startswith("https://localhost")
                         )
 
+                    def _is_container_internal_host(value: str | None) -> bool:
+                        if not value:
+                            return False
+                        try:
+                            host = (urlparse(value).hostname or "").strip().lower()
+                        except Exception:
+                            return False
+                        if not host:
+                            return False
+                        if host in {"localhost", "127.0.0.1"}:
+                            return False
+                        if host in {"simulation-service", "algo-trader-sim"}:
+                            return True
+                        if "." not in host and ":" not in host:
+                            return True
+                        return False
+
                     if _is_localhost_url(normalized_resolved):
                         if not _is_localhost_url(normalized_fallback):
                             return normalized_fallback
                         if name == "simulation":
                             return "http://simulation-service:8111"
+                    if (
+                        name == "simulation"
+                        and not os.path.exists("/.dockerenv")
+                        and _is_container_internal_host(normalized_resolved)
+                        and _is_localhost_url(normalized_fallback)
+                    ):
+                        return normalized_fallback
                     return normalized_resolved
                 if attempts > 0 and attempt >= attempts:
                     return None
@@ -2334,7 +2358,8 @@ def create_app(
         ) or normalized_simulation_url.startswith("https://127.0.0.1") or normalized_simulation_url.startswith(
             "https://localhost"
         ):
-            configured_simulation_url = "http://simulation-service:8111"
+            if os.path.exists("/.dockerenv"):
+                configured_simulation_url = "http://simulation-service:8111"
 
         if simulation_client is None:
             if configured_simulation_url or simulation_resolver_available:
