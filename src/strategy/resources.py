@@ -6939,8 +6939,6 @@ class StrategyServiceResources:
                         continue
                     if str(getattr(item, "rule_type", "") or "").strip().lower() != "strategy_exit":
                         continue
-                    if not bool(getattr(item, "enabled", False)):
-                        continue
                     notes_value = str(getattr(item, "notes", "") or "").strip()
                     if not notes_value.startswith("exit_config:"):
                         continue
@@ -6949,6 +6947,14 @@ class StrategyServiceResources:
                         continue
                     payload = json.loads(raw_payload)
                     if isinstance(payload, Mapping) and str(payload.get("template_id") or "").strip():
+                        try:
+                            await self._disable_exit_rule(symbol, identifier)
+                        except Exception:
+                            LOGGER.debug(
+                                "Failed to disable synced fixed-exit rule for template-managed symbol %s",
+                                symbol,
+                                exc_info=True,
+                            )
                         self._template_managed_exit_symbols.add(symbol)
                         try:
                             setattr(strategy, "use_risk_service_exit", True)

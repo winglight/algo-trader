@@ -3152,10 +3152,19 @@ class RiskService:
             self.engine.upsert_rule(stored)
             disabled_rule_ids: list[str] = []
             normalized_symbol = self._normalize_symbol(stored.symbol)
+            stored_exit_config = (
+                self._extract_exit_config_from_notes(stored.notes)
+                if (stored.rule_type or "").lower() == "strategy_exit"
+                else {}
+            )
+            stored_is_template_managed = bool(
+                str(stored_exit_config.get("template_id") or "").strip()
+            )
             if (
                 normalized_symbol
                 and (stored.rule_type or "").lower() == "strategy_exit"
                 and stored.enabled
+                and stored_is_template_managed
             ):
                 for existing in self.engine.list_rules():
                     if existing.id == stored.id or not existing.enabled:
