@@ -118,6 +118,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.intervals = [self._entry_interval, self._trend_interval]
         
         super().__post_init__()
+
+    def _bar_inactivity_threshold_seconds(self) -> float:
+        return max(super()._bar_inactivity_threshold_seconds(), 300.0)
         self._refresh_interval_state()
         
         self.default_quantity = max(1, int(self.default_quantity))
