@@ -426,6 +426,13 @@ class SimulationServiceClient:
             "Simulation service returned an unexpected payload",
         )
 
+    async def is_ready(self) -> bool:
+        try:
+            await self._refresh_base_url()
+            return await self._probe_ready()
+        except Exception:
+            return False
+
     async def _wait_until_ready(self) -> None:
         self._ready_until = await await_service_readiness(
             ready_until=self._ready_until,

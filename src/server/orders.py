@@ -6,7 +6,6 @@ import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import time as time_module
 from typing import Any, Mapping
 
 import httpx
@@ -364,6 +363,13 @@ class OrderServiceClient:
         """Delete a trade log in the downstream service."""
 
         await self._request("DELETE", f"/trade_logs/{log_id}", params=params, headers=headers)
+
+    async def is_ready(self) -> bool:
+        try:
+            await self._maybe_refresh_base_url()
+            return await self._probe_ready()
+        except Exception:
+            return False
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
