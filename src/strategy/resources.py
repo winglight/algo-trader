@@ -88,7 +88,11 @@ from src.common.market_data.api import (
     MarketDataServiceResponseError,
 )
 from src.market_data.config import _coerce_supported_bar_timeframe
-from src.server.account import AccountServiceClient
+from src.server.account import (
+    AccountServiceClient,
+    AccountServiceResponseError,
+    AccountServiceUnavailable,
+)
 from src.server.risk import (
     ExitIntentPayload,
     RiskServiceClient,
@@ -5117,21 +5121,77 @@ class StrategyServiceResources:
                 client = self.account_client
                 if client is not None:
                     async def _subscribe_account_updates() -> None:
+                        settings = self._settings
+                        raw_attempts = getattr(settings, "account_subscription_retry_attempts", 3)
+                        raw_backoff = getattr(settings, "account_subscription_retry_backoff", 0.5)
+                        raw_max_backoff = getattr(
+                            settings,
+                            "account_subscription_retry_max_backoff",
+                            4.0,
+                        )
                         try:
-                            status = await client.subscribe()
-                        except Exception:
-                            LOGGER.warning(
-                                "Failed to subscribe to account service updates; positions may be stale",
-                                exc_info=True,
-                            )
-                        else:
-                            LOGGER.info(
-                                "Account service subscription status: %s (subscriptions=%s)",
-                                getattr(status, "status", "unknown"),
-                                getattr(status, "subscriptions", "unknown"),
-                            )
+                            attempts = max(1, int(raw_attempts))
+                        except (TypeError, ValueError):
+                            attempts = 3
+                        try:
+                            backoff = max(0.0, float(raw_backoff))
+                        except (TypeError, ValueError):
+                            backoff = 0.5
+                        try:
+                            max_backoff = max(backoff, float(raw_max_backoff))
+                        except (TypeError, ValueError):
+                            max_backoff = 4.0
 
-                    # Fire-and-forget to avoid blocking service startup on account connectivity.
+                        for attempt in range(attempts):
+                            if hasattr(client, "is_ready"):
+                                ready = await client.is_ready()
+                                if not ready:
+                                    error = AccountServiceUnavailable(
+                                        "Account service is not ready"
+                                    )
+                                    if attempt >= attempts - 1:
+                                        LOGGER.warning(
+                                            "Failed to subscribe to account service updates; positions may be stale",
+                                            exc_info=error,
+                                        )
+                                        return
+                                    delay = min(max_backoff, backoff * (2**attempt))
+                                    if delay > 0:
+                                        await asyncio.sleep(delay)
+                                    continue
+                            try:
+                                status = await client.subscribe()
+                            except AccountServiceUnavailable as exc:
+                                if attempt >= attempts - 1:
+                                    LOGGER.warning(
+                                        "Failed to subscribe to account service updates; positions may be stale",
+                                        exc_info=exc,
+                                    )
+                                    return
+                            except AccountServiceResponseError as exc:
+                                if exc.status_code < 500 or attempt >= attempts - 1:
+                                    LOGGER.warning(
+                                        "Failed to subscribe to account service updates; positions may be stale",
+                                        exc_info=exc,
+                                    )
+                                    return
+                            except Exception:
+                                LOGGER.warning(
+                                    "Failed to subscribe to account service updates; positions may be stale",
+                                    exc_info=True,
+                                )
+                                return
+                            else:
+                                LOGGER.info(
+                                    "Account service subscription status: %s (subscriptions=%s)",
+                                    getattr(status, "status", "unknown"),
+                                    getattr(status, "subscriptions", "unknown"),
+                                )
+                                return
+                            delay = min(max_backoff, backoff * (2**attempt))
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+
                     asyncio.create_task(
                         _subscribe_account_updates(),
                         name="strategy-account-subscribe",

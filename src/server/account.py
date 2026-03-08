@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import asyncio
 from datetime import datetime
 import logging
-import time as time_module
 from typing import Any, Mapping, Sequence, Callable, Awaitable
 
 import httpx
@@ -274,6 +273,13 @@ class AccountServiceClient:
 
         payload = await self._request("POST", "/account/unsubscribe")
         return AccountSubscriptionStatus.model_validate(payload)
+
+    async def is_ready(self) -> bool:
+        try:
+            await self._maybe_refresh_base_url()
+            return await self._probe_ready()
+        except Exception:
+            return False
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

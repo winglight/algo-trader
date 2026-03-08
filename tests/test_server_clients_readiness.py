@@ -77,6 +77,26 @@ async def test_orders_client_waits_until_health_ready_before_request() -> None:
 
 
 @pytest.mark.asyncio
+async def test_orders_client_is_ready_returns_true_when_health_ok() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = OrderServiceClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    ready = await client.is_ready()
+
+    assert ready is True
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_account_client_raises_when_health_never_ready() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
@@ -146,6 +166,26 @@ async def test_server_market_data_client_waits_until_health_ready_before_request
 
 
 @pytest.mark.asyncio
+async def test_server_market_data_client_is_ready_returns_true_when_health_ok() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    ready = await client.is_ready()
+
+    assert ready is True
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_server_market_data_client_raises_when_health_never_ready() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
@@ -202,6 +242,26 @@ async def test_simulation_client_waits_until_health_ready_before_request() -> No
     assert len(templates) == 1
     assert health_attempts >= 2
     assert request_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_simulation_client_is_ready_returns_true_when_health_ok() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = SimulationServiceClient(
+        "http://simulation-service:8111",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    ready = await client.is_ready()
+
+    assert ready is True
     await client.aclose()
 
 

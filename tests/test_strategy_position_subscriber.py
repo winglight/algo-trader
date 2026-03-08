@@ -21,6 +21,7 @@ sys.modules.setdefault("src.strategy_service.monitoring", _mon_mod)
 from src.strategy.base import StrategyRegistrationError
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
+from src.server.account import AccountServiceResponseError
 
 
 class _DummySubscriber:
@@ -107,6 +108,22 @@ class _DummyManager:
             self.last_returned[identifier] = self._strategy
             return self._strategy
         raise StrategyRegistrationError("not found")
+
+
+class _RetryingAccountClient:
+    def __init__(self) -> None:
+        self.ready_checks = 0
+        self.subscribe_attempts = 0
+
+    async def is_ready(self) -> bool:
+        self.ready_checks += 1
+        return True
+
+    async def subscribe(self):
+        self.subscribe_attempts += 1
+        if self.subscribe_attempts < 3:
+            raise AccountServiceResponseError(500, "Internal Server Error")
+        return SimpleNamespace(status="subscribed", subscriptions=1)
 
 
 @pytest.mark.asyncio
@@ -237,3 +254,34 @@ async def test_zero_position_does_not_release_active_strategy_subscription():
     await asyncio.wait_for(resources.position_subscriber._listener_task, timeout=1)
 
     resources.subscription_coordinator.release.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_position_subscriber_retries_account_subscribe_on_5xx():
+    resources = StrategyServiceResources()
+    resources._settings = SimpleNamespace(
+        account_positions_channel="positions",
+        redis_positions_channel=None,
+        account_channel_prefix="",
+        market_timezone="UTC",
+        account_subscription_retry_attempts=3,
+        account_subscription_retry_backoff=0.0,
+        account_subscription_retry_max_backoff=0.0,
+    )
+    resources.position_subscriber = _DummySubscriber()
+    resources.account_client = _RetryingAccountClient()
+
+    await resources.start_position_subscriber()
+
+    for _ in range(100):
+        if resources.account_client.subscribe_attempts >= 3:
+            break
+        await asyncio.sleep(0.01)
+
+    assert resources.account_client.subscribe_attempts == 3
+    assert resources.account_client.ready_checks >= 3
+    task = resources.position_subscriber._listener_task
+    if task is not None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task

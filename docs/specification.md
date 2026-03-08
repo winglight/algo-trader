@@ -35,12 +35,9 @@
 - 风险引擎支持通过环境变量调整追踪止损与告警等级：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL`、`RISK_WARNING_EVENT_LEVEL`、`RISK_INFO_EVENT_LEVEL`。
 - Risk 服务提供 `scripts/env/generate_risk_env.py` 脚本与 `config/risk_service.env.example` 模板，统一生成 `.env.risk` 配置；脚本会保留 `IB_*` 字段以便与 Account/Orders/Market Data 服务共享同一组 IB 连接参数。生成流程复用 `load_shared_env_values()`、`load_risk_example_defaults()` 与相关助手函数，按照 `.env.example` → 服务模板 → 本地 `.env` → `os.environ` 的顺序合并，避免多环境默认值漂移。【F:scripts/env/generate_risk_env.py†L15-L156】
 - Strategy 服务提供 `scripts/env/generate_strategy_env.py` 脚本与 `config/strategy_service.env.example` 模板，覆盖 `STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL`、`STRATEGY_CORS_ENABLED`、`STRATEGY_CORS_ALLOW_*`、`STRATEGY_REQUEST_ID_HEADER`、`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS`、`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 等字段，并依赖根目录 `.env` 中的共享 `IB_GATEWAY_*` 配置（如存在）供市场数据服务统一复用（详见《Strategy 服务环境生成说明》）。生成脚本使用共享助手合并 `.env.example`、服务模板与运行环境，pytest 中的 `load_strategy_example_defaults()` fixture 复用了同一套默认值，确保本地开发、测试与部署一致。【F:scripts/env/generate_strategy_env.py†L16-L164】【F:tests/strategy/conftest.py†L10-L104】
-- Optimizer 服务引入以下环境变量：`OPTIMIZER_APP_NAME`、`OPTIMIZER_APP_VERSION`、`OPTIMIZER_APP_DEBUG`、`OPTIMIZER_DOCS_URL`、`OPTIMIZER_REDOC_URL`、`OPTIMIZER_OPENAPI_URL`、`OPTIMIZER_CORS_ENABLED`、`OPTIMIZER_CORS_ALLOW_ORIGINS`、`OPTIMIZER_CORS_ALLOW_METHODS`、`OPTIMIZER_CORS_ALLOW_HEADERS`、`OPTIMIZER_REQUEST_ID_HEADER`、`OPTIMIZER_QUEUE_NAME`、`OPTIMIZER_QUEUE_MAX_SIZE`、`OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT`、`OPTIMIZER_QUEUE_MAX_ATTEMPTS`、`OPTIMIZER_QUEUE_BASE_DELAY`、`OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER`、`OPTIMIZER_QUEUE_MAX_DELAY`、`OPTIMIZER_WORKER_CONCURRENCY`、`OPTIMIZER_WORKER_POLL_INTERVAL`、`OPTIMIZER_PROGRESS_CHANNEL`、`OPTIMIZER_RESULT_CHANNEL`、`OPTIMIZER_PUBLISH_PROGRESS`、`OPTIMIZER_PUBLISH_RESULTS`；如未显式设置，默认回退至通用 `QUEUE_*` 配置与服务缺省值。配置说明详见《Optimizer 服务架构与任务调度设计》《Optimizer 服务回测与性能验证说明》《Optimizer 服务 IB 配置与环境生成说明》。
-- Optimizer 服务提供 `scripts/env/generate_optimizer_env.py` 脚本与 `config/optimizer_service.env.example` 模板，覆盖 FastAPI、队列、推送与 `IB_*` 变量，生成步骤与字段说明参见《Optimizer 服务 IB 配置与环境生成说明》。脚本与 `load_optimizer_example_defaults()` 共享 `.env.example` → 模板 → `.env` → `os.environ` 的合并逻辑，服务启动时的 `create_application()` 同样依赖该加载器保持默认值一致。【F:scripts/env/generate_optimizer_env.py†L16-L185】【F:src/optimizer_service/application.py†L32-L108】
 - 主程序通过服务发现解析 `risk` 实例并应用默认超时，启动时会自动聚合 Risk 服务 OpenAPI 并在 WebSocket 网关注册 `risk.alert`、`risk.metric` 推送频道。
 - 主程序通过服务发现解析 `strategy` 实例并沿用默认超时，启动时自动聚合策略 OpenAPI 并注册 `strategy.status`、`strategy.metric` 推送频道。
 - 主程序通过服务发现解析 `optimizer` 实例并使用默认超时，启动时聚合 `/optimizer` OpenAPI，并在 WebSocket 网关注册 `optimizer.progress`、`optimizer.result` 频道以转发寻优进度与结果（详见《Optimizer 服务主程序聚合与推送对接说明》）。
-- 主程序前端在 “优化计划管理” 页面（`/optimizer/plans`）集中展示计划详情、自动生成的优化任务列表与详情面板，并在 WebSocket 断开时自动回退 HTTP 轮询，同步展示 `optimizer.progress`/`optimizer.result` 推送的进度与结果信息。【F:frontend/src/pages/OptimizerPlanDetailPage.tsx†L1-L228】【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L213】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L214】
 - Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/env/generate_account_env.py` 自动生成。
   - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
   - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。
@@ -70,6 +67,12 @@
   - `QueueSettings`/`RetryPolicy` 统一配置队列容量、可见性超时与指数退避重试策略。
   - `TaskQueue` 支持 `enqueue`、`dequeue`、`ack`、`nack`、`requeue_expired` 与 `requeue_inflight`，并维护死信列表便于监控。
   - `QueueWorker` 封装异步消费循环，可配置并发度与轮询间隔，处理成功自动确认，异常时按照策略退避重试并写日志。
+- 服务间 HTTP 调用约定统一复用 `src/server/service_client_retry.py`：
+  - 所有下游客户端必须在请求前执行就绪探测（`await_service_readiness` + `GET /healthz`），仅在服务状态可用后发起业务请求。
+  - 请求重试必须走 `request_with_retry`，并使用指数退避（`retry_backoff * 2**attempt`，受 `retry_max_backoff` 上限约束）。
+  - 就绪探测与请求重试均需支持 base URL 动态刷新，以兼容服务发现与容器重建后的地址漂移。
+  - 客户端应提供统一的公开 `is_ready()` 探测接口，供上层调用方在“调用前判定”场景下复用；当前 `AccountServiceClient`、`OrderServiceClient`、`RiskServiceClient`、`MarketDataServiceClient`、`SimulationServiceClient` 已按该约定对齐。
+  - 对 5xx / 网络异常应按“可重试故障”处理并记录结构化日志；对 4xx 等确定性错误应快速失败并透传语义化错误。
 
 ## 5. 微服务职责与交互
 - **主程序**：统一对前端暴露 API、聚合下游服务数据、承担 WebSocket 推送、配置管理与文档汇总。
