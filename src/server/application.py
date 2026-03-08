@@ -2313,19 +2313,24 @@ def create_app(
         async def _resolve_risk_base_url() -> str | None:
             return await _resolve_discovered_service_url("risk")
 
-        if risk_client is None and settings.risk_service_url:
-            risk_client = RiskServiceClient(
-                settings.risk_service_url,
-                timeout=settings.risk_request_timeout,
-                base_url_resolver=_resolve_risk_base_url
-                if risk_resolver_available
-                else None,
-            )
-            resources.risk_client = risk_client
+        configured_risk_url = (
+            settings.risk_service_url.rstrip("/") if settings.risk_service_url else ""
+        )
+
+        if risk_client is None:
+            if configured_risk_url or risk_resolver_available:
+                risk_client = RiskServiceClient(
+                    configured_risk_url,
+                    timeout=settings.risk_request_timeout,
+                    base_url_resolver=_resolve_risk_base_url
+                    if risk_resolver_available
+                    else None,
+                )
+                resources.risk_client = risk_client
         elif risk_client is not None:
             if risk_resolver_available and hasattr(risk_client, "set_base_url_resolver"):
                 risk_client.set_base_url_resolver(_resolve_risk_base_url)
-            target_url = settings.risk_service_url.rstrip("/") if settings.risk_service_url else None
+            target_url = configured_risk_url or None
             current_url = getattr(risk_client, "_base_url", None)
             if target_url and current_url and target_url != current_url:
                 _close_async_client(risk_client)
@@ -2337,6 +2342,10 @@ def create_app(
                     else None,
                 )
                 resources.risk_client = risk_client
+        if risk_client is None:
+            LOGGER.warning(
+                "Risk client not initialized because neither RISK_SERVICE_URL nor discovery resolver is available"
+            )
         app.state.risk_client = risk_client
 
         simulation_client = resources.simulation_client
