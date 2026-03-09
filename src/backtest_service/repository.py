@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 import contextlib
 import json
@@ -14,13 +14,31 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
 
 from src.common.market_data.aggregation import aggregate_records, normalize_interval_token, resolve_interval_spec
+from src.common.pricing_defaults import resolve_index_future_point_value
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
+from src.risk.engine import OrderEvaluationContext, PositionRiskContext
+from src.risk.models import LossLimit, RiskRule
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService
+from src.risk_service.state import RiskStateStore
+from src.strategy.discovery import discover_strategy_templates
+from src.strategy.playback import StrategyPlaybackEngine
+from src.strategy.registry import StrategyConfigModel, StrategyRegistry
+from src.strategy.resources import StrategyServiceResources
+from src.strategy_service.config import StrategyServiceSettings
+from src.strategies.brr_strategy import BRRStrategy
+from src.strategies.buy_the_dip import BuyTheDipStrategy
+from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
+from src.strategies.mean_reversion_strategy import MeanReversionStrategy
+from src.strategies.orb_dynamic import DynamicORBStrategy
+from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
 
 from .config import BacktestServiceSettings
 from .engine.matching import MatchingEngine
@@ -79,6 +97,151 @@ class _SubscriptionState:
 class _PositionState:
     quantity: float = 0.0
     avg_cost: float = 0.0
+
+
+@dataclass(slots=True)
+class _ClosedTrade:
+    symbol: str
+    entry_time: datetime
+    exit_time: datetime
+    entry_price: float
+    exit_price: float
+    side: str
+    quantity: float
+    pnl: float
+    exit_reason: str
+
+    @property
+    def holding_seconds(self) -> float:
+        return max(0.0, (self.exit_time - self.entry_time).total_seconds())
+
+    def to_record(self) -> BacktestTradeRecord:
+        return BacktestTradeRecord(
+            entry_time=self.entry_time,
+            exit_time=self.exit_time,
+            entry_price=self.entry_price,
+            exit_price=self.exit_price,
+            side=self.side,
+            quantity=self.quantity,
+            pnl=self.pnl,
+            exit_reason=self.exit_reason,
+            holding_seconds=self.holding_seconds,
+        )
+
+
+class _BacktestOrdersAdapter:
+    def __init__(
+        self,
+        repository: "BacktestRepository",
+        state_store: RiskStateStore,
+        *,
+        run_id: str,
+        log_path: Path,
+    ) -> None:
+        self._repository = repository
+        self._state_store = state_store
+        self._run_id = run_id
+        self._log_path = log_path
+
+    async def submit_order(self, submission: Any) -> Mapping[str, Any]:
+        payload = submission.as_payload() if hasattr(submission, "as_payload") else dict(submission)
+        order = self._repository.submit_order(OrderSubmissionRequest.model_validate(payload))
+        positions_payload = self._repository.positions().model_dump(mode="json")
+        await self._state_store.update_positions(positions_payload)
+        await self._state_store.update_account_prices(positions_payload)
+        self._repository._append_run_event(
+            self._run_id,
+            stage="order",
+            event_name="backtest.order.filled",
+            message=f"{order.symbol} {order.side} {order.filled_quantity}@{order.avg_fill_price}",
+            payload={
+                "symbol": order.symbol,
+                "side": order.side,
+                "quantity": order.filled_quantity,
+                "avg_fill_price": order.avg_fill_price,
+                "strategy_name": getattr(order, "strategy_name", None),
+                "notes": getattr(order, "notes", None),
+            },
+        )
+        self._repository._append_log(
+            self._log_path,
+            level="info",
+            message="Order filled during playback",
+            context={
+                "symbol": order.symbol,
+                "side": order.side,
+                "quantity": order.filled_quantity,
+                "avg_fill_price": order.avg_fill_price,
+                "notes": getattr(order, "notes", None),
+            },
+        )
+        return order.model_dump(mode="json")
+
+    async def aclose(self) -> None:
+        return None
+
+
+class _BacktestAccountAdapter:
+    def __init__(self, repository: "BacktestRepository") -> None:
+        self._repository = repository
+
+    async def fetch_positions(self, *, refresh: bool = False) -> Any:
+        payload = self._repository.positions().model_dump(mode="python")
+        payload["positions"] = [SimpleNamespace(**item) for item in payload.get("positions", [])]
+        return SimpleNamespace(**payload)
+
+    async def fetch_summary(self, *, refresh: bool = False) -> Any:
+        return SimpleNamespace(**self._repository.account_summary().model_dump(mode="python"))
+
+    async def subscribe(self) -> Any:
+        return self._repository.subscribe_account()
+
+    async def unsubscribe(self) -> Any:
+        return self._repository.unsubscribe_account()
+
+
+class _BacktestRiskAdapter:
+    def __init__(
+        self,
+        risk_service: RiskService,
+        repository: "BacktestRepository",
+        *,
+        run_id: str,
+        log_path: Path,
+    ) -> None:
+        self._risk_service = risk_service
+        self._repository = repository
+        self._run_id = run_id
+        self._log_path = log_path
+
+    async def create_exit_intent(self, payload: Any) -> Any:
+        raw = payload.model_dump(mode="json", exclude_none=True) if hasattr(payload, "model_dump") else dict(payload)
+        result = await self._risk_service.record_strategy_intent(raw)
+        self._repository._append_run_event(
+            self._run_id,
+            stage="risk",
+            event_name="backtest.exit_intent.recorded",
+            message=f"{raw.get('symbol')} exit intent {raw.get('action')}",
+            payload=dict(result),
+        )
+        self._repository._append_log(
+            self._log_path,
+            level="info",
+            message="Exit intent recorded",
+            context=dict(result),
+        )
+        return SimpleNamespace(**result)
+
+
+class _BacktestPubSub:
+    async def publish(self, channel: str, message: Mapping[str, object]) -> int:
+        return 0
+
+    async def listen(self, channel: str) -> Any:
+        async def _generator() -> Any:
+            while False:
+                yield None
+        return _generator()
 
 
 @dataclass(slots=True)
@@ -153,11 +316,14 @@ class BacktestRepository:
         self._runs: dict[str, _BacktestRunState] = {}
         self._run_events: dict[str, list[BacktestRunEvent]] = {}
         self._run_tasks: dict[str, threading.Thread] = {}
+        self._market_prices: dict[str, float] = {}
+        self._latest_bars: dict[str, dict[str, Any]] = {}
         self._log_dir = Path(settings.log_dir)
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._purge_expired_logs()
 
         self._next_order_id = 1
+        self._realized_pnl = 0.0
         self._account_subscription_count = 0
 
     def start_subscription(self, request: MarketSubscriptionStartRequest) -> MarketSubscriptionResponse:
@@ -293,16 +459,31 @@ class BacktestRepository:
         if state is None:
             raise KeyError("subscription_not_found")
 
-        price = self._replay.next_price(state.symbol)
-        timestamp = datetime.now(UTC)
+        latest_bar = self._latest_bars.get(state.symbol)
+        if latest_bar is not None:
+            price = self._safe_float(latest_bar.get("close"), self._current_market_price(state.symbol))
+            open_price = self._safe_float(latest_bar.get("open"), price)
+            high = self._safe_float(latest_bar.get("high"), price)
+            low = self._safe_float(latest_bar.get("low"), price)
+            volume = self._safe_float(latest_bar.get("volume"), 0.0)
+            timestamp = latest_bar.get("timestamp")
+            if not isinstance(timestamp, datetime):
+                timestamp = datetime.now(UTC)
+        else:
+            price = self._replay.next_price(state.symbol)
+            open_price = round(price - 0.25, 4)
+            high = round(price + 0.4, 4)
+            low = round(max(0.01, price - 0.45), 4)
+            volume = 1200.0
+            timestamp = datetime.now(UTC)
         return MarketLatestBarResponse(
             status="ok",
             timestamp=timestamp,
-            open=round(price - 0.25, 4),
-            high=round(price + 0.4, 4),
-            low=round(max(0.01, price - 0.45), 4),
+            open=open_price,
+            high=high,
+            low=low,
             close=price,
-            volume=1200.0,
+            volume=volume,
             subscription_id=state.subscription_id,
             symbol=state.symbol,
             metadata={"mode": "backtest"},
@@ -315,7 +496,7 @@ class BacktestRepository:
         if state is None:
             raise KeyError("subscription_not_found")
 
-        mid = self._replay.current_price(state.symbol)
+        mid = self._current_market_price(state.symbol)
         depth = state.depth_rows
         bids = [
             {"price": round(mid - 0.25 - index * 0.25, 4), "size": 2 + index}
@@ -343,7 +524,7 @@ class BacktestRepository:
         if state is None:
             raise KeyError("subscription_not_found")
 
-        last = self._replay.next_price(state.symbol)
+        last = self._current_market_price(state.symbol)
         bid = round(last - 0.1, 4)
         ask = round(last + 0.1, 4)
         return MarketLatestTickerResponse(
@@ -369,7 +550,7 @@ class BacktestRepository:
 
     def submit_order(self, request: OrderSubmissionRequest) -> OrderRecord:
         symbol = request.symbol.strip().upper()
-        market_price = self._replay.current_price(symbol)
+        market_price = self._current_market_price(symbol)
         match = self._matching.match(
             side=request.side,
             quantity=request.quantity,
@@ -395,6 +576,12 @@ class BacktestRepository:
             strategy=request.strategy,
             strategy_name=request.strategy_name,
             rule_id=request.rule_id,
+            notes=self._extract_request_extra(request, "notes"),
+            order_source=self._extract_request_extra(request, "order_source"),
+            decision_trace_id=self._extract_request_extra(request, "decision_trace_id"),
+            sim_run_id=self._extract_request_extra(request, "sim_run_id"),
+            exec_plan_id=self._extract_request_extra(request, "exec_plan_id"),
+            raw_payload=self._extract_request_extra(request, "raw_payload"),
         )
         self._next_order_id += 1
         self._orders.append(order)
@@ -445,8 +632,12 @@ class BacktestRepository:
         items: list[PositionRecord] = []
         now = datetime.now(UTC)
         for symbol, state in self._positions.items():
-            market_price = self._replay.current_price(symbol)
-            unrealized = (market_price - state.avg_cost) * state.quantity
+            market_price = self._current_market_price(symbol)
+            unrealized = (
+                (market_price - state.avg_cost)
+                * state.quantity
+                * self._point_value(symbol)
+            )
             items.append(
                 PositionRecord(
                     account=self._settings.account_id,
@@ -474,7 +665,7 @@ class BacktestRepository:
         positions = self.positions()
         unrealized = sum(item.unrealized_pnl or 0.0 for item in positions.positions)
         gross_position = sum(abs(item.position) for item in positions.positions)
-        net_liquidation = self._settings.initial_cash + unrealized
+        net_liquidation = self._settings.initial_cash + self._realized_pnl + unrealized
 
         fields = {
             "NetLiquidation": AccountField(value=f"{net_liquidation:.2f}", currency=self._settings.currency),
@@ -485,7 +676,7 @@ class BacktestRepository:
             "net_liquidation": round(net_liquidation, 6),
             "unrealized_pnl": round(unrealized, 6),
             "gross_position_value": round(gross_position, 6),
-            "cash": round(self._settings.initial_cash, 6),
+            "cash": round(self._settings.initial_cash + self._realized_pnl, 6),
         }
 
         return AccountSummaryResponse(
@@ -602,80 +793,101 @@ class BacktestRepository:
             return
         symbols = list(state.symbols)
         timeframe = state.timeframe
-        bar_counts: list[int] = []
-        trades: list[_SyntheticTrade] = []
-        total_signals = 0
-        blocked_by_risk = 0
+        start_order_index = len(self._orders)
+        self._reset_runtime_state_for_symbols(symbols)
         try:
-            for index, symbol in enumerate(symbols, start=1):
-                phase_base = 0.08 + ((index - 1) / max(len(symbols), 1)) * 0.7
-                phase_end = 0.08 + (index / max(len(symbols), 1)) * 0.7
-                self._update_run_state(
-                    run_id,
-                    progress=min(0.9, phase_base),
-                    status_message=f"校验本地数据 {symbol} ({index}/{len(symbols)})",
-                )
+            self._update_run_state(run_id, progress=0.05, status_message="校验本地数据覆盖范围。")
+            warmup_start = (request.start_time or datetime.now(UTC)) - timedelta(days=7)
+            source_interval = normalize_interval_token(timeframe) or "1m"
+            if source_interval not in {"1m", "1h", "1d", "1w", "1mo", "1y"}:
+                source_interval = "1m"
+            bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
+            for symbol in symbols:
                 await self._ensure_local_availability(
                     symbol=symbol,
                     timeframe=timeframe,
                     start=request.start_time,
                     end=request.end_time,
                 )
-                bar_counts.append(1)
-                self._update_run_state(
-                    run_id,
-                    progress=min(0.92, phase_base + (phase_end - phase_base) * 0.2),
-                    status_message=f"运行策略回放 {symbol} ({index}/{len(symbols)})",
-                )
-                symbol_trades, symbol_signals, symbol_blocked = await self._run_strategy_replay(
-                    run_id=run_id,
+                bars = await self._fetch_bars(
                     symbol=symbol,
-                    strategy_name=request.strategy_name,
-                    timeframe=timeframe,
-                    start=request.start_time,
+                    timeframe=source_interval,
+                    start=warmup_start,
                     end=request.end_time,
-                    exit_profile=request.exit_profile,
-                    parameters=dict(request.parameters or {}),
-                    log_path=log_path,
                 )
-                trades.extend(symbol_trades)
-                total_signals += symbol_signals
-                blocked_by_risk += symbol_blocked
+                if not bars:
+                    raise ValueError(f"{symbol} 在请求区间内没有可用 K 线。")
+                bars_by_symbol[symbol] = bars
                 self._append_log(
                     log_path,
                     level="info",
-                    message="Symbol replay finished",
+                    message="Loaded local bars",
                     context={
-                    "symbol": symbol,
-                    "bars": "validated_via_local_index",
-                    "signals": symbol_signals,
-                    "trades": len(symbol_trades),
-                    "blocked_by_risk": symbol_blocked,
-                },
-            )
-                self._update_run_state(
-                    run_id,
-                    progress=min(0.95, phase_end),
-                    status_message=f"{symbol} 回放完成，正在处理下一个 symbol。",
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "bars": len(bars),
+                        "warmup_start": warmup_start.isoformat(),
+                        "end_time": request.end_time.isoformat() if request.end_time else None,
+                    },
                 )
 
-            if not bar_counts or max(bar_counts) <= 0:
-                raise ValueError("no bars available for requested range")
+            self._update_run_state(run_id, progress=0.12, status_message="初始化 strategy / risk 回测执行链。")
+            session = await self._build_playback_session(
+                run_id=run_id,
+                request=request,
+                symbols=symbols,
+                timeframe=timeframe,
+                log_path=log_path,
+            )
+            total_bars = sum(
+                1 for bars in bars_by_symbol.values()
+                for bar in bars
+                if self._bar_timestamp(bar) >= (request.start_time or datetime.min.replace(tzinfo=UTC))
+            )
+            processed = 0
+            for symbol_index, symbol in enumerate(symbols, start=1):
+                bars = bars_by_symbol[symbol]
+                self._update_run_state(
+                    run_id,
+                    progress=min(0.88, 0.12 + ((symbol_index - 1) / max(len(symbols), 1)) * 0.7),
+                    status_message=f"回放 {symbol} K 线并驱动 strategy / risk。"
+                )
+                processed = await self._replay_symbol_bars(
+                    session=session,
+                    run_id=run_id,
+                    symbol=symbol,
+                    bars=bars,
+                    start_time=request.start_time,
+                    source_interval=session["source_interval"],
+                    log_path=log_path,
+                    processed=processed,
+                    total=total_bars,
+                )
 
-            self._update_run_state(run_id, progress=0.96, status_message="正在生成回测报告。")
-            trades.sort(key=lambda item: item.exit_time)
-            report = self._build_report(
+            self._update_run_state(run_id, progress=0.9, status_message="回放完成，处理剩余持仓。")
+            await self._flatten_open_positions(
+                run_id=run_id,
+                symbols=symbols,
+                strategy_name=request.strategy_name,
+                log_path=log_path,
+            )
+            with contextlib.suppress(Exception):
+                await session["runner"].stop_strategy(session["strategy_name"])
+
+            self._update_run_state(run_id, progress=0.94, status_message="汇总成交与回测报告。")
+            orders = self._orders[start_order_index:]
+            trades = self._pair_orders_to_trades(orders)
+            report = self._build_report_from_trades(
                 run_id=run_id,
                 strategy_name=request.strategy_name,
                 symbols=symbols,
                 timeframe=timeframe,
                 trades=trades,
-                total_signals=total_signals,
-                blocked_by_risk=blocked_by_risk,
                 generated_at=created_at,
+                run_events=self._run_events.get(run_id) or [],
             )
             trade_records = [trade.to_record() for trade in trades]
-            effective_bar_count = min(count for count in bar_counts if count > 0)
+            report["trades"] = [item.model_dump(mode="json") for item in trade_records]
 
             state.report = report
             state.trades = trade_records
@@ -690,7 +902,7 @@ class BacktestRepository:
                 event_name="backtest.run.completed",
                 message="Backtest run finished",
                 payload={
-                    "bar_count": effective_bar_count,
+                    "bar_count": total_bars,
                     "return_ratio": report["summary"]["return_ratio"],
                     "max_drawdown": report["summary"]["max_drawdown"],
                     "total_orders": report["order_stats"]["total_orders"],
@@ -732,6 +944,614 @@ class BacktestRepository:
             )
         finally:
             self._run_tasks.pop(run_id, None)
+
+    async def _build_playback_session(
+        self,
+        *,
+        run_id: str,
+        request: BacktestRunRequest,
+        symbols: list[str],
+        timeframe: str,
+        log_path: Path,
+    ) -> dict[str, Any]:
+        strategy_type = self._resolve_strategy_type(request.strategy_name)
+        source_interval = normalize_interval_token(timeframe) or "1m"
+        if source_interval not in {"1m", "1h", "1d", "1w", "1mo", "1y"}:
+            source_interval = "1m"
+        strategy_settings = replace(
+            StrategyServiceSettings(),
+            orders_service_base_url="http://backtest.local",
+            account_service_base_url="http://backtest.local",
+            risk_service_base_url="http://risk.local",
+            service_registry_enabled=False,
+            service_discovery_enabled=False,
+            cors_enabled=False,
+        )
+        risk_settings = replace(
+            RiskServiceSettings(),
+            service_registry_enabled=False,
+            service_discovery_enabled=False,
+            sim_service_enabled=False,
+            sim_service_dry_run=False,
+        )
+        state_store = RiskStateStore()
+        risk_service = RiskService(risk_settings, state_store=state_store)
+        orders_adapter = _BacktestOrdersAdapter(
+            self,
+            state_store,
+            run_id=run_id,
+            log_path=log_path,
+        )
+        account_adapter = _BacktestAccountAdapter(self)
+        risk_adapter = _BacktestRiskAdapter(
+            risk_service,
+            self,
+            run_id=run_id,
+            log_path=log_path,
+        )
+        registry = StrategyRegistry()
+        for template in discover_strategy_templates(strategy_settings.strategy_package):
+            identifier = getattr(template, "strategy_type", None)
+            if not identifier:
+                continue
+            with contextlib.suppress(Exception):
+                registry.register(template, identifier=identifier)
+        for template, identifier in (
+            (MeanReversionStrategy, "mean_reversion"),
+            (OpeningRangeBreakoutStrategy, "orb_fvg"),
+            (BRRStrategy, "brr"),
+            (FiveMinuteMomentumStrategy, "momentum"),
+            (DynamicORBStrategy, "dynamic_orb_breakout"),
+            (BuyTheDipStrategy, "buy_the_dip"),
+        ):
+            if registry.get_template(identifier) is None:
+                with contextlib.suppress(Exception):
+                    registry.register(template, identifier=identifier)
+        resources = StrategyServiceResources(
+            registry=registry,
+            orders_client=orders_adapter,
+            account_client=account_adapter,
+            risk_client=risk_adapter,
+            pubsub_channel=_BacktestPubSub(),
+        )
+        resources.initialise(strategy_settings)
+        resources.shared_dependencies["pubsub"] = resources.pubsub_channel
+        for template, identifier in (
+            (MeanReversionStrategy, "mean_reversion"),
+            (OpeningRangeBreakoutStrategy, "orb_fvg"),
+            (BRRStrategy, "brr"),
+            (FiveMinuteMomentumStrategy, "momentum"),
+            (DynamicORBStrategy, "dynamic_orb_breakout"),
+            (BuyTheDipStrategy, "buy_the_dip"),
+        ):
+            if resources.registry.get_template(identifier) is None:
+                with contextlib.suppress(Exception):
+                    resources.registry.register(template, identifier=identifier)
+        async def _risk_evaluator(strategy_key: Any, submission: Any) -> Any:
+            raw_payload = {}
+            if hasattr(submission, "raw_payload") and isinstance(submission.raw_payload, Mapping):
+                raw_payload = dict(submission.raw_payload)
+            current_position = self._positions.get(str(submission.symbol).upper(), _PositionState()).quantity
+            decision = await risk_service.evaluate_order(
+                OrderEvaluationContext(
+                    symbol=submission.symbol,
+                    side=submission.side,
+                    quantity=float(submission.quantity),
+                    current_position=float(current_position),
+                    account_equity=float(self.account_summary().metrics.get("net_liquidation") or 0.0),
+                )
+            )
+            return SimpleNamespace(
+                permitted=decision.permitted,
+                reason=decision.reason,
+                events=decision.events,
+                raw_payload=raw_payload,
+            )
+        resources.shared_dependencies["risk_evaluator"] = _risk_evaluator
+        if resources.order_executor is not None:
+            resources.order_executor._risk_evaluator = _risk_evaluator
+
+        strategy_title = f"{run_id}_{strategy_type}"
+        parameters = dict(request.parameters or {})
+        parameters.setdefault("symbol", symbols[0])
+        if strategy_type == "brr":
+            parameters.setdefault("entry_timeframe", timeframe)
+        else:
+            parameters.setdefault("interval", timeframe)
+        config = StrategyConfigModel(
+            id=request.strategy_id or 1,
+            strategy_type=strategy_type,
+            title=strategy_title,
+            description=request.strategy_name,
+            enabled=True,
+            parameters=parameters,
+            primary_symbol=symbols[0],
+        )
+        strategy = registry.create_instance(config)
+        resources.manager.register(strategy, auto_start=False)
+        resources._strategy_configs[strategy.name] = config
+        resources._index_strategy_config(config)
+        resources._record_strategy_identity(strategy.name, config.id)
+        resources._refresh_risk_symbol_index()
+        await self._configure_exit_rules(
+            risk_service=risk_service,
+            symbol=symbols[0],
+            timeframe=timeframe,
+            exit_profile=request.exit_profile,
+            parameters=parameters,
+        )
+        runner = resources.create_runner()
+        playback = StrategyPlaybackEngine(
+            resources.manager,
+            runner,
+            performance_service=resources.performance_service,
+        )
+        self._append_log(
+            log_path,
+            level="info",
+            message="Playback session ready",
+            context={
+                "strategy_type": strategy_type,
+                "strategy_title": strategy_title,
+                "source_interval": source_interval,
+                "exit_profile": request.exit_profile,
+                "parameters": parameters,
+            },
+        )
+        return {
+            "resources": resources,
+            "risk_service": risk_service,
+            "state_store": state_store,
+            "runner": runner,
+            "playback": playback,
+            "strategy_name": strategy_title,
+            "source_interval": source_interval,
+            "atr_buffer": {symbol: [] for symbol in symbols},
+            "start_time": request.start_time,
+            "timeframe": timeframe,
+        }
+
+    async def _configure_exit_rules(
+        self,
+        *,
+        risk_service: RiskService,
+        symbol: str,
+        timeframe: str,
+        exit_profile: str | None,
+        parameters: Mapping[str, Any],
+    ) -> None:
+        profile = (exit_profile or "fixed").strip().lower()
+        rr_ratio = max(0.1, self._safe_float(parameters.get("rr_ratio"), 2.0))
+        risk_amount = max(0.01, self._safe_float(parameters.get("risk_amount"), 40.0))
+        atr_mult = max(0.1, self._safe_float(parameters.get("atr_mult"), 2.0))
+        template_settings: dict[str, Any]
+        rule_notes: dict[str, Any] = {
+            "template_id": f"{symbol}:template:{profile}",
+            "strategy_signal_exit_enabled": True,
+            "dom_signal_exit_enabled": True,
+            "candle_signal_exit_enabled": True,
+            "reverse_signal_policy": "close_only",
+            "reverse_signal_confirm_ticks": 1,
+            "reverse_signal_cooldown_seconds": 0.0,
+            "reverse_signal_min_hold_seconds": 0.0,
+            "reverse_signal_window_seconds": 0.0,
+        }
+        if profile == "atr":
+            template_settings = {
+                "exit_mode": "atr",
+                "atr_timeframe": timeframe,
+                "stop_loss_mode": "atr",
+                "take_profit_mode": "rr",
+                "stop_loss_offset": atr_mult,
+                "take_profit_offset": rr_ratio,
+            }
+        elif profile == "trail_atr":
+            template_settings = {
+                "exit_mode": "trail_atr",
+                "atr_timeframe": timeframe,
+                "stop_loss_mode": "atr",
+                "take_profit_mode": "rr",
+                "stop_loss_offset": atr_mult,
+                "take_profit_offset": rr_ratio,
+                "trailing_enabled": True,
+                "trailing_offset": atr_mult,
+            }
+        else:
+            template_settings = {
+                "exit_mode": "fixed_rr",
+                "atr_timeframe": timeframe,
+                "stop_loss_mode": "offset",
+                "take_profit_mode": "rr",
+                "stop_loss_offset": risk_amount,
+                "take_profit_offset": rr_ratio,
+            }
+        template_rule = RiskRule(
+            id=rule_notes["template_id"],
+            symbol=symbol,
+            enabled=True,
+            rule_type="exit_template",
+            notes=f"exit_config: {json.dumps(template_settings, ensure_ascii=True)}",
+        )
+        exit_rule = RiskRule(
+            id=f"{symbol}:strategy_exit",
+            symbol=symbol,
+            enabled=True,
+            loss_limit=LossLimit(max_unrealized=1_000_000.0),
+            rule_type="strategy_exit",
+            notes=f"exit_config: {json.dumps(rule_notes, ensure_ascii=True)}",
+        )
+        await risk_service.upsert_rule(template_rule)
+        await risk_service.upsert_rule(exit_rule)
+
+    async def _replay_symbol_bars(
+        self,
+        *,
+        session: Mapping[str, Any],
+        run_id: str,
+        symbol: str,
+        bars: Sequence[Mapping[str, Any]],
+        start_time: datetime | None,
+        source_interval: str,
+        log_path: Path,
+        processed: int,
+        total: int,
+    ) -> int:
+        runner = session["runner"]
+        strategy_name = session["strategy_name"]
+        risk_service: RiskService = session["risk_service"]
+        state_store: RiskStateStore = session["state_store"]
+        atr_buffer: list[dict[str, Any]] = session["atr_buffer"][symbol]
+        if not getattr(runner, "_tasks", {}).get(strategy_name):
+            await runner.start_strategy(strategy_name, ignore_schedule=True)
+        for bar in bars:
+            timestamp = self._bar_timestamp(bar)
+            is_warmup = timestamp < (start_time or timestamp)
+            self._update_market_snapshot(symbol, bar)
+            await state_store.update_price(
+                {
+                    "symbol": symbol,
+                    "last": bar.get("close"),
+                    "close": bar.get("close"),
+                    "bid": bar.get("close"),
+                    "ask": bar.get("close"),
+                    "timestamp": timestamp,
+                }
+            )
+            atr_buffer.append(dict(bar))
+            if len(atr_buffer) > 256:
+                del atr_buffer[:-256]
+            atr_value = await state_store.update_atr_from_bars(
+                symbol,
+                atr_buffer[-64:],
+                source_timeframe=source_interval,
+                target_timeframe=session["timeframe"],
+                lookback=14,
+            )
+            await runner.dispatch_market_event(
+                strategy_name,
+                {
+                    "type": "bar",
+                    "stream": "bar",
+                    "symbol": symbol,
+                    "interval": source_interval,
+                    "timeframe": source_interval,
+                    "is_snapshot": is_warmup,
+                    "bar": {
+                        "symbol": symbol,
+                        "timestamp": timestamp,
+                        "start": timestamp,
+                        "end": self._interval_end(timestamp, source_interval),
+                        "open": self._safe_float(bar.get("open")),
+                        "high": self._safe_float(bar.get("high")),
+                        "low": self._safe_float(bar.get("low")),
+                        "close": self._safe_float(bar.get("close")),
+                        "volume": self._safe_float(bar.get("volume")),
+                        "interval": source_interval,
+                        "timeframe": source_interval,
+                        "is_closed": True,
+                        "is_snapshot": is_warmup,
+                    },
+                },
+            )
+            if is_warmup:
+                continue
+            await self._update_risk_position_state(risk_service, state_store, symbol, atr_value=atr_value)
+            processed += 1
+            if processed == 1 or processed % 25 == 0 or processed >= total:
+                progress = 0.12 + (processed / max(total, 1)) * 0.76
+                self._update_run_state(
+                    run_id,
+                    progress=min(0.88, progress),
+                    status_message=f"已回放 {processed}/{total} 根 K 线。",
+                )
+        self._append_log(
+            log_path,
+            level="info",
+            message="Symbol playback finished",
+            context={"symbol": symbol, "processed": processed, "total": total},
+        )
+        return processed
+
+    async def _update_risk_position_state(
+        self,
+        risk_service: RiskService,
+        state_store: RiskStateStore,
+        symbol: str,
+        *,
+        atr_value: float | None = None,
+    ) -> None:
+        positions_payload = self.positions().model_dump(mode="json")
+        await state_store.update_positions(positions_payload)
+        await state_store.update_account_prices(positions_payload)
+        position = next((item for item in positions_payload.get("positions", []) if item.get("symbol") == symbol), None)
+        if not position:
+            return
+        quantity = self._safe_float(position.get("position"))
+        if abs(quantity) < 1e-9:
+            return
+        market_price = self._safe_float(position.get("market_price"))
+        unrealized = self._safe_float(position.get("unrealized_pnl"))
+        await risk_service.evaluate_position(
+            PositionRiskContext(
+                symbol=symbol,
+                quantity=quantity,
+                avg_cost=self._safe_float(position.get("avg_cost")),
+                market_price=market_price,
+                unrealized_pnl=unrealized,
+                account_equity=float(self.account_summary().metrics.get("net_liquidation") or 0.0),
+                atr_value=atr_value,
+            )
+        )
+
+    async def _flatten_open_positions(
+        self,
+        *,
+        run_id: str,
+        symbols: Sequence[str],
+        strategy_name: str,
+        log_path: Path,
+    ) -> None:
+        for symbol in symbols:
+            state = self._positions.get(symbol)
+            if state is None or abs(state.quantity) < 1e-9:
+                continue
+            side = "SELL" if state.quantity > 0 else "BUY"
+            quantity = abs(state.quantity)
+            self.submit_order(
+                OrderSubmissionRequest.model_validate(
+                    {
+                        "symbol": symbol,
+                        "side": side,
+                        "quantity": quantity,
+                        "order_type": "MKT",
+                        "strategy_name": strategy_name,
+                        "notes": "end_of_backtest",
+                        "order_source": "backtest",
+                    }
+                )
+            )
+            self._append_run_event(
+                run_id,
+                stage="risk",
+                event_name="backtest.force_flattened",
+                message=f"{symbol} remaining position flattened at end of backtest",
+                payload={"symbol": symbol, "quantity": quantity, "side": side},
+            )
+            self._append_log(
+                log_path,
+                level="info",
+                message="Flattened remaining position",
+                context={"symbol": symbol, "quantity": quantity, "side": side},
+            )
+
+    def _pair_orders_to_trades(self, orders: Sequence[OrderRecord]) -> list[_ClosedTrade]:
+        open_lots: dict[str, list[dict[str, Any]]] = {}
+        trades: list[_ClosedTrade] = []
+        for order in orders:
+            if str(order.status).lower() != "filled":
+                continue
+            quantity = self._safe_float(order.filled_quantity or order.quantity)
+            if quantity <= 0:
+                continue
+            symbol = str(order.symbol).upper()
+            signed_qty = quantity if str(order.side).upper() in {"BUY", "BOT"} else -quantity
+            lots = open_lots.setdefault(symbol, [])
+            remaining = signed_qty
+            if not lots or (lots and lots[0]["signed_qty"] * signed_qty > 0):
+                lots.append(
+                    {
+                        "signed_qty": signed_qty,
+                        "entry_price": self._safe_float(order.avg_fill_price),
+                        "entry_time": order.updated_at,
+                        "strategy_name": getattr(order, "strategy_name", None),
+                    }
+                )
+                continue
+            while lots and remaining and lots[0]["signed_qty"] * remaining < 0:
+                lot = lots[0]
+                close_qty = min(abs(remaining), abs(lot["signed_qty"]))
+                direction = 1.0 if lot["signed_qty"] > 0 else -1.0
+                pnl = (
+                    (self._safe_float(order.avg_fill_price) - self._safe_float(lot["entry_price"]))
+                    * close_qty
+                    * self._point_value(symbol)
+                    * direction
+                )
+                trades.append(
+                    _ClosedTrade(
+                        symbol=symbol,
+                        entry_time=lot["entry_time"],
+                        exit_time=order.updated_at,
+                        entry_price=self._safe_float(lot["entry_price"]),
+                        exit_price=self._safe_float(order.avg_fill_price),
+                        side="LONG" if direction > 0 else "SHORT",
+                        quantity=close_qty,
+                        pnl=round(pnl, 2),
+                        exit_reason=self._infer_exit_reason(order),
+                    )
+                )
+                if abs(lot["signed_qty"]) > close_qty:
+                    lot["signed_qty"] = direction * (abs(lot["signed_qty"]) - close_qty)
+                    remaining += close_qty * direction
+                else:
+                    lots.pop(0)
+                    remaining += close_qty * direction
+            if remaining:
+                lots.append(
+                    {
+                        "signed_qty": remaining,
+                        "entry_price": self._safe_float(order.avg_fill_price),
+                        "entry_time": order.updated_at,
+                        "strategy_name": getattr(order, "strategy_name", None),
+                    }
+                )
+        trades.sort(key=lambda item: item.exit_time)
+        return trades
+
+    def _build_report_from_trades(
+        self,
+        *,
+        run_id: str,
+        strategy_name: str,
+        symbols: list[str],
+        timeframe: str,
+        trades: list[_ClosedTrade],
+        generated_at: datetime,
+        run_events: Sequence[BacktestRunEvent],
+    ) -> dict[str, Any]:
+        initial_cash = float(self._settings.initial_cash)
+        equity_curve, max_drawdown = self._build_closed_trade_curve(trades, initial_cash=initial_cash)
+        wins = [trade for trade in trades if trade.pnl > 0]
+        losses = [trade for trade in trades if trade.pnl < 0]
+        total_pnl = round(sum(trade.pnl for trade in trades), 2)
+        gross_profit = round(sum(trade.pnl for trade in wins), 2)
+        gross_loss = round(abs(sum(trade.pnl for trade in losses)), 2)
+        total_orders = sum(1 for event in run_events if event.stage in {"strategy", "risk"} and "order" in event.event_name)
+        event_rows = []
+        for event in run_events:
+            event_rows.append(
+                {
+                    "timestamp": event.timestamp.isoformat(),
+                    "stage": event.stage,
+                    "event_name": event.event_name,
+                    "level": event.level,
+                    "message": event.message,
+                    "data": dict(event.payload or {}),
+                }
+            )
+        avg_holding = sum(item.holding_seconds for item in trades) / len(trades) if trades else 0.0
+        return {
+            "run_id": run_id,
+            "strategy_name": strategy_name,
+            "symbols": symbols,
+            "timeframe": timeframe,
+            "generated_at": generated_at,
+            "summary": {
+                "initial_cash": initial_cash,
+                "ending_equity": round(initial_cash + total_pnl, 2),
+                "return_ratio": round(total_pnl / initial_cash, 6) if initial_cash else 0.0,
+                "max_drawdown": round(max_drawdown / initial_cash, 6) if initial_cash else 0.0,
+                "gross_profit": gross_profit,
+                "gross_loss": gross_loss,
+                "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss > 0 else (999.0 if gross_profit > 0 else 0.0),
+                "trade_count": len(trades),
+            },
+            "order_stats": {
+                "total_signals": len(trades),
+                "total_orders": total_orders or len(trades) * 2,
+                "filled_orders": len(trades) * 2,
+                "wins": len(wins),
+                "losses": len(losses),
+                "win_rate": round(len(wins) / len(trades), 6) if trades else 0.0,
+            },
+            "risk_stats": {
+                "blocked_by_risk": sum(1 for event in run_events if event.event_name.endswith("block_order")),
+                "avg_holding_seconds": int(avg_holding),
+            },
+            "conversion_stats": {
+                "signal_to_order_conversion": 1.0 if trades else 0.0,
+            },
+            "pnl_curve": equity_curve,
+            "events": event_rows,
+        }
+
+    def _build_closed_trade_curve(
+        self,
+        trades: Sequence[_ClosedTrade],
+        *,
+        initial_cash: float,
+    ) -> tuple[list[dict[str, Any]], float]:
+        equity = initial_cash
+        peak = initial_cash
+        max_drawdown = 0.0
+        curve: list[dict[str, Any]] = []
+        daily: dict[str, float] = {}
+        for index, trade in enumerate(sorted(trades, key=lambda item: item.exit_time), start=1):
+            equity = round(equity + trade.pnl, 2)
+            peak = max(peak, equity)
+            drawdown = round(peak - equity, 2)
+            max_drawdown = max(max_drawdown, drawdown)
+            date_key = trade.exit_time.date().isoformat()
+            daily[date_key] = round(daily.get(date_key, 0.0) + trade.pnl, 2)
+            curve.append(
+                {
+                    "step": index,
+                    "timestamp": trade.exit_time.isoformat(),
+                    "date": date_key,
+                    "equity": equity,
+                    "pnl": round(equity - initial_cash, 2),
+                    "trade_pnl": round(trade.pnl, 2),
+                    "daily_pnl": daily[date_key],
+                    "drawdown": drawdown,
+                }
+            )
+        return curve, max_drawdown
+
+    @staticmethod
+    def _bar_timestamp(bar: Mapping[str, Any]) -> datetime:
+        timestamp = bar.get("timestamp") or bar.get("start") or bar.get("end")
+        if isinstance(timestamp, datetime):
+            if timestamp.tzinfo is None:
+                return timestamp.replace(tzinfo=UTC)
+            return timestamp.astimezone(UTC)
+        value = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+    @staticmethod
+    def _interval_end(start: datetime, interval: str) -> datetime:
+        try:
+            spec = resolve_interval_spec(interval)
+        except ValueError:
+            return start
+        return start + spec.duration
+
+    def _reset_runtime_state_for_symbols(self, symbols: Sequence[str]) -> None:
+        for symbol in symbols:
+            token = str(symbol).strip().upper()
+            self._positions.pop(token, None)
+            self._market_prices.pop(token, None)
+            self._latest_bars.pop(token, None)
+
+    @staticmethod
+    def _infer_exit_reason(order: OrderRecord) -> str:
+        raw_payload = getattr(order, "raw_payload", None)
+        if isinstance(raw_payload, Mapping):
+            metadata = raw_payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                for key in ("exit_reason", "reason", "exit_intent"):
+                    value = metadata.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+            for key in ("reason", "exit_intent"):
+                value = raw_payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        notes = getattr(order, "notes", None)
+        if isinstance(notes, str) and notes.strip():
+            return notes.strip()
+        return "unknown"
 
     async def _run_strategy_replay(
         self,
@@ -1567,8 +2387,17 @@ class BacktestRepository:
 
         old_qty = state.quantity
         new_qty = old_qty + signed_qty
+        point_value = self._point_value(symbol)
 
         if abs(new_qty) < 1e-12:
+            closed_qty = min(abs(old_qty), abs(signed_qty))
+            if closed_qty > 0 and abs(old_qty) > 0:
+                self._realized_pnl += (
+                    (price - state.avg_cost)
+                    * closed_qty
+                    * point_value
+                    * (1.0 if old_qty > 0 else -1.0)
+                )
             state.quantity = 0.0
             state.avg_cost = 0.0
             return
@@ -1581,12 +2410,54 @@ class BacktestRepository:
             return
 
         # Position reduction or reversal.
+        closed_qty = min(abs(old_qty), abs(signed_qty))
+        if closed_qty > 0 and abs(old_qty) > 0:
+            self._realized_pnl += (
+                (price - state.avg_cost)
+                * closed_qty
+                * point_value
+                * (1.0 if old_qty > 0 else -1.0)
+            )
         if abs(signed_qty) < abs(old_qty):
             state.quantity = new_qty
             return
 
         state.quantity = new_qty
         state.avg_cost = price
+
+    def _current_market_price(self, symbol: str) -> float:
+        key = symbol.strip().upper()
+        price = self._market_prices.get(key)
+        if price is not None:
+            return float(price)
+        price = self._replay.current_price(key)
+        self._market_prices[key] = price
+        return float(price)
+
+    def _update_market_snapshot(self, symbol: str, bar: Mapping[str, Any]) -> None:
+        key = symbol.strip().upper()
+        close = self._safe_float(bar.get("close"), self._replay.current_price(key))
+        self._market_prices[key] = close
+        self._latest_bars[key] = {
+            "timestamp": bar.get("timestamp"),
+            "open": self._safe_float(bar.get("open"), close),
+            "high": self._safe_float(bar.get("high"), close),
+            "low": self._safe_float(bar.get("low"), close),
+            "close": close,
+            "volume": self._safe_float(bar.get("volume"), 0.0),
+        }
+
+    @staticmethod
+    def _extract_request_extra(request: OrderSubmissionRequest, key: str) -> Any:
+        extra = getattr(request, "model_extra", None) or {}
+        return extra.get(key)
+
+    @staticmethod
+    def _point_value(symbol: str) -> float:
+        point_value = resolve_index_future_point_value(symbol)
+        if point_value is None:
+            return 1.0
+        return float(point_value)
 
 
 __all__ = ["BacktestRepository"]

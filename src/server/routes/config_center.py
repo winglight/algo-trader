@@ -8,6 +8,7 @@ import random
 from datetime import datetime, timezone
 from statistics import mean
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,6 +22,7 @@ compat_router = APIRouter(prefix="/api", tags=["config-center"], include_in_sche
 
 _ORDER_FLOW_CONFIG_KEY = "server:config:order_flow_studio"
 _ORDER_FLOW_SNAPSHOTS_KEY = "server:config:order_flow_studio:snapshots"
+_ORDER_FLOW_REPORTS_KEY = "server:config:order_flow_studio:reports"
 
 
 class OrderFlowNodeConfig(BaseModel):
@@ -64,6 +66,7 @@ class OrderFlowDryRunRequest(BaseModel):
 
 
 class OrderFlowDryRunResponse(BaseModel):
+    report_id: str | None = None
     mode: str
     highlighted_stage: str
     path_replay: list[dict[str, Any]] = Field(default_factory=list)
@@ -247,6 +250,26 @@ async def _load_order_flow_payload(client: Any) -> OrderFlowConfigPayload:
         )
         return payload
     return OrderFlowConfigPayload.model_validate(decoded)
+
+
+async def _load_order_flow_reports(client: Any) -> list[dict[str, Any]]:
+    raw = await client.get(_ORDER_FLOW_REPORTS_KEY)
+    if not raw:
+        return []
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    try:
+        decoded = json.loads(text)
+    except Exception:
+        return []
+    if not isinstance(decoded, list):
+        return []
+    return [item for item in decoded if isinstance(item, dict)]
+
+
+async def _save_order_flow_report(client: Any, payload: dict[str, Any]) -> None:
+    reports = await _load_order_flow_reports(client)
+    reports.insert(0, payload)
+    await client.set(_ORDER_FLOW_REPORTS_KEY, json.dumps(reports[:30], ensure_ascii=False))
 
 
 @router.get(
@@ -775,7 +798,8 @@ async def dry_run_order_flow(
             "若冷却命中或拒单场景通过率过低，应先修正风控阈值或 fallback，而不是继续调模板。",
         ],
     }
-    return OrderFlowDryRunResponse(
+    response = OrderFlowDryRunResponse(
+        report_id=f"ofr_{uuid4().hex[:12]}",
         mode="dry-run",
         highlighted_stage=highlighted_stage,
         path_replay=path_replay,
@@ -784,6 +808,70 @@ async def dry_run_order_flow(
         experiment_report=experiment_report,
         evaluated_at=datetime.now(timezone.utc).isoformat(),
     )
+    await _save_order_flow_report(
+        client,
+        {
+            "report_id": response.report_id,
+            "symbol": payload.symbol,
+            "side": payload.side,
+            "quantity": payload.quantity,
+            "strategy_id": payload.strategy_id,
+            "scenario_preset": scenario_preset or "none",
+            "response": response.model_dump(mode="json"),
+        },
+    )
+    return response
+
+
+@router.get("/order-flow/reports", summary="List recent Order Flow experiment reports")
+async def list_order_flow_reports(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    client = await _get_redis_client(request)
+    reports = await _load_order_flow_reports(client)
+    items: list[dict[str, Any]] = []
+    for item in reports:
+        response = item.get("response") if isinstance(item.get("response"), dict) else {}
+        experiment_report = response.get("experiment_report") if isinstance(response, dict) else {}
+        summary = experiment_report.get("summary") if isinstance(experiment_report, dict) else {}
+        items.append(
+            {
+                "report_id": item.get("report_id"),
+                "symbol": item.get("symbol"),
+                "side": item.get("side"),
+                "quantity": item.get("quantity"),
+                "strategy_id": item.get("strategy_id"),
+                "scenario_preset": item.get("scenario_preset"),
+                "evaluated_at": response.get("evaluated_at"),
+                "expected_pnl_mean": summary.get("expected_pnl_mean"),
+                "p_loss_mean": summary.get("p_loss_mean"),
+                "fill_probability_mean": summary.get("fill_probability_mean"),
+                "recommended_action": summary.get("recommended_action"),
+            }
+        )
+    return items
+
+
+@router.get(
+    "/order-flow/reports/{report_id}",
+    response_model=OrderFlowDryRunResponse,
+    summary="Fetch one Order Flow experiment report",
+)
+async def get_order_flow_report(
+    report_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderFlowDryRunResponse:
+    client = await _get_redis_client(request)
+    reports = await _load_order_flow_reports(client)
+    for item in reports:
+        if str(item.get("report_id")) != report_id:
+            continue
+        response = item.get("response")
+        if isinstance(response, dict):
+            return OrderFlowDryRunResponse.model_validate(response)
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order Flow report not found")
 
 
 compat_router.include_router(router)
