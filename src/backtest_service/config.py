@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from urllib.parse import urlparse
 import os
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,9 @@ class BacktestServiceSettings:
     cors_allow_headers: tuple[str, ...] = ("*",)
     cors_allow_credentials: bool = True
     market_data_service_url: str | None = None
+    market_data_root: str = "data/market-data"
+    log_dir: str = "logs/backtest_service"
+    log_retention_days: int = 7
 
 
 
@@ -90,6 +94,13 @@ def _coerce_bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes"}
 
 
+def _coerce_path(value: str | None, default: str) -> str:
+    token = (value or "").strip()
+    if not token:
+        token = default
+    return str(Path(token))
+
+
 def _split_env_list(value: str | None) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -137,6 +148,9 @@ def load_settings() -> BacktestServiceSettings:
             env.get("BACKTEST_CORS_ALLOW_CREDENTIALS"), True
         ),
         market_data_service_url=market_data_service_url,
+        market_data_root=_coerce_path(env.get("BACKTEST_MARKET_DATA_ROOT"), "data/market-data"),
+        log_dir=_coerce_path(env.get("BACKTEST_LOG_DIR"), "logs/backtest_service"),
+        log_retention_days=max(1, _coerce_int(env.get("BACKTEST_LOG_RETENTION_DAYS"), 7)),
     )
 
 

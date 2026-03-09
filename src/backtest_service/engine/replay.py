@@ -31,10 +31,13 @@ class ReplayEngine:
         tick = self._ticks.get(key, 0) + 1
         self._ticks[key] = tick
 
-        # Small deterministic oscillation to emulate replay progression.
-        delta = ((_stable_symbol_seed(key) % 7) - 3) * 0.02
-        cycle = (tick % 5) - 2
-        next_value = max(0.01, current + delta + cycle * 0.01)
+        # Deterministic oscillation with alternating drift so synthetic bars do not trend one-way forever.
+        seed = _stable_symbol_seed(key)
+        micro_cycle = ((tick + seed) % 9) - 4
+        macro_cycle = (((tick // 3) + seed) % 11) - 5
+        mean_reversion = (self.default_price - current) * 0.015
+        delta = (micro_cycle * 0.0125) + (macro_cycle * 0.006) + mean_reversion
+        next_value = max(0.01, current + delta)
         self._prices[key] = round(next_value, 4)
         return self._prices[key]
 

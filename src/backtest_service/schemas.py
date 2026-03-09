@@ -322,6 +322,37 @@ class BacktestRunEventsResponse(BaseModel):
     total: int = 0
 
 
+class BacktestTradeRecord(BaseModel):
+    entry_time: datetime
+    exit_time: datetime
+    entry_price: float
+    exit_price: float
+    side: str
+    quantity: float
+    pnl: float
+    exit_reason: str
+    holding_seconds: float
+
+
+class BacktestRunTradesResponse(BaseModel):
+    run_id: str
+    items: list[BacktestTradeRecord] = Field(default_factory=list)
+    total: int = 0
+
+
+class BacktestLogEntry(BaseModel):
+    timestamp: datetime
+    level: str = "info"
+    message: str
+    context: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class BacktestRunLogsResponse(BaseModel):
+    run_id: str
+    items: list[BacktestLogEntry] = Field(default_factory=list)
+    total: int = 0
+
+
 class BacktestReportResponse(BaseModel):
     run_id: str
     strategy_name: str
@@ -334,6 +365,7 @@ class BacktestReportResponse(BaseModel):
     order_stats: Mapping[str, Any] = Field(default_factory=dict)
     risk_stats: Mapping[str, Any] = Field(default_factory=dict)
     conversion_stats: Mapping[str, Any] = Field(default_factory=dict)
+    trades: list[BacktestTradeRecord] = Field(default_factory=list)
 
 
 class BacktestCompareRequest(BaseModel):
@@ -420,6 +452,10 @@ __all__ = [
     "BacktestRunResponse",
     "BacktestRunsResponse",
     "BacktestRunEventsResponse",
+    "BacktestTradeRecord",
+    "BacktestRunTradesResponse",
+    "BacktestLogEntry",
+    "BacktestRunLogsResponse",
     "BacktestReportResponse",
     "BacktestCompareRequest",
     "BacktestCompareEntry",
