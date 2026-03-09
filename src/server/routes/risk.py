@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from src.server.risk import (
@@ -37,6 +38,7 @@ __all__ = ["router", "compat_router"]
 
 router = APIRouter(prefix="/risk", tags=["risk"])
 compat_router = APIRouter(prefix="/api", tags=["risk"], include_in_schema=False)
+LOGGER = logging.getLogger(__name__)
 
 
 def _get_risk_client(request: Request) -> RiskServiceClient:
@@ -440,11 +442,18 @@ async def list_exit_templates(
         items = await client.list_exit_templates()
         return {"items": list(items)}
     except RiskServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        LOGGER.warning("Risk exit templates unavailable, serving empty list", exc_info=exc)
+        return {"items": []}
     except RiskServiceResponseError as exc:
+        if exc.status_code >= 500:
+            LOGGER.warning(
+                "Risk exit templates upstream error, serving empty list",
+                extra={
+                    "risk_service.status_code": exc.status_code,
+                    "risk_service.detail": exc.detail,
+                },
+            )
+            return {"items": []}
         raise _handle_response_error(exc) from exc
 
 
