@@ -371,6 +371,17 @@ def _build_kline_response(
     }
 
 
+def _merge_bar_records(*collections: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[datetime, dict[str, Any]] = {}
+    for collection in collections:
+        for record in collection:
+            parsed = _parse_record_timestamp(record)
+            if parsed is None:
+                continue
+            merged[parsed] = dict(record)
+    return [merged[key] for key in sorted(merged)]
+
+
 async def _kline_ib_fallback(
     request: Request,
     *,
@@ -410,15 +421,77 @@ async def _kline_ib_fallback(
 
 def _parse_record_timestamp(record: Mapping[str, Any]) -> datetime | None:
     timestamp = record.get("timestamp")
-    if not isinstance(timestamp, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(timestamp)
-    except ValueError:
+    if isinstance(timestamp, datetime):
+        parsed = timestamp
+    elif isinstance(timestamp, str):
+        try:
+            parsed = datetime.fromisoformat(timestamp)
+        except ValueError:
+            return None
+    else:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _record_in_window(record: Mapping[str, Any], start: datetime, end: datetime) -> bool:
+    parsed = _parse_record_timestamp(record)
+    if parsed is None:
+        return False
+    return start <= parsed <= end
+
+
+async def _load_live_bar_records(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+) -> list[dict[str, Any]]:
+    market_service = _get_market_service(request)
+    if market_service is None:
+        return []
+
+    try:
+        subscription = await market_service.resolve_active_subscription(symbol)
+    except SymbolSubscriptionError:
+        return []
+    except Exception:
+        LOGGER.debug(
+            "Failed to resolve live subscription for kline query",
+            extra={"symbol": symbol, "timeframe": timeframe},
+            exc_info=True,
+        )
+        return []
+
+    resolved_timeframe = _coerce_supported_bar_timeframe(
+        subscription.resolved_bar_timeframe(market_service.settings)
+    )
+    if resolved_timeframe != timeframe:
+        return []
+
+    try:
+        history = await market_service.get_historical_bars(subscription.subscription_id) or []
+        latest = await market_service.get_latest_bar(subscription.subscription_id, force_refresh=False)
+    except Exception:
+        LOGGER.debug(
+            "Failed to read live bar cache for kline query",
+            extra={"symbol": symbol, "timeframe": timeframe},
+            exc_info=True,
+        )
+        return []
+
+    filtered_history = [
+        record for record in history if _record_in_window(record, start, end)
+    ]
+    latest_records = (
+        [latest]
+        if isinstance(latest, Mapping) and _record_in_window(latest, start, end)
+        else []
+    )
+    return _merge_bar_records(filtered_history, latest_records)
 
 
 def _aggregate_fallback_records(
@@ -759,34 +832,40 @@ async def get_kline(
     default_timeframe: str = Depends(_get_default_timeframe),
 ) -> dict[str, object]:
     timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
-    interval = timedelta(seconds=interval_seconds)
     duration = timedelta(seconds=duration_seconds)
+    end_point = ensure_utc_datetime(end) or datetime.now(UTC)
+    start_point = end_point - duration
+    source_items: list[dict[str, Any]] = []
     try:
-        items = await service.aggregate(
+        source_items = await service.fetch_range(
             symbol,
-            interval=interval,
-            duration=duration,
             timeframe=timeframe_value,
-            end=end,
+            start=start_point,
+            end=end_point,
         )
     except MarketDataQueryError as exc:
-        if _should_use_ib_fallback(exc):
-            return await _kline_ib_fallback(
-                request,
-                symbol=symbol,
-                timeframe=timeframe_value,
-                interval_seconds=interval_seconds,
-                duration_seconds=duration_seconds,
-                end=end,
-                timezone=timezone,
-            )
+        if not _should_use_ib_fallback(exc):
+            detail: dict[str, object] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
+            if exc.hint:
+                detail["hint"] = exc.hint
+            raise HTTPException(status_code=exc.status_code, detail=detail) from exc
 
-        detail: dict[str, object] = {"message": str(exc)}
-        if exc.reason:
-            detail["reason"] = exc.reason
-        if exc.hint:
-            detail["hint"] = exc.hint
-        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
+    live_items = await _load_live_bar_records(
+        request,
+        symbol=symbol,
+        timeframe=timeframe_value,
+        start=start_point,
+        end=end_point,
+    )
+    items = _aggregate_fallback_records(
+        _merge_bar_records(source_items, live_items),
+        interval_seconds=interval_seconds,
+        start=start_point,
+        end=end_point,
+        symbol=symbol,
+    )
 
     if not items:
         return await _kline_ib_fallback(
@@ -805,7 +884,7 @@ async def get_kline(
         interval_seconds=interval_seconds,
         duration_seconds=duration_seconds,
         items=items,
-        end=end,
+        end=end_point,
     )
 
 
