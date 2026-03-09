@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -105,6 +105,97 @@ def _coerce_stream_timeframe(value: str | None) -> str | None:
     if not text:
         return None
     return _coerce_supported_bar_timeframe(text)
+
+
+def _parse_bar_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _detect_kline_gap_ranges(
+    response: MarketDataKlineResponse,
+    *,
+    request_end: datetime | None,
+) -> list[tuple[datetime, datetime]]:
+    interval = timedelta(seconds=max(response.interval_seconds, 1))
+    tolerance = interval * 2
+    end_point = request_end or response.end
+    if end_point is None:
+        end_point = datetime.now(UTC)
+    elif end_point.tzinfo is None:
+        end_point = end_point.replace(tzinfo=UTC)
+    else:
+        end_point = end_point.astimezone(UTC)
+    start_point = end_point - timedelta(seconds=response.duration_seconds)
+
+    timestamps = sorted(
+        parsed
+        for parsed in (_parse_bar_timestamp(item.timestamp) for item in response.items)
+        if parsed is not None
+    )
+    if not timestamps:
+        return [(start_point, end_point)]
+
+    missing: list[tuple[datetime, datetime]] = []
+    first = timestamps[0]
+    if first - start_point > tolerance:
+        missing.append((start_point, first))
+
+    previous = first
+    for current in timestamps[1:]:
+        if current - previous > tolerance:
+            missing.append((previous + interval, current))
+        previous = current
+
+    if end_point - timestamps[-1] > tolerance:
+        missing.append((timestamps[-1] + interval, end_point))
+
+    return [(start, end) for start, end in missing if end > start]
+
+
+async def _enqueue_kline_backfills(
+    request: Request,
+    *,
+    symbol: str,
+    data_type: str,
+    ranges: Sequence[tuple[datetime, datetime]],
+) -> None:
+    manager = _get_backfill_manager(request)
+    if manager is None or not ranges:
+        return
+
+    for start, end in ranges:
+        try:
+            job = await manager.find_job(symbol, data_type, start, end)
+            if job is None:
+                await manager.enqueue_backfill(
+                    symbol,
+                    data_type,
+                    start,
+                    end,
+                    metadata={"source": "market-kline"},
+                )
+        except ValueError:
+            LOGGER.debug(
+                "Skipping automatic kline backfill",
+                extra={
+                    "symbol": symbol,
+                    "data_type": data_type,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                },
+                exc_info=True,
+            )
 
 
 class ActiveMarketSubscriptionStreamSummary(BaseModel):
@@ -1123,13 +1214,20 @@ async def get_kline_market_data(
 ) -> MarketDataKlineResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_kline(
+        response = await client.fetch_kline(
             symbol=symbol,
             interval_seconds=interval_seconds,
             duration_seconds=duration_seconds,
             timeframe=timeframe,
             end=end,
         )
+        await _enqueue_kline_backfills(
+            request,
+            symbol=symbol,
+            data_type=response.timeframe,
+            ranges=_detect_kline_gap_ranges(response, request_end=end),
+        )
+        return response
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
