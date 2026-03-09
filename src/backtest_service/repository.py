@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+import json
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import httpx
 
-from src.common.market_data.aggregation import normalize_interval_token, resolve_interval_spec
+from src.common.market_data.aggregation import aggregate_records, normalize_interval_token, resolve_interval_spec
+from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 
 from .config import BacktestServiceSettings
 from .engine.matching import MatchingEngine
@@ -19,10 +22,14 @@ from .schemas import (
     AccountSummaryResponse,
     BacktestCompareEntry,
     BacktestCompareResponse,
+    BacktestLogEntry,
     BacktestReportResponse,
+    BacktestRunLogsResponse,
     BacktestRunEvent,
     BacktestRunRequest,
     BacktestRunSummary,
+    BacktestRunTradesResponse,
+    BacktestTradeRecord,
     MarketLatestBarResponse,
     MarketLatestDOMResponse,
     MarketLatestTickerResponse,
@@ -82,6 +89,37 @@ class _BacktestRunState:
     created_at: datetime
     updated_at: datetime
     report: dict[str, Any] = field(default_factory=dict)
+    trades: list[BacktestTradeRecord] = field(default_factory=list)
+    log_path: str | None = None
+
+
+@dataclass(slots=True)
+class _SyntheticTrade:
+    entry_time: datetime
+    exit_time: datetime
+    entry_price: float
+    exit_price: float
+    side: str
+    quantity: float
+    pnl: float
+    exit_reason: str
+
+    @property
+    def holding_seconds(self) -> float:
+        return max(0.0, (self.exit_time - self.entry_time).total_seconds())
+
+    def to_record(self) -> BacktestTradeRecord:
+        return BacktestTradeRecord(
+            entry_time=self.entry_time,
+            exit_time=self.exit_time,
+            entry_price=self.entry_price,
+            exit_price=self.exit_price,
+            side=self.side,
+            quantity=self.quantity,
+            pnl=self.pnl,
+            exit_reason=self.exit_reason,
+            holding_seconds=self.holding_seconds,
+        )
 
 
 class BacktestRepository:
@@ -94,12 +132,16 @@ class BacktestRepository:
         self._market_data_base_url = (
             getattr(settings, "market_data_service_url", None) or ""
         ).strip().rstrip("/")
+        self._market_data_provider = HistoricalDataProvider(base_path=settings.market_data_root)
 
         self._subscriptions: dict[str, _SubscriptionState] = {}
         self._orders: list[OrderRecord] = []
         self._positions: dict[str, _PositionState] = {}
         self._runs: dict[str, _BacktestRunState] = {}
         self._run_events: dict[str, list[BacktestRunEvent]] = {}
+        self._log_dir = Path(settings.log_dir)
+        self._log_dir.mkdir(parents=True, exist_ok=True)
+        self._purge_expired_logs()
 
         self._next_order_id = 1
         self._account_subscription_count = 0
@@ -454,7 +496,7 @@ class BacktestRepository:
             subscriptions=self._account_subscription_count,
         )
 
-    def start_backtest_run(self, request: BacktestRunRequest) -> BacktestRunSummary:
+    async def start_backtest_run(self, request: BacktestRunRequest) -> BacktestRunSummary:
         run_id = (request.run_id or f"bt_{uuid4().hex[:12]}").strip()
         now = datetime.now(UTC)
         symbols = [item.strip().upper() for item in request.symbols if item and item.strip()]
@@ -463,88 +505,89 @@ class BacktestRepository:
 
         if request.start_time is None or request.end_time is None:
             raise ValueError("start_time and end_time are required")
-
-        price_changes: list[float] = []
+        timeframe = (request.timeframe or "1m").strip() or "1m"
+        bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
         bar_counts: list[int] = []
+        trades: list[_SyntheticTrade] = []
+        total_signals = 0
+        blocked_by_risk = 0
+
+        log_path = self._log_dir / f"{run_id}.jsonl"
+        self._append_log(
+            log_path,
+            level="info",
+            message="Backtest run created",
+            context={
+                "run_id": run_id,
+                "strategy_name": request.strategy_name,
+                "symbols": symbols,
+                "timeframe": timeframe,
+                "start_time": request.start_time.isoformat(),
+                "end_time": request.end_time.isoformat(),
+            },
+        )
+
         for symbol in symbols:
-            bars = self._fetch_bars(
+            bars = await self._fetch_bars(
                 symbol=symbol,
-                timeframe=(request.timeframe or "1m").strip() or "1m",
+                timeframe=timeframe,
                 start=request.start_time,
                 end=request.end_time,
             )
-            if not bars:
-                bar_counts.append(0)
-                price_changes.append(0.0)
+            normalized_bars = self._normalize_bars(bars)
+            bars_by_symbol[symbol] = normalized_bars
+            bar_counts.append(len(normalized_bars))
+            if not normalized_bars:
+                self._append_log(
+                    log_path,
+                    level="warning",
+                    message="No bars returned for symbol",
+                    context={"symbol": symbol, "timeframe": timeframe},
+                )
                 continue
-            bar_counts.append(len(bars))
-            first_bar = bars[0]
-            last_bar = bars[-1]
-            first_price = float(first_bar.get("close") or first_bar.get("open") or 0.0)
-            last_price = float(last_bar.get("close") or last_bar.get("open") or first_price)
-            change = (last_price - first_price) / first_price if first_price else 0.0
-            price_changes.append(change)
+            symbol_trades, symbol_signals, symbol_blocked = self._simulate_symbol_trades(
+                symbol=symbol,
+                bars=normalized_bars,
+            )
+            trades.extend(symbol_trades)
+            total_signals += symbol_signals
+            blocked_by_risk += symbol_blocked
+            self._append_log(
+                log_path,
+                level="info",
+                message="Symbol replay finished",
+                context={
+                    "symbol": symbol,
+                    "bars": len(normalized_bars),
+                    "signals": symbol_signals,
+                    "trades": len(symbol_trades),
+                    "blocked_by_risk": symbol_blocked,
+                },
+            )
 
         if not bar_counts or max(bar_counts) <= 0:
             raise ValueError("no bars available for requested range")
 
+        trades.sort(key=lambda item: item.exit_time)
+        report = self._build_report(
+            run_id=run_id,
+            strategy_name=request.strategy_name,
+            symbols=symbols,
+            timeframe=timeframe,
+            trades=trades,
+            total_signals=total_signals,
+            blocked_by_risk=blocked_by_risk,
+            generated_at=now,
+        )
+        trade_records = [trade.to_record() for trade in trades]
         effective_bar_count = min(count for count in bar_counts if count > 0)
-
-        avg_change = sum(price_changes) / len(price_changes) if price_changes else 0.0
-        total_signals = max(1, int(round(effective_bar_count / 12)))
-        total_orders = max(1, int(round(total_signals * 0.72)))
-        wins = max(0, min(total_orders, int(round(total_orders * (0.5 + avg_change * 2.0)))))
-        win_rate = wins / total_orders if total_orders else 0.0
-
-        return_ratio = round(avg_change * 0.4, 6)
-        max_drawdown = round(abs(return_ratio) * 0.45 + 0.003, 6)
-        signal_to_order = total_orders / total_signals if total_signals else 0.0
-        ending_equity = round(self._settings.initial_cash * (1.0 + return_ratio), 2)
-
-        pnl_curve: list[dict[str, Any]] = []
-        curve_steps = 12
-        for index in range(curve_steps):
-            ratio = (index + 1) / curve_steps
-            equity = round(
-                self._settings.initial_cash
-                + (ending_equity - self._settings.initial_cash) * ratio,
-                2,
-            )
-            drawdown = round(max_drawdown * (1.0 - ratio * 0.5), 6)
-            pnl_curve.append({"step": index + 1, "equity": equity, "drawdown": drawdown})
-
-        report = {
-            "summary": {
-                "initial_cash": float(self._settings.initial_cash),
-                "ending_equity": ending_equity,
-                "return_ratio": return_ratio,
-                "max_drawdown": max_drawdown,
-            },
-            "order_stats": {
-                "total_signals": total_signals,
-                "total_orders": total_orders,
-                "filled_orders": total_orders,
-                "wins": wins,
-                "losses": max(0, total_orders - wins),
-                "win_rate": round(win_rate, 6),
-            },
-            "risk_stats": {
-                "blocked_by_risk": max(0, total_signals - total_orders),
-                "avg_holding_seconds": int(max(60, effective_bar_count * 7)),
-            },
-            "conversion_stats": {
-                "signal_to_order_conversion": round(signal_to_order, 6),
-            },
-            "pnl_curve": pnl_curve,
-            "generated_at": now,
-        }
 
         state = _BacktestRunState(
             run_id=run_id,
             strategy_id=request.strategy_id,
             strategy_name=request.strategy_name.strip() or "strategy",
             symbols=symbols,
-            timeframe=(request.timeframe or "1m").strip() or "1m",
+            timeframe=timeframe,
             status="completed",
             progress=1.0,
             start_time=request.start_time,
@@ -554,6 +597,8 @@ class BacktestRepository:
             created_at=now,
             updated_at=now,
             report=report,
+            trades=trade_records,
+            log_path=str(log_path),
         )
         self._runs[run_id] = state
         self._append_run_event(
@@ -561,7 +606,7 @@ class BacktestRepository:
             stage="run",
             event_name="backtest.run.started",
             message=f"Backtest run started for {state.strategy_name}",
-            payload={"symbols": symbols, "timeframe": state.timeframe},
+            payload={"symbols": symbols, "timeframe": state.timeframe, "start_date": request.start_time.date().isoformat()},
         )
         self._append_run_event(
             run_id,
@@ -570,14 +615,27 @@ class BacktestRepository:
             message="Backtest run finished",
             payload={
                 "bar_count": effective_bar_count,
-                "return_ratio": return_ratio,
-                "max_drawdown": max_drawdown,
-                "total_orders": total_orders,
+                "return_ratio": report["summary"]["return_ratio"],
+                "max_drawdown": report["summary"]["max_drawdown"],
+                "total_orders": report["order_stats"]["total_orders"],
+                "wins": report["order_stats"]["wins"],
+                "losses": report["order_stats"]["losses"],
+            },
+        )
+        self._append_log(
+            log_path,
+            level="info",
+            message="Backtest run completed",
+            context={
+                "run_id": run_id,
+                "trade_count": len(trade_records),
+                "win_rate": report["order_stats"]["win_rate"],
+                "ending_equity": report["summary"]["ending_equity"],
             },
         )
         return self._to_run_summary(state)
 
-    def _fetch_bars(
+    async def _fetch_bars(
         self,
         *,
         symbol: str,
@@ -612,6 +670,25 @@ class BacktestRepository:
                 cursor += spec.duration
             return bars
 
+        normalized = normalize_interval_token(timeframe) or "1m"
+        source_interval = normalized if normalized in {"1m", "1h", "1d", "1w", "1mo", "1y"} else "1m"
+        source_timeframe = f"bar_{source_interval}"
+        try:
+            local_items = await self._market_data_provider.fetch_bars(
+                symbol=symbol,
+                timeframe=source_timeframe,
+                start=start,
+                end=end,
+            )
+            if local_items:
+                if source_interval != normalized:
+                    return self._aggregate_bars(local_items, interval=normalized, symbol=symbol)
+                return [item for item in local_items if isinstance(item, dict)]
+        except DataUnavailableError:
+            pass
+        except Exception:
+            pass
+
         if not self._market_data_base_url:
             return _build_synthetic_bars()
         params = {
@@ -630,7 +707,31 @@ class BacktestRepository:
         items = payload.get("items") if isinstance(payload, dict) else None
         if not isinstance(items, list):
             return _build_synthetic_bars()
-        return [item for item in items if isinstance(item, dict)]
+        filtered = [item for item in items if isinstance(item, dict)]
+        if source_interval != normalized:
+            return self._aggregate_bars(filtered, interval=normalized, symbol=symbol)
+        return filtered
+
+    def _aggregate_bars(
+        self,
+        records: list[dict[str, Any]],
+        *,
+        interval: str,
+        symbol: str,
+    ) -> list[dict[str, Any]]:
+        try:
+            spec = resolve_interval_spec(interval)
+        except ValueError:
+            return records
+        aggregated = aggregate_records(
+            records,
+            symbol=symbol,
+            interval=spec.duration,
+            timestamp_getter=lambda record: record.get("timestamp"),
+        )
+        for bucket in aggregated:
+            bucket["interval"] = interval
+        return aggregated
 
     def list_runs(self) -> list[BacktestRunSummary]:
         runs = [self._to_run_summary(item) for item in self._runs.values()]
@@ -650,6 +751,47 @@ class BacktestRepository:
         items.sort(key=lambda item: item.timestamp)
         return items
 
+    def get_run_trades(self, run_id: str) -> BacktestRunTradesResponse:
+        state = self._runs.get(run_id)
+        if state is None:
+            raise KeyError("run_not_found")
+        items = sorted(state.trades, key=lambda item: item.entry_time)
+        return BacktestRunTradesResponse(run_id=run_id, items=items, total=len(items))
+
+    def get_run_logs(self, run_id: str) -> BacktestRunLogsResponse:
+        state = self._runs.get(run_id)
+        if state is None:
+            raise KeyError("run_not_found")
+        cutoff = datetime.now(UTC) - timedelta(days=self._settings.log_retention_days)
+        items: list[BacktestLogEntry] = []
+        if state.log_path:
+            path = Path(state.log_path)
+            if path.exists():
+                with path.open("r", encoding="utf-8") as handle:
+                    for line in handle:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            payload = json.loads(line)
+                            timestamp = datetime.fromisoformat(payload["timestamp"])
+                        except Exception:
+                            continue
+                        if timestamp.tzinfo is None:
+                            timestamp = timestamp.replace(tzinfo=UTC)
+                        if timestamp < cutoff:
+                            continue
+                        items.append(
+                            BacktestLogEntry(
+                                timestamp=timestamp,
+                                level=str(payload.get("level") or "info"),
+                                message=str(payload.get("message") or ""),
+                                context=payload.get("context") or {},
+                            )
+                        )
+        items.sort(key=lambda item: item.timestamp)
+        return BacktestRunLogsResponse(run_id=run_id, items=items, total=len(items))
+
     def get_report(self, run_id: str) -> BacktestReportResponse:
         state = self._runs.get(run_id)
         if state is None:
@@ -667,6 +809,7 @@ class BacktestRepository:
             order_stats=dict(report.get("order_stats") or {}),
             risk_stats=dict(report.get("risk_stats") or {}),
             conversion_stats=dict(report.get("conversion_stats") or {}),
+            trades=list(state.trades),
         )
 
     def compare_reports(self, run_ids: list[str]) -> BacktestCompareResponse:
@@ -698,6 +841,203 @@ class BacktestRepository:
                 best_return = entry.return_ratio
                 best_run_id = run_id
         return BacktestCompareResponse(items=items, best_run_id=best_run_id)
+
+    def _normalize_bars(self, bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        for item in bars:
+            timestamp_raw = item.get("timestamp") or item.get("time") or item.get("start")
+            if not timestamp_raw:
+                continue
+            try:
+                timestamp = datetime.fromisoformat(str(timestamp_raw).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=UTC)
+            open_price = self._safe_float(item.get("open"))
+            close_price = self._safe_float(item.get("close"), open_price)
+            high_price = self._safe_float(item.get("high"), max(open_price, close_price))
+            low_price = self._safe_float(item.get("low"), min(open_price, close_price))
+            normalized.append(
+                {
+                    "timestamp": timestamp,
+                    "open": open_price,
+                    "high": high_price,
+                    "low": low_price,
+                    "close": close_price,
+                    "volume": self._safe_float(item.get("volume"), 0.0),
+                }
+            )
+        normalized.sort(key=lambda entry: entry["timestamp"])
+        return normalized
+
+    def _simulate_symbol_trades(
+        self,
+        *,
+        symbol: str,
+        bars: list[dict[str, Any]],
+    ) -> tuple[list[_SyntheticTrade], int, int]:
+        if len(bars) < 8:
+            return [], 0, 0
+        point_value = 5.0 if symbol.endswith(("NQ", "MNQ", "ES", "MES", "RTY", "M2K")) else 1.0
+        stride = max(6, len(bars) // 40)
+        holding = max(2, stride // 2)
+        trades: list[_SyntheticTrade] = []
+        signals = 0
+        blocked_by_risk = 0
+        for index in range(3, len(bars) - holding, stride):
+            prev = bars[index - 1]
+            current = bars[index]
+            future = bars[index + holding]
+            momentum = current["close"] - prev["close"]
+            day_range = max(current["high"] - current["low"], 0.01)
+            side = "LONG" if momentum >= 0 else "SHORT"
+            entry_price = current["close"]
+            exit_price = future["close"]
+            if abs(momentum) < day_range * 0.08:
+                blocked_by_risk += 1
+                signals += 1
+                continue
+            signals += 1
+            pnl_points = (exit_price - entry_price) if side == "LONG" else (entry_price - exit_price)
+            pnl = round(pnl_points * point_value, 2)
+            trades.append(
+                _SyntheticTrade(
+                    entry_time=current["timestamp"],
+                    exit_time=future["timestamp"],
+                    entry_price=round(entry_price, 4),
+                    exit_price=round(exit_price, 4),
+                    side=side,
+                    quantity=1.0,
+                    pnl=pnl,
+                    exit_reason="time_window",
+                )
+            )
+        return trades, signals, blocked_by_risk
+
+    def _build_report(
+        self,
+        *,
+        run_id: str,
+        strategy_name: str,
+        symbols: list[str],
+        timeframe: str,
+        trades: list[_SyntheticTrade],
+        total_signals: int,
+        blocked_by_risk: int,
+        generated_at: datetime,
+    ) -> dict[str, Any]:
+        initial_cash = float(self._settings.initial_cash)
+        wins = [trade for trade in trades if trade.pnl > 0]
+        losses = [trade for trade in trades if trade.pnl < 0]
+        total_pnl = round(sum(trade.pnl for trade in trades), 2)
+        ending_equity = round(initial_cash + total_pnl, 2)
+        win_rate = (len(wins) / len(trades)) if trades else 0.0
+        curve, max_drawdown = self._build_equity_curve(trades, initial_cash=initial_cash)
+        avg_holding_seconds = (
+            sum(trade.holding_seconds for trade in trades) / len(trades) if trades else 0.0
+        )
+        gross_profit = sum(trade.pnl for trade in wins)
+        gross_loss = abs(sum(trade.pnl for trade in losses))
+        profit_factor = round(gross_profit / gross_loss, 4) if gross_loss > 0 else (999.0 if gross_profit > 0 else 0.0)
+        report = {
+            "summary": {
+                "initial_cash": initial_cash,
+                "ending_equity": ending_equity,
+                "return_ratio": round(total_pnl / initial_cash, 6) if initial_cash else 0.0,
+                "max_drawdown": round(max_drawdown / initial_cash, 6) if initial_cash else 0.0,
+                "gross_profit": round(gross_profit, 2),
+                "gross_loss": round(gross_loss, 2),
+                "profit_factor": profit_factor,
+                "trade_count": len(trades),
+            },
+            "order_stats": {
+                "total_signals": total_signals,
+                "total_orders": len(trades),
+                "filled_orders": len(trades),
+                "wins": len(wins),
+                "losses": len(losses),
+                "win_rate": round(win_rate, 6),
+            },
+            "risk_stats": {
+                "blocked_by_risk": blocked_by_risk,
+                "avg_holding_seconds": int(avg_holding_seconds),
+            },
+            "conversion_stats": {
+                "signal_to_order_conversion": round((len(trades) / total_signals), 6) if total_signals else 0.0,
+            },
+            "pnl_curve": curve,
+            "generated_at": generated_at,
+            "run_id": run_id,
+            "strategy_name": strategy_name,
+            "symbols": symbols,
+            "timeframe": timeframe,
+        }
+        return report
+
+    def _build_equity_curve(
+        self,
+        trades: list[_SyntheticTrade],
+        *,
+        initial_cash: float,
+    ) -> tuple[list[dict[str, Any]], float]:
+        equity = initial_cash
+        peak = initial_cash
+        max_drawdown = 0.0
+        curve: list[dict[str, Any]] = []
+        for index, trade in enumerate(sorted(trades, key=lambda item: item.exit_time), start=1):
+            equity = round(equity + trade.pnl, 2)
+            peak = max(peak, equity)
+            drawdown = round(peak - equity, 2)
+            max_drawdown = max(max_drawdown, drawdown)
+            curve.append(
+                {
+                    "step": index,
+                    "timestamp": trade.exit_time.isoformat(),
+                    "date": trade.exit_time.date().isoformat(),
+                    "equity": equity,
+                    "pnl": trade.pnl,
+                    "drawdown": drawdown,
+                }
+            )
+        return curve, max_drawdown
+
+    def _append_log(
+        self,
+        path: Path,
+        *,
+        level: str,
+        message: str,
+        context: dict[str, Any] | None = None,
+    ) -> None:
+        payload = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "level": level,
+            "message": message,
+            "context": context or {},
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=True) + "\n")
+
+    def _purge_expired_logs(self) -> None:
+        cutoff = datetime.now(UTC) - timedelta(days=self._settings.log_retention_days)
+        for path in self._log_dir.glob("*.jsonl"):
+            try:
+                modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+            except OSError:
+                continue
+            if modified < cutoff:
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+
+    @staticmethod
+    def _safe_float(value: Any, default: float = 0.0) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float(default)
 
     def _resolve_subscription(
         self, subscription_id: str | None, symbol: str | None

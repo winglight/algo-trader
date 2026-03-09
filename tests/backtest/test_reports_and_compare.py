@@ -39,10 +39,19 @@ def test_backtest_runs_report_and_compare_endpoints() -> None:
         report = client.get(f"/backtest/runs/{run_a_id}/report")
         assert report.status_code == 200
         assert report.json()["run_id"] == run_a_id
+        assert isinstance(report.json()["trades"], list)
 
         events = client.get(f"/backtest/runs/{run_a_id}/events")
         assert events.status_code == 200
         assert events.json()["total"] >= 1
+
+        trades = client.get(f"/backtest/runs/{run_a_id}/trades")
+        assert trades.status_code == 200
+        assert trades.json()["run_id"] == run_a_id
+
+        logs = client.get(f"/backtest/runs/{run_a_id}/logs")
+        assert logs.status_code == 200
+        assert logs.json()["run_id"] == run_a_id
 
         compare = client.post("/backtest/compare", json={"run_ids": [run_a_id, run_b_id]})
         assert compare.status_code == 200

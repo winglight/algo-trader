@@ -9,78 +9,223 @@
   <body>
     <main class="layout">
       <header class="hero">
-        <h1>Backtest Console</h1>
-        <p>独立回测前端，面向 backtest-service。</p>
+        <div>
+          <p class="eyebrow">Backtest Workspace</p>
+          <h1>Backtest Console</h1>
+          <p class="hero-copy">参考原策略模拟报告的阅读方式，按运行、报告、事件与对比来查看结果。</p>
+        </div>
       </header>
 
-      <section class="panel">
-        <h2>连接设置</h2>
-        <div class="form-grid">
-          <label>
-            API Base URL
+      <section class="panel panel-tight">
+        <div class="section-heading">
+          <div>
+            <h2>连接设置</h2>
+            <p>独立回测前端，面向 `backtest-service`。</p>
+          </div>
+        </div>
+        <div class="connection-row">
+          <label class="field field-grow">
+            <span>API Base URL</span>
             <input id="apiBase" type="text" value="http://127.0.0.1:8108" />
           </label>
           <button id="pingBtn" type="button">健康检查</button>
         </div>
-        <pre id="pingResult" class="output"></pre>
+        <div id="pingResult" class="status-card status-card-muted">尚未检查服务状态。</div>
       </section>
 
       <section class="panel">
-        <h2>启动回测</h2>
-        <form id="runForm" class="form-grid">
-          <label>
-            策略名
+        <div class="section-heading">
+          <div>
+            <h2>启动回测</h2>
+            <p>参数结构保留当前接口，但展示尽量贴近原来的报告式体验。</p>
+          </div>
+        </div>
+        <form id="runForm" class="run-form">
+          <label class="field">
+            <span>策略名</span>
             <select id="strategySelect" name="strategy_id" required></select>
           </label>
-          <label>
-            Symbols(逗号分隔)
+          <label class="field">
+            <span>Symbols</span>
             <input id="symbolsInput" name="symbols" type="text" value="MNQ,NVDA" required />
           </label>
-          <label>
-            Timeframe
+          <label class="field">
+            <span>Timeframe</span>
             <input id="timeframeInput" name="timeframe" type="text" value="1m" />
           </label>
-          <label>
-            开始时间
-            <input id="startTimeInput" name="start_time" type="datetime-local" required />
+          <label class="field">
+            <span>开始日期 (>= 00:00)</span>
+            <input id="startTimeInput" name="start_time" type="date" required />
           </label>
-          <label>
-            结束时间
-            <input id="endTimeInput" name="end_time" type="datetime-local" required />
+          <label class="field">
+            <span>结束日期 (&lt; 00:00)</span>
+            <input id="endTimeInput" name="end_time" type="date" required />
           </label>
-          <label>
-            Exit Profile
+          <label class="field">
+            <span>Exit Profile</span>
             <select id="exitProfileSelect" name="exit_profile" required></select>
           </label>
           <div id="exitParams" class="exit-params"></div>
-          <button type="submit">启动</button>
+          <div class="run-form-actions">
+            <button type="submit">启动回测</button>
+          </div>
         </form>
-        <pre id="runResult" class="output"></pre>
+        <div id="runResult" class="status-card status-card-muted">尚未启动新的回测任务。</div>
       </section>
 
-      <section class="report-layout">
-        <aside class="sidebar">
-          <div class="sidebar-header">
-            <h2>运行列表</h2>
+      <section class="workspace">
+        <aside class="sidebar panel">
+          <div class="section-heading section-heading-inline">
+            <div>
+              <h2>运行列表</h2>
+              <p>勾选后可进行对比，点击卡片可查看报告。</p>
+            </div>
             <div class="sidebar-actions">
-              <button id="refreshRunsBtn" type="button">刷新</button>
+              <button id="refreshRunsBtn" type="button" class="button-secondary">刷新</button>
               <button id="compareBtn" type="button">对比选中 Run</button>
             </div>
           </div>
           <ul id="runsList" class="run-list"></ul>
         </aside>
+
         <div class="content">
-          <section class="card">
-            <div class="card-header">报告</div>
-            <pre id="reportResult" class="output"></pre>
+          <section id="reportShell" class="panel report-shell is-empty">
+            <div id="reportEmpty" class="empty-state">
+              <h3>选择左侧运行记录</h3>
+              <p>报告会以摘要卡、权益曲线、事件时间线和关键统计的形式展示，而不是直接输出 JSON。</p>
+            </div>
+
+            <div id="reportView" class="report-view" hidden>
+              <div class="report-header">
+                <div>
+                  <p id="reportKicker" class="eyebrow"></p>
+                  <h2 id="reportTitle"></h2>
+                  <p id="reportMeta" class="report-meta"></p>
+                </div>
+                <div class="report-header-side">
+                  <span id="reportStatus" class="status-chip"></span>
+                  <span id="reportGeneratedAt" class="report-generated"></span>
+                </div>
+              </div>
+
+              <div id="summaryMetrics" class="metrics-grid"></div>
+
+              <div class="report-grid">
+                <section class="report-card">
+                  <div class="card-title-row">
+                    <h3>权益与回撤</h3>
+                    <span class="card-caption">来自 `pnl_curve`</span>
+                  </div>
+                  <div class="chart-frame">
+                    <div id="equityChart" class="chart"></div>
+                  </div>
+                  <div id="equityLegend" class="chart-legend"></div>
+                </section>
+
+                <section class="report-card">
+                  <div class="card-title-row">
+                    <h3>运行概览</h3>
+                    <span class="card-caption">来自 run + summary</span>
+                  </div>
+                  <dl id="reportOverview" class="definition-list"></dl>
+                </section>
+              </div>
+
+              <div class="report-grid">
+                <section class="report-card">
+                  <div class="card-title-row">
+                    <h3>订单与信号</h3>
+                    <button id="toggleTradesBtn" type="button" class="button-secondary button-small">Trade List</button>
+                  </div>
+                  <div id="orderStats" class="stat-list"></div>
+                </section>
+
+                <section class="report-card">
+                  <div class="card-title-row">
+                    <h3>风险与转换</h3>
+                  </div>
+                  <div id="riskStats" class="stat-list"></div>
+                </section>
+              </div>
+
+              <section class="report-card">
+                <div class="card-title-row">
+                  <h3>事件时间线</h3>
+                  <span id="eventsCount" class="card-caption"></span>
+                </div>
+                <div id="eventsTimeline" class="timeline"></div>
+              </section>
+
+              <section id="tradesSection" class="report-card" hidden>
+                <div class="card-title-row">
+                  <h3>Trade List</h3>
+                  <span id="tradesCount" class="card-caption"></span>
+                </div>
+                <div class="table-shell">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Side</th>
+                        <th>Position</th>
+                        <th>Entry Time</th>
+                        <th>Entry Price</th>
+                        <th>Exit Time</th>
+                        <th>Exit Price</th>
+                        <th>Holding Time</th>
+                        <th>PnL</th>
+                        <th>Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tradesTableBody"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="report-card">
+                <div class="card-title-row">
+                  <h3>Backtest Logs</h3>
+                  <span class="card-caption">仅显示最近 7 天</span>
+                </div>
+                <div id="logsTimeline" class="timeline"></div>
+              </section>
+            </div>
           </section>
-          <section class="card">
-            <div class="card-header">事件</div>
-            <pre id="eventsResult" class="output"></pre>
-          </section>
-          <section class="card">
-            <div class="card-header">对比结果</div>
-            <pre id="compareResult" class="output"></pre>
+
+          <section id="compareShell" class="panel compare-shell is-empty">
+            <div class="section-heading">
+              <div>
+                <h2>报告对比</h2>
+                <p>沿用原报告对比的思路，聚焦收益、回撤、胜率和转化率。</p>
+              </div>
+            </div>
+            <div id="compareEmpty" class="empty-state empty-state-compact">
+              <h3>尚未生成对比</h3>
+              <p>在左侧勾选至少一个运行记录，然后点击“对比选中 Run”。</p>
+            </div>
+            <div id="compareView" hidden>
+              <div class="compare-summary">
+                <div id="compareHeadline" class="status-card"></div>
+              </div>
+              <div id="compareBars" class="compare-bars"></div>
+              <div class="table-shell">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Run</th>
+                      <th>策略</th>
+                      <th>收益率</th>
+                      <th>最大回撤</th>
+                      <th>胜率</th>
+                      <th>订单数</th>
+                      <th>信号数</th>
+                      <th>转化率</th>
+                    </tr>
+                  </thead>
+                  <tbody id="compareTableBody"></tbody>
+                </table>
+              </div>
+            </div>
           </section>
         </div>
       </section>

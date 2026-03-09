@@ -20,9 +20,11 @@ from .schemas import (
     BacktestExitProfilesResponse,
     BacktestReportResponse,
     BacktestRunEventsResponse,
+    BacktestRunLogsResponse,
     BacktestRunRequest,
     BacktestRunResponse,
     BacktestRunsResponse,
+    BacktestRunTradesResponse,
     BacktestStrategiesResponse,
     BacktestStrategyDetailResponse,
     BacktestStrategyOption,
@@ -434,7 +436,7 @@ async def create_backtest_run(payload: BacktestRunRequest, request: Request) -> 
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_time must be greater than start_time")
     repository = _repo(request)
     try:
-        run = repository.start_backtest_run(payload)
+        run = await repository.start_backtest_run(payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
@@ -467,6 +469,24 @@ async def get_backtest_run_events(run_id: str, request: Request) -> BacktestRunE
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     return BacktestRunEventsResponse(run_id=run_id, items=items, total=len(items))
+
+
+@router.get("/backtest/runs/{run_id}/trades", response_model=BacktestRunTradesResponse)
+async def get_backtest_run_trades(run_id: str, request: Request) -> BacktestRunTradesResponse:
+    repository = _repo(request)
+    try:
+        return repository.get_run_trades(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+
+
+@router.get("/backtest/runs/{run_id}/logs", response_model=BacktestRunLogsResponse)
+async def get_backtest_run_logs(run_id: str, request: Request) -> BacktestRunLogsResponse:
+    repository = _repo(request)
+    try:
+        return repository.get_run_logs(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
 
 
 @router.get("/backtest/runs/{run_id}/report", response_model=BacktestReportResponse)
