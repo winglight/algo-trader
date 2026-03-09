@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 from datetime import datetime, timezone
+from statistics import mean
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -66,7 +69,39 @@ class OrderFlowDryRunResponse(BaseModel):
     path_replay: list[dict[str, Any]] = Field(default_factory=list)
     scenario_matrix: list[dict[str, Any]] = Field(default_factory=list)
     execution_plan_preview: dict[str, Any] = Field(default_factory=dict)
+    experiment_report: dict[str, Any] = Field(default_factory=dict)
     evaluated_at: str
+
+
+def _round_metric(value: float) -> float:
+    return round(float(value), 2)
+
+
+def _clamp(value: float, lower: float, upper: float) -> float:
+    return max(lower, min(upper, value))
+
+
+def _percentile(sorted_values: list[float], ratio: float) -> float:
+    if not sorted_values:
+        return 0.0
+    index = int(round((len(sorted_values) - 1) * ratio))
+    return sorted_values[max(0, min(len(sorted_values) - 1, index))]
+
+
+def _build_distribution(values: list[float], labels: list[tuple[str, float, float]]) -> list[dict[str, Any]]:
+    total = len(values) or 1
+    buckets: list[dict[str, Any]] = []
+    for label, lower, upper in labels:
+        count = sum(1 for value in values if lower <= value < upper)
+        buckets.append(
+            {
+                "label": label,
+                "lower": _round_metric(lower),
+                "upper": _round_metric(upper),
+                "probability": _round_metric(count / total),
+            }
+        )
+    return buckets
 
 
 def _default_order_flow_config() -> OrderFlowConfigPayload:
@@ -394,7 +429,8 @@ async def dry_run_order_flow(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderFlowDryRunResponse:
     client = await _get_redis_client(request)
-    config = (await _load_order_flow_payload(client)).config
+    current_payload = await _load_order_flow_payload(client)
+    config = current_payload.config
     risk_params = config.get("risk_gate", OrderFlowNodeConfig()).params
     sim_params = config.get("sim_estimate", OrderFlowNodeConfig()).params
     plan_params = config.get("plan_builder", OrderFlowNodeConfig()).params
@@ -469,11 +505,213 @@ async def dry_run_order_flow(
             "output": "counterfactual candidate recorded",
         },
     ]
+    quantity = max(float(payload.quantity), 1.0)
+    sample_size = max(1000, min(int(sim_params.get("mc_paths") or 5000), 100000))
+    seed_source = json.dumps(
+        {
+            "symbol": payload.symbol,
+            "side": payload.side,
+            "quantity": payload.quantity,
+            "strategy_id": payload.strategy_id,
+            "reason": payload.reason,
+            "scenario_preset": scenario_preset,
+            "entry_price": effective_entry_price,
+            "mark_price": effective_mark_price,
+            "sim_params": sim_params,
+            "plan_params": plan_params,
+            "orders_params": orders_params,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    seed = int(hashlib.sha256(seed_source.encode("utf-8")).hexdigest()[:16], 16)
+    rng = random.Random(seed)
+    price_gap = abs(effective_mark_price - effective_entry_price)
+    base_edge = max(0.5, price_gap * 0.4 + quantity * 0.35)
+    base_fill_probability = _clamp(0.88 - (float(plan_params.get("slices") or 3) - 1.0) * 0.035, 0.35, 0.96)
+    base_slippage = max(0.1, float(plan_params.get("limit_offset_ticks") or 1) * 0.28)
+    scenario_specs = [
+        {
+            "name": "baseline",
+            "label": "当前参数基线",
+            "force_active": scenario_preset in {"", "none"},
+            "outcome": "按当前配置进行概率实验",
+            "p_loss_shift": 0.0,
+            "fill_shift": 0.0,
+            "slippage_shift": 0.0,
+            "pnl_shift": 0.0,
+            "timeout_rate": 0.02,
+            "reject_rate": 0.01,
+            "block_rate": 0.0,
+        },
+        {
+            "name": "sim_timeout",
+            "label": "仿真超时",
+            "force_active": sim_timeout,
+            "outcome": "降级到当前 order flow / fallback",
+            "p_loss_shift": 0.08,
+            "fill_shift": -0.07,
+            "slippage_shift": 0.42,
+            "pnl_shift": -0.85,
+            "timeout_rate": 0.72,
+            "reject_rate": 0.03,
+            "block_rate": 0.0,
+        },
+        {
+            "name": "p_loss_breach",
+            "label": "高亏损概率",
+            "force_active": p_loss_breach or scenario_preset == "p_loss_breach",
+            "outcome": "提高 urgency，优先更快退出",
+            "p_loss_shift": 0.16,
+            "fill_shift": -0.04,
+            "slippage_shift": 0.24,
+            "pnl_shift": -1.35,
+            "timeout_rate": 0.03,
+            "reject_rate": 0.02,
+            "block_rate": 0.0,
+        },
+        {
+            "name": "cooldown_hit",
+            "label": "风控冷却命中",
+            "force_active": cooldown_hit,
+            "outcome": "Risk Gate 阻断后续执行",
+            "p_loss_shift": -0.03,
+            "fill_shift": -0.86,
+            "slippage_shift": 0.02,
+            "pnl_shift": -0.25,
+            "timeout_rate": 0.0,
+            "reject_rate": 0.0,
+            "block_rate": 0.94,
+        },
+        {
+            "name": "orders_reject",
+            "label": "订单拒绝",
+            "force_active": orders_reject,
+            "outcome": "下游拒单，进入审计与回放",
+            "p_loss_shift": 0.1,
+            "fill_shift": -0.23,
+            "slippage_shift": 0.36,
+            "pnl_shift": -0.92,
+            "timeout_rate": 0.01,
+            "reject_rate": 0.68,
+            "block_rate": 0.0,
+        },
+    ]
+    scenario_results: list[dict[str, Any]] = []
+    baseline_summary: dict[str, Any] | None = None
+    baseline_pnl_samples: list[float] = []
+    baseline_p_loss_samples: list[float] = []
+    for spec in scenario_specs:
+        pnl_samples: list[float] = []
+        p_loss_samples: list[float] = []
+        fill_samples: list[float] = []
+        slippage_samples: list[float] = []
+        timeout_hits = 0
+        reject_hits = 0
+        block_hits = 0
+        breach_hits = 0
+        pass_count = 0
+        for _ in range(sample_size):
+            simulated_p_loss = _clamp(
+                p_loss + spec["p_loss_shift"] + rng.gauss(0.0, 0.045),
+                0.01,
+                0.99,
+            )
+            if simulated_p_loss >= 0.25:
+                breach_hits += 1
+            blocked = rng.random() < spec["block_rate"]
+            timeout_event = rng.random() < spec["timeout_rate"]
+            reject_event = rng.random() < spec["reject_rate"]
+            if blocked:
+                simulated_fill = 0.0
+                simulated_slippage = 0.0
+                simulated_pnl = 0.0
+                block_hits += 1
+            else:
+                simulated_fill = _clamp(
+                    base_fill_probability + spec["fill_shift"] + rng.gauss(0.0, 0.06),
+                    0.0,
+                    0.99,
+                )
+                simulated_slippage = max(
+                    0.0,
+                    base_slippage + spec["slippage_shift"] + rng.gauss(0.0, 0.18),
+                )
+                simulated_pnl = (
+                    base_edge * quantity * (1.0 - simulated_p_loss * 1.8)
+                    + spec["pnl_shift"]
+                    - simulated_slippage * quantity
+                )
+                if timeout_event:
+                    timeout_hits += 1
+                    simulated_pnl -= base_edge * 0.42
+                    simulated_fill = _clamp(simulated_fill - 0.08, 0.0, 1.0)
+                if reject_event:
+                    reject_hits += 1
+                    simulated_pnl -= base_edge * 0.56
+                    simulated_fill = _clamp(simulated_fill - 0.14, 0.0, 1.0)
+            if simulated_p_loss < 0.25 and simulated_fill >= 0.55 and not blocked:
+                pass_count += 1
+            pnl_samples.append(simulated_pnl)
+            p_loss_samples.append(simulated_p_loss)
+            fill_samples.append(simulated_fill)
+            slippage_samples.append(simulated_slippage)
+        sorted_pnl = sorted(pnl_samples)
+        summary = {
+            "name": spec["name"],
+            "label": spec["label"],
+            "selected": scenario_preset == spec["name"] or (spec["name"] == "baseline" and scenario_preset in {"", "none"}),
+            "active": bool(spec["force_active"]),
+            "outcome": spec["outcome"],
+            "sample_size": sample_size,
+            "mean_expected_pnl": _round_metric(mean(pnl_samples)),
+            "median_expected_pnl": _round_metric(_percentile(sorted_pnl, 0.5)),
+            "worst_case_pnl_p05": _round_metric(_percentile(sorted_pnl, 0.05)),
+            "best_case_pnl_p95": _round_metric(_percentile(sorted_pnl, 0.95)),
+            "p_loss_mean": _round_metric(mean(p_loss_samples)),
+            "fill_probability_mean": _round_metric(mean(fill_samples)),
+            "expected_slippage_mean": _round_metric(mean(slippage_samples)),
+            "timeout_hit_rate": _round_metric(timeout_hits / sample_size),
+            "reject_hit_rate": _round_metric(reject_hits / sample_size),
+            "block_hit_rate": _round_metric(block_hits / sample_size),
+            "breach_hit_rate": _round_metric(breach_hits / sample_size),
+            "pass_rate": _round_metric(pass_count / sample_size),
+            "verdict": (
+                "建议阻断"
+                if block_hits / sample_size >= 0.5
+                else "建议快速退出"
+                if mean(p_loss_samples) >= 0.35
+                else "建议保留限价分片"
+            ),
+        }
+        scenario_results.append(summary)
+        if spec["name"] == "baseline":
+            baseline_summary = summary
+            baseline_pnl_samples = pnl_samples[:]
+            baseline_p_loss_samples = p_loss_samples[:]
+    baseline_summary = baseline_summary or scenario_results[0]
     scenario_matrix = [
-        {"name": "sim_timeout", "active": sim_timeout, "outcome": "fallback current flow"},
-        {"name": "p_loss_breach", "active": p_loss_breach, "outcome": "raise urgency / market fallback"},
-        {"name": "cooldown_hit", "active": cooldown_hit, "outcome": "block downstream orders"},
-        {"name": "orders_reject", "active": orders_reject, "outcome": "orders reject -> audit replay"},
+        {
+            "name": item["name"],
+            "label": item["label"],
+            "active": item["active"],
+            "selected": item["selected"],
+            "outcome": item["outcome"],
+            "hit_rate": item["block_hit_rate"]
+            if item["name"] == "cooldown_hit"
+            else item["reject_hit_rate"]
+            if item["name"] == "orders_reject"
+            else item["timeout_hit_rate"]
+            if item["name"] == "sim_timeout"
+            else item["pass_rate"]
+            if item["name"] == "baseline"
+            else item["breach_hit_rate"],
+            "mean_expected_pnl": item["mean_expected_pnl"],
+            "p_loss_mean": item["p_loss_mean"],
+            "verdict": item["verdict"],
+        }
+        for item in scenario_results
+        if item["name"] != "baseline"
     ]
     execution_plan_preview = {
         "run_mode": sim_params.get("run_mode"),
@@ -485,12 +723,65 @@ async def dry_run_order_flow(
         "limit_offset_ticks": plan_params.get("limit_offset_ticks"),
         "fallback": plan_params.get("fallback_order_type"),
     }
+    baseline_pnl_center = max(abs(float(baseline_summary["median_expected_pnl"] or 0.0)), 1.0)
+    experiment_report = {
+        "title": "Order Flow 参数实验报告",
+        "sample_size": sample_size,
+        "confidence_level": 0.95,
+        "selected_scenario": scenario_preset or "none",
+        "summary": {
+            "expected_pnl_mean": baseline_summary["mean_expected_pnl"],
+            "expected_pnl_median": baseline_summary["median_expected_pnl"],
+            "p_loss_mean": baseline_summary["p_loss_mean"],
+            "fill_probability_mean": baseline_summary["fill_probability_mean"],
+            "expected_slippage_mean": baseline_summary["expected_slippage_mean"],
+            "pass_rate": baseline_summary["pass_rate"],
+            "worst_case_pnl_p05": baseline_summary["worst_case_pnl_p05"],
+            "best_case_pnl_p95": baseline_summary["best_case_pnl_p95"],
+            "recommended_action": baseline_summary["verdict"],
+        },
+        "distributions": {
+            "expected_pnl": _build_distribution(
+                baseline_pnl_samples,
+                [
+                    ("明显亏损", -baseline_pnl_center * 4.0, -baseline_pnl_center * 0.4),
+                    ("轻微亏损", -baseline_pnl_center * 0.4, 0.0),
+                    ("小幅盈利", 0.0, baseline_pnl_center * 0.5),
+                    ("较好盈利", baseline_pnl_center * 0.5, baseline_pnl_center * 4.0),
+                ],
+            ),
+            "p_loss": _build_distribution(
+                baseline_p_loss_samples,
+                [
+                    ("低于 15%", 0.0, 0.15),
+                    ("15% - 25%", 0.15, 0.25),
+                    ("25% - 40%", 0.25, 0.40),
+                    ("高于 40%", 0.40, 1.0),
+                ],
+            ),
+        },
+        "scenario_results": scenario_results,
+        "evidence": {
+            "dry_run_mode": True,
+            "current_mode": "dry-run",
+            "config_version": current_payload.version,
+            "counterfactual_candidates": int(round(sample_size * float(config.get("audit_trace", OrderFlowNodeConfig()).params.get("sample_rate") or 1.0))),
+            "related_sim_runs": 0,
+            "related_live_runs": 0,
+        },
+        "recommendations": [
+            "先看基线场景的通过率、P(loss) 与 P05 盈亏，再决定是否切换到 live。",
+            "若高亏损概率场景下仍偏向 MARKET，优先收紧 slices、timeout 与 limit offset。",
+            "若冷却命中或拒单场景通过率过低，应先修正风控阈值或 fallback，而不是继续调模板。",
+        ],
+    }
     return OrderFlowDryRunResponse(
         mode="dry-run",
         highlighted_stage=highlighted_stage,
         path_replay=path_replay,
         scenario_matrix=scenario_matrix,
         execution_plan_preview=execution_plan_preview,
+        experiment_report=experiment_report,
         evaluated_at=datetime.now(timezone.utc).isoformat(),
     )
 

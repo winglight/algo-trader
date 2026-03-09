@@ -429,6 +429,7 @@ class RiskSimSettingsPayload(BaseModel):
 
     enabled: bool
     dry_run: bool
+    execution_mode: str = "dry-run"
     effective_mode: str
     simulation_active: bool = True
     updated_at: str | None = None
@@ -439,6 +440,7 @@ class RiskSimSettingsUpdatePayload(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    execution_mode: str | None = None
     enabled: bool | None = None
     dry_run: bool | None = None
 
