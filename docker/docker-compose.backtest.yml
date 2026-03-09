@@ -21,8 +21,25 @@ services:
     command: ["bash", "/app/docker/start_strategy_backtest.sh"]
     depends_on:
       - backtest-service
+      - risk-backtest
     ports:
       - "${STRATEGY_BACKTEST_PORT:-8204}:8204"
+    volumes:
+      - ../:/app
+      - ../logs:/app/logs
+      - ../data:/app/data
+
+  risk-backtest:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.risk
+    image: algo-trader/risk-service:backtest
+    container_name: algo-trader-risk-backtest
+    command: ["bash", "/app/docker/start_risk_backtest.sh"]
+    depends_on:
+      - backtest-service
+    ports:
+      - "${RISK_BACKTEST_PORT:-8203}:8103"
     volumes:
       - ../:/app
       - ../logs:/app/logs

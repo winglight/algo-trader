@@ -6,13 +6,16 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 import os
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 import httpx
 
 from src.common.market_data.aggregation import normalize_interval_token, resolve_interval_spec
+from src.market_data.storage import DataUnavailableError
 from .schemas import (
     AccountSubscriptionStatus,
     AccountSummaryResponse,
+    BacktestBackfillRequest,
+    BacktestBackfillResponse,
     BacktestCompareRequest,
     BacktestCompareResponse,
     BacktestExitProfile,
@@ -415,7 +418,7 @@ async def list_exit_profiles() -> BacktestExitProfilesResponse:
     return BacktestExitProfilesResponse(items=profiles)
 
 
-@router.post("/backtest/runs", response_model=BacktestRunResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/backtest/runs", response_model=BacktestRunResponse, status_code=status.HTTP_202_ACCEPTED)
 async def create_backtest_run(payload: BacktestRunRequest, request: Request) -> BacktestRunResponse:
     if payload.start_time is None or payload.end_time is None:
         bar_count = payload.bar_count
@@ -439,9 +442,36 @@ async def create_backtest_run(payload: BacktestRunRequest, request: Request) -> 
         run = await repository.start_backtest_run(payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except DataUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "local_data_missing",
+                "message": str(exc),
+                "reason": exc.reason,
+                "hint": exc.hint,
+                "symbols": payload.symbols,
+                "timeframe": payload.timeframe,
+                "source_timeframe": repository.resolve_source_timeframe(payload.timeframe),
+                "start": payload.start_time.isoformat() if payload.start_time else None,
+                "end": payload.end_time.isoformat() if payload.end_time else None,
+            },
+        ) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Market data service error") from exc
     return BacktestRunResponse(run=run)
+
+
+@router.post("/backtest/backfill", response_model=BacktestBackfillResponse, status_code=status.HTTP_202_ACCEPTED)
+async def trigger_backfill(payload: BacktestBackfillRequest, request: Request) -> BacktestBackfillResponse:
+    repository = _repo(request)
+    result = repository.launch_backfill(
+        symbol=payload.symbol,
+        timeframe=payload.timeframe,
+        start=payload.start,
+        end=payload.end,
+    )
+    return BacktestBackfillResponse(**result)
 
 
 @router.get("/backtest/runs", response_model=BacktestRunsResponse)
@@ -459,6 +489,21 @@ async def get_backtest_run(run_id: str, request: Request) -> BacktestRunResponse
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     return BacktestRunResponse(run=run)
+
+
+@router.delete("/backtest/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_backtest_run(run_id: str, request: Request) -> Response:
+    repository = _repo(request)
+    try:
+        repository.delete_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/backtest/runs/{run_id}/delete", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_backtest_run_compat(run_id: str, request: Request) -> Response:
+    return await delete_backtest_run(run_id, request)
 
 
 @router.get("/backtest/runs/{run_id}/events", response_model=BacktestRunEventsResponse)

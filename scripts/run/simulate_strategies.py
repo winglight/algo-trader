@@ -431,9 +431,16 @@ async def _ensure_market_data(
         if all_present:
             logger.info("All required market data found in local storage. Skipping service checks.")
             return
+        if getattr(args, "local_data_only", False):
+            logger.error("Local-only mode enabled and required market data is missing or incomplete.")
+            logger.error("Please backfill the local parquet dataset before running replay.")
+            sys.exit(1)
 
     except Exception as e:
         logger.warning(f"Failed to check local storage: {e}. Falling back to service.")
+        if getattr(args, "local_data_only", False):
+            logger.error("Local-only mode enabled and local data inspection failed.")
+            sys.exit(1)
 
     client = MarketDataServiceClient(args.market_data_url)
     try:
@@ -2017,6 +2024,11 @@ def main() -> None:
         "--auto-backfill",
         action="store_true",
         help="Automatically run backfills for missing ranges.",
+    )
+    parser.add_argument(
+        "--local-data-only",
+        action="store_true",
+        help="Only use local parquet market data; do not query market-data service or auto-backfill.",
     )
     parser.add_argument(
         "--strategy",

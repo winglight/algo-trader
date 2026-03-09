@@ -1,8 +1,22 @@
 from __future__ import annotations
 
+import time
+
 from fastapi.testclient import TestClient
 
 from src.backtest_service.application import create_app
+
+
+def _wait_for_completion(client: TestClient, run_id: str, *, timeout: float = 180.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        payload = client.get(f"/backtest/runs/{run_id}")
+        assert payload.status_code == 200
+        run = payload.json()["run"]
+        if run["status"] in {"completed", "failed"}:
+            return run
+        time.sleep(0.2)
+    raise AssertionError(f"Run {run_id} did not finish within {timeout} seconds")
 
 
 def test_backtest_runs_report_and_compare_endpoints() -> None:
@@ -11,26 +25,30 @@ def test_backtest_runs_report_and_compare_endpoints() -> None:
         run_a = client.post(
             "/backtest/runs",
             json={
-                "strategy_name": "PairMnqNvda",
-                "symbols": ["MNQ", "NVDA"],
-                "timeframe": "1m",
-                "bar_count": 120,
+                "strategy_name": "Momentum",
+                "symbols": ["MNQ"],
+                "timeframe": "5m",
+                "start_time": "2024-02-01T00:00:00Z",
+                "end_time": "2024-02-02T00:00:00Z",
             },
         )
-        assert run_a.status_code == 201
+        assert run_a.status_code == 202
         run_a_id = run_a.json()["run"]["run_id"]
+        assert _wait_for_completion(client, run_a_id)["status"] == "completed"
 
         run_b = client.post(
             "/backtest/runs",
             json={
-                "strategy_name": "CandleMes",
+                "strategy_name": "Mean Reversion",
                 "symbols": ["MES"],
                 "timeframe": "5m",
-                "bar_count": 240,
+                "start_time": "2024-02-01T00:00:00Z",
+                "end_time": "2024-02-02T00:00:00Z",
             },
         )
-        assert run_b.status_code == 201
+        assert run_b.status_code == 202
         run_b_id = run_b.json()["run"]["run_id"]
+        assert _wait_for_completion(client, run_b_id)["status"] == "completed"
 
         runs = client.get("/backtest/runs")
         assert runs.status_code == 200

@@ -181,6 +181,11 @@ button:disabled {
   font-size: 13px;
 }
 
+.chart-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .exit-params {
   grid-column: span 5;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -372,7 +377,7 @@ button:disabled {
 
 .metrics-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
 }
 
@@ -393,11 +398,14 @@ button:disabled {
 }
 
 .metric-value {
-  font-size: clamp(22px, 2vw, 30px);
+  font-size: clamp(16px, 1.35vw, 22px);
   font-weight: 800;
   letter-spacing: -0.03em;
-  line-height: 1.05;
-  overflow-wrap: anywhere;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-note {
@@ -444,6 +452,7 @@ button:disabled {
   border-radius: 16px;
   padding: 12px;
   background: linear-gradient(180deg, #fafdff, #f1f6ff);
+  position: relative;
 }
 
 .chart {
@@ -473,6 +482,19 @@ button:disabled {
 .chart-point-label {
   fill: var(--muted);
   font-size: 10px;
+}
+
+.chart-tooltip {
+  position: absolute;
+  min-width: 180px;
+  pointer-events: none;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(13, 26, 50, 0.94);
+  color: #dbe9ff;
+  font-size: 12px;
+  box-shadow: 0 12px 24px rgba(8, 27, 56, 0.22);
+  z-index: 2;
 }
 
 .chart-legend-item {

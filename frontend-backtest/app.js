@@ -3,9 +3,11 @@ let pingBtn = null;
 let pingResult = null;
 let runForm = null;
 let runResult = null;
+let runSubmitBtn = null;
 let runsList = null;
 let refreshRunsBtn = null;
 let compareBtn = null;
+let deleteRunsBtn = null;
 let strategySelect = null;
 let symbolsInput = null;
 let timeframeInput = null;
@@ -13,6 +15,9 @@ let startTimeInput = null;
 let endTimeInput = null;
 let exitProfileSelect = null;
 let exitParams = null;
+let backfillAction = null;
+let backfillHint = null;
+let backfillBtn = null;
 let reportShell = null;
 let reportEmpty = null;
 let reportView = null;
@@ -24,6 +29,9 @@ let reportGeneratedAt = null;
 let summaryMetrics = null;
 let equityChart = null;
 let equityLegend = null;
+let chartTooltip = null;
+let chartModeCumulativeBtn = null;
+let chartModeDailyBtn = null;
 let reportOverview = null;
 let orderStats = null;
 let riskStats = null;
@@ -50,6 +58,13 @@ const runCache = new Map();
 let currentTrades = [];
 let exitProfiles = [];
 let activeRunId = null;
+let pendingBackfillPayload = null;
+let currentRunRequestKey = null;
+const executedRunKeys = new Set();
+let currentChartMode = "cumulative";
+let currentCurve = [];
+let currentReport = null;
+let runProgressWatcher = null;
 
 const backtestCapabilities = {
   strategies: true,
@@ -65,10 +80,27 @@ function apiBase() {
 async function request(path, options = {}) {
   const response = await fetch(`${apiBase()}${path}`, options);
   if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`${response.status} ${response.statusText}: ${detail}`);
+    const text = await response.text();
+    let detail = text;
+    try {
+      detail = JSON.parse(text);
+    } catch (_error) {
+      detail = text;
+    }
+    const error = new Error(
+      `${response.status} ${response.statusText}: ${typeof detail === "string" ? detail : detail?.detail?.message || text}`
+    );
+    error.detail = detail;
+    throw error;
   }
-  return response.json();
+  if (response.status === 204) {
+    return null;
+  }
+  const text = await response.text();
+  if (!text) {
+    return null;
+  }
+  return JSON.parse(text);
 }
 
 function toIso(value) {
@@ -225,6 +257,66 @@ function setStatusCard(target, message, tone = "muted") {
 
 function setHtml(target, html) {
   target.innerHTML = html;
+}
+
+function hideBackfillAction() {
+  pendingBackfillPayload = null;
+  if (backfillAction) {
+    backfillAction.hidden = true;
+  }
+  if (backfillHint) {
+    backfillHint.textContent = "";
+  }
+}
+
+function showBackfillAction(detail) {
+  const payload = detail?.detail || detail;
+  if (!payload || payload.code !== "local_data_missing") {
+    hideBackfillAction();
+    return;
+  }
+  pendingBackfillPayload = {
+    symbol: Array.isArray(payload.symbols) ? payload.symbols[0] : symbolsInput.value.split(",")[0]?.trim(),
+    timeframe: payload.timeframe || timeframeInput.value.trim() || "1m",
+    start: payload.start || toRangeStartIso(startTimeInput.value),
+    end: payload.end || toRangeEndIso(endTimeInput.value),
+  };
+  backfillHint.textContent = `本地缺少 ${pendingBackfillPayload.symbol} ${payload.source_timeframe || pendingBackfillPayload.timeframe} 数据。${payload.hint || "点击按钮执行 backfill 后再重试。"}`;
+  backfillAction.hidden = false;
+}
+
+function buildRunRequestKey(payload) {
+  return JSON.stringify({
+    strategy_id: payload.strategy_id ?? null,
+    strategy_name: payload.strategy_name,
+    symbols: [...(payload.symbols || [])].sort(),
+    timeframe: payload.timeframe,
+    start_time: payload.start_time,
+    end_time: payload.end_time,
+    exit_profile: payload.exit_profile,
+    parameters: payload.parameters || {},
+  });
+}
+
+function setButtonState(button, label, disabled) {
+  if (!button) {
+    return;
+  }
+  button.textContent = label;
+  button.disabled = disabled;
+}
+
+function stopRunProgressWatcher() {
+  if (runProgressWatcher) {
+    clearInterval(runProgressWatcher);
+    runProgressWatcher = null;
+  }
+}
+
+function updateSelectionActions() {
+  const hasSelection = checkedRuns.size > 0;
+  compareBtn.disabled = !hasSelection;
+  deleteRunsBtn.disabled = !hasSelection;
 }
 
 function resolveParameterValue(parameters, definitions, keys) {
@@ -536,6 +628,7 @@ function renderRunList(items) {
         <span class="status-chip ${statusClass(run.status)}">${run.status || "unknown"}</span>
       </div>
       <div class="run-item-subtitle">运行区间: ${formatDateTime(run.start_time)} - ${formatDateTime(run.end_time)}</div>
+      <div class="run-item-subtitle">${run.status_message || `进度 ${formatPercent(run.progress || 0)}`}</div>
       <div class="run-item-actions">
         <button data-report="${run.run_id}" type="button">查看报告</button>
         <button data-events="${run.run_id}" type="button" class="button-secondary">只看事件</button>
@@ -554,6 +647,7 @@ async function refreshRuns(preferredRunId = activeRunId) {
       activeRunId = null;
     }
     renderRunList(items);
+    updateSelectionActions();
     if (!activeRunId && items.length > 0) {
       await showReport(items[0].run_id);
       return;
@@ -641,20 +735,57 @@ function buildPolyline(points, width, height, minValue, maxValue, padding) {
     .join(" ");
 }
 
-function renderEquityChart(curve) {
-  if (!Array.isArray(curve) || !curve.length) {
+function buildDailyCurve(curve) {
+  const byDay = new Map();
+  curve.forEach((item) => {
+    const day = item.date || formatDate(item.timestamp);
+    const bucket = byDay.get(day) || {
+      date: day,
+      timestamp: item.timestamp,
+      pnl: 0,
+      drawdown: 0,
+      equity: Number(item.equity) || 0,
+    };
+    bucket.pnl += Number(item.pnl) || 0;
+    bucket.drawdown = Math.max(bucket.drawdown, Number(item.drawdown) || 0);
+    bucket.equity = Number(item.equity) || bucket.equity;
+    byDay.set(day, bucket);
+  });
+  return Array.from(byDay.values());
+}
+
+function buildCumulativeCurve(curve, initialCash) {
+  return (Array.isArray(curve) ? curve : []).map((item) => ({
+    ...item,
+    cumulative_pnl: Number(item.equity) - Number(initialCash || 0),
+  }));
+}
+
+function renderEquityChart(curve, mode = currentChartMode) {
+  currentCurve = Array.isArray(curve) ? curve : [];
+  currentChartMode = mode;
+  chartModeCumulativeBtn.classList.toggle("status-chip", mode === "cumulative");
+  chartModeDailyBtn.classList.toggle("status-chip", mode === "daily");
+
+  if (!currentCurve.length) {
     equityChart.innerHTML = `<div class="empty-state empty-state-compact"><h3>暂无权益曲线</h3><p>当前报告没有 ` + "`pnl_curve`" + ` 数据。</p></div>`;
     equityLegend.innerHTML = "";
+    chartTooltip.hidden = true;
     return;
   }
 
+  const source =
+    mode === "daily"
+      ? buildDailyCurve(currentCurve)
+      : buildCumulativeCurve(currentCurve, currentReport?.summary?.initial_cash || 0);
   const width = 900;
   const height = 300;
   const padding = 30;
-  const equityValues = curve.map((item) => Number(item.equity) || 0);
-  const drawdownValues = curve.map((item) => -Math.abs(Number(item.drawdown) || 0));
-  const pnlValues = curve.map((item) => Number(item.pnl) || 0);
-  const allValues = [...equityValues, ...drawdownValues];
+  const equityValues = source.map((item) =>
+    mode === "daily" ? Number(item.pnl) || 0 : Number(item.cumulative_pnl) || 0
+  );
+  const drawdownValues = source.map((item) => -Math.abs(Number(item.drawdown) || 0));
+  const allValues = [...equityValues, ...drawdownValues, 0];
   const minValue = Math.min(...allValues);
   const maxValue = Math.max(...allValues);
   const equityPolyline = buildPolyline(equityValues, width, height, minValue, maxValue, padding);
@@ -665,37 +796,37 @@ function renderEquityChart(curve) {
     return height - padding - normalized * (height - padding * 2);
   })();
   const xForIndex = (index) =>
-    padding + (index / Math.max(curve.length - 1, 1)) * (width - padding * 2);
+    padding + (index / Math.max(source.length - 1, 1)) * (width - padding * 2);
   const yForValue = (value) => {
     const range = maxValue - minValue || 1;
     const normalized = (value - minValue) / range;
     return height - padding - normalized * (height - padding * 2);
   };
   const labelIndexes = Array.from(
-    new Set([0, Math.floor((curve.length - 1) / 2), curve.length - 1].filter((index) => index >= 0))
+    new Set([0, Math.floor((source.length - 1) / 2), source.length - 1].filter((index) => index >= 0))
   );
   const axisLabels = labelIndexes
     .map((index) => {
-      const item = curve[index];
+      const item = source[index];
       return `<text x="${xForIndex(index).toFixed(2)}" y="${height - 6}" text-anchor="middle" class="chart-axis-label">${formatDate(item.timestamp || item.date)}</text>`;
     })
     .join("");
-  const pointCircles = curve
+  const pointCircles = source
     .map((item, index) => {
       const x = xForIndex(index);
       return `
-        <circle cx="${x.toFixed(2)}" cy="${yForValue(equityValues[index]).toFixed(2)}" r="3.5" fill="#1569d6"></circle>
-        <circle cx="${x.toFixed(2)}" cy="${yForValue(drawdownValues[index]).toFixed(2)}" r="3" fill="#c2410c"></circle>
+        <circle class="chart-point" data-index="${index}" data-kind="primary" cx="${x.toFixed(2)}" cy="${yForValue(equityValues[index]).toFixed(2)}" r="4" fill="#1569d6"></circle>
+        <circle class="chart-point" data-index="${index}" data-kind="drawdown" cx="${x.toFixed(2)}" cy="${yForValue(drawdownValues[index]).toFixed(2)}" r="3.5" fill="#c2410c"></circle>
       `;
     })
     .join("");
-  const pointLabels = curve
+  const pointLabels = source
     .filter((_, index) => labelIndexes.includes(index))
     .map((item, index) => {
       const originalIndex = labelIndexes[index];
       const x = xForIndex(originalIndex);
       const y = yForValue(drawdownValues[originalIndex]);
-      return `<text x="${x.toFixed(2)}" y="${Math.min(height - 34, y - 8).toFixed(2)}" text-anchor="middle" class="chart-point-label">PnL ${formatMoney(pnlValues[originalIndex])} / DD ${formatMoney(Math.abs(drawdownValues[originalIndex]))}</text>`;
+      return `<text x="${x.toFixed(2)}" y="${Math.min(height - 34, y - 8).toFixed(2)}" text-anchor="middle" class="chart-point-label">${mode === "daily" ? "日PnL" : "累计PnL"} ${formatMoney(equityValues[originalIndex])}</text>`;
     })
     .join("");
 
@@ -714,10 +845,28 @@ function renderEquityChart(curve) {
   const lastEquity = equityValues[equityValues.length - 1];
   const worstDrawdown = Math.min(...drawdownValues);
   equityLegend.innerHTML = `
-    <span class="chart-legend-item"><span class="chart-swatch" style="background:#1569d6"></span>权益终值 ${formatMoney(lastEquity)}</span>
+    <span class="chart-legend-item"><span class="chart-swatch" style="background:#1569d6"></span>${mode === "daily" ? "日PnL" : "累计PnL"} ${formatMoney(lastEquity)}</span>
     <span class="chart-legend-item"><span class="chart-swatch" style="background:#c2410c"></span>最大曲线回撤 ${formatMoney(Math.abs(worstDrawdown))}</span>
-    <span class="chart-legend-item">样本点 ${formatInteger(curve.length)}</span>
+    <span class="chart-legend-item">样本点 ${formatInteger(source.length)}</span>
   `;
+
+  equityChart.querySelectorAll(".chart-point").forEach((point) => {
+    point.addEventListener("mouseenter", (event) => {
+      const index = Number(event.target.dataset.index || 0);
+      const item = source[index];
+      chartTooltip.hidden = false;
+      chartTooltip.style.left = `${Math.min(width - 210, xForIndex(index) / 900 * equityChart.clientWidth)}px`;
+      chartTooltip.style.top = `${Math.max(8, (Number(event.target.getAttribute("cy")) / 300) * equityChart.clientHeight - 72)}px`;
+      chartTooltip.innerHTML = `
+        <div>${formatDate(item.timestamp || item.date)}</div>
+        <div>${mode === "daily" ? "日PnL" : "累计PnL"}: ${formatMoney(equityValues[index])}</div>
+        <div>Drawdown: ${formatMoney(Math.abs(drawdownValues[index]))}</div>
+      `;
+    });
+    point.addEventListener("mouseleave", () => {
+      chartTooltip.hidden = true;
+    });
+  });
 }
 
 function renderEvents(events) {
@@ -806,6 +955,7 @@ function renderLogs(logs) {
 }
 
 function renderReport(run, report, events, trades, logs) {
+  currentReport = report;
   reportShell.classList.remove("is-empty");
   reportEmpty.hidden = true;
   reportView.hidden = false;
@@ -921,16 +1071,48 @@ async function showEvents(runId) {
   renderLogs([]);
 }
 
+function clearReportView(run = null) {
+  currentReport = null;
+  reportShell.classList.remove("is-empty");
+  reportEmpty.hidden = true;
+  reportView.hidden = false;
+  reportKicker.textContent = "Backtest Report";
+  reportTitle.textContent = run ? `${run.strategy_name || "回测"} · ${run.run_id}` : "报告生成中";
+  reportMeta.textContent = run?.status_message || "回测尚未完成，报告内容会在任务完成后自动刷新。";
+  reportStatus.textContent = run?.status || "running";
+  reportStatus.className = `status-chip ${statusClass(run?.status)}`;
+  reportGeneratedAt.textContent = run ? `更新时间 ${formatDateTime(run.updated_at)}` : "";
+  summaryMetrics.innerHTML = "";
+  reportOverview.innerHTML = "";
+  orderStats.innerHTML = `<div class="empty-state empty-state-compact"><h3>报告生成中</h3><p>${run?.status_message || "正在等待回测任务完成。"}</p></div>`;
+  riskStats.innerHTML = "";
+  renderEquityChart([]);
+  tradesSection.hidden = true;
+  tradesCount.textContent = "";
+  tradesTableBody.innerHTML = "";
+  renderEvents([]);
+  renderLogs([]);
+}
+
 async function showReport(runId) {
   activeRunId = runId;
   renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
+  const run = runCache.get(runId) || (await request(`/backtest/runs/${runId}`)).run;
+  runCache.set(runId, run);
+  if (run.status !== "completed") {
+    clearReportView(run);
+    setStatusCard(
+      runResult,
+      `${run.strategy_name || "回测"} 正在运行中 · ${formatPercent(run.progress || 0)} · ${run.status_message || "等待完成"}`,
+    );
+    return;
+  }
   const [report, events, trades, logs] = await Promise.all([
     request(`/backtest/runs/${runId}/report`),
     request(`/backtest/runs/${runId}/events`),
     request(`/backtest/runs/${runId}/trades`),
     request(`/backtest/runs/${runId}/logs`),
   ]);
-  const run = runCache.get(runId) || null;
   renderReport(
     run,
     report,
@@ -938,6 +1120,47 @@ async function showReport(runId) {
     Array.isArray(trades.items) ? trades.items : [],
     Array.isArray(logs.items) ? logs.items : []
   );
+}
+
+async function watchRunProgress(runId, requestKey) {
+  stopRunProgressWatcher();
+  const tick = async () => {
+    try {
+      const payload = await request(`/backtest/runs/${runId}`);
+      const run = payload.run;
+      runCache.set(runId, run);
+      renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
+      setStatusCard(
+        runResult,
+        `${run.strategy_name || "回测"} · ${run.status} · ${formatPercent(run.progress || 0)} · ${run.status_message || ""}`,
+        run.status === "failed" ? "error" : "muted",
+      );
+      if (run.status === "completed") {
+        stopRunProgressWatcher();
+        setButtonState(runSubmitBtn, "启动回测", false);
+        currentRunRequestKey = null;
+        executedRunKeys.add(requestKey);
+        await refreshRuns(run.run_id);
+        await showReport(run.run_id);
+      } else if (run.status === "failed") {
+        stopRunProgressWatcher();
+        setButtonState(runSubmitBtn, "启动回测", false);
+        currentRunRequestKey = null;
+        if (activeRunId === run.run_id) {
+          clearReportView(run);
+        }
+      }
+    } catch (error) {
+      stopRunProgressWatcher();
+      setButtonState(runSubmitBtn, "启动回测", false);
+      currentRunRequestKey = null;
+      setStatusCard(runResult, String(error), "error");
+    }
+  };
+  await tick();
+  runProgressWatcher = setInterval(() => {
+    tick();
+  }, 1500);
 }
 
 async function pingHealth() {
@@ -959,9 +1182,11 @@ function initDom() {
   pingResult = document.querySelector("#pingResult");
   runForm = document.querySelector("#runForm");
   runResult = document.querySelector("#runResult");
+  runSubmitBtn = document.querySelector("#runSubmitBtn");
   runsList = document.querySelector("#runsList");
   refreshRunsBtn = document.querySelector("#refreshRunsBtn");
   compareBtn = document.querySelector("#compareBtn");
+  deleteRunsBtn = document.querySelector("#deleteRunsBtn");
   strategySelect = document.querySelector("#strategySelect");
   symbolsInput = document.querySelector("#symbolsInput");
   timeframeInput = document.querySelector("#timeframeInput");
@@ -969,6 +1194,9 @@ function initDom() {
   endTimeInput = document.querySelector("#endTimeInput");
   exitProfileSelect = document.querySelector("#exitProfileSelect");
   exitParams = document.querySelector("#exitParams");
+  backfillAction = document.querySelector("#backfillAction");
+  backfillHint = document.querySelector("#backfillHint");
+  backfillBtn = document.querySelector("#backfillBtn");
   reportShell = document.querySelector("#reportShell");
   reportEmpty = document.querySelector("#reportEmpty");
   reportView = document.querySelector("#reportView");
@@ -980,6 +1208,9 @@ function initDom() {
   summaryMetrics = document.querySelector("#summaryMetrics");
   equityChart = document.querySelector("#equityChart");
   equityLegend = document.querySelector("#equityLegend");
+  chartTooltip = document.querySelector("#chartTooltip");
+  chartModeCumulativeBtn = document.querySelector("#chartModeCumulativeBtn");
+  chartModeDailyBtn = document.querySelector("#chartModeDailyBtn");
   reportOverview = document.querySelector("#reportOverview");
   orderStats = document.querySelector("#orderStats");
   riskStats = document.querySelector("#riskStats");
@@ -1003,9 +1234,11 @@ function initDom() {
     !pingResult ||
     !runForm ||
     !runResult ||
+    !runSubmitBtn ||
     !runsList ||
     !refreshRunsBtn ||
     !compareBtn ||
+    !deleteRunsBtn ||
     !strategySelect ||
     !symbolsInput ||
     !timeframeInput ||
@@ -1013,6 +1246,9 @@ function initDom() {
     !endTimeInput ||
     !exitProfileSelect ||
     !exitParams ||
+    !backfillAction ||
+    !backfillHint ||
+    !backfillBtn ||
     !reportShell ||
     !reportEmpty ||
     !reportView ||
@@ -1024,6 +1260,9 @@ function initDom() {
     !summaryMetrics ||
     !equityChart ||
     !equityLegend ||
+    !chartTooltip ||
+    !chartModeCumulativeBtn ||
+    !chartModeDailyBtn ||
     !reportOverview ||
     !orderStats ||
     !riskStats ||
@@ -1046,6 +1285,7 @@ function initDom() {
 
   apiBaseInput.value = localStorage.getItem(API_BASE_STORAGE_KEY) || apiBaseInput.value;
   setDefaultDates();
+  updateSelectionActions();
 
   pingBtn.addEventListener("click", pingHealth);
   strategySelect.addEventListener("change", () => {
@@ -1053,6 +1293,34 @@ function initDom() {
   });
   exitProfileSelect.addEventListener("change", () => {
     renderExitParams(exitProfileSelect.value);
+  });
+  backfillBtn.addEventListener("click", async () => {
+    if (!pendingBackfillPayload) {
+      return;
+    }
+    try {
+      backfillBtn.disabled = true;
+      const payload = await request("/backtest/backfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pendingBackfillPayload),
+      });
+      setStatusCard(
+        runResult,
+        `Backfill 已启动 · PID ${payload.pid ?? "n/a"} · ${pendingBackfillPayload.symbol} · ${payload.source_timeframe}`
+      );
+      backfillHint.textContent = `Backfill 已触发，目标目录 ${payload.output_dir}。数据落盘后重新点击“启动回测”。`;
+    } catch (error) {
+      setStatusCard(runResult, String(error), "error");
+    } finally {
+      backfillBtn.disabled = false;
+    }
+  });
+  chartModeCumulativeBtn.addEventListener("click", () => {
+    renderEquityChart(currentCurve, "cumulative");
+  });
+  chartModeDailyBtn.addEventListener("click", () => {
+    renderEquityChart(currentCurve, "daily");
   });
   toggleTradesBtn.addEventListener("click", () => {
     const nextHidden = !tradesSection.hidden;
@@ -1083,7 +1351,20 @@ function initDom() {
       setStatusCard(runResult, "请先填写开始/结束时间。", "error");
       return;
     }
+    const requestKey = buildRunRequestKey(payload);
+    if (currentRunRequestKey === requestKey) {
+      setStatusCard(runResult, "相同条件的回测正在运行中，请等待当前请求完成。", "error");
+      return;
+    }
+    if (executedRunKeys.has(requestKey)) {
+      setStatusCard(runResult, "相同条件的回测已在当前页面执行过，请直接查看运行列表结果。", "error");
+      return;
+    }
     try {
+      hideBackfillAction();
+      currentRunRequestKey = requestKey;
+      setButtonState(runSubmitBtn, "回测运行中...", true);
+      setStatusCard(runResult, "回测请求已提交，任务正在排队并准备回放本地数据。");
       const created = await request("/backtest/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1093,17 +1374,22 @@ function initDom() {
       runCache.set(run.run_id, run);
       setStatusCard(
         runResult,
-        `回测已完成 · ${run.strategy_name} · ${run.symbols.join(", ")} · ${run.timeframe} · Run ${run.run_id}`
+        `回测任务已创建 · ${run.strategy_name} · ${run.symbols.join(", ")} · ${run.timeframe} · Run ${run.run_id}`
       );
       await refreshRuns(run.run_id);
-      await showReport(run.run_id);
+      await watchRunProgress(run.run_id, requestKey);
     } catch (error) {
+      currentRunRequestKey = null;
+      setButtonState(runSubmitBtn, "启动回测", false);
       setStatusCard(runResult, String(error), "error");
+      showBackfillAction(error.detail);
     }
   });
 
   refreshRunsBtn.addEventListener("click", async () => {
+    setStatusCard(runResult, "正在刷新运行列表...");
     await refreshRuns(activeRunId);
+    setStatusCard(runResult, "运行列表刷新完成。");
   });
 
   runsList.addEventListener("click", async (event) => {
@@ -1142,6 +1428,7 @@ function initDom() {
     } else {
       checkedRuns.delete(runId);
     }
+    updateSelectionActions();
   });
 
   compareBtn.addEventListener("click", async () => {
@@ -1154,12 +1441,14 @@ function initDom() {
       return;
     }
     try {
+      setStatusCard(runResult, `正在对比 ${checkedRuns.size} 个运行结果...`);
       const payload = await request("/backtest/compare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ run_ids: Array.from(checkedRuns) }),
       });
       renderCompare(payload);
+      setStatusCard(runResult, "报告对比已完成。");
     } catch (error) {
       compareShell.classList.remove("is-empty");
       compareEmpty.hidden = true;
@@ -1168,6 +1457,44 @@ function initDom() {
       compareHeadline.textContent = String(error);
       compareBars.innerHTML = "";
       compareTableBody.innerHTML = "";
+      setStatusCard(runResult, String(error), "error");
+    }
+  });
+
+  deleteRunsBtn.addEventListener("click", async () => {
+    if (!checkedRuns.size) {
+      setStatusCard(runResult, "请先勾选要删除的运行记录。", "error");
+      return;
+    }
+    const runIds = Array.from(checkedRuns);
+    setStatusCard(runResult, `正在删除 ${runIds.length} 个运行记录...`);
+    let deleted = 0;
+    for (const runId of runIds) {
+      try {
+        try {
+          await request(`/backtest/runs/${runId}`, { method: "DELETE" });
+        } catch (error) {
+          if (!String(error).includes("405")) {
+            throw error;
+          }
+          await request(`/backtest/runs/${runId}/delete`, { method: "POST" });
+        }
+        checkedRuns.delete(runId);
+        runCache.delete(runId);
+        deleted += 1;
+        if (activeRunId === runId) {
+          activeRunId = null;
+        }
+      } catch (_error) {
+        // continue deleting remaining selected runs
+      }
+    }
+    updateSelectionActions();
+    await refreshRuns(activeRunId);
+    if (deleted > 0) {
+      setStatusCard(runResult, `已删除 ${deleted} 个运行记录。`);
+    } else {
+      setStatusCard(runResult, "删除失败，没有任何运行记录被删除。", "error");
     }
   });
 
