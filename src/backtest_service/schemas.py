@@ -295,6 +295,7 @@ class BacktestRunSummary(BaseModel):
     finished_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+    status_message: str | None = None
 
 
 class BacktestRunEvent(BaseModel):
@@ -351,6 +352,21 @@ class BacktestRunLogsResponse(BaseModel):
     run_id: str
     items: list[BacktestLogEntry] = Field(default_factory=list)
     total: int = 0
+
+
+class BacktestBackfillRequest(BaseModel):
+    symbol: str
+    timeframe: str
+    start: datetime
+    end: datetime
+
+
+class BacktestBackfillResponse(BaseModel):
+    started: bool = True
+    pid: int | None = None
+    command: str
+    source_timeframe: str
+    output_dir: str
 
 
 class BacktestReportResponse(BaseModel):
@@ -456,6 +472,8 @@ __all__ = [
     "BacktestRunTradesResponse",
     "BacktestLogEntry",
     "BacktestRunLogsResponse",
+    "BacktestBackfillRequest",
+    "BacktestBackfillResponse",
     "BacktestReportResponse",
     "BacktestCompareRequest",
     "BacktestCompareEntry",

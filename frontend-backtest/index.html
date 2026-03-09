@@ -67,10 +67,16 @@
           </label>
           <div id="exitParams" class="exit-params"></div>
           <div class="run-form-actions">
-            <button type="submit">启动回测</button>
+            <button id="runSubmitBtn" type="submit">启动回测</button>
           </div>
         </form>
         <div id="runResult" class="status-card status-card-muted">尚未启动新的回测任务。</div>
+        <div id="backfillAction" class="section-heading" hidden>
+          <div>
+            <p id="backfillHint" class="hero-copy"></p>
+          </div>
+          <button id="backfillBtn" type="button">Backfill 缺失数据</button>
+        </div>
       </section>
 
       <section class="workspace">
@@ -83,6 +89,7 @@
             <div class="sidebar-actions">
               <button id="refreshRunsBtn" type="button" class="button-secondary">刷新</button>
               <button id="compareBtn" type="button">对比选中 Run</button>
+              <button id="deleteRunsBtn" type="button" class="button-secondary">删除选中</button>
             </div>
           </div>
           <ul id="runsList" class="run-list"></ul>
@@ -114,10 +121,14 @@
                 <section class="report-card">
                   <div class="card-title-row">
                     <h3>权益与回撤</h3>
-                    <span class="card-caption">来自 `pnl_curve`</span>
+                    <div class="chart-actions">
+                      <button id="chartModeCumulativeBtn" type="button" class="button-secondary button-small">累计</button>
+                      <button id="chartModeDailyBtn" type="button" class="button-secondary button-small">每日</button>
+                    </div>
                   </div>
                   <div class="chart-frame">
                     <div id="equityChart" class="chart"></div>
+                    <div id="chartTooltip" class="chart-tooltip" hidden></div>
                   </div>
                   <div id="equityLegend" class="chart-legend"></div>
                 </section>
