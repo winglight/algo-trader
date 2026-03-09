@@ -304,6 +304,7 @@ class RiskService:
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
         self._subscription_refresh_requested = False
+        self._subscription_sync_lock = asyncio.Lock()
         self._exit_position_epsilon = max(
             0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
         )
@@ -2451,7 +2452,7 @@ class RiskService:
             refresh_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await refresh_task
-        async with self._lock:
+        async with self._subscription_sync_lock:
             await self._release_all_market_data_subscriptions_locked()
         return None
 
@@ -3049,7 +3050,7 @@ class RiskService:
         return not missing
 
     async def refresh_market_data_subscriptions(self) -> bool:
-        async with self._lock:
+        async with self._subscription_sync_lock:
             return await self._sync_market_data_subscriptions_locked()
 
     def _request_market_data_refresh(self) -> None:
