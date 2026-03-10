@@ -61,6 +61,7 @@ EXIT_FLAT_POSITION_MESSAGE = "Exit order ignored because account position is fla
 EXIT_REVERSE_MIN_HOLD_MESSAGE = (
     "Reverse-signal exit suppressed until minimum hold ({min_hold:.0f}s) for {symbol}"
 )
+EXPECTED_ORDER_REJECTION_CODES = frozenset({"risk_global_halt"})
 
 
 LOGGER = logging.getLogger(__name__)
@@ -692,26 +693,41 @@ class StrategyOrderExecutor:
                     )
                 await self._record_feedback_signal(strategy, submission, order, response)
             except OrdersClientError as exc:
-                strategy.logger.exception(
-                    "Failed to submit order for strategy %s",
-                    strategy.name,
-                    extra={
-                        "event": "strategy.order.submit_failed",
-                        "strategy": strategy.name,
-                        "symbol": submission.symbol,
-                        "side": submission.side.value,
-                        "quantity": submission.quantity,
-                        "order_type": submission.order_type.value,
-                        "rule_id": submission.rule_id,
-                        "error": str(exc),
-                    },
+                expected_rejection = _is_expected_order_rejection(exc)
+                submit_event = (
+                    "strategy.order.submit_rejected"
+                    if expected_rejection
+                    else "strategy.order.submit_failed"
                 )
+                reason_text = _resolve_orders_error_reason(exc) or str(exc)
+                log_extra = {
+                    "event": submit_event,
+                    "strategy": strategy.name,
+                    "symbol": submission.symbol,
+                    "side": submission.side.value,
+                    "quantity": submission.quantity,
+                    "order_type": submission.order_type.value,
+                    "rule_id": submission.rule_id,
+                    "error": reason_text,
+                }
+                if expected_rejection:
+                    strategy.logger.info(
+                        "Order submission rejected for strategy %s",
+                        strategy.name,
+                        extra=log_extra,
+                    )
+                else:
+                    strategy.logger.exception(
+                        "Failed to submit order for strategy %s",
+                        strategy.name,
+                        extra=log_extra,
+                    )
                 record_block = getattr(strategy, "_record_order_block", None)
                 if callable(record_block):
                     try:
                         record_block(
-                            "submit_failed",
-                            message=str(exc),
+                            "submit_rejected" if expected_rejection else "submit_failed",
+                            message=reason_text,
                             details={"order": submission.as_payload()},
                         )
                     except Exception:
@@ -723,7 +739,7 @@ class StrategyOrderExecutor:
                     submission_payload = submission.as_payload()
                     failure_details: dict[str, Any] = {
                         "order": submission_payload,
-                        "error": str(exc),
+                        "error": reason_text,
                         "exception": exc.__class__.__name__,
                     }
                     event_id = self._telemetry_event_id_from_submission(submission)
@@ -731,7 +747,7 @@ class StrategyOrderExecutor:
                         failure_details["event_id"] = f"submit_failed:{event_id}"
                     self._log_telemetry_event(
                         strategy,
-                        "strategy.order.submit_failed",
+                        submit_event,
                         level="WARN",
                         tone="warning",
                         details=failure_details,
@@ -742,7 +758,7 @@ class StrategyOrderExecutor:
                 if publisher is not None:
                     try:
                         payload = {
-                            "event": "strategy.order.submit_failed",
+                            "event": submit_event,
                             "strategy": strategy.name,
                             "strategy_id": strategy_identifier,
                             "symbol": submission.symbol,
@@ -750,7 +766,7 @@ class StrategyOrderExecutor:
                             "quantity": submission.quantity,
                             "order_type": submission.order_type.value,
                             "rule_id": submission.rule_id,
-                            "error": str(exc),
+                            "error": reason_text,
                             "created_at": datetime.now(timezone.utc).isoformat(),
                             "order": submission.as_payload(),
                         }
@@ -776,14 +792,14 @@ class StrategyOrderExecutor:
                     strategy,
                     order=order,
                     submission=submission,
-                    status="failed",
-                    reason=str(exc),
+                    status="rejected" if expected_rejection else "failed",
+                    reason=reason_text,
                 )
                 await self._record_news_trade_execution(
                     order,
-                    status="failed",
+                    status="rejected" if expected_rejection else "failed",
                     order_id=None,
-                    reason=str(exc),
+                    reason=reason_text,
                 )
             else:
                 response_extra = {
@@ -2964,6 +2980,62 @@ def _resolve_status_reason(rejection_reason: Any, event_payload: Any) -> str | N
                     return text
             else:
                 return str(value)
+    return None
+
+
+def _is_expected_order_rejection(exc: OrdersClientError) -> bool:
+    if not isinstance(exc, OrdersClientResponseError):
+        return False
+    if int(getattr(exc, "status_code", 0)) != 400:
+        return False
+    code = _extract_orders_error_code(getattr(exc, "detail", None))
+    if code is None:
+        return False
+    return code in EXPECTED_ORDER_REJECTION_CODES
+
+
+def _resolve_orders_error_reason(exc: OrdersClientError) -> str | None:
+    if isinstance(exc, OrdersClientResponseError):
+        detail = getattr(exc, "detail", None)
+        reason = _extract_orders_error_text(detail)
+        if reason is not None:
+            return reason
+    text = str(exc).strip()
+    return text or None
+
+
+def _extract_orders_error_code(detail: Any) -> str | None:
+    if isinstance(detail, str):
+        token = detail.strip().lower()
+        return token or None
+    if isinstance(detail, Mapping):
+        for key in ("code", "error_code", "reason_code"):
+            value = detail.get(key)
+            if isinstance(value, str):
+                token = value.strip().lower()
+                if token:
+                    return token
+        for key in ("detail", "error", "reason"):
+            value = detail.get(key)
+            if isinstance(value, str):
+                token = value.strip().lower()
+                if token:
+                    return token
+    return None
+
+
+def _extract_orders_error_text(detail: Any) -> str | None:
+    if isinstance(detail, str):
+        text = detail.strip()
+        return text or None
+    if isinstance(detail, Mapping):
+        for key in ("detail", "message", "error", "reason"):
+            value = detail.get(key)
+            if isinstance(value, str):
+                text = value.strip()
+                if text:
+                    return text
+        return str(dict(detail))
     return None
 
 

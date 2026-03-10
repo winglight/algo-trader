@@ -29,6 +29,7 @@ class BacktestServiceSettings:
     cors_allow_credentials: bool = True
     market_data_service_url: str | None = None
     market_data_root: str = "data/market-data"
+    feature_cache_root: str = "data/backtest-cache"
     log_dir: str = "logs/backtest_service"
     log_retention_days: int = 7
 
@@ -149,6 +150,9 @@ def load_settings() -> BacktestServiceSettings:
         ),
         market_data_service_url=market_data_service_url,
         market_data_root=_coerce_path(env.get("BACKTEST_MARKET_DATA_ROOT"), "data/market-data"),
+        feature_cache_root=_coerce_path(
+            env.get("BACKTEST_FEATURE_CACHE_ROOT"), "data/backtest-cache"
+        ),
         log_dir=_coerce_path(env.get("BACKTEST_LOG_DIR"), "logs/backtest_service"),
         log_retention_days=max(1, _coerce_int(env.get("BACKTEST_LOG_RETENTION_DAYS"), 7)),
     )

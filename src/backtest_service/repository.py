@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import hashlib
+import math
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 import contextlib
@@ -20,6 +22,8 @@ from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from src.common.market_data.aggregation import aggregate_records, normalize_interval_token, resolve_interval_spec
 from src.common.pricing_defaults import resolve_index_future_point_value
@@ -39,6 +43,7 @@ from src.strategy_service.config import StrategyServiceSettings
 from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
+from src.strategies.indicator_utils import EmaTracker, RsiTracker
 from src.strategies.mean_reversion_strategy import MeanReversionStrategy
 from src.strategies.orb_dynamic import DynamicORBStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
@@ -187,13 +192,11 @@ class _BacktestOrdersAdapter:
         )
         state = self._repository._runs.get(self._run_id)
         if state is not None:
-            live_trades = self._repository._pair_orders_to_trades(
-                self._repository._orders[state.order_start_index:]
-            )
+            self._repository._accumulate_trade_from_order(state, order)
             self._repository._update_run_state(
                 self._run_id,
-                live_trade_count=len(live_trades),
-                status_message=f"最新成交: {order.symbol} {order.side}，当前已闭合交易 {len(live_trades)} 笔。",
+                live_trade_count=len(state.incremental_trades),
+                status_message=f"最新成交: {order.symbol} {order.side}，当前已闭合交易 {len(state.incremental_trades)} 笔。",
             )
         return order.model_dump(mode="json")
 
@@ -289,6 +292,8 @@ class _BacktestRunState:
     trades: list[BacktestTradeRecord] = field(default_factory=list)
     log_path: str | None = None
     progress_messages: list[dict[str, Any]] = field(default_factory=list)
+    incremental_open_lots: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    incremental_trades: list[_ClosedTrade] = field(default_factory=list)
     stream_version: int = 0
     stream_condition: threading.Condition = field(default_factory=threading.Condition)
 
@@ -322,6 +327,30 @@ class _SyntheticTrade:
         )
 
 
+@dataclass(slots=True)
+class _AtrTracker:
+    period: int
+    value: float | None = None
+    _seed: list[float] = field(default_factory=list)
+    _previous_close: float | None = None
+
+    def update(self, high: float, low: float, close: float) -> float | None:
+        prev_close = self._previous_close
+        if prev_close is None:
+            tr = max(high - low, 0.0)
+        else:
+            tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        self._previous_close = close
+        if self.value is None:
+            self._seed.append(tr)
+            if len(self._seed) < self.period:
+                return None
+            self.value = sum(self._seed[-self.period :]) / self.period
+            return self.value
+        self.value = ((self.value * (self.period - 1)) + tr) / self.period
+        return self.value
+
+
 class BacktestRepository:
     """Simple in-memory storage for compatibility endpoints."""
 
@@ -337,6 +366,8 @@ class BacktestRepository:
             base_path=settings.market_data_root,
             indexer=self._market_data_indexer,
         )
+        self._feature_cache_root = Path(settings.feature_cache_root)
+        self._feature_cache_root.mkdir(parents=True, exist_ok=True)
 
         self._subscriptions: dict[str, _SubscriptionState] = {}
         self._orders: list[OrderRecord] = []
@@ -827,10 +858,15 @@ class BacktestRepository:
         try:
             self._update_run_state(run_id, progress=0.05, status_message="校验本地数据覆盖范围。")
             warmup_start = (request.start_time or datetime.now(UTC)) - timedelta(days=7)
+            strategy_type = self._resolve_strategy_type(request.strategy_name)
+            use_precomputed = bool(request.use_precomputed and strategy_type == "momentum")
             source_interval = normalize_interval_token(timeframe) or "1m"
-            if source_interval not in {"1m", "1h", "1d", "1w", "1mo", "1y"}:
+            if use_precomputed:
+                source_interval = "5m"
+            elif source_interval not in {"1m", "1h", "1d", "1w", "1mo", "1y"}:
                 source_interval = "1m"
             bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
+            precomputed_by_symbol: dict[str, dict[str, list[dict[str, Any]]]] = {}
             for symbol in symbols:
                 await self._ensure_local_availability(
                     symbol=symbol,
@@ -838,27 +874,41 @@ class BacktestRepository:
                     start=request.start_time,
                     end=request.end_time,
                 )
-                bars = await self._fetch_bars(
-                    symbol=symbol,
-                    timeframe=source_interval,
-                    start=warmup_start,
-                    end=request.end_time,
-                )
-                if not bars:
-                    raise ValueError(f"{symbol} 在请求区间内没有可用 K 线。")
-                bars_by_symbol[symbol] = bars
-                self._append_log(
-                    log_path,
-                    level="info",
-                    message="Loaded local bars",
-                    context={
-                        "symbol": symbol,
-                        "timeframe": timeframe,
-                        "bars": len(bars),
-                        "warmup_start": warmup_start.isoformat(),
-                        "end_time": request.end_time.isoformat() if request.end_time else None,
-                    },
-                )
+                if use_precomputed:
+                    dataset = await self._load_or_build_momentum_precomputed(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        warmup_start=warmup_start,
+                        end=request.end_time,
+                        parameters=dict(request.parameters or {}),
+                        log_path=log_path,
+                    )
+                    features = list(dataset.get("features_5m") or [])
+                    if not features:
+                        raise ValueError(f"{symbol} 预计算缓存中没有可用 5m 特征。")
+                    precomputed_by_symbol[symbol] = dataset
+                else:
+                    bars = await self._fetch_bars(
+                        symbol=symbol,
+                        timeframe=source_interval,
+                        start=warmup_start,
+                        end=request.end_time,
+                    )
+                    if not bars:
+                        raise ValueError(f"{symbol} 在请求区间内没有可用 K 线。")
+                    bars_by_symbol[symbol] = bars
+                    self._append_log(
+                        log_path,
+                        level="info",
+                        message="Loaded local bars",
+                        context={
+                            "symbol": symbol,
+                            "timeframe": timeframe,
+                            "bars": len(bars),
+                            "warmup_start": warmup_start.isoformat(),
+                            "end_time": request.end_time.isoformat() if request.end_time else None,
+                        },
+                    )
 
             self._update_run_state(run_id, progress=0.12, status_message="初始化 strategy / risk 回测执行链。")
             session = await self._build_playback_session(
@@ -868,35 +918,55 @@ class BacktestRepository:
                 timeframe=timeframe,
                 log_path=log_path,
             )
-            total_bars = sum(
-                1 for bars in bars_by_symbol.values()
-                for bar in bars
-                if self._bar_timestamp(bar) >= (request.start_time or datetime.min.replace(tzinfo=UTC))
-            )
+            if use_precomputed:
+                total_bars = sum(
+                    1
+                    for dataset in precomputed_by_symbol.values()
+                    for row in dataset.get("features_5m") or []
+                    if self._bar_timestamp(row) >= (request.start_time or datetime.min.replace(tzinfo=UTC))
+                )
+            else:
+                total_bars = sum(
+                    1 for bars in bars_by_symbol.values()
+                    for bar in bars
+                    if self._bar_timestamp(bar) >= (request.start_time or datetime.min.replace(tzinfo=UTC))
+                )
             self._update_run_state(
                 run_id,
                 total_bars=total_bars,
-                status_message=f"准备回放 {total_bars} 根 K 线。",
+                status_message=f"准备回放 {total_bars} 根{'缓存' if use_precomputed else ''} K 线。",
             )
             processed = 0
             for symbol_index, symbol in enumerate(symbols, start=1):
-                bars = bars_by_symbol[symbol]
                 self._update_run_state(
                     run_id,
                     progress=min(0.88, 0.12 + ((symbol_index - 1) / max(len(symbols), 1)) * 0.7),
-                    status_message=f"回放 {symbol} K 线并驱动 strategy / risk。"
+                    status_message=f"回放 {symbol}{' 预计算缓存' if use_precomputed else ''} 并驱动 strategy / risk。"
                 )
-                processed = await self._replay_symbol_bars(
-                    session=session,
-                    run_id=run_id,
-                    symbol=symbol,
-                    bars=bars,
-                    start_time=request.start_time,
-                    source_interval=session["source_interval"],
-                    log_path=log_path,
-                    processed=processed,
-                    total=total_bars,
-                )
+                if use_precomputed:
+                    processed = await self._replay_precomputed_momentum(
+                        session=session,
+                        run_id=run_id,
+                        symbol=symbol,
+                        dataset=precomputed_by_symbol[symbol],
+                        start_time=request.start_time,
+                        log_path=log_path,
+                        processed=processed,
+                        total=total_bars,
+                    )
+                else:
+                    bars = bars_by_symbol[symbol]
+                    processed = await self._replay_symbol_bars(
+                        session=session,
+                        run_id=run_id,
+                        symbol=symbol,
+                        bars=bars,
+                        start_time=request.start_time,
+                        source_interval=session["source_interval"],
+                        log_path=log_path,
+                        processed=processed,
+                        total=total_bars,
+                    )
 
             self._update_run_state(run_id, progress=0.9, status_message="回放完成，处理剩余持仓。")
             await self._flatten_open_positions(
@@ -910,7 +980,7 @@ class BacktestRepository:
 
             self._update_run_state(run_id, progress=0.94, status_message="汇总成交与回测报告。")
             orders = self._orders[start_order_index:]
-            trades = self._pair_orders_to_trades(orders)
+            trades = list(state.incremental_trades) or self._pair_orders_to_trades(orders)
             report = self._build_report_from_trades(
                 run_id=run_id,
                 strategy_name=request.strategy_name,
@@ -1343,7 +1413,7 @@ class BacktestRepository:
             if strategy is not None:
                 self._sync_strategy_position_state(strategy, symbol)
             processed += 1
-            if processed == 1 or processed % 25 == 0 or processed >= total:
+            if processed == 1 or processed % 250 == 0 or processed >= total:
                 progress = 0.12 + (processed / max(total, 1)) * 0.76
                 self._update_run_state(
                     run_id,
@@ -1470,6 +1540,67 @@ class BacktestRepository:
                 level="info",
                 message="Flattened remaining position",
                 context={"symbol": symbol, "quantity": quantity, "side": side},
+            )
+
+    def _accumulate_trade_from_order(
+        self,
+        state: _BacktestRunState,
+        order: OrderRecord,
+    ) -> None:
+        if str(order.status).lower() != "filled":
+            return
+        quantity = self._safe_float(order.filled_quantity or order.quantity)
+        if quantity <= 0:
+            return
+        symbol = str(order.symbol).upper()
+        signed_qty = quantity if str(order.side).upper() in {"BUY", "BOT"} else -quantity
+        lots = state.incremental_open_lots.setdefault(symbol, [])
+        remaining = signed_qty
+        if not lots or (lots and lots[0]["signed_qty"] * signed_qty > 0):
+            lots.append(
+                {
+                    "signed_qty": signed_qty,
+                    "entry_price": self._safe_float(order.avg_fill_price),
+                    "entry_time": order.updated_at,
+                }
+            )
+            return
+        while lots and remaining and lots[0]["signed_qty"] * remaining < 0:
+            lot = lots[0]
+            close_qty = min(abs(remaining), abs(float(lot["signed_qty"])))
+            direction = 1.0 if float(lot["signed_qty"]) > 0 else -1.0
+            pnl = (
+                (self._safe_float(order.avg_fill_price) - self._safe_float(lot["entry_price"]))
+                * close_qty
+                * self._point_value(symbol)
+                * direction
+            )
+            state.incremental_trades.append(
+                _ClosedTrade(
+                    symbol=symbol,
+                    entry_time=lot["entry_time"],
+                    exit_time=order.updated_at,
+                    entry_price=self._safe_float(lot["entry_price"]),
+                    exit_price=self._safe_float(order.avg_fill_price),
+                    side="LONG" if direction > 0 else "SHORT",
+                    quantity=close_qty,
+                    pnl=round(pnl, 2),
+                    exit_reason=self._infer_exit_reason(order),
+                )
+            )
+            if abs(float(lot["signed_qty"])) > close_qty:
+                lot["signed_qty"] = direction * (abs(float(lot["signed_qty"])) - close_qty)
+                remaining += close_qty * direction
+            else:
+                lots.pop(0)
+                remaining += close_qty * direction
+        if remaining:
+            lots.append(
+                {
+                    "signed_qty": remaining,
+                    "entry_price": self._safe_float(order.avg_fill_price),
+                    "entry_time": order.updated_at,
+                }
             )
 
     def _pair_orders_to_trades(self, orders: Sequence[OrderRecord]) -> list[_ClosedTrade]:
@@ -2439,6 +2570,384 @@ class BacktestRepository:
                 }
             )
         return curve, max_drawdown
+
+    def _cache_token(self, *parts: Any) -> str:
+        normalized = "::".join(str(part) for part in parts)
+        return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:24]
+
+    def _cache_table_path(
+        self,
+        *,
+        strategy_type: str,
+        symbol: str,
+        table_name: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        parameters: Mapping[str, Any],
+    ) -> Path:
+        params_payload = json.dumps(dict(parameters or {}), sort_keys=True, ensure_ascii=True)
+        token = self._cache_token(
+            strategy_type,
+            symbol,
+            table_name,
+            timeframe,
+            start.astimezone(UTC).isoformat(),
+            end.astimezone(UTC).isoformat(),
+            params_payload,
+        )
+        target_dir = self._feature_cache_root / strategy_type / symbol.upper()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        return target_dir / f"{table_name}_{token}.parquet"
+
+    def _write_parquet_rows(self, path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
+        if not rows:
+            return
+        columns: dict[str, list[Any]] = {}
+        ordered_keys: list[str] = []
+        for row in rows:
+            for key in row.keys():
+                if key not in columns:
+                    columns[key] = []
+                    ordered_keys.append(key)
+        for row in rows:
+            for key in ordered_keys:
+                value = row.get(key)
+                if isinstance(value, datetime):
+                    value = value.astimezone(UTC)
+                columns[key].append(value)
+        table = pa.table(columns)
+        pq.write_table(table, path)
+
+    def _read_parquet_rows(self, path: Path) -> list[dict[str, Any]]:
+        if not path.exists():
+            return []
+        table = pq.read_table(path)
+        payload = table.to_pylist()
+        rows: list[dict[str, Any]] = []
+        for raw in payload:
+            item = dict(raw)
+            for key, value in list(item.items()):
+                if isinstance(value, datetime):
+                    item[key] = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+            rows.append(item)
+        return rows
+
+    async def _load_or_build_momentum_precomputed(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        warmup_start: datetime,
+        end: datetime,
+        parameters: Mapping[str, Any],
+        log_path: Path,
+    ) -> dict[str, list[dict[str, Any]]]:
+        bars_path = self._cache_table_path(
+            strategy_type="momentum",
+            symbol=symbol,
+            table_name="bars",
+            timeframe=timeframe,
+            start=warmup_start,
+            end=end,
+            parameters={"mode": "bars"},
+        )
+        features_path = self._cache_table_path(
+            strategy_type="momentum",
+            symbol=symbol,
+            table_name="features",
+            timeframe=timeframe,
+            start=warmup_start,
+            end=end,
+            parameters=parameters,
+        )
+        hourly_path = self._cache_table_path(
+            strategy_type="momentum",
+            symbol=symbol,
+            table_name="hourly",
+            timeframe=timeframe,
+            start=warmup_start,
+            end=end,
+            parameters=parameters,
+        )
+        if bars_path.exists() and features_path.exists() and hourly_path.exists():
+            self._append_log(
+                log_path,
+                level="info",
+                message="Loaded precomputed momentum cache",
+                context={"symbol": symbol, "bars_path": str(bars_path), "features_path": str(features_path)},
+            )
+            return {
+                "bars_5m": self._read_parquet_rows(bars_path),
+                "features_5m": self._read_parquet_rows(features_path),
+                "bars_1h": self._read_parquet_rows(hourly_path),
+            }
+        bars_1m = await self._fetch_bars(
+            symbol=symbol,
+            timeframe="1m",
+            start=warmup_start,
+            end=end,
+        )
+        bars_5m = self._aggregate_bars(bars_1m, interval="5m", symbol=symbol)
+        bars_1h = self._aggregate_bars(bars_1m, interval="1h", symbol=symbol)
+        features_5m, hourly_rows = self._build_momentum_feature_rows(
+            symbol=symbol,
+            bars_5m=bars_5m,
+            bars_1h=bars_1h,
+            parameters=parameters,
+        )
+        self._write_parquet_rows(bars_path, bars_5m)
+        self._write_parquet_rows(features_path, features_5m)
+        self._write_parquet_rows(hourly_path, hourly_rows)
+        self._append_log(
+            log_path,
+            level="info",
+            message="Built precomputed momentum cache",
+            context={
+                "symbol": symbol,
+                "bars_1m": len(bars_1m),
+                "bars_5m": len(bars_5m),
+                "bars_1h": len(bars_1h),
+                "features": len(features_5m),
+            },
+        )
+        return {"bars_5m": bars_5m, "features_5m": features_5m, "bars_1h": hourly_rows}
+
+    def _build_momentum_feature_rows(
+        self,
+        *,
+        symbol: str,
+        bars_5m: Sequence[Mapping[str, Any]],
+        bars_1h: Sequence[Mapping[str, Any]],
+        parameters: Mapping[str, Any],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        bias_tolerance = max(0.0, self._safe_float(parameters.get("bias_tolerance"), 0.0005))
+        ema_touch_lookback = max(1, int(self._safe_float(parameters.get("ema_touch_lookback"), 12)))
+        ema_touch_tolerance = max(0.0, self._safe_float(parameters.get("ema_touch_tolerance"), 0.0015))
+        momentum_body_ratio = max(0.0, min(1.0, self._safe_float(parameters.get("momentum_body_ratio"), 0.1)))
+        momentum_push_threshold = max(0.0, self._safe_float(parameters.get("momentum_push_threshold"), 0.0))
+        rsi_period = max(2, int(self._safe_float(parameters.get("rsi_period"), 14)))
+        rsi_long_threshold = self._safe_float(parameters.get("rsi_long_threshold"), 50.0)
+        rsi_short_threshold = self._safe_float(parameters.get("rsi_short_threshold"), 50.0)
+        stop_buffer_pct = max(0.0, self._safe_float(parameters.get("stop_buffer_pct"), 0.0008))
+
+        ema_1h = {period: EmaTracker(period) for period in (21, 50, 200)}
+        hourly_rows: list[dict[str, Any]] = []
+        for bar in bars_1h:
+            close = self._safe_float(bar.get("close"))
+            for period, tracker in ema_1h.items():
+                tracker.update(close)
+            ema21 = ema_1h[21].value
+            ema50 = ema_1h[50].value
+            ema200 = ema_1h[200].value
+            tolerance = abs(ema50 or 0.0) * bias_tolerance if ema50 is not None else 0.0
+            hourly_bias = None
+            if ema21 is not None and ema50 is not None:
+                if ema21 - ema50 > tolerance and close > ema50 and (ema200 is None or ema50 >= ema200):
+                    hourly_bias = "long"
+                elif ema50 - ema21 > tolerance and close < ema50 and (ema200 is None or ema50 <= ema200):
+                    hourly_bias = "short"
+            row = dict(bar)
+            row["timestamp"] = self._bar_timestamp(bar)
+            row["ema21"] = ema21
+            row["ema50"] = ema50
+            row["ema200"] = ema200
+            row["hourly_bias"] = hourly_bias
+            hourly_rows.append(row)
+
+        ema_5m = {period: EmaTracker(period) for period in (21, 50, 200)}
+        rsi_5m = RsiTracker(rsi_period)
+        atr_5m = _AtrTracker(14)
+        hourly_index = 0
+        latest_hourly: Mapping[str, Any] | None = None
+        touch_long: int | None = None
+        touch_short: int | None = None
+        feature_rows: list[dict[str, Any]] = []
+        for bar in bars_5m:
+            candle = dict(bar)
+            candle_ts = self._bar_timestamp(candle)
+            while hourly_index < len(hourly_rows) and self._bar_timestamp(hourly_rows[hourly_index]) <= candle_ts:
+                latest_hourly = hourly_rows[hourly_index]
+                hourly_index += 1
+            close = self._safe_float(candle.get("close"))
+            high = self._safe_float(candle.get("high"))
+            low = self._safe_float(candle.get("low"))
+            open_price = self._safe_float(candle.get("open"))
+            ema_values: dict[int, float | None] = {}
+            for period, tracker in ema_5m.items():
+                ema_values[period] = tracker.update(close)
+            rsi_value = rsi_5m.update(close)
+            atr_value = atr_5m.update(high, low, close)
+            ema21 = ema_values.get(21)
+            ema50 = ema_values.get(50)
+            ema200 = ema_values.get(200)
+            if ema21 is not None and ema50 is not None and ema200 is not None:
+                touched_long = 0 if any(low <= value * (1 + ema_touch_tolerance) for value in (ema21, ema50, ema200)) else (None if touch_long is None else touch_long + 1)
+                touched_short = 0 if any(high >= value * (1 - ema_touch_tolerance) for value in (ema21, ema50, ema200)) else (None if touch_short is None else touch_short + 1)
+                if touched_long is not None and touched_long > ema_touch_lookback:
+                    touched_long = None
+                if touched_short is not None and touched_short > ema_touch_lookback:
+                    touched_short = None
+            body = close - open_price
+            range_size = high - low
+            body_ratio_long = (body / range_size) if range_size > 0 else 0.0
+            body_ratio_short = (abs(body) / range_size) if range_size > 0 else 0.0
+            push_long = (close - (ema21 or 0.0)) / (ema21 or 1.0)
+            push_short = ((ema21 or 0.0) - close) / (abs(ema21 or 0.0) or 1.0)
+            hourly_bias = latest_hourly.get("hourly_bias") if isinstance(latest_hourly, Mapping) else None
+            long_stop = None
+            short_stop = None
+            if ema21 is not None and ema50 is not None and ema200 is not None:
+                buffer = close * stop_buffer_pct
+                long_stop = min([low, ema21, ema50, ema200]) - buffer
+                short_stop = max([high, ema21, ema50, ema200]) + buffer
+            row = dict(candle)
+            row["timestamp"] = candle_ts
+            row["symbol"] = symbol
+            row["ema21"] = ema21
+            row["ema50"] = ema50
+            row["ema200"] = ema200
+            row["rsi14"] = rsi_value
+            row["atr14"] = atr_value
+            row["body_ratio"] = body_ratio_short if body < 0 else body_ratio_long
+            row["push_long"] = push_long
+            row["push_short"] = push_short
+            row["hourly_bias"] = hourly_bias
+            row["candles_since_touch_long"] = touch_long
+            row["candles_since_touch_short"] = touch_short
+            row["cond_touch_long"] = touch_long is not None
+            row["cond_touch_short"] = touch_short is not None
+            row["cond_rsi_long"] = rsi_value is not None and rsi_value >= rsi_long_threshold
+            row["cond_rsi_short"] = rsi_value is not None and rsi_value <= rsi_short_threshold
+            row["cond_ema_long"] = bool(ema21 is not None and ema50 is not None and ema21 > ema50)
+            row["cond_ema_short"] = bool(ema21 is not None and ema50 is not None and ema21 < ema50)
+            row["cond_body_ratio_long"] = body_ratio_long >= momentum_body_ratio
+            row["cond_body_ratio_short"] = body_ratio_short >= momentum_body_ratio
+            row["cond_push_long"] = push_long >= momentum_push_threshold
+            row["cond_push_short"] = push_short >= momentum_push_threshold
+            row["cond_stop_ok_long"] = long_stop is not None and (close - long_stop) > 0
+            row["cond_stop_ok_short"] = short_stop is not None and (short_stop - close) > 0
+            feature_rows.append(row)
+        return feature_rows, hourly_rows
+
+    async def _replay_precomputed_momentum(
+        self,
+        *,
+        session: Mapping[str, Any],
+        run_id: str,
+        symbol: str,
+        dataset: Mapping[str, Sequence[Mapping[str, Any]]],
+        start_time: datetime | None,
+        log_path: Path,
+        processed: int,
+        total: int,
+    ) -> int:
+        runner = session["runner"]
+        strategy_name = session["strategy_name"]
+        risk_service: RiskService = session["risk_service"]
+        state_store: RiskStateStore = session["state_store"]
+        session_clock: dict[str, float] | None = session.get("session_clock")
+        strategy = runner._manager.get(strategy_name)
+        if not isinstance(strategy, FiveMinuteMomentumStrategy):
+            return processed
+        if not getattr(runner, "_tasks", {}).get(strategy_name):
+            await runner.start_strategy(strategy_name, ignore_schedule=True)
+        history_5m = strategy._history.setdefault("5m", strategy._history.get("5m") or [])
+        history_1h = strategy._history.setdefault("1h", strategy._history.get("1h") or [])
+        candles_5m = strategy.get_candles("5m")
+        candles_1h = strategy.get_candles("1h")
+        atr_buffer: list[dict[str, Any]] = session["atr_buffer"][symbol]
+        hourly_iter = iter(dataset.get("bars_1h") or [])
+        next_hourly = next(hourly_iter, None)
+        strategy._suppress_order_queue = True
+        try:
+            for feature_row in dataset.get("features_5m") or []:
+                candle = dict(feature_row)
+                candle_ts = self._bar_timestamp(candle)
+                if session_clock is not None:
+                    session_clock["timestamp"] = candle_ts.timestamp()
+                while next_hourly is not None and self._bar_timestamp(next_hourly) <= candle_ts:
+                    hour_candle = dict(next_hourly)
+                    hour_ts = self._bar_timestamp(hour_candle)
+                    if session_clock is not None:
+                        session_clock["timestamp"] = hour_ts.timestamp()
+                    history_1h.append(hour_candle)
+                    candles_1h.append(hour_candle)
+                    strategy._hourly_ema_values[21] = next_hourly.get("ema21")
+                    strategy._hourly_ema_values[50] = next_hourly.get("ema50")
+                    strategy._hourly_ema_values[200] = next_hourly.get("ema200")
+                    strategy._hourly_bias_value = next_hourly.get("hourly_bias")
+                    next_hourly = next(hourly_iter, None)
+                history_5m.append(candle)
+                candles_5m.append(candle)
+                if candle_ts < (start_time or candle_ts):
+                    continue
+                strategy._suppress_order_queue = False
+                self._update_market_snapshot(symbol, candle)
+                await state_store.update_price(
+                    {
+                        "symbol": symbol,
+                        "last": candle.get("close"),
+                        "close": candle.get("close"),
+                        "bid": candle.get("close"),
+                        "ask": candle.get("close"),
+                        "timestamp": candle_ts,
+                    }
+                )
+                atr_buffer.append(dict(candle))
+                if len(atr_buffer) > 256:
+                    del atr_buffer[:-256]
+                atr_value = await state_store.update_atr_from_bars(
+                    symbol,
+                    atr_buffer[-64:],
+                    source_timeframe="5m",
+                    target_timeframe=session["timeframe"],
+                    lookback=14,
+                )
+                strategy._five_ema_values[21] = candle.get("ema21")
+                strategy._five_ema_values[50] = candle.get("ema50")
+                strategy._five_ema_values[200] = candle.get("ema200")
+                strategy._candles_since_touch_long = candle.get("candles_since_touch_long")
+                strategy._candles_since_touch_short = candle.get("candles_since_touch_short")
+                strategy._hourly_bias_value = candle.get("hourly_bias") or strategy._hourly_bias_value
+                strategy._maybe_execute_base_exit(candle)
+                ema21 = self._safe_float(candle.get("ema21"))
+                ema50 = self._safe_float(candle.get("ema50"))
+                ema200 = self._safe_float(candle.get("ema200"))
+                rsi_value = candle.get("rsi14")
+                if candle.get("hourly_bias") == "long":
+                    strategy._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
+                    strategy._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
+                elif candle.get("hourly_bias") == "short":
+                    strategy._evaluate_short(candle, ema21, ema50, ema200, rsi_value, allow_order=True)
+                    strategy._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
+                orders = await strategy.generate_orders()
+                if orders:
+                    for handler in list(getattr(runner, "_order_handlers", [])):
+                        await handler(strategy, list(orders))
+                    self._sync_strategy_position_state(strategy, symbol)
+                await self._update_risk_position_state(risk_service, state_store, symbol, atr_value=atr_value)
+                self._sync_strategy_position_state(strategy, symbol)
+                processed += 1
+                if processed == 1 or processed % 250 == 0 or processed >= total:
+                    progress = 0.12 + (processed / max(total, 1)) * 0.76
+                    self._update_run_state(
+                        run_id,
+                        progress=min(0.88, progress),
+                        processed_bars=processed,
+                        total_bars=total,
+                        current_bar_time=candle_ts,
+                        status_message=f"已回放 {processed}/{total} 根缓存 K 线。",
+                    )
+        finally:
+            strategy._suppress_order_queue = False
+        self._append_log(
+            log_path,
+            level="info",
+            message="Precomputed momentum replay finished",
+            context={"symbol": symbol, "processed": processed, "total": total},
+        )
+        return processed
 
     def _append_log(
         self,

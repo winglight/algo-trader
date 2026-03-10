@@ -242,6 +242,7 @@ data/cache/
 data/analytics_id
 data/artifacts/
 data/training_summaries/
+data/backtest*
 docker/tmp/
 *.tmp
 .trae

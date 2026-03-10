@@ -278,6 +278,7 @@ class BacktestRunRequest(BaseModel):
     end_time: datetime | None = None
     exit_profile: str | None = None
     parameters: Mapping[str, Any] = Field(default_factory=dict)
+    use_precomputed: bool = False
     bar_count: int | None = Field(default=None, ge=10, le=5000)
 
 

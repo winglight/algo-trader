@@ -18,6 +18,7 @@ let timeframeInput = null;
 let startTimeInput = null;
 let endTimeInput = null;
 let exitProfileSelect = null;
+let usePrecomputedInput = null;
 let exitParams = null;
 let backfillAction = null;
 let backfillHint = null;
@@ -264,6 +265,15 @@ function streamUrl(path) {
   return `${apiBase()}${path}`;
 }
 
+function formatRunProgressHeadline(run) {
+  const strategyName = run?.strategy_name || "回测";
+  const status = run?.status || "running";
+  const progress = formatPercent(run?.progress || 0);
+  const tradeCount = formatInteger(run?.live_trade_count || 0);
+  const message = run?.status_message || "";
+  return `${strategyName} · ${status} · ${progress} · 已闭合交易 ${tradeCount} 笔${message ? ` · ${message}` : ""}`;
+}
+
 function renderLiveProgress(payload) {
   const run = payload?.run || {};
   const processed = Number(payload?.processed_bars ?? run?.processed_bars ?? 0);
@@ -385,6 +395,7 @@ function buildRunRequestKey(payload) {
     start_time: payload.start_time,
     end_time: payload.end_time,
     exit_profile: payload.exit_profile,
+    use_precomputed: Boolean(payload.use_precomputed),
     parameters: payload.parameters || {},
   });
 }
@@ -739,6 +750,14 @@ async function refreshRuns(preferredRunId = activeRunId) {
     }
     if (activeRunId) {
       renderRunList(items);
+      const activeRun = items.find((item) => item.run_id === activeRunId);
+      if (activeRun && activeRun.status !== "completed") {
+        setStatusCard(
+          runResult,
+          formatRunProgressHeadline(activeRun),
+          activeRun.status === "failed" ? "error" : "muted",
+        );
+      }
     }
   } catch (error) {
     setStatusCard(runResult, String(error), "error");
@@ -1189,7 +1208,7 @@ async function showReport(runId) {
     clearReportView(run);
     setStatusCard(
       runResult,
-      `${run.strategy_name || "回测"} 正在运行中 · ${formatPercent(run.progress || 0)} · ${run.status_message || "等待完成"}`,
+      formatRunProgressHeadline(run),
     );
     return;
   }
@@ -1223,7 +1242,7 @@ function subscribeRunProgress(runId, requestKey = null) {
     renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
     setStatusCard(
       runResult,
-      `${run.strategy_name || "回测"} · ${run.status} · ${formatPercent(run.progress || 0)} · ${run.status_message || ""}`,
+      formatRunProgressHeadline(run),
       run.status === "failed" ? "error" : "muted",
     );
   });
@@ -1266,7 +1285,7 @@ function subscribeRunProgress(runId, requestKey = null) {
         renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
         setStatusCard(
           runResult,
-          `${run.strategy_name || "回测"} · ${run.status} · ${formatPercent(run.progress || 0)} · ${run.status_message || ""}`,
+          formatRunProgressHeadline(run),
           run.status === "failed" ? "error" : "muted",
         );
         if (run.status === "completed" || run.status === "failed") {
@@ -1328,6 +1347,7 @@ function initDom() {
   startTimeInput = document.querySelector("#startTimeInput");
   endTimeInput = document.querySelector("#endTimeInput");
   exitProfileSelect = document.querySelector("#exitProfileSelect");
+  usePrecomputedInput = document.querySelector("#usePrecomputedInput");
   exitParams = document.querySelector("#exitParams");
   backfillAction = document.querySelector("#backfillAction");
   backfillHint = document.querySelector("#backfillHint");
@@ -1384,6 +1404,7 @@ function initDom() {
     !startTimeInput ||
     !endTimeInput ||
     !exitProfileSelect ||
+    !usePrecomputedInput ||
     !exitParams ||
     !backfillAction ||
     !backfillHint ||
@@ -1484,6 +1505,7 @@ function initDom() {
       start_time: toRangeStartIso(startTimeInput.value),
       end_time: toRangeEndIso(endTimeInput.value),
       exit_profile: String(exitProfileSelect.value || "").trim() || null,
+      use_precomputed: Boolean(usePrecomputedInput.checked),
       parameters: readExitParams(),
     };
     if (!payload.start_time || !payload.end_time) {
