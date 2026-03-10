@@ -65,6 +65,13 @@
             <span>Exit Profile</span>
             <select id="exitProfileSelect" name="exit_profile" required></select>
           </label>
+          <div class="field field-checkbox">
+            <span>加速模式</span>
+            <label class="checkbox-row">
+              <input id="usePrecomputedInput" name="use_precomputed" type="checkbox" />
+              <span>使用预计算缓存 (聚合/指标/setup)</span>
+            </label>
+          </div>
           <div id="exitParams" class="exit-params"></div>
           <div class="run-form-actions">
             <button id="runSubmitBtn" type="submit">启动回测</button>

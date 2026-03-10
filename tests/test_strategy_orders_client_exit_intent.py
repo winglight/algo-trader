@@ -6,7 +6,12 @@ import pytest
 
 from src.common.orders import OrderSide
 from src.strategy.base import BaseStrategy
-from src.strategy.orders_client import OrderSubmissionRequest, StrategyOrderExecutor
+from src.strategy.orders_client import (
+    OrderSubmissionRequest,
+    OrdersClientResponseError,
+    StrategyOrderExecutor,
+    _is_expected_order_rejection,
+)
 
 
 class _DummyClient:
@@ -284,3 +289,13 @@ async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
     assert permitted is True
     assert reason is None
     assert seen["cooldown"] == pytest.approx(180.0)
+
+
+def test_risk_global_halt_is_treated_as_expected_order_rejection() -> None:
+    exc = OrdersClientResponseError(400, "risk_global_halt")
+    assert _is_expected_order_rejection(exc) is True
+
+
+def test_non_risk_error_is_not_treated_as_expected_order_rejection() -> None:
+    exc = OrdersClientResponseError(400, "invalid_quantity")
+    assert _is_expected_order_rejection(exc) is False

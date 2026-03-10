@@ -121,10 +121,33 @@ body {
   min-width: 0;
 }
 
+.field-checkbox {
+  align-content: end;
+}
+
 .field span {
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--text);
+}
+
+.checkbox-row input {
+  min-height: 18px;
+  width: 18px;
+  margin: 0;
+  padding: 0;
 }
 
 input,
