@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+import json
 from typing import Any
 import os
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 import httpx
 
 from src.common.market_data.aggregation import normalize_interval_token, resolve_interval_spec
@@ -491,13 +493,52 @@ async def get_backtest_run(run_id: str, request: Request) -> BacktestRunResponse
     return BacktestRunResponse(run=run)
 
 
+@router.get("/backtest/runs/{run_id}/stream")
+async def stream_backtest_run(run_id: str, request: Request) -> StreamingResponse:
+    repository = _repo(request)
+    try:
+        initial = repository.get_run_progress_payload(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+
+    async def event_stream():
+        version = 0
+        payload = dict(initial)
+        payload["stream_version"] = version
+        yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                payload = await repository.wait_for_run_stream_update(
+                    run_id,
+                    last_version=version,
+                    timeout=15.0,
+                )
+            except KeyError:
+                break
+            version = int(payload.get("stream_version") or version)
+            yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            run = payload.get("run") or {}
+            if str(run.get("status") or "").lower() in {"completed", "failed"}:
+                yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                break
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.delete("/backtest/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def delete_backtest_run(run_id: str, request: Request) -> Response:
     repository = _repo(request)
-    try:
-        repository.delete_run(run_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    repository.delete_run(run_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
