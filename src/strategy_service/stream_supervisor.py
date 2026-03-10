@@ -15,10 +15,12 @@ from typing import Any, Iterable, Mapping, Sequence
 import httpx
 
 from src.strategy.base import BaseStrategy
+from src.strategy.runtime_logger import get_strategy_runtime_logger
 from src.strategy.resources import StrategyServiceResources, StrategySubscriptionDemand
 from src.strategy.runner import StrategyRunner
 
 LOGGER = logging.getLogger(__name__)
+RUNTIME_LOGGER = get_strategy_runtime_logger()
 _RECOVERY_SUBSCRIPTION_LOCK_TIMEOUT = 20.0
 
 _DEFAULT_API_BASE_URL = "http://localhost:8000"
@@ -243,9 +245,6 @@ class StrategyStreamSupervisor:
         expected_streams: set[str],
         inactivity_threshold: float,
     ) -> None:
-        reporter = getattr(self._resources, "audit_reporter", None)
-        if reporter is None or not getattr(reporter, "enabled", False):
-            return
         is_stale = bool(stale_streams)
         stale_tuple = tuple(sorted(stale_streams))
         previous = self._last_stream_health.get(strategy.name)
@@ -264,25 +263,30 @@ class StrategyStreamSupervisor:
                 if token not in symbols:
                     symbols.append(token)
         correlation_id = self._ensure_recovery_correlation_id(strategy.name)
-        event_id = reporter.emit_nowait(
-            event_name=(
+        payload = {
+            "event": (
                 "market_data.subscription.stale"
                 if is_stale
                 else "market_data.subscription.healthy"
             ),
-            stage="market_data_pipeline",
-            level="warn" if is_stale else "info",
-            correlation_id=correlation_id,
-            strategy_id=strategy.name,
-            symbols=symbols,
-            params={
-                "stale_streams": list(stale_tuple),
-                "expected_streams": sorted(expected_streams),
-                "inactivity_threshold_seconds": round(float(inactivity_threshold), 3),
-            },
-        )
-        if is_stale and event_id:
-            self._last_stale_event_ids[strategy.name] = event_id
+            "strategy_id": strategy.name,
+            "symbols": symbols,
+            "correlation_id": correlation_id,
+            "stale_streams": list(stale_tuple),
+            "expected_streams": sorted(expected_streams),
+            "inactivity_threshold_seconds": round(float(inactivity_threshold), 3),
+        }
+        if is_stale:
+            RUNTIME_LOGGER.warning(
+                "Strategy stream recovery requested",
+                extra=payload,
+            )
+            self._last_stale_event_ids[strategy.name] = correlation_id
+        else:
+            RUNTIME_LOGGER.info(
+                "Strategy stream recovered",
+                extra=payload,
+            )
         if not is_stale:
             self._last_stale_event_ids.pop(strategy.name, None)
             self._recovery_correlation_ids.pop(strategy.name, None)
@@ -736,46 +740,35 @@ class StrategyStreamSupervisor:
             telemetry.log_event(strategy.name, message, level="WARN", tone="warning", details=details)
         except Exception:
             LOGGER.debug("Failed to log recovery event to telemetry", exc_info=True)
-        reporter = getattr(self._resources, "audit_reporter", None)
-        if reporter is not None and getattr(reporter, "enabled", False):
-            stage_name = "market_data_pipeline"
-            reason_text = (reason or "").lower()
-            if "gateway" in reason_text or "broker" in reason_text or "ib" in reason_text:
-                stage_name = "broker_connectivity"
-            symbols: list[str] = []
-            for raw in (
-                getattr(strategy, "symbol", None),
-                getattr(strategy, "symbol2", None),
-                getattr(strategy, "secondary_symbol", None),
-            ):
-                if isinstance(raw, str) and raw.strip():
-                    symbol = raw.strip().upper()
-                    if symbol not in symbols:
-                        symbols.append(symbol)
-            correlation_id = self._ensure_recovery_correlation_id(strategy.name)
-            upstream_event_id = self._last_stale_event_ids.get(strategy.name)
-            try:
-                reporter.emit_nowait(
-                    event_name=(
-                        "strategy.stream.recovery_failed"
-                        if reason
-                        else "strategy.stream.recovery_action"
-                    ),
-                    stage=stage_name,
-                    level="error" if reason else "info",
-                    correlation_id=correlation_id,
-                    upstream_event_id=upstream_event_id,
-                    strategy_id=strategy.name,
-                    symbols=symbols,
-                    params={
-                        "strategy_name": strategy.name,
-                        "action": action,
-                        "streams": sorted(streams),
-                        "reason": reason,
-                    },
-                )
-            except Exception:
-                LOGGER.debug("Failed to emit recovery event to audit collector", exc_info=True)
+        symbols: list[str] = []
+        for raw in (
+            getattr(strategy, "symbol", None),
+            getattr(strategy, "symbol2", None),
+            getattr(strategy, "secondary_symbol", None),
+        ):
+            if isinstance(raw, str) and raw.strip():
+                symbol = raw.strip().upper()
+                if symbol not in symbols:
+                    symbols.append(symbol)
+        correlation_id = self._ensure_recovery_correlation_id(strategy.name)
+        payload = {
+            "event": (
+                "strategy.stream.recovery_failed"
+                if reason
+                else "strategy.stream.recovery_action"
+            ),
+            "strategy_id": strategy.name,
+            "symbols": symbols,
+            "correlation_id": correlation_id,
+            "upstream_event_id": self._last_stale_event_ids.get(strategy.name),
+            "action": action,
+            "streams": sorted(streams),
+            "reason": reason,
+        }
+        if reason:
+            RUNTIME_LOGGER.error(message, extra=payload)
+            return
+        RUNTIME_LOGGER.info(message, extra=payload)
 
     def _update_telemetry_metrics(
         self,

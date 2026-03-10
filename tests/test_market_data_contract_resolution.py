@@ -1,9 +1,10 @@
 import pytest
 from types import SimpleNamespace
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.service import MarketDataService
+from src.market_data.service import MarketDataService, _SubscriptionHandle
 
 
 class _EmptyHistoricalClient:
@@ -58,3 +59,52 @@ async def test_historical_fetch_clears_future_local_symbol(monkeypatch):
     assert "lastTradeDateOrContractMonth" not in metadata
     assert "reference_date" in metadata
     assert metadata.get("include_expired") is True
+
+
+@pytest.mark.asyncio
+async def test_dom_snapshot_uses_redis_cache_instead_of_disk(monkeypatch):
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="SMART",
+        enable_bars=False,
+        enable_dom=True,
+        enable_ticker=False,
+    )
+    handle = _SubscriptionHandle(service=service, config=config, contract=None)
+
+    payload = {"symbol": "AAPL", "timestamp": "2026-03-10T00:00:00+00:00"}
+    metrics = {"symbol": "AAPL", "timestamp": "2026-03-10T00:00:00+00:00", "obi": 0.3}
+
+    monkeypatch.setattr(service, "_serialize_dom_snapshot", lambda *_: payload)
+    monkeypatch.setattr(service, "_compute_dom_metrics", lambda *_: metrics)
+    append_dom = AsyncMock()
+    append_metrics = AsyncMock()
+    publish = AsyncMock()
+    mark_push = AsyncMock()
+    persist_dom = AsyncMock(side_effect=AssertionError("should not persist dom to disk"))
+    persist_metrics = AsyncMock(
+        side_effect=AssertionError("should not persist dom metrics to disk")
+    )
+    monkeypatch.setattr(service, "_append_dom_snapshot_to_redis", append_dom)
+    monkeypatch.setattr(service, "_append_dom_metrics_to_redis", append_metrics)
+    monkeypatch.setattr(service, "_publish", publish)
+    monkeypatch.setattr(service, "_mark_stream_push", mark_push)
+    monkeypatch.setattr(service, "_persist_dom", persist_dom)
+    monkeypatch.setattr(service, "_persist_dom_metrics", persist_metrics)
+
+    await service._handle_dom_snapshot(handle, snapshot=SimpleNamespace())
+
+    append_dom.assert_awaited_once_with(handle, payload)
+    append_metrics.assert_awaited_once_with(handle, metrics)
+    publish.assert_awaited_once()
+    mark_push.assert_awaited_once_with(config.subscription_id, "dom")
+    persist_dom.assert_not_awaited()
+    persist_metrics.assert_not_awaited()
+
+
+def test_market_data_redis_cache_ttl_defaults_to_one_hour():
+    settings = MarketDataServiceSettings()
+    assert settings.redis_cache_ttl_seconds == 3600
