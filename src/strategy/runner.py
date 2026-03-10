@@ -61,7 +61,7 @@ class StrategyRunner:
         self._drop_log_interval: float = 5.0
         self._slow_handler_threshold = max(
             0.0,
-            float(os.getenv("STRATEGY_SLOW_HANDLER_THRESHOLD_SECONDS", "0.1")),
+            float(os.getenv("STRATEGY_SLOW_HANDLER_THRESHOLD_SECONDS", "0.5")),
         )
 
     # ------------------------------------------------------------------

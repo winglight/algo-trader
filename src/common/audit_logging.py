@@ -36,6 +36,14 @@ _RESERVED_LOG_KEYS = {
     "asctime",
 }
 
+_NON_AUDIT_LOG_EVENTS = {
+    "market_data.subscription.stale",
+}
+_NON_AUDIT_LOG_MESSAGE_FRAGMENTS = (
+    "blocked loop for",
+    "strategy stream recovery requested",
+)
+
 
 def _safe_text(value: Any) -> str | None:
     if not isinstance(value, str):
@@ -125,6 +133,11 @@ class _AuditLogForwardHandler(logging.Handler):
         raw_event_name = _safe_text(getattr(record, "event", None))
         if raw_event_name:
             event_name = raw_event_name
+        message_lower = message.lower()
+        if event_name in _NON_AUDIT_LOG_EVENTS:
+            return
+        if any(fragment in message_lower for fragment in _NON_AUDIT_LOG_MESSAGE_FRAGMENTS):
+            return
         correlation_id = _safe_text(getattr(record, "correlation_id", None))
         if correlation_id is None:
             correlation_id = _safe_text(getattr(record, "request_id", None))
