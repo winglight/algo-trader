@@ -555,7 +555,10 @@ class GlobalRiskRuntime:
         halt_ttl_until = self._next_day_boundary_utc() if should_halt else None
         await self._cache.set_daily_halt_with_ttl(should_halt, until=halt_ttl_until)
         if should_halt and not was_halted:
-            await self._publish_global_halt_notification("daily")
+            await self._publish_global_halt_notification(
+                "daily",
+                halt_ttl_until.isoformat() if halt_ttl_until is not None else None,
+            )
 
     async def _calculate_daily_pnl(self) -> float:
         if self._orders_client is None:

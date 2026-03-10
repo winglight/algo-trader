@@ -134,10 +134,11 @@ async def test_evaluate_daily_halt_sets_ttl_boundary_when_halted() -> None:
     spy_cache = _SpyCache()
     runtime._cache = spy_cache  # type: ignore[assignment]
 
-    published = {"count": 0}
+    published = {"count": 0, "until_iso": None}
 
     async def _fake_publish(scope: str, until_iso: str | None = None) -> None:
         published["count"] += 1
+        published["until_iso"] = until_iso
 
     runtime._publish_global_halt_notification = _fake_publish  # type: ignore[method-assign]
 
@@ -150,6 +151,7 @@ async def test_evaluate_daily_halt_sets_ttl_boundary_when_halted() -> None:
     assert isinstance(until, datetime)
     assert until.tzinfo is not None
     assert until > datetime.now(timezone.utc)
+    assert isinstance(published["until_iso"], str)
 
 
 @pytest.mark.asyncio
