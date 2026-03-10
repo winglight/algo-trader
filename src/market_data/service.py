@@ -3238,11 +3238,10 @@ class MarketDataService:
         payload = self._serialize_dom_snapshot(handle, snapshot)
         async with self._state_lock:
             self._latest_dom[handle.config.subscription_id] = payload
-        await self._persist_dom(handle, payload)
         metrics = self._compute_dom_metrics(handle, payload)
-        if metrics:
-            await self._persist_dom_metrics(handle, metrics)
         await self._append_dom_snapshot_to_redis(handle, payload)
+        if metrics:
+            await self._append_dom_metrics_to_redis(handle, metrics)
         await self._publish(handle.config.dom_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "dom")
 
@@ -4189,6 +4188,14 @@ class MarketDataService:
         base = ":".join(token for token in ("market", "dom", symbol_token) if token)
         return f"{prefix}:{base}" if prefix else base
 
+    def _redis_dom_metrics_key(self, config: MarketDataSubscription) -> str:
+        prefix = (self.settings.redis_channel_prefix or "").strip(": ")
+        symbol_token = (config.symbol or config.subscription_id or "").strip()
+        base = ":".join(
+            token for token in ("market", "dom_metrics", symbol_token) if token
+        )
+        return f"{prefix}:{base}" if prefix else base
+
     def _resolve_redis_bar_limit(self, config: MarketDataSubscription) -> int | None:
         base_limit = self._resolve_bar_history_limit(config)
         multiplier = float(getattr(self.settings, "redis_bar_cache_multiplier", 1.0) or 1.0)
@@ -4420,6 +4427,31 @@ class MarketDataService:
         except Exception:
             LOGGER.debug(
                 "Failed to append DOM snapshot to Redis for %s", key,
+                exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+            )
+
+    async def _append_dom_metrics_to_redis(
+        self, handle: _SubscriptionHandle, metrics: Mapping[str, Any]
+    ) -> None:
+        window = int(getattr(self.settings, "redis_dom_snapshot_window", 0) or 0)
+        if window <= 0:
+            return
+        client = await self._get_redis_client()
+        if client is None:
+            return
+        key = self._redis_dom_metrics_key(handle.config)
+        ttl = self._redis_cache_ttl()
+        payload = serialize_message(metrics)
+        pipe = client.pipeline()
+        pipe.rpush(key, payload)
+        pipe.ltrim(key, -window, -1)
+        if ttl is not None:
+            pipe.expire(key, ttl)
+        try:
+            await pipe.execute()
+        except Exception:
+            LOGGER.debug(
+                "Failed to append DOM metrics to Redis for %s", key,
                 exc_info=LOGGER.isEnabledFor(logging.DEBUG),
             )
 

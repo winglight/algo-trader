@@ -100,6 +100,8 @@ def _default_content() -> str:
         "MARKET_DATA_REDIS_BAR_CHANNEL": market_channels[
             "MARKET_DATA_REDIS_BAR_CHANNEL"
         ],
+        "MARKET_DATA_REDIS_DOM_SNAPSHOT_WINDOW": service_settings.redis_dom_snapshot_window,
+        "MARKET_DATA_REDIS_CACHE_TTL_SECONDS": service_settings.redis_cache_ttl_seconds,
         "MARKET_DATA_DEFAULT_DEPTH_ROWS": service_settings.default_depth_rows,
         "MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.dom_throttle_seconds,
         "MARKET_DATA_PRICE_THROTTLE_SECONDS": service_settings.price_throttle_seconds,

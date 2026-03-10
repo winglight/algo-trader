@@ -14,12 +14,14 @@ from src.common.market_data import normalize_interval_token
 
 from .base import BaseStrategy, StrategyError, StrategyManager
 from .guardrails import StrategyGuardrails
+from .runtime_logger import get_strategy_runtime_logger
 from .types import normalize_strategy_identifier
 
 __all__ = ["StrategyRunner", "StrategyEvent"]
 
 
 LOGGER = logging.getLogger(__name__)
+RUNTIME_LOGGER = get_strategy_runtime_logger()
 
 
 StrategyEvent = Mapping[str, Any]
@@ -739,7 +741,7 @@ class StrategyRunner:
                     await strategy.on_market_event(event)
                     dt = time.monotonic() - t0
                     if dt > self._slow_handler_threshold:
-                        LOGGER.warning(
+                        RUNTIME_LOGGER.warning(
                             "Strategy '%s' blocked loop for %.3fs during on_market_event (stream: %s, event: %s, symbol: %s)",
                             strategy.name,
                             dt,
@@ -752,7 +754,7 @@ class StrategyRunner:
                     orders = await strategy.generate_orders()
                     dt = time.monotonic() - t0
                     if dt > self._slow_handler_threshold:
-                        LOGGER.warning(
+                        RUNTIME_LOGGER.warning(
                             "Strategy '%s' blocked loop for %.3fs during generate_orders (stream: %s, event: %s, symbol: %s)",
                             strategy.name,
                             dt,
@@ -767,7 +769,7 @@ class StrategyRunner:
                         )
                         dt = time.monotonic() - t0
                         if dt > self._slow_handler_threshold:
-                            LOGGER.warning(
+                            RUNTIME_LOGGER.warning(
                                 "Strategy '%s' blocked loop for %.3fs during guardrails filtering (stream: %s, event: %s, symbol: %s)",
                                 strategy.name,
                                 dt,
@@ -782,7 +784,7 @@ class StrategyRunner:
                     )
                     dt = time.monotonic() - t0
                     if dt > self._slow_handler_threshold:
-                        LOGGER.warning(
+                        RUNTIME_LOGGER.warning(
                             "Strategy '%s' blocked loop for %.3fs during evaluate_exit_targets (stream: %s, event: %s, symbol: %s)",
                             strategy.name,
                             dt,
