@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
@@ -22,9 +23,11 @@ import httpx
 
 from src.common.market_data.aggregation import aggregate_records, normalize_interval_token, resolve_interval_spec
 from src.common.pricing_defaults import resolve_index_future_point_value
+from src.database import DatabaseSettings, create_async_engine, create_session_factory
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk.models import LossLimit, RiskRule
+from src.strategy.repository import StrategyRepository
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
@@ -149,6 +152,11 @@ class _BacktestOrdersAdapter:
         positions_payload = self._repository.positions().model_dump(mode="json")
         await self._state_store.update_positions(positions_payload)
         await self._state_store.update_account_prices(positions_payload)
+        current_position = 0.0
+        for item in positions_payload.get("positions", []):
+            if str(item.get("symbol") or "").strip().upper() == str(order.symbol).strip().upper():
+                current_position = float(item.get("position") or 0.0)
+                break
         self._repository._append_run_event(
             self._run_id,
             stage="order",
@@ -159,6 +167,7 @@ class _BacktestOrdersAdapter:
                 "side": order.side,
                 "quantity": order.filled_quantity,
                 "avg_fill_price": order.avg_fill_price,
+                "current_position": current_position,
                 "strategy_name": getattr(order, "strategy_name", None),
                 "notes": getattr(order, "notes", None),
             },
@@ -166,15 +175,26 @@ class _BacktestOrdersAdapter:
         self._repository._append_log(
             self._log_path,
             level="info",
-            message="Order filled during playback",
+            message=f"{order.symbol} {order.side} 成交 {order.filled_quantity} @ {order.avg_fill_price}",
             context={
                 "symbol": order.symbol,
                 "side": order.side,
                 "quantity": order.filled_quantity,
                 "avg_fill_price": order.avg_fill_price,
+                "current_position": current_position,
                 "notes": getattr(order, "notes", None),
             },
         )
+        state = self._repository._runs.get(self._run_id)
+        if state is not None:
+            live_trades = self._repository._pair_orders_to_trades(
+                self._repository._orders[state.order_start_index:]
+            )
+            self._repository._update_run_state(
+                self._run_id,
+                live_trade_count=len(live_trades),
+                status_message=f"最新成交: {order.symbol} {order.side}，当前已闭合交易 {len(live_trades)} 笔。",
+            )
         return order.model_dump(mode="json")
 
     async def aclose(self) -> None:
@@ -260,9 +280,17 @@ class _BacktestRunState:
     created_at: datetime
     updated_at: datetime
     status_message: str | None = None
+    processed_bars: int = 0
+    total_bars: int = 0
+    current_bar_time: datetime | None = None
+    live_trade_count: int = 0
+    order_start_index: int = 0
     report: dict[str, Any] = field(default_factory=dict)
     trades: list[BacktestTradeRecord] = field(default_factory=list)
     log_path: str | None = None
+    progress_messages: list[dict[str, Any]] = field(default_factory=list)
+    stream_version: int = 0
+    stream_condition: threading.Condition = field(default_factory=threading.Condition)
 
 
 @dataclass(slots=True)
@@ -727,6 +755,7 @@ class BacktestRepository:
             finished_at=None,
             created_at=now,
             updated_at=now,
+            order_start_index=len(self._orders),
             report={},
             trades=[],
             log_path=str(log_path),
@@ -844,6 +873,11 @@ class BacktestRepository:
                 for bar in bars
                 if self._bar_timestamp(bar) >= (request.start_time or datetime.min.replace(tzinfo=UTC))
             )
+            self._update_run_state(
+                run_id,
+                total_bars=total_bars,
+                status_message=f"准备回放 {total_bars} 根 K 线。",
+            )
             processed = 0
             for symbol_index, symbol in enumerate(symbols, start=1):
                 bars = bars_by_symbol[symbol]
@@ -896,6 +930,12 @@ class BacktestRepository:
             state.finished_at = datetime.now(UTC)
             state.updated_at = state.finished_at
             state.status_message = "回测已完成。"
+            state.processed_bars = total_bars
+            state.total_bars = total_bars
+            state.live_trade_count = len(trade_records)
+            with state.stream_condition:
+                state.stream_version += 1
+                state.stream_condition.notify_all()
             self._append_run_event(
                 run_id,
                 stage="run",
@@ -928,6 +968,9 @@ class BacktestRepository:
             state.finished_at = failure_time
             state.updated_at = failure_time
             state.status_message = str(exc)
+            with state.stream_condition:
+                state.stream_version += 1
+                state.stream_condition.notify_all()
             self._append_run_event(
                 run_id,
                 stage="run",
@@ -1052,7 +1095,12 @@ class BacktestRepository:
             resources.order_executor._risk_evaluator = _risk_evaluator
 
         strategy_title = f"{run_id}_{strategy_type}"
-        parameters = dict(request.parameters or {})
+        persisted_parameters = await self._load_persisted_strategy_parameters(
+            strategy_type=strategy_type,
+            symbol=symbols[0],
+        )
+        parameters = dict(persisted_parameters)
+        parameters.update(dict(request.parameters or {}))
         parameters.setdefault("symbol", symbols[0])
         if strategy_type == "brr":
             parameters.setdefault("entry_timeframe", timeframe)
@@ -1068,6 +1116,22 @@ class BacktestRepository:
             primary_symbol=symbols[0],
         )
         strategy = registry.create_instance(config)
+        if hasattr(strategy, "allow_history_replay_orders"):
+            setattr(strategy, "allow_history_replay_orders", True)
+        if hasattr(strategy, "_history_replay_in_progress"):
+            setattr(strategy, "_history_replay_in_progress", False)
+        session_clock = {"timestamp": 0.0}
+        if hasattr(strategy, "_monotonic_now"):
+            setattr(strategy, "_monotonic_now", lambda: float(session_clock["timestamp"]))
+        if hasattr(strategy, "_wall_clock_now"):
+            setattr(strategy, "_wall_clock_now", lambda: float(session_clock["timestamp"]))
+        for attr, value in (
+            ("_cooldown_until", 0.0),
+            ("_last_signal_monotonic", 0.0),
+            ("_last_signal_wall", None),
+        ):
+            if hasattr(strategy, attr):
+                setattr(strategy, attr, value)
         resources.manager.register(strategy, auto_start=False)
         resources._strategy_configs[strategy.name] = config
         resources._index_strategy_config(config)
@@ -1109,6 +1173,7 @@ class BacktestRepository:
             "atr_buffer": {symbol: [] for symbol in symbols},
             "start_time": request.start_time,
             "timeframe": timeframe,
+            "session_clock": session_clock,
         }
 
     async def _configure_exit_rules(
@@ -1201,10 +1266,17 @@ class BacktestRepository:
         risk_service: RiskService = session["risk_service"]
         state_store: RiskStateStore = session["state_store"]
         atr_buffer: list[dict[str, Any]] = session["atr_buffer"][symbol]
+        session_clock: dict[str, float] | None = session.get("session_clock")
+        strategy = None
+        with contextlib.suppress(Exception):
+            strategy = runner._manager.get(strategy_name)
+        manual_candle_replay = isinstance(strategy, FiveMinuteMomentumStrategy)
         if not getattr(runner, "_tasks", {}).get(strategy_name):
             await runner.start_strategy(strategy_name, ignore_schedule=True)
         for bar in bars:
             timestamp = self._bar_timestamp(bar)
+            if session_clock is not None:
+                session_clock["timestamp"] = timestamp.timestamp()
             is_warmup = timestamp < (start_time or timestamp)
             self._update_market_snapshot(symbol, bar)
             await state_store.update_price(
@@ -1227,41 +1299,58 @@ class BacktestRepository:
                 target_timeframe=session["timeframe"],
                 lookback=14,
             )
-            await runner.dispatch_market_event(
-                strategy_name,
-                {
-                    "type": "bar",
-                    "stream": "bar",
-                    "symbol": symbol,
-                    "interval": source_interval,
-                    "timeframe": source_interval,
-                    "is_snapshot": is_warmup,
-                    "bar": {
+            candle_payload = {
+                "symbol": symbol,
+                "timestamp": timestamp,
+                "start": timestamp,
+                "end": self._interval_end(timestamp, source_interval),
+                "open": self._safe_float(bar.get("open")),
+                "high": self._safe_float(bar.get("high")),
+                "low": self._safe_float(bar.get("low")),
+                "close": self._safe_float(bar.get("close")),
+                "volume": self._safe_float(bar.get("volume")),
+                "interval": source_interval,
+                "timeframe": source_interval,
+                "is_closed": True,
+                "is_snapshot": is_warmup,
+            }
+            if manual_candle_replay and strategy is not None:
+                result = strategy.on_candle(dict(candle_payload))
+                if asyncio.iscoroutine(result):
+                    await result
+            else:
+                await runner.dispatch_market_event(
+                    strategy_name,
+                    {
+                        "type": "bar",
+                        "stream": "bar",
                         "symbol": symbol,
-                        "timestamp": timestamp,
-                        "start": timestamp,
-                        "end": self._interval_end(timestamp, source_interval),
-                        "open": self._safe_float(bar.get("open")),
-                        "high": self._safe_float(bar.get("high")),
-                        "low": self._safe_float(bar.get("low")),
-                        "close": self._safe_float(bar.get("close")),
-                        "volume": self._safe_float(bar.get("volume")),
                         "interval": source_interval,
                         "timeframe": source_interval,
-                        "is_closed": True,
                         "is_snapshot": is_warmup,
+                        "bar": candle_payload,
                     },
-                },
-            )
+                )
             if is_warmup:
                 continue
+            if manual_candle_replay and strategy is not None:
+                orders = await strategy.generate_orders()
+                if orders:
+                    for handler in list(getattr(runner, "_order_handlers", [])):
+                        await handler(strategy, list(orders))
+                    self._sync_strategy_position_state(strategy, symbol)
             await self._update_risk_position_state(risk_service, state_store, symbol, atr_value=atr_value)
+            if strategy is not None:
+                self._sync_strategy_position_state(strategy, symbol)
             processed += 1
             if processed == 1 or processed % 25 == 0 or processed >= total:
                 progress = 0.12 + (processed / max(total, 1)) * 0.76
                 self._update_run_state(
                     run_id,
                     progress=min(0.88, progress),
+                    processed_bars=processed,
+                    total_bars=total,
+                    current_bar_time=timestamp,
                     status_message=f"已回放 {processed}/{total} 根 K 线。",
                 )
         self._append_log(
@@ -1270,7 +1359,46 @@ class BacktestRepository:
             message="Symbol playback finished",
             context={"symbol": symbol, "processed": processed, "total": total},
         )
+        strategy = None
+        with contextlib.suppress(Exception):
+            strategy = runner._manager.get(strategy_name)
+        if strategy is not None:
+            self._append_log(
+                log_path,
+                level="info",
+                message="Strategy state after playback",
+                context={
+                    "symbol": symbol,
+                    "history_5m": len(getattr(strategy, "_history", {}).get("5m", []))
+                    if isinstance(getattr(strategy, "_history", None), Mapping)
+                    else None,
+                    "history_1h": len(getattr(strategy, "_history", {}).get("1h", []))
+                    if isinstance(getattr(strategy, "_history", None), Mapping)
+                    else None,
+                    "hourly_bias": getattr(strategy, "_hourly_bias_value", None),
+                    "last_order_block": getattr(strategy, "_last_order_block", None),
+                    "last_signal_bar": (
+                        getattr(strategy, "_last_signal_bar", None).isoformat()
+                        if isinstance(getattr(strategy, "_last_signal_bar", None), datetime)
+                        else None
+                    ),
+                    "last_exit_time": (
+                        getattr(strategy, "_last_exit_time", None).isoformat()
+                        if isinstance(getattr(strategy, "_last_exit_time", None), datetime)
+                        else None
+                    ),
+                },
+            )
         return processed
+
+    def _sync_strategy_position_state(self, strategy: Any, symbol: str) -> None:
+        state = self._positions.get(str(symbol).strip().upper())
+        quantity = float(state.quantity) if state is not None else 0.0
+        avg_cost = float(state.avg_cost) if state is not None else 0.0
+        if hasattr(strategy, "_position"):
+            setattr(strategy, "_position", quantity)
+        if hasattr(strategy, "_entry_price"):
+            setattr(strategy, "_entry_price", avg_cost if abs(quantity) > 1e-9 else None)
 
     async def _update_risk_position_state(
         self,
@@ -1745,12 +1873,65 @@ class BacktestRepository:
             raise KeyError("run_not_found")
         return self._to_run_summary(state)
 
-    def delete_run(self, run_id: str) -> None:
-        state = self._runs.pop(run_id, None)
+    def get_run_progress_payload(self, run_id: str) -> dict[str, Any]:
+        state = self._runs.get(run_id)
         if state is None:
             raise KeyError("run_not_found")
+        summary = self._to_run_summary(state).model_dump(mode="json")
+        recent_logs: list[dict[str, Any]] = []
+        if state.log_path:
+            path = Path(state.log_path)
+            if path.exists():
+                try:
+                    with path.open("r", encoding="utf-8") as handle:
+                        for raw in handle.readlines()[-12:]:
+                            raw = raw.strip()
+                            if not raw:
+                                continue
+                            with contextlib.suppress(json.JSONDecodeError):
+                                recent_logs.append(json.loads(raw))
+                except OSError:
+                    recent_logs = []
+        return {
+            "run": summary,
+            "processed_bars": state.processed_bars,
+            "total_bars": state.total_bars,
+            "progress_ratio": state.progress,
+            "current_bar_time": state.current_bar_time.isoformat() if state.current_bar_time else None,
+            "live_trade_count": state.live_trade_count,
+            "messages": list(state.progress_messages[-12:]),
+            "recent_logs": recent_logs[-12:],
+        }
+
+    async def wait_for_run_stream_update(
+        self,
+        run_id: str,
+        *,
+        last_version: int,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        state = self._runs.get(run_id)
+        if state is None:
+            raise KeyError("run_not_found")
+
+        def _wait() -> int:
+            with state.stream_condition:
+                if state.stream_version > last_version:
+                    return state.stream_version
+                state.stream_condition.wait(timeout=timeout)
+                return state.stream_version
+
+        version = await asyncio.to_thread(_wait)
+        payload = self.get_run_progress_payload(run_id)
+        payload["stream_version"] = version
+        return payload
+
+    def delete_run(self, run_id: str) -> None:
+        state = self._runs.pop(run_id, None)
         self._run_tasks.pop(run_id, None)
         self._run_events.pop(run_id, None)
+        if state is None:
+            return
         if state.log_path:
             with contextlib.suppress(OSError):
                 Path(state.log_path).unlink()
@@ -1911,6 +2092,65 @@ class BacktestRepository:
         }:
             return normalized
         raise ValueError(f"Unsupported strategy for replay: {strategy_name}")
+
+    async def _load_persisted_strategy_parameters(
+        self,
+        *,
+        strategy_type: str,
+        symbol: str | None,
+    ) -> dict[str, Any]:
+        dsn = self._settings.mariadb_url
+        target_type = str(strategy_type or "").strip()
+        if not dsn or not target_type:
+            return {}
+        aliases = {target_type}
+        if target_type == "momentum":
+            aliases.add("five_minute_momentum")
+        elif target_type == "five_minute_momentum":
+            aliases.add("momentum")
+        symbol_token = (str(symbol).strip().upper() if symbol else None)
+        engine = None
+        try:
+            engine = create_async_engine(DatabaseSettings(dsn=dsn))
+            repository = StrategyRepository(create_session_factory(engine))
+            records = await repository.list()
+        except Exception:
+            return {}
+        try:
+            candidates = [
+                record
+                for record in records
+                if (getattr(record, "strategy_type", "") or "").strip() in aliases
+            ]
+            if not candidates:
+                return {}
+
+            def _candidate_score(record: Any) -> tuple[int, int, float, int]:
+                parameters = dict(getattr(record, "parameters", {}) or {})
+                primary_symbol = (
+                    getattr(record, "primary_symbol", None)
+                    or parameters.get("symbol")
+                    or parameters.get("primary_symbol")
+                )
+                primary_token = str(primary_symbol).strip().upper() if primary_symbol else None
+                if symbol_token and primary_token == symbol_token:
+                    symbol_score = 2
+                elif primary_token is None:
+                    symbol_score = 1
+                else:
+                    symbol_score = 0
+                enabled_score = 1 if bool(getattr(record, "enabled", False)) else 0
+                updated_at = getattr(record, "updated_at", None)
+                updated_score = updated_at.timestamp() if isinstance(updated_at, datetime) else 0.0
+                record_id = int(getattr(record, "id", 0) or 0)
+                return enabled_score, symbol_score, updated_score, record_id
+
+            selected = max(candidates, key=_candidate_score)
+            return dict(getattr(selected, "parameters", {}) or {})
+        finally:
+            if engine is not None:
+                with contextlib.suppress(Exception):
+                    await engine.dispose()
 
     @staticmethod
     def _format_cli_timestamp(value: datetime) -> str:
@@ -2350,6 +2590,10 @@ class BacktestRepository:
         progress: float | None = None,
         status: str | None = None,
         status_message: str | None = None,
+        processed_bars: int | None = None,
+        total_bars: int | None = None,
+        current_bar_time: datetime | None = None,
+        live_trade_count: int | None = None,
     ) -> None:
         state = self._runs.get(run_id)
         if state is None:
@@ -2360,7 +2604,27 @@ class BacktestRepository:
             state.status = status
         if status_message is not None:
             state.status_message = status_message
+            state.progress_messages.append(
+                {
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "message": status_message,
+                    "progress": state.progress,
+                }
+            )
+            if len(state.progress_messages) > 40:
+                state.progress_messages = state.progress_messages[-40:]
+        if processed_bars is not None:
+            state.processed_bars = max(0, int(processed_bars))
+        if total_bars is not None:
+            state.total_bars = max(0, int(total_bars))
+        if current_bar_time is not None:
+            state.current_bar_time = current_bar_time
+        if live_trade_count is not None:
+            state.live_trade_count = max(0, int(live_trade_count))
         state.updated_at = datetime.now(UTC)
+        with state.stream_condition:
+            state.stream_version += 1
+            state.stream_condition.notify_all()
 
     @staticmethod
     def _to_run_summary(state: _BacktestRunState) -> BacktestRunSummary:
@@ -2379,6 +2643,10 @@ class BacktestRepository:
             created_at=state.created_at,
             updated_at=state.updated_at,
             status_message=state.status_message,
+            processed_bars=state.processed_bars,
+            total_bars=state.total_bars,
+            current_bar_time=state.current_bar_time,
+            live_trade_count=state.live_trade_count,
         )
 
     def _apply_fill(self, *, symbol: str, side: str, quantity: float, price: float) -> None:

@@ -71,6 +71,14 @@
           </div>
         </form>
         <div id="runResult" class="status-card status-card-muted">尚未启动新的回测任务。</div>
+        <section id="liveProgressPanel" class="live-progress" hidden>
+          <div class="card-title-row">
+            <h3>当前回测进度</h3>
+            <span id="liveProgressRun" class="card-caption"></span>
+          </div>
+          <div id="liveProgressStats" class="live-progress-stats"></div>
+          <div id="liveProgressLogs" class="timeline timeline-compact"></div>
+        </section>
         <div id="backfillAction" class="section-heading" hidden>
           <div>
             <p id="backfillHint" class="hero-copy"></p>

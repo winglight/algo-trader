@@ -4,6 +4,10 @@ let pingResult = null;
 let runForm = null;
 let runResult = null;
 let runSubmitBtn = null;
+let liveProgressPanel = null;
+let liveProgressRun = null;
+let liveProgressStats = null;
+let liveProgressLogs = null;
 let runsList = null;
 let refreshRunsBtn = null;
 let compareBtn = null;
@@ -64,7 +68,8 @@ const executedRunKeys = new Set();
 let currentChartMode = "cumulative";
 let currentCurve = [];
 let currentReport = null;
-let runProgressWatcher = null;
+let runProgressSource = null;
+let runProgressReconnectTimer = null;
 
 const backtestCapabilities = {
   strategies: true,
@@ -255,6 +260,92 @@ function setStatusCard(target, message, tone = "muted") {
   target.textContent = message;
 }
 
+function streamUrl(path) {
+  return `${apiBase()}${path}`;
+}
+
+function renderLiveProgress(payload) {
+  const run = payload?.run || {};
+  const processed = Number(payload?.processed_bars ?? run?.processed_bars ?? 0);
+  const total = Number(payload?.total_bars ?? run?.total_bars ?? 0);
+  const tradeCount = Number(payload?.live_trade_count ?? run?.live_trade_count ?? 0);
+  const ratio = Number(payload?.progress_ratio ?? run?.progress ?? 0);
+  const currentBarTime = payload?.current_bar_time || run?.current_bar_time;
+  const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+  const recentLogs = Array.isArray(payload?.recent_logs) ? payload.recent_logs : [];
+
+  if (!liveProgressPanel) {
+    return;
+  }
+  liveProgressPanel.hidden = false;
+  liveProgressRun.textContent = `${run.strategy_name || "回测"} · ${run.run_id || ""}`;
+  liveProgressStats.innerHTML = `
+    <div class="live-progress-stat">
+      <span class="live-progress-stat-label">百分比进度</span>
+      <span class="live-progress-stat-value">${formatPercent(ratio)}</span>
+    </div>
+    <div class="live-progress-stat">
+      <span class="live-progress-stat-label">已处理 K 线</span>
+      <span class="live-progress-stat-value">${formatInteger(processed)} / ${formatInteger(total)}</span>
+    </div>
+    <div class="live-progress-stat">
+      <span class="live-progress-stat-label">当前日期时间</span>
+      <span class="live-progress-stat-value">${formatDateTime(currentBarTime)}</span>
+    </div>
+    <div class="live-progress-stat">
+      <span class="live-progress-stat-label">已闭合交易</span>
+      <span class="live-progress-stat-value">${formatInteger(tradeCount)}</span>
+    </div>
+  `;
+  const filteredMessages = messages
+    .map((item) => ({
+      timestamp: item.timestamp,
+      level: "info",
+      message: item.message,
+      context: { progress: item.progress },
+    }))
+    .filter((item) => item && item.message && !/已回放\s+\d+\/\d+\s+根\s*K\s*线/.test(item.message));
+  const merged = (recentLogs.length ? recentLogs : filteredMessages)
+    .filter((item) => item && item.message)
+    .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))
+    .slice(0, 12);
+  liveProgressLogs.innerHTML = merged.length
+    ? merged
+        .map(
+          (item) => {
+            const context = item.context || {};
+            const detailParts = [];
+            if (context.symbol) {
+              detailParts.push(`Symbol: ${context.symbol}`);
+            }
+            if (context.side) {
+              detailParts.push(`方向: ${String(context.side).toUpperCase()}`);
+            }
+            if (context.quantity != null) {
+              detailParts.push(`数量: ${formatInteger(context.quantity)}`);
+            }
+            if (context.avg_fill_price != null) {
+              detailParts.push(`价格: ${formatMoney(context.avg_fill_price)}`);
+            }
+            if (context.current_position != null) {
+              detailParts.push(`当前仓位: ${formatInteger(context.current_position)}`);
+            }
+            return `
+        <article class="timeline-item">
+          <div class="timeline-stamp">${formatDateTime(item.timestamp)}</div>
+          <div class="timeline-content">
+            <div class="timeline-headline">${item.message}</div>
+            <div class="timeline-meta">${item.level || "info"}${item.context?.progress != null ? ` · ${formatPercent(item.context.progress)}` : ""}</div>
+            ${detailParts.length ? `<div class="timeline-meta">${detailParts.join(" · ")}</div>` : ""}
+          </div>
+        </article>
+      `;
+          }
+        )
+        .join("")
+    : `<div class="empty-state empty-state-compact"><h3>等待进度推送</h3><p>后端将持续推送运行状态与日志。</p></div>`;
+}
+
 function setHtml(target, html) {
   target.innerHTML = html;
 }
@@ -306,12 +397,6 @@ function setButtonState(button, label, disabled) {
   button.disabled = disabled;
 }
 
-function stopRunProgressWatcher() {
-  if (runProgressWatcher) {
-    clearInterval(runProgressWatcher);
-    runProgressWatcher = null;
-  }
-}
 
 function updateSelectionActions() {
   const hasSelection = checkedRuns.size > 0;
@@ -1100,6 +1185,7 @@ async function showReport(runId) {
   const run = runCache.get(runId) || (await request(`/backtest/runs/${runId}`)).run;
   runCache.set(runId, run);
   if (run.status !== "completed") {
+    subscribeRunProgress(runId, currentRunRequestKey);
     clearReportView(run);
     setStatusCard(
       runResult,
@@ -1113,6 +1199,7 @@ async function showReport(runId) {
     request(`/backtest/runs/${runId}/trades`),
     request(`/backtest/runs/${runId}/logs`),
   ]);
+  stopRunProgressStream();
   renderReport(
     run,
     report,
@@ -1122,45 +1209,89 @@ async function showReport(runId) {
   );
 }
 
-async function watchRunProgress(runId, requestKey) {
-  stopRunProgressWatcher();
-  const tick = async () => {
-    try {
-      const payload = await request(`/backtest/runs/${runId}`);
-      const run = payload.run;
-      runCache.set(runId, run);
-      renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
-      setStatusCard(
-        runResult,
-        `${run.strategy_name || "回测"} · ${run.status} · ${formatPercent(run.progress || 0)} · ${run.status_message || ""}`,
-        run.status === "failed" ? "error" : "muted",
-      );
-      if (run.status === "completed") {
-        stopRunProgressWatcher();
-        setButtonState(runSubmitBtn, "启动回测", false);
-        currentRunRequestKey = null;
-        executedRunKeys.add(requestKey);
-        await refreshRuns(run.run_id);
-        await showReport(run.run_id);
-      } else if (run.status === "failed") {
-        stopRunProgressWatcher();
-        setButtonState(runSubmitBtn, "启动回测", false);
-        currentRunRequestKey = null;
-        if (activeRunId === run.run_id) {
-          clearReportView(run);
-        }
-      }
-    } catch (error) {
-      stopRunProgressWatcher();
-      setButtonState(runSubmitBtn, "启动回测", false);
-      currentRunRequestKey = null;
-      setStatusCard(runResult, String(error), "error");
+function subscribeRunProgress(runId, requestKey = null) {
+  stopRunProgressStream();
+  const source = new EventSource(streamUrl(`/backtest/runs/${runId}/stream`));
+  source._runId = runId;
+  source._requestKey = requestKey;
+  runProgressSource = source;
+  source.addEventListener("progress", async (event) => {
+    const payload = JSON.parse(event.data);
+    const run = payload.run || {};
+    runCache.set(runId, run);
+    renderLiveProgress(payload);
+    renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
+    setStatusCard(
+      runResult,
+      `${run.strategy_name || "回测"} · ${run.status} · ${formatPercent(run.progress || 0)} · ${run.status_message || ""}`,
+      run.status === "failed" ? "error" : "muted",
+    );
+  });
+  source.addEventListener("done", async (event) => {
+    const payload = JSON.parse(event.data);
+    const run = payload.run || {};
+    runCache.set(runId, run);
+    renderLiveProgress(payload);
+    stopRunProgressStream();
+    setButtonState(runSubmitBtn, "启动回测", false);
+    currentRunRequestKey = null;
+    if (run.status === "completed" && requestKey) {
+      executedRunKeys.add(requestKey);
     }
+    await refreshRuns(run.run_id);
+    if (run.status === "completed") {
+      await showReport(run.run_id);
+    } else if (activeRunId === run.run_id) {
+      clearReportView(run);
+    }
+  });
+  source.onerror = () => {
+    if (runProgressSource !== source) {
+      return;
+    }
+    source.close();
+    runProgressSource = null;
+    setStatusCard(runResult, "进度流连接中断，正在重连。", "error");
+    if (runProgressReconnectTimer) {
+      clearTimeout(runProgressReconnectTimer);
+    }
+    runProgressReconnectTimer = setTimeout(async () => {
+      if (activeRunId !== runId) {
+        return;
+      }
+      try {
+        const refreshed = await request(`/backtest/runs/${runId}`);
+        const run = refreshed.run || {};
+        runCache.set(runId, run);
+        renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
+        setStatusCard(
+          runResult,
+          `${run.strategy_name || "回测"} · ${run.status} · ${formatPercent(run.progress || 0)} · ${run.status_message || ""}`,
+          run.status === "failed" ? "error" : "muted",
+        );
+        if (run.status === "completed" || run.status === "failed") {
+          if (run.status === "completed") {
+            await showReport(runId);
+          }
+          return;
+        }
+      } catch (error) {
+        setStatusCard(runResult, `进度重连失败: ${String(error)}`, "error");
+      }
+      subscribeRunProgress(runId, requestKey);
+    }, 1500);
   };
-  await tick();
-  runProgressWatcher = setInterval(() => {
-    tick();
-  }, 1500);
+}
+
+function stopRunProgressStream() {
+  if (runProgressReconnectTimer) {
+    clearTimeout(runProgressReconnectTimer);
+    runProgressReconnectTimer = null;
+  }
+  if (runProgressSource) {
+    runProgressSource.close();
+    runProgressSource = null;
+  }
 }
 
 async function pingHealth() {
@@ -1183,6 +1314,10 @@ function initDom() {
   runForm = document.querySelector("#runForm");
   runResult = document.querySelector("#runResult");
   runSubmitBtn = document.querySelector("#runSubmitBtn");
+  liveProgressPanel = document.querySelector("#liveProgressPanel");
+  liveProgressRun = document.querySelector("#liveProgressRun");
+  liveProgressStats = document.querySelector("#liveProgressStats");
+  liveProgressLogs = document.querySelector("#liveProgressLogs");
   runsList = document.querySelector("#runsList");
   refreshRunsBtn = document.querySelector("#refreshRunsBtn");
   compareBtn = document.querySelector("#compareBtn");
@@ -1235,6 +1370,10 @@ function initDom() {
     !runForm ||
     !runResult ||
     !runSubmitBtn ||
+    !liveProgressPanel ||
+    !liveProgressRun ||
+    !liveProgressStats ||
+    !liveProgressLogs ||
     !runsList ||
     !refreshRunsBtn ||
     !compareBtn ||
@@ -1377,7 +1516,7 @@ function initDom() {
         `回测任务已创建 · ${run.strategy_name} · ${run.symbols.join(", ")} · ${run.timeframe} · Run ${run.run_id}`
       );
       await refreshRuns(run.run_id);
-      await watchRunProgress(run.run_id, requestKey);
+      subscribeRunProgress(run.run_id, requestKey);
     } catch (error) {
       currentRunRequestKey = null;
       setButtonState(runSubmitBtn, "启动回测", false);
@@ -1474,6 +1613,16 @@ function initDom() {
         try {
           await request(`/backtest/runs/${runId}`, { method: "DELETE" });
         } catch (error) {
+          if (String(error).includes("404")) {
+            checkedRuns.delete(runId);
+            runCache.delete(runId);
+            deleted += 1;
+            if (activeRunId === runId) {
+              activeRunId = null;
+              stopRunProgressStream();
+            }
+            continue;
+          }
           if (!String(error).includes("405")) {
             throw error;
           }
@@ -1484,6 +1633,7 @@ function initDom() {
         deleted += 1;
         if (activeRunId === runId) {
           activeRunId = null;
+          stopRunProgressStream();
         }
       } catch (_error) {
         // continue deleting remaining selected runs

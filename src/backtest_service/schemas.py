@@ -296,6 +296,10 @@ class BacktestRunSummary(BaseModel):
     created_at: datetime
     updated_at: datetime
     status_message: str | None = None
+    processed_bars: int = Field(default=0, ge=0)
+    total_bars: int = Field(default=0, ge=0)
+    current_bar_time: datetime | None = None
+    live_trade_count: int = Field(default=0, ge=0)
 
 
 class BacktestRunEvent(BaseModel):

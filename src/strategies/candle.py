@@ -304,6 +304,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _inactivity_recovery_backoff: float = field(default=30.0, init=False, repr=False)
     _suppress_order_queue: bool = field(default=False, init=False, repr=False)
     _symbol_aliases: set[str] = field(default_factory=set, init=False, repr=False)
+    allow_history_replay_orders: bool = field(default=False, init=False, repr=False)
 
     COMMON_PARAMETER_DEFAULTS: ClassVar[Mapping[str, float | int]] = {
         "cooldown_seconds": 15.0,
@@ -1924,9 +1925,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def queue_order(self, order: Mapping[str, Any]) -> bool:
         self._last_order_block = None
-        if bool(getattr(self, "_history_replay_in_progress", False)) or bool(
-            getattr(self, "_suppress_order_queue", False)
-        ):
+        history_replay = bool(getattr(self, "_history_replay_in_progress", False))
+        suppress_queue = bool(getattr(self, "_suppress_order_queue", False))
+        allow_replay_orders = bool(getattr(self, "allow_history_replay_orders", False))
+        if (history_replay or suppress_queue) and not allow_replay_orders:
             self._record_order_block(
                 "history_replay",
                 message="Order queue suppressed during history replay",
@@ -1963,8 +1965,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             return False
 
-        is_replay = getattr(self, "_history_replay_in_progress", False)
-        if is_replay:
+        is_replay = bool(getattr(self, "_history_replay_in_progress", False))
+        allow_replay_orders = bool(getattr(self, "allow_history_replay_orders", False))
+        if is_replay and not allow_replay_orders:
             self.logger.warning(
                 "Order suppressed during history replay for strategy %s", self.name
             )
@@ -3226,7 +3229,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         else:
             snapshot["is_history"] = False
         previous_suppress_state = bool(getattr(self, "_suppress_order_queue", False))
-        if history_replay:
+        if history_replay and not bool(getattr(self, "allow_history_replay_orders", False)):
             self._suppress_order_queue = True
         try:
             res = self.on_candle(dict(snapshot))
@@ -3256,7 +3259,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._maybe_execute_base_exit(snapshot)
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Base exit evaluation failed for %s", self.symbol)
-        if history_replay:
+        if history_replay and not bool(getattr(self, "allow_history_replay_orders", False)):
             self._suppress_order_queue = previous_suppress_state
         if stale_replay and not previous_replay_state:
             self._history_replay_in_progress = previous_replay_state
@@ -3463,7 +3466,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
     def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
         if not getattr(self, "use_base_exit", True):
             return
-        if getattr(self, "_history_replay_in_progress", False):
+        if (
+            getattr(self, "_history_replay_in_progress", False)
+            and not bool(getattr(self, "allow_history_replay_orders", False))
+        ):
             return
         
         # We need valid prices
