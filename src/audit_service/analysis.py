@@ -18,6 +18,7 @@ _NON_ACTIONABLE_EVENT_NAMES = {
     "strategy.guardrail.config",
     "strategy.market_data.subscription_reused",
     "market_data.subscription.healthy",
+    "market_data.subscription.stale",
 }
 
 _NON_ACTIONABLE_WARNING_MESSAGES = (
@@ -139,9 +140,19 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
         return False
     if "http.request" in name:
         route = str(params.get("route") or "").strip().lower()
+        method = str(params.get("method") or "").strip().upper()
         status_code = int(params.get("status_code") or 0)
         failure_category = str(params.get("failure_category") or "").strip().lower()
         error_detail = str(params.get("error_detail") or "").strip().lower()
+        if status_code == 401:
+            return False
+        if (
+            status_code == 400
+            and method == "POST"
+            and route == "/orders"
+            and "risk_global_halt" in error_detail
+        ):
+            return False
         if route == "/risk/exit/templates" and status_code == 503:
             return False
         if (

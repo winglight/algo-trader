@@ -1063,7 +1063,7 @@ def _resolve_event_targets(
     targets = [event_type]
     if raw_event_type and raw_event_type != event_type:
         targets.append(raw_event_type)
-        return tuple(targets)
+    return tuple(targets)
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
     if find_spec("redis_client") is not None:

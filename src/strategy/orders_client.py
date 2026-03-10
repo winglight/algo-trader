@@ -22,6 +22,7 @@ from src.orders.models import OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
 from src.risk.engine import RiskDecision
 from src.app_logging.setup import JSONFormatter
+from src.server.service_client_retry import await_service_readiness, request_with_retry
 from src.risk.strategy_manager import (
     ACCOUNT_POSITION_UNAVAILABLE_CODE,
     ACCOUNT_POSITION_UNAVAILABLE_MESSAGE,
@@ -221,6 +222,11 @@ class AsyncOrdersClient:
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
         max_retries: int = 2,
         retry_backoff: float = 0.2,
+        retry_max_backoff: float = 2.0,
+        readiness_timeout: float = 1.5,
+        readiness_retry_backoff: float = 0.5,
+        readiness_max_wait: float = 8.0,
+        readiness_cache_ttl: float = 1.0,
     ) -> None:
         self._base_url = self._normalize_base_url(base_url) or ""
         if isinstance(timeout, (int, float)):
@@ -246,6 +252,12 @@ class AsyncOrdersClient:
         self._client_lock = asyncio.Lock()
         self._max_retries = max(0, int(max_retries))
         self._retry_backoff = retry_backoff if retry_backoff > 0 else 0.0
+        self._retry_max_backoff = max(0.0, float(retry_max_backoff))
+        self._readiness_timeout = max(0.1, float(readiness_timeout))
+        self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
+        self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
+        self._readiness_cache_ttl = max(0.0, float(readiness_cache_ttl))
+        self._ready_until = 0.0
 
     def set_base_url_resolver(
         self, resolver: Callable[[], Awaitable[str | None]] | None
@@ -300,25 +312,33 @@ class AsyncOrdersClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        attempt = 0
+        await self._maybe_refresh_base_url(force=False)
+        await self._wait_until_ready()
         params_payload = dict(params or {})
         json_payload = dict(json or {}) if json is not None else None
-        while True:
-            await self._maybe_refresh_base_url(force=False)
-            client = await self._ensure_client()
-            try:
-                response = await client.request(method, path, params=params, json=json)
-            except httpx.RequestError as exc:  # pragma: no cover - network failure path
-                self._log_request_failure(exc, method, path, params_payload, json_payload, attempt)
-                if attempt >= self._max_retries:
-                    raise OrdersClientUnavailable("Orders service request failed") from exc
-                attempt += 1
-                await self.aclose()
-                await self._maybe_refresh_base_url(force=True)
-                if self._retry_backoff:
-                    await asyncio.sleep(self._retry_backoff * attempt)
-                continue
-            break
+        try:
+            response = await request_with_retry(
+                send_request=lambda: self._send_request(
+                    method,
+                    path,
+                    params=params,
+                    json=json,
+                ),
+                refresh_base_url=lambda: self._maybe_refresh_base_url(force=True),
+                retry_attempts=self._max_retries,
+                retry_backoff=self._retry_backoff,
+                retry_max_backoff=self._retry_max_backoff,
+            )
+        except httpx.RequestError as exc:  # pragma: no cover - network failure path
+            self._log_request_failure(
+                exc,
+                method,
+                path,
+                params_payload,
+                json_payload,
+                self._max_retries,
+            )
+            raise OrdersClientUnavailable("Orders service request failed") from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
@@ -414,35 +434,63 @@ class AsyncOrdersClient:
                 self._base_url = normalized
                 LOGGER.info("Orders client base URL updated to %s", normalized)
 
-    async def _reachable_probe(self) -> bool:
+    async def is_ready(self) -> bool:
         try:
-            timeout = httpx.Timeout(connect=1.0, read=1.0, write=1.0, pool=1.0)
-            async with httpx.AsyncClient(base_url=self._base_url, timeout=timeout) as hc:
-                resp = await hc.get("/healthz")
-                return resp.status_code < 500
+            await self._maybe_refresh_base_url(force=False)
+            return await self._probe_ready()
         except Exception:
             return False
 
-    async def _wait_for_orders_health(self) -> None:
+    async def _wait_until_ready(self) -> None:
+        self._ready_until = await await_service_readiness(
+            ready_until=self._ready_until,
+            refresh_base_url=lambda: self._maybe_refresh_base_url(force=True),
+            probe_ready=self._probe_ready,
+            readiness_max_wait=self._readiness_max_wait,
+            readiness_retry_backoff=self._readiness_retry_backoff,
+            readiness_cache_ttl=self._readiness_cache_ttl,
+            unavailable_error_factory=lambda: OrdersClientUnavailable("Orders service is not ready"),
+        )
+
+    async def _send_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> httpx.Response:
+        client = await self._ensure_client()
+        return await client.request(method, path, params=params, json=json)
+
+    async def _probe_ready(self) -> bool:
         if not self._base_url:
-            raise OrdersClientUnavailable("Orders service base URL is not configured")
-        attempt = 0
-        base_delay = self._retry_backoff if self._retry_backoff > 0 else 0.5
-        while True:
-            await self._maybe_refresh_base_url(force=attempt > 0)
-            if await self._reachable_probe():
-                return
-            attempt += 1
-            delay = min(30.0, base_delay * (2 ** max(0, attempt - 1)))
-            LOGGER.warning(
-                "Orders service health check failed; retrying in %.1fs",
-                delay,
-                extra={
-                    "orders_client.base_url": self._base_url,
-                    "orders_client.health_attempt": attempt,
-                },
-            )
-            await asyncio.sleep(delay)
+            return False
+        timeout_value = self._readiness_timeout
+        timeout = httpx.Timeout(
+            connect=timeout_value,
+            read=timeout_value,
+            write=timeout_value,
+            pool=timeout_value,
+        )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=timeout,
+                transport=self._transport,
+            ) as probe:
+                response = await probe.get("/healthz")
+        except Exception:
+            return False
+        if response.status_code >= 500:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        if not isinstance(payload, Mapping):
+            return False
+        return str(payload.get("status") or "").strip().lower() == "ok"
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -450,7 +498,6 @@ class AsyncOrdersClient:
         async with self._client_lock:
             if self._client is not None:
                 return self._client
-            await self._wait_for_orders_health()
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,
                 timeout=self._timeout,
