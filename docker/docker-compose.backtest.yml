@@ -12,22 +12,6 @@ services:
       - ../:/app
       - ../logs:/app/logs
 
-  strategy-backtest:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.strategy
-    image: algo-trader/strategy-service:backtest
-    container_name: algo-trader-strategy-backtest
-    command: ["bash", "/app/docker/start_strategy_backtest.sh"]
-    depends_on:
-      - backtest-service
-    ports:
-      - "${STRATEGY_BACKTEST_PORT:-8204}:8204"
-    volumes:
-      - ../:/app
-      - ../logs:/app/logs
-      - ../data:/app/data
-
   frontend-backtest:
     image: nginx:1.27-alpine
     container_name: algo-trader-frontend-backtest
