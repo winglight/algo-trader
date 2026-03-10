@@ -36,8 +36,7 @@ ${BASE_DIR}/config/risk_service.env \
 ${BASE_DIR}/config/sim_service.env \
 ${BASE_DIR}/config/strategy_service.env \
 ${BASE_DIR}/config/optimizer_service.env \
-${BASE_DIR}/config/backtest_service.env \
-${BASE_DIR}/config/strategy_service_backtest.env"
+${BASE_DIR}/config/backtest_service.env"
 
 for file in $files_to_process; do
   if [ -f "$file" ]; then
