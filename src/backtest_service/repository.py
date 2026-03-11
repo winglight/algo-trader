@@ -28,11 +28,12 @@ import pyarrow.parquet as pq
 from src.common.market_data.aggregation import aggregate_records, normalize_interval_token, resolve_interval_spec
 from src.common.orders import OrderSide
 from src.common.pricing_defaults import resolve_index_future_point_value
-from src.database import DatabaseSettings, create_async_engine, create_session_factory
+from src.database import BaseRepository, DatabaseSettings, create_async_engine, create_session_factory
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk.models import LossLimit, PositionLimit, RiskRule
 from src.risk.repository import RiskRuleRepository
+from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.strategy.repository import StrategyRepository, StrategyRiskSettingsRepository
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
@@ -147,11 +148,15 @@ class _BacktestOrdersAdapter:
         *,
         run_id: str,
         log_path: Path,
+        strategy_identifier: str | int | None = None,
+        strategy_risk_manager: StrategyRiskManager | None = None,
     ) -> None:
         self._repository = repository
         self._state_store = state_store
         self._run_id = run_id
         self._log_path = log_path
+        self._strategy_identifier = strategy_identifier
+        self._strategy_risk_manager = strategy_risk_manager
 
     async def submit_order(self, submission: Any) -> Mapping[str, Any]:
         payload = submission.as_payload() if hasattr(submission, "as_payload") else dict(submission)
@@ -163,7 +168,21 @@ class _BacktestOrdersAdapter:
         for item in positions_payload.get("positions", []):
             if str(item.get("symbol") or "").strip().upper() == str(order.symbol).strip().upper():
                 current_position = float(item.get("position") or 0.0)
+                current_unrealized = float(item.get("unrealized_pnl") or 0.0)
+                current_avg_cost = float(item.get("avg_cost") or 0.0)
                 break
+        else:
+            current_unrealized = 0.0
+            current_avg_cost = 0.0
+        if self._strategy_risk_manager is not None and self._strategy_identifier is not None:
+            with contextlib.suppress(Exception):
+                await self._strategy_risk_manager.record_execution(
+                    self._strategy_identifier,
+                    symbol=order.symbol,
+                    net_position=current_position,
+                    unrealized_pnl=current_unrealized,
+                    avg_entry_price=current_avg_cost if abs(current_position) > 1e-9 else None,
+                )
         self._repository._append_run_event(
             self._run_id,
             stage="order",
@@ -398,10 +417,21 @@ class BacktestRepository:
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._purge_expired_logs()
         self._thread_context = threading.local()
+        self._persistence_engine = None
+        self._persistence_repository: BaseRepository | None = None
 
         self._next_order_id = 1
         self._realized_pnl = 0.0
         self._account_subscription_count = 0
+        if self._settings.mariadb_url:
+            with contextlib.suppress(Exception):
+                self._persistence_engine = create_async_engine(
+                    DatabaseSettings(dsn=self._settings.mariadb_url)
+                )
+                self._persistence_repository = BaseRepository(
+                    create_session_factory(self._persistence_engine)
+                )
+                asyncio.run(self._restore_persisted_runs())
 
     def start_subscription(self, request: MarketSubscriptionStartRequest) -> MarketSubscriptionResponse:
         subscription_id = request.subscription_id or str(uuid4())
@@ -810,6 +840,7 @@ class BacktestRepository:
             log_path=str(log_path),
         )
         self._runs[run_id] = state
+        await self._persist_run_state(state, request=request, include_details=False)
         self._update_run_state(run_id, progress=0.03, status_message="回测任务已创建，等待执行。")
         self._append_log(
             log_path,
@@ -1049,6 +1080,7 @@ class BacktestRepository:
                     "ending_equity": report["summary"]["ending_equity"],
                 },
             )
+            await self._persist_run_state(state, request=request, include_details=True)
         except Exception as exc:
             failure_time = datetime.now(UTC)
             state.status = "failed"
@@ -1073,6 +1105,7 @@ class BacktestRepository:
                 message="Backtest run failed",
                 context={"run_id": run_id, "error": str(exc)},
             )
+            await self._persist_run_state(state, request=request, include_details=True)
         finally:
             self._set_simulated_time(None)
             if "session" in locals():
@@ -1255,6 +1288,24 @@ class BacktestRepository:
         resources._index_strategy_config(config)
         resources._record_strategy_identity(strategy.name, config.id)
         resources._refresh_risk_symbol_index()
+        max_position = self._resolve_max_position_limit(
+            parameters=parameters,
+            persisted_risk_settings=persisted_risk_settings,
+        )
+        allow_add_ons = bool(max_position is None or max_position > 1.0)
+        if isinstance(persisted_risk_settings, Mapping) and "allow_add_ons" in persisted_risk_settings:
+            allow_add_ons = bool(persisted_risk_settings.get("allow_add_ons"))
+        if resources.risk_manager is not None:
+            resources.risk_manager.register_strategy(
+                StrategyRiskConfig(
+                    strategy_id=getattr(strategy, "identifier", None) or strategy.name,
+                    max_position=max_position,
+                    max_trade_quantity=max_position,
+                    allow_add_ons=allow_add_ons,
+                )
+            )
+            orders_adapter._strategy_identifier = getattr(strategy, "identifier", None) or strategy.name
+            orders_adapter._strategy_risk_manager = resources.risk_manager
         await self._configure_exit_rules(
             risk_service=risk_service,
             symbol=symbols[0],
@@ -2183,6 +2234,9 @@ class BacktestRepository:
         state = self._runs.pop(run_id, None)
         self._run_tasks.pop(run_id, None)
         self._run_events.pop(run_id, None)
+        if self._persistence_repository is not None:
+            with contextlib.suppress(Exception):
+                self._run_background_coro(self._delete_persisted_run(run_id))
         if state is None:
             return
         if state.log_path:
@@ -3386,6 +3440,254 @@ class BacktestRepository:
             current_bar_time=state.current_bar_time,
             live_trade_count=state.live_trade_count,
         )
+
+    async def _restore_persisted_runs(self) -> None:
+        repository = self._persistence_repository
+        if repository is None:
+            return
+        await repository.execute(
+            """
+            CREATE TABLE IF NOT EXISTS backtest_runs (
+                run_id VARCHAR(64) PRIMARY KEY,
+                strategy_id BIGINT NULL,
+                strategy_name VARCHAR(191) NOT NULL,
+                symbols_json LONGTEXT NULL,
+                timeframe VARCHAR(32) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                progress DOUBLE NOT NULL DEFAULT 0,
+                start_time DATETIME NULL,
+                end_time DATETIME NULL,
+                started_at DATETIME NOT NULL,
+                finished_at DATETIME NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                status_message TEXT NULL,
+                processed_bars INT NOT NULL DEFAULT 0,
+                total_bars INT NOT NULL DEFAULT 0,
+                current_bar_time DATETIME NULL,
+                live_trade_count INT NOT NULL DEFAULT 0,
+                order_start_index INT NOT NULL DEFAULT 0,
+                report_json LONGTEXT NULL,
+                trades_json LONGTEXT NULL,
+                events_json LONGTEXT NULL,
+                progress_messages_json LONGTEXT NULL,
+                log_path TEXT NULL,
+                request_json LONGTEXT NULL
+            )
+            """.strip()
+        )
+        rows = await repository.fetch_all(
+            """
+            SELECT
+                run_id, strategy_id, strategy_name, symbols_json, timeframe, status, progress,
+                start_time, end_time, started_at, finished_at, created_at, updated_at,
+                status_message, processed_bars, total_bars, current_bar_time, live_trade_count,
+                order_start_index, report_json, trades_json, events_json, progress_messages_json,
+                log_path, request_json
+            FROM backtest_runs
+            ORDER BY created_at DESC
+            """
+        )
+        for row in rows:
+            state = self._row_to_run_state(row)
+            if state is None:
+                continue
+            if state.status == "running":
+                state.status = "failed"
+                state.finished_at = datetime.now(UTC)
+                state.updated_at = state.finished_at
+                state.progress = 1.0
+                state.status_message = "服务重启导致回测中断。"
+            self._runs[state.run_id] = state
+            self._run_events[state.run_id] = self._decode_run_events(row.get("events_json"))
+            if state.status == "failed" and row.get("status") == "running":
+                await self._persist_run_state(state, include_details=True)
+
+    async def _persist_run_state(
+        self,
+        state: _BacktestRunState,
+        *,
+        request: BacktestRunRequest | None = None,
+        include_details: bool,
+    ) -> None:
+        repository = self._persistence_repository
+        if repository is None:
+            return
+        report_json = self._dump_json(state.report if include_details else None)
+        trades_json = self._dump_json(
+            [item.model_dump(mode="json") for item in state.trades] if include_details else None
+        )
+        events_json = self._dump_json(
+            [item.model_dump(mode="json") for item in self._run_events.get(state.run_id, [])]
+            if include_details
+            else None
+        )
+        progress_messages_json = self._dump_json(
+            list(state.progress_messages) if include_details else None
+        )
+        request_json = self._dump_json(request.model_dump(mode="json")) if request is not None else None
+        await repository.execute(
+            """
+            INSERT INTO backtest_runs (
+                run_id, strategy_id, strategy_name, symbols_json, timeframe, status, progress,
+                start_time, end_time, started_at, finished_at, created_at, updated_at,
+                status_message, processed_bars, total_bars, current_bar_time, live_trade_count,
+                order_start_index, report_json, trades_json, events_json, progress_messages_json,
+                log_path, request_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                strategy_id = VALUES(strategy_id),
+                strategy_name = VALUES(strategy_name),
+                symbols_json = VALUES(symbols_json),
+                timeframe = VALUES(timeframe),
+                status = VALUES(status),
+                progress = VALUES(progress),
+                start_time = VALUES(start_time),
+                end_time = VALUES(end_time),
+                started_at = VALUES(started_at),
+                finished_at = VALUES(finished_at),
+                created_at = VALUES(created_at),
+                updated_at = VALUES(updated_at),
+                status_message = VALUES(status_message),
+                processed_bars = VALUES(processed_bars),
+                total_bars = VALUES(total_bars),
+                current_bar_time = VALUES(current_bar_time),
+                live_trade_count = VALUES(live_trade_count),
+                order_start_index = VALUES(order_start_index),
+                report_json = COALESCE(VALUES(report_json), report_json),
+                trades_json = COALESCE(VALUES(trades_json), trades_json),
+                events_json = COALESCE(VALUES(events_json), events_json),
+                progress_messages_json = COALESCE(VALUES(progress_messages_json), progress_messages_json),
+                log_path = VALUES(log_path),
+                request_json = COALESCE(VALUES(request_json), request_json)
+            """,
+            (
+                state.run_id,
+                state.strategy_id,
+                state.strategy_name,
+                self._dump_json(list(state.symbols)),
+                state.timeframe,
+                state.status,
+                float(state.progress),
+                state.start_time,
+                state.end_time,
+                state.started_at,
+                state.finished_at,
+                state.created_at,
+                state.updated_at,
+                state.status_message,
+                int(state.processed_bars),
+                int(state.total_bars),
+                state.current_bar_time,
+                int(state.live_trade_count),
+                int(state.order_start_index),
+                report_json,
+                trades_json,
+                events_json,
+                progress_messages_json,
+                state.log_path,
+                request_json,
+            ),
+        )
+
+    async def _delete_persisted_run(self, run_id: str) -> None:
+        repository = self._persistence_repository
+        if repository is None:
+            return
+        await repository.execute("DELETE FROM backtest_runs WHERE run_id = ?", (run_id,))
+
+    def _row_to_run_state(self, row: Mapping[str, Any]) -> _BacktestRunState | None:
+        run_id = str(row.get("run_id") or "").strip()
+        if not run_id:
+            return None
+        trades = []
+        for item in self._decode_json(row.get("trades_json"), default=[]):
+            with contextlib.suppress(Exception):
+                trades.append(BacktestTradeRecord.model_validate(item))
+        return _BacktestRunState(
+            run_id=run_id,
+            strategy_id=self._coerce_optional_int(row.get("strategy_id")),
+            strategy_name=str(row.get("strategy_name") or "strategy"),
+            symbols=list(self._decode_json(row.get("symbols_json"), default=[])),
+            timeframe=str(row.get("timeframe") or "1m"),
+            status=str(row.get("status") or "failed"),
+            progress=self._safe_float(row.get("progress"), 0.0),
+            start_time=self._coerce_datetime(row.get("start_time")),
+            end_time=self._coerce_datetime(row.get("end_time")),
+            started_at=self._coerce_datetime(row.get("started_at")) or datetime.now(UTC),
+            finished_at=self._coerce_datetime(row.get("finished_at")),
+            created_at=self._coerce_datetime(row.get("created_at")) or datetime.now(UTC),
+            updated_at=self._coerce_datetime(row.get("updated_at")) or datetime.now(UTC),
+            status_message=self._coerce_optional_text(row.get("status_message")),
+            processed_bars=max(0, int(self._safe_float(row.get("processed_bars"), 0))),
+            total_bars=max(0, int(self._safe_float(row.get("total_bars"), 0))),
+            current_bar_time=self._coerce_datetime(row.get("current_bar_time")),
+            live_trade_count=max(0, int(self._safe_float(row.get("live_trade_count"), 0))),
+            order_start_index=max(0, int(self._safe_float(row.get("order_start_index"), 0))),
+            report=self._decode_json(row.get("report_json"), default={}),
+            trades=trades,
+            log_path=self._coerce_optional_text(row.get("log_path")),
+            progress_messages=list(self._decode_json(row.get("progress_messages_json"), default=[])),
+        )
+
+    def _decode_run_events(self, payload: Any) -> list[BacktestRunEvent]:
+        events: list[BacktestRunEvent] = []
+        for item in self._decode_json(payload, default=[]):
+            with contextlib.suppress(Exception):
+                events.append(BacktestRunEvent.model_validate(item))
+        return events
+
+    @staticmethod
+    def _dump_json(value: Any) -> str | None:
+        if value is None:
+            return None
+        return json.dumps(value, ensure_ascii=True)
+
+    @staticmethod
+    def _decode_json(value: Any, *, default: Any) -> Any:
+        if value in (None, ""):
+            return default
+        if isinstance(value, (dict, list)):
+            return value
+        try:
+            return json.loads(str(value))
+        except Exception:
+            return default
+
+    @staticmethod
+    def _coerce_datetime(value: Any) -> datetime | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        with contextlib.suppress(Exception):
+            parsed = datetime.fromisoformat(str(value))
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+        return None
+
+    @staticmethod
+    def _coerce_optional_text(value: Any) -> str | None:
+        if value is None:
+            return None
+        token = str(value).strip()
+        return token or None
+
+    @staticmethod
+    def _coerce_optional_int(value: Any) -> int | None:
+        if value in (None, ""):
+            return None
+        with contextlib.suppress(TypeError, ValueError):
+            return int(value)
+        return None
+
+    @staticmethod
+    def _run_background_coro(coro: Any) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+            return
+        loop.create_task(coro)
 
     def _apply_fill(self, *, symbol: str, side: str, quantity: float, price: float) -> None:
         signed_qty = quantity if side.strip().upper() in {"BUY", "BOT", "LONG"} else -quantity

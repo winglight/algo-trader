@@ -6,10 +6,11 @@ from types import SimpleNamespace
 import pytest
 
 from src.backtest_service.config import BacktestServiceSettings
-from src.backtest_service.repository import BacktestRepository
+from src.backtest_service.repository import BacktestRepository, _BacktestOrdersAdapter
 from src.backtest_service.schemas import OrderSubmissionRequest
 from src.common.orders import OrderSide
 from src.risk.engine import OrderEvaluationContext
+from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
@@ -114,3 +115,62 @@ def test_backtest_submit_order_uses_simulated_fill_timestamp(tmp_path) -> None:
 
     assert order.updated_at == simulated_now
     assert order.created_at == simulated_now
+
+
+@pytest.mark.asyncio
+async def test_backtest_orders_adapter_updates_strategy_risk_state(tmp_path) -> None:
+    repository = BacktestRepository(
+        BacktestServiceSettings(
+            market_data_root=str(tmp_path / "market-data"),
+            feature_cache_root=str(tmp_path / "feature-cache"),
+            log_dir=str(tmp_path / "logs"),
+        )
+    )
+    run_id = "bt_test_sync"
+    now = datetime(2024, 3, 13, 7, 35, tzinfo=UTC)
+    repository._runs[run_id] = repository._row_to_run_state(
+        {
+            "run_id": run_id,
+            "strategy_id": 1,
+            "strategy_name": "momentum",
+            "symbols_json": '["MNQ"]',
+            "timeframe": "5m",
+            "status": "running",
+            "progress": 0.1,
+            "started_at": now,
+            "created_at": now,
+            "updated_at": now,
+            "processed_bars": 0,
+            "total_bars": 0,
+            "live_trade_count": 0,
+            "order_start_index": 0,
+        }
+    )
+    risk_manager = StrategyRiskManager()
+    risk_manager.register_strategy(
+        StrategyRiskConfig(strategy_id="momentum", max_position=1.0, max_trade_quantity=1.0)
+    )
+    log_path = tmp_path / "logs" / f"{run_id}.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    adapter = _BacktestOrdersAdapter(
+        repository,
+        RiskStateStore(),
+        run_id=run_id,
+        log_path=log_path,
+        strategy_identifier="momentum",
+        strategy_risk_manager=risk_manager,
+    )
+
+    await adapter.submit_order(
+        {
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1.0,
+            "order_type": "MKT",
+            "strategy_name": "momentum",
+        }
+    )
+
+    state = risk_manager.current_state("momentum")
+    assert state is not None
+    assert state["net_position"] == pytest.approx(1.0)
