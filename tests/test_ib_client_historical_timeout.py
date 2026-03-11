@@ -1,7 +1,10 @@
+import asyncio
+
 import pytest
 
 from src.ib.client import IBAsyncClient
 from src.common.ib_gateway import IBGatewaySettings
+from src.ib.exceptions import IBConnectionError
 
 
 class _IBWithTimeout:
@@ -28,6 +31,16 @@ class _IBWithoutTimeout:
     ):
         self.calls += 1
         return []
+
+
+class _ConnectedIB:
+    def isConnected(self) -> bool:
+        return True
+
+
+class _DisconnectedIB:
+    def isConnected(self) -> bool:
+        return False
 
 
 @pytest.mark.asyncio
@@ -57,3 +70,51 @@ async def test_historical_timeout_falls_back_when_unsupported(monkeypatch):
     await client.get_historical_data(object())
 
     assert fake.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_async_timeout_does_not_force_reconnect_when_connection_is_healthy(monkeypatch):
+    client = IBAsyncClient(IBGatewaySettings())
+    client._connected.set()
+    reconnect_reasons: list[str] = []
+
+    async def fake_ensure_connected():
+        return _ConnectedIB()
+
+    async def fake_schedule_reconnect(*, reason: str | None = None):
+        reconnect_reasons.append(reason or "")
+
+    async def timeout_call(_ib):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(client, "ensure_connected", fake_ensure_connected)
+    monkeypatch.setattr(client, "_schedule_reconnect", fake_schedule_reconnect)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await client._execute_with_reconnect_async(timeout_call)
+
+    assert reconnect_reasons == []
+
+
+@pytest.mark.asyncio
+async def test_async_timeout_reconnects_when_client_is_disconnected(monkeypatch):
+    client = IBAsyncClient(IBGatewaySettings())
+    reconnect_reasons: list[str] = []
+
+    async def fake_ensure_connected():
+        return _DisconnectedIB()
+
+    async def fake_schedule_reconnect(*, reason: str | None = None):
+        reconnect_reasons.append(reason or "")
+        raise RuntimeError("stop retry loop")
+
+    async def timeout_call(_ib):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(client, "ensure_connected", fake_ensure_connected)
+    monkeypatch.setattr(client, "_schedule_reconnect", fake_schedule_reconnect)
+
+    with pytest.raises(RuntimeError, match="stop retry loop"):
+        await client._execute_with_reconnect_async(timeout_call)
+
+    assert reconnect_reasons == ["async_call_timeout:timeout_call"]
