@@ -31,9 +31,9 @@ from src.common.pricing_defaults import resolve_index_future_point_value
 from src.database import DatabaseSettings, create_async_engine, create_session_factory
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
-from src.risk.models import LossLimit, RiskRule
+from src.risk.models import LossLimit, PositionLimit, RiskRule
 from src.risk.repository import RiskRuleRepository
-from src.strategy.repository import StrategyRepository
+from src.strategy.repository import StrategyRepository, StrategyRiskSettingsRepository
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
@@ -397,6 +397,7 @@ class BacktestRepository:
         self._log_dir = Path(settings.log_dir)
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._purge_expired_logs()
+        self._thread_context = threading.local()
 
         self._next_order_id = 1
         self._realized_pnl = 0.0
@@ -635,7 +636,7 @@ class BacktestRepository:
             limit_price=request.limit_price,
         )
 
-        now = datetime.now(UTC)
+        now = self._simulated_now() or datetime.now(UTC)
         order = OrderRecord(
             id=self._next_order_id,
             symbol=symbol,
@@ -1073,6 +1074,7 @@ class BacktestRepository:
                 context={"run_id": run_id, "error": str(exc)},
             )
         finally:
+            self._set_simulated_time(None)
             if "session" in locals():
                 engine = session.get("risk_db_engine")
                 if engine is not None:
@@ -1203,9 +1205,17 @@ class BacktestRepository:
             resources.order_executor._risk_evaluator = _risk_evaluator
 
         strategy_title = f"{run_id}_{strategy_type}"
+        resolved_strategy_id = await self._resolve_persisted_strategy_id(
+            strategy_id=request.strategy_id,
+            strategy_type=strategy_type,
+            symbol=symbols[0],
+        )
         persisted_parameters = await self._load_persisted_strategy_parameters(
             strategy_type=strategy_type,
             symbol=symbols[0],
+        )
+        persisted_risk_settings = await self._load_persisted_strategy_risk_settings(
+            strategy_id=resolved_strategy_id,
         )
         parameters = dict(persisted_parameters)
         parameters.update(dict(request.parameters or {}))
@@ -1215,7 +1225,7 @@ class BacktestRepository:
         else:
             parameters.setdefault("interval", timeframe)
         config = StrategyConfigModel(
-            id=request.strategy_id or 1,
+            id=resolved_strategy_id or 1,
             strategy_type=strategy_type,
             title=strategy_title,
             description=request.strategy_name,
@@ -1251,6 +1261,12 @@ class BacktestRepository:
             timeframe=timeframe,
             exit_profile=request.exit_profile,
             parameters=parameters,
+        )
+        await self._configure_order_risk_rules(
+            risk_service=risk_service,
+            symbol=symbols[0],
+            parameters=parameters,
+            persisted_risk_settings=persisted_risk_settings,
         )
         runner = resources.create_runner()
         playback = StrategyPlaybackEngine(
@@ -1357,6 +1373,37 @@ class BacktestRepository:
         await risk_service.upsert_rule(template_rule)
         await risk_service.upsert_rule(exit_rule)
 
+    async def _configure_order_risk_rules(
+        self,
+        *,
+        risk_service: RiskService,
+        symbol: str,
+        parameters: Mapping[str, Any],
+        persisted_risk_settings: Mapping[str, Any] | None = None,
+    ) -> None:
+        max_position = self._resolve_max_position_limit(
+            parameters=parameters,
+            persisted_risk_settings=persisted_risk_settings,
+        )
+        if max_position is None or max_position <= 0:
+            return
+
+        position_rule = RiskRule(
+            id=f"{symbol}:backtest_position_limit",
+            symbol=symbol,
+            enabled=True,
+            position_limit=PositionLimit(
+                max_net=max_position,
+                max_long=max_position,
+                max_short=max_position,
+            ),
+            rule_type="backtest_position_limit",
+            notes=(
+                f"backtest_risk: {json.dumps({'max_position': max_position}, ensure_ascii=True)}"
+            ),
+        )
+        await risk_service.upsert_rule(position_rule)
+
     async def _ensure_risk_rules_schema(self, repository: RiskRuleRepository) -> None:
         await repository.execute(
             """
@@ -1420,6 +1467,7 @@ class BacktestRepository:
             timestamp = self._bar_timestamp(bar)
             if session_clock is not None:
                 session_clock["timestamp"] = timestamp.timestamp()
+            self._set_simulated_time(timestamp)
             is_warmup = timestamp < (start_time or timestamp)
             self._update_market_snapshot(symbol, bar)
             await state_store.update_price(
@@ -1496,6 +1544,7 @@ class BacktestRepository:
                     current_bar_time=timestamp,
                     status_message=f"已回放 {processed}/{total} 根 K 线。",
                 )
+        self._set_simulated_time(None)
         self._append_log(
             log_path,
             level="info",
@@ -2303,10 +2352,44 @@ class BacktestRepository:
         strategy_type: str,
         symbol: str | None,
     ) -> dict[str, Any]:
+        selected = await self._select_persisted_strategy_record(
+            strategy_type=strategy_type,
+            symbol=symbol,
+        )
+        if selected is None:
+            return {}
+        return dict(getattr(selected, "parameters", {}) or {})
+
+    async def _resolve_persisted_strategy_id(
+        self,
+        *,
+        strategy_id: int | None,
+        strategy_type: str,
+        symbol: str | None,
+    ) -> int | None:
+        if strategy_id is not None:
+            return int(strategy_id)
+        selected = await self._select_persisted_strategy_record(
+            strategy_type=strategy_type,
+            symbol=symbol,
+        )
+        if selected is None:
+            return None
+        try:
+            return int(getattr(selected, "id", 0) or 0) or None
+        except (TypeError, ValueError):
+            return None
+
+    async def _select_persisted_strategy_record(
+        self,
+        *,
+        strategy_type: str,
+        symbol: str | None,
+    ) -> Any | None:
         dsn = self._settings.mariadb_url
         target_type = str(strategy_type or "").strip()
         if not dsn or not target_type:
-            return {}
+            return None
         aliases = {target_type}
         if target_type == "momentum":
             aliases.add("five_minute_momentum")
@@ -2319,7 +2402,7 @@ class BacktestRepository:
             repository = StrategyRepository(create_session_factory(engine))
             records = await repository.list()
         except Exception:
-            return {}
+            return None
         try:
             candidates = [
                 record
@@ -2327,7 +2410,7 @@ class BacktestRepository:
                 if (getattr(record, "strategy_type", "") or "").strip() in aliases
             ]
             if not candidates:
-                return {}
+                return None
 
             def _candidate_score(record: Any) -> tuple[int, int, float, int]:
                 parameters = dict(getattr(record, "parameters", {}) or {})
@@ -2349,16 +2432,87 @@ class BacktestRepository:
                 record_id = int(getattr(record, "id", 0) or 0)
                 return enabled_score, symbol_score, updated_score, record_id
 
-            selected = max(candidates, key=_candidate_score)
-            return dict(getattr(selected, "parameters", {}) or {})
+            return max(candidates, key=_candidate_score)
         finally:
             if engine is not None:
                 with contextlib.suppress(Exception):
                     await engine.dispose()
 
+    async def _load_persisted_strategy_risk_settings(
+        self,
+        *,
+        strategy_id: int | None,
+    ) -> dict[str, Any]:
+        dsn = self._settings.mariadb_url
+        if not dsn or strategy_id is None:
+            return {}
+        engine = None
+        try:
+            engine = create_async_engine(DatabaseSettings(dsn=dsn))
+            repository = StrategyRiskSettingsRepository(create_session_factory(engine))
+            settings = await repository.get(strategy_id)
+        except Exception:
+            return {}
+        try:
+            if settings is None:
+                return {}
+            return {
+                "max_position": getattr(settings, "max_position", None),
+                "forbid_pyramiding": getattr(settings, "forbid_pyramiding", None),
+                "loss_threshold": getattr(settings, "loss_threshold", None),
+                "loss_duration_minutes": getattr(settings, "loss_duration_minutes", None),
+                "notify_on_breach": getattr(settings, "notify_on_breach", None),
+            }
+        finally:
+            if engine is not None:
+                with contextlib.suppress(Exception):
+                    await engine.dispose()
+
+    @classmethod
+    def _resolve_max_position_limit(
+        cls,
+        *,
+        parameters: Mapping[str, Any],
+        persisted_risk_settings: Mapping[str, Any] | None = None,
+    ) -> float | None:
+        candidates: list[Any] = [
+            parameters.get("max_position"),
+            parameters.get("maxPosition"),
+        ]
+        position_limit = parameters.get("position_limit")
+        if isinstance(position_limit, Mapping):
+            candidates.extend(
+                [
+                    position_limit.get("max_net"),
+                    position_limit.get("maxNet"),
+                    position_limit.get("max_long"),
+                    position_limit.get("maxLong"),
+                    position_limit.get("max_short"),
+                    position_limit.get("maxShort"),
+                ]
+            )
+        if isinstance(persisted_risk_settings, Mapping):
+            candidates.append(persisted_risk_settings.get("max_position"))
+
+        for candidate in candidates:
+            try:
+                value = float(candidate)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                return abs(value)
+        return None
+
     @staticmethod
     def _format_cli_timestamp(value: datetime) -> str:
         return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+    def _set_simulated_time(self, value: datetime | None) -> None:
+        self._thread_context.simulated_now = value
+
+    def _simulated_now(self) -> datetime | None:
+        value = getattr(self._thread_context, "simulated_now", None)
+        return value if isinstance(value, datetime) else None
 
     @staticmethod
     def _extend_command_with_exit_args(
@@ -2939,6 +3093,7 @@ class BacktestRepository:
                 candle_ts = self._bar_timestamp(candle)
                 if session_clock is not None:
                     session_clock["timestamp"] = candle_ts.timestamp()
+                self._set_simulated_time(candle_ts)
                 while next_hourly is not None and self._bar_timestamp(next_hourly) <= candle_ts:
                     hour_candle = dict(next_hourly)
                     hour_ts = self._bar_timestamp(hour_candle)
@@ -3013,6 +3168,7 @@ class BacktestRepository:
                         status_message=f"已回放 {processed}/{total} 根缓存 K 线。",
                     )
         finally:
+            self._set_simulated_time(None)
             strategy._suppress_order_queue = False
         self._append_log(
             log_path,

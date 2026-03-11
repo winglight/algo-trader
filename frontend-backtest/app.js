@@ -8,6 +8,9 @@ let liveProgressPanel = null;
 let liveProgressRun = null;
 let liveProgressStats = null;
 let liveProgressLogs = null;
+let liveLogsPrevBtn = null;
+let liveLogsNextBtn = null;
+let liveLogsPageInfo = null;
 let runsList = null;
 let refreshRunsBtn = null;
 let compareBtn = null;
@@ -40,13 +43,17 @@ let chartModeDailyBtn = null;
 let reportOverview = null;
 let orderStats = null;
 let riskStats = null;
-let eventsCount = null;
-let eventsTimeline = null;
 let toggleTradesBtn = null;
 let tradesSection = null;
 let tradesCount = null;
 let tradesTableBody = null;
+let tradesPrevBtn = null;
+let tradesNextBtn = null;
+let tradesPageInfo = null;
 let logsTimeline = null;
+let logsPrevBtn = null;
+let logsNextBtn = null;
+let logsPageInfo = null;
 
 let compareShell = null;
 let compareEmpty = null;
@@ -61,6 +68,8 @@ const strategyIndex = new Map();
 const strategyDetailCache = new Map();
 const runCache = new Map();
 let currentTrades = [];
+let currentLogs = [];
+let currentLiveProgressItems = [];
 let exitProfiles = [];
 let activeRunId = null;
 let pendingBackfillPayload = null;
@@ -71,6 +80,11 @@ let currentCurve = [];
 let currentReport = null;
 let runProgressSource = null;
 let runProgressReconnectTimer = null;
+
+const PAGINATION_PAGE_SIZE = 10;
+let currentTradesPage = 1;
+let currentLogsPage = 1;
+let currentLiveLogsPage = 1;
 
 const backtestCapabilities = {
   strategies: true,
@@ -275,6 +289,31 @@ function formatRunProgressHeadline(run) {
   return `${strategyName} · ${status} · ${progress} · 已闭合交易 ${tradeCount} 笔${message ? ` · ${message}` : ""}`;
 }
 
+function paginateItems(items, page, pageSize = PAGINATION_PAGE_SIZE) {
+  const list = Array.isArray(items) ? items : [];
+  const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+  const safePage = Math.min(Math.max(1, page || 1), totalPages);
+  const start = (safePage - 1) * pageSize;
+  return {
+    items: list.slice(start, start + pageSize),
+    page: safePage,
+    totalPages,
+    total: list.length,
+  };
+}
+
+function updatePaginationControls(prevBtn, nextBtn, infoNode, page, totalPages, total, label) {
+  if (prevBtn) {
+    prevBtn.disabled = page <= 1;
+  }
+  if (nextBtn) {
+    nextBtn.disabled = page >= totalPages;
+  }
+  if (infoNode) {
+    infoNode.textContent = `第 ${page} / ${totalPages} 页 · ${label} ${formatInteger(total)} 条`;
+  }
+}
+
 function renderLiveProgress(payload) {
   const run = payload?.run || {};
   const processed = Number(payload?.processed_bars ?? run?.processed_bars ?? 0);
@@ -316,12 +355,18 @@ function renderLiveProgress(payload) {
       context: { progress: item.progress },
     }))
     .filter((item) => item && item.message && !/已回放\s+\d+\/\d+\s+根\s*K\s*线/.test(item.message));
-  const merged = (recentLogs.length ? recentLogs : filteredMessages)
+  currentLiveProgressItems = (recentLogs.length ? recentLogs : filteredMessages)
     .filter((item) => item && item.message)
-    .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))
-    .slice(0, 12);
-  liveProgressLogs.innerHTML = merged.length
-    ? merged
+    .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+  currentLiveLogsPage = 1;
+  renderLiveProgressLogs();
+}
+
+function renderLiveProgressLogs() {
+  const { items, page, totalPages, total } = paginateItems(currentLiveProgressItems, currentLiveLogsPage);
+  currentLiveLogsPage = page;
+  liveProgressLogs.innerHTML = items.length
+    ? items
         .map(
           (item) => {
             const context = item.context || {};
@@ -358,6 +403,15 @@ function renderLiveProgress(payload) {
         )
         .join("")
     : `<div class="empty-state empty-state-compact"><h3>等待进度推送</h3><p>后端将持续推送运行状态与日志。</p></div>`;
+  updatePaginationControls(
+    liveLogsPrevBtn,
+    liveLogsNextBtn,
+    liveLogsPageInfo,
+    currentLiveLogsPage,
+    totalPages,
+    total,
+    "日志"
+  );
 }
 
 function setHtml(target, html) {
@@ -731,7 +785,6 @@ function renderRunList(items) {
       <div class="run-item-subtitle">${run.status_message || `进度 ${formatPercent(run.progress || 0)}`}</div>
       <div class="run-item-actions">
         <button data-report="${run.run_id}" type="button">查看报告</button>
-        <button data-events="${run.run_id}" type="button" class="button-secondary">只看事件</button>
       </div>
     `;
     runsList.appendChild(li);
@@ -977,49 +1030,27 @@ function renderEquityChart(curve, mode = currentChartMode) {
   });
 }
 
-function renderEvents(events) {
-  eventsCount.textContent = `${formatInteger(events.length)} 条事件`;
-  if (!events.length) {
-    eventsTimeline.innerHTML = `<div class="empty-state empty-state-compact"><h3>暂无事件</h3><p>当前运行没有返回事件列表。</p></div>`;
-    return;
-  }
-  eventsTimeline.innerHTML = events
-    .map((event) => {
-      const payloadPairs = event.payload && Object.keys(event.payload).length
-        ? Object.entries(event.payload)
-            .map(([key, value]) => `<span>${key}: ${Array.isArray(value) ? value.join(", ") : value}</span>`)
-            .join("")
-        : "<span>无附加数据</span>";
-      return `
-        <div class="timeline-item">
-          <div class="timeline-time">${formatDateTime(event.timestamp)}</div>
-          <div class="timeline-card">
-            <div class="timeline-title">
-              <strong>${event.message || event.event_name}</strong>
-              <span class="timeline-badge">${event.stage || "stage"}</span>
-              <span class="timeline-badge">${event.level || "info"}</span>
-            </div>
-            <div class="run-item-subtitle mono">${event.event_name}</div>
-            <div class="timeline-meta">${payloadPairs}</div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-}
-
 function renderTrades(trades) {
   currentTrades = Array.isArray(trades) ? trades : [];
-  tradesCount.textContent = `${formatInteger(currentTrades.length)} 笔已配对成交`;
-  if (!currentTrades.length) {
+  currentTradesPage = 1;
+  renderTradesPage();
+}
+
+function renderTradesPage() {
+  const { items, page, totalPages, total } = paginateItems(currentTrades, currentTradesPage);
+  currentTradesPage = page;
+  tradesCount.textContent = `${formatInteger(total)} 笔已配对成交`;
+  if (!items.length) {
     tradesTableBody.innerHTML = `<tr><td colspan="10">暂无成交订单</td></tr>`;
+    updatePaginationControls(tradesPrevBtn, tradesNextBtn, tradesPageInfo, 1, 1, 0, "成交");
     return;
   }
-  tradesTableBody.innerHTML = currentTrades
+  const offset = (currentTradesPage - 1) * PAGINATION_PAGE_SIZE;
+  tradesTableBody.innerHTML = items
     .map(
       (trade, index) => `
         <tr>
-          <td>${index + 1}</td>
+          <td>${offset + index + 1}</td>
           <td>${trade.side}</td>
           <td>${formatNumber(trade.quantity, 2)}</td>
           <td>${formatDateTime(trade.entry_time)}</td>
@@ -1033,14 +1064,32 @@ function renderTrades(trades) {
       `
     )
     .join("");
+  updatePaginationControls(
+    tradesPrevBtn,
+    tradesNextBtn,
+    tradesPageInfo,
+    currentTradesPage,
+    totalPages,
+    total,
+    "成交"
+  );
 }
 
 function renderLogs(logs) {
-  if (!Array.isArray(logs) || !logs.length) {
+  currentLogs = Array.isArray(logs) ? logs : [];
+  currentLogsPage = 1;
+  renderLogsPage();
+}
+
+function renderLogsPage() {
+  const { items, page, totalPages, total } = paginateItems(currentLogs, currentLogsPage);
+  currentLogsPage = page;
+  if (!items.length) {
     logsTimeline.innerHTML = `<div class="empty-state empty-state-compact"><h3>暂无日志</h3><p>当前 run 没有可展示的最近 7 天日志。</p></div>`;
+    updatePaginationControls(logsPrevBtn, logsNextBtn, logsPageInfo, 1, 1, 0, "日志");
     return;
   }
-  logsTimeline.innerHTML = logs
+  logsTimeline.innerHTML = items
     .map(
       (entry) => `
         <div class="timeline-item">
@@ -1060,9 +1109,18 @@ function renderLogs(logs) {
       `
     )
     .join("");
+  updatePaginationControls(
+    logsPrevBtn,
+    logsNextBtn,
+    logsPageInfo,
+    currentLogsPage,
+    totalPages,
+    total,
+    "日志"
+  );
 }
 
-function renderReport(run, report, events, trades, logs) {
+function renderReport(run, report, trades, logs) {
   currentReport = report;
   reportShell.classList.remove("is-empty");
   reportEmpty.hidden = true;
@@ -1099,7 +1157,6 @@ function renderReport(run, report, events, trades, logs) {
     ["收益/回撤比", Number(report.summary?.max_drawdown) > 0 ? formatNumber((Number(report.summary?.return_ratio) || 0) / Number(report.summary?.max_drawdown), 2) : "n/a"],
   ]);
 
-  renderEvents(events);
   renderTrades(trades);
   renderLogs(logs);
 }
@@ -1153,32 +1210,6 @@ function renderCompare(payload) {
     .join("");
 }
 
-async function showEvents(runId) {
-  activeRunId = runId;
-  renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
-  const run = runCache.get(runId) || null;
-  const payload = await request(`/backtest/runs/${runId}/events`);
-  renderEvents(Array.isArray(payload.items) ? payload.items : []);
-  reportShell.classList.remove("is-empty");
-  reportEmpty.hidden = true;
-  reportView.hidden = false;
-  reportKicker.textContent = "Backtest Events";
-  reportTitle.textContent = run ? `${run.strategy_name} · ${runId}` : runId;
-  reportMeta.textContent = "仅展示事件时间线";
-  reportStatus.textContent = run?.status || "unknown";
-  reportStatus.className = `status-chip ${statusClass(run?.status)}`;
-  reportGeneratedAt.textContent = run ? `更新时间 ${formatDateTime(run.updated_at)}` : "";
-  summaryMetrics.innerHTML = "";
-  reportOverview.innerHTML = "";
-  orderStats.innerHTML = `<div class="empty-state empty-state-compact"><h3>未加载报告</h3><p>点击“查看报告”可加载完整报告卡片。</p></div>`;
-  riskStats.innerHTML = "";
-  renderEquityChart([]);
-  tradesSection.hidden = true;
-  tradesCount.textContent = "";
-  tradesTableBody.innerHTML = "";
-  renderLogs([]);
-}
-
 function clearReportView(run = null) {
   currentReport = null;
   reportShell.classList.remove("is-empty");
@@ -1198,7 +1229,6 @@ function clearReportView(run = null) {
   tradesSection.hidden = true;
   tradesCount.textContent = "";
   tradesTableBody.innerHTML = "";
-  renderEvents([]);
   renderLogs([]);
 }
 
@@ -1216,9 +1246,8 @@ async function showReport(runId) {
     );
     return;
   }
-  const [report, events, trades, logs] = await Promise.all([
+  const [report, trades, logs] = await Promise.all([
     request(`/backtest/runs/${runId}/report`),
-    request(`/backtest/runs/${runId}/events`),
     request(`/backtest/runs/${runId}/trades`),
     request(`/backtest/runs/${runId}/logs`),
   ]);
@@ -1226,7 +1255,6 @@ async function showReport(runId) {
   renderReport(
     run,
     report,
-    Array.isArray(events.items) ? events.items : [],
     Array.isArray(trades.items) ? trades.items : [],
     Array.isArray(logs.items) ? logs.items : []
   );
@@ -1341,6 +1369,9 @@ function initDom() {
   liveProgressRun = document.querySelector("#liveProgressRun");
   liveProgressStats = document.querySelector("#liveProgressStats");
   liveProgressLogs = document.querySelector("#liveProgressLogs");
+  liveLogsPrevBtn = document.querySelector("#liveLogsPrevBtn");
+  liveLogsNextBtn = document.querySelector("#liveLogsNextBtn");
+  liveLogsPageInfo = document.querySelector("#liveLogsPageInfo");
   runsList = document.querySelector("#runsList");
   refreshRunsBtn = document.querySelector("#refreshRunsBtn");
   compareBtn = document.querySelector("#compareBtn");
@@ -1373,13 +1404,17 @@ function initDom() {
   reportOverview = document.querySelector("#reportOverview");
   orderStats = document.querySelector("#orderStats");
   riskStats = document.querySelector("#riskStats");
-  eventsCount = document.querySelector("#eventsCount");
-  eventsTimeline = document.querySelector("#eventsTimeline");
   toggleTradesBtn = document.querySelector("#toggleTradesBtn");
   tradesSection = document.querySelector("#tradesSection");
   tradesCount = document.querySelector("#tradesCount");
   tradesTableBody = document.querySelector("#tradesTableBody");
+  tradesPrevBtn = document.querySelector("#tradesPrevBtn");
+  tradesNextBtn = document.querySelector("#tradesNextBtn");
+  tradesPageInfo = document.querySelector("#tradesPageInfo");
   logsTimeline = document.querySelector("#logsTimeline");
+  logsPrevBtn = document.querySelector("#logsPrevBtn");
+  logsNextBtn = document.querySelector("#logsNextBtn");
+  logsPageInfo = document.querySelector("#logsPageInfo");
   compareShell = document.querySelector("#compareShell");
   compareEmpty = document.querySelector("#compareEmpty");
   compareView = document.querySelector("#compareView");
@@ -1398,6 +1433,9 @@ function initDom() {
     !liveProgressRun ||
     !liveProgressStats ||
     !liveProgressLogs ||
+    !liveLogsPrevBtn ||
+    !liveLogsNextBtn ||
+    !liveLogsPageInfo ||
     !runsList ||
     !refreshRunsBtn ||
     !compareBtn ||
@@ -1430,13 +1468,17 @@ function initDom() {
     !reportOverview ||
     !orderStats ||
     !riskStats ||
-    !eventsCount ||
-    !eventsTimeline ||
     !toggleTradesBtn ||
     !tradesSection ||
     !tradesCount ||
     !tradesTableBody ||
+    !tradesPrevBtn ||
+    !tradesNextBtn ||
+    !tradesPageInfo ||
     !logsTimeline ||
+    !logsPrevBtn ||
+    !logsNextBtn ||
+    !logsPageInfo ||
     !compareShell ||
     !compareEmpty ||
     !compareView ||
@@ -1490,6 +1532,39 @@ function initDom() {
     const nextHidden = !tradesSection.hidden;
     tradesSection.hidden = nextHidden;
     toggleTradesBtn.textContent = nextHidden ? "Trade List" : "Hide Trades";
+  });
+  liveLogsPrevBtn.addEventListener("click", () => {
+    if (currentLiveLogsPage <= 1) {
+      return;
+    }
+    currentLiveLogsPage -= 1;
+    renderLiveProgressLogs();
+  });
+  liveLogsNextBtn.addEventListener("click", () => {
+    currentLiveLogsPage += 1;
+    renderLiveProgressLogs();
+  });
+  tradesPrevBtn.addEventListener("click", () => {
+    if (currentTradesPage <= 1) {
+      return;
+    }
+    currentTradesPage -= 1;
+    renderTradesPage();
+  });
+  tradesNextBtn.addEventListener("click", () => {
+    currentTradesPage += 1;
+    renderTradesPage();
+  });
+  logsPrevBtn.addEventListener("click", () => {
+    if (currentLogsPage <= 1) {
+      return;
+    }
+    currentLogsPage -= 1;
+    renderLogsPage();
+  });
+  logsNextBtn.addEventListener("click", () => {
+    currentLogsPage += 1;
+    renderLogsPage();
   });
 
   runForm.addEventListener("submit", async (event) => {
@@ -1569,13 +1644,6 @@ function initDom() {
         setStatusCard(runResult, String(error), "error");
       }
       return;
-    }
-    if (target.dataset.events) {
-      try {
-        await showEvents(target.dataset.events);
-      } catch (error) {
-        setStatusCard(runResult, String(error), "error");
-      }
     }
   });
 

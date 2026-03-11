@@ -85,6 +85,11 @@
           </div>
           <div id="liveProgressStats" class="live-progress-stats"></div>
           <div id="liveProgressLogs" class="timeline timeline-compact"></div>
+          <div class="list-pagination">
+            <button id="liveLogsPrevBtn" type="button" class="button-secondary button-small">上一页</button>
+            <span id="liveLogsPageInfo" class="card-caption">第 1 / 1 页</span>
+            <button id="liveLogsNextBtn" type="button" class="button-secondary button-small">下一页</button>
+          </div>
         </section>
         <div id="backfillAction" class="section-heading" hidden>
           <div>
@@ -174,14 +179,6 @@
                 </section>
               </div>
 
-              <section class="report-card">
-                <div class="card-title-row">
-                  <h3>事件时间线</h3>
-                  <span id="eventsCount" class="card-caption"></span>
-                </div>
-                <div id="eventsTimeline" class="timeline"></div>
-              </section>
-
               <section id="tradesSection" class="report-card" hidden>
                 <div class="card-title-row">
                   <h3>Trade List</h3>
@@ -206,6 +203,11 @@
                     <tbody id="tradesTableBody"></tbody>
                   </table>
                 </div>
+                <div class="list-pagination">
+                  <button id="tradesPrevBtn" type="button" class="button-secondary button-small">上一页</button>
+                  <span id="tradesPageInfo" class="card-caption">第 1 / 1 页</span>
+                  <button id="tradesNextBtn" type="button" class="button-secondary button-small">下一页</button>
+                </div>
               </section>
 
               <section class="report-card">
@@ -214,6 +216,11 @@
                   <span class="card-caption">仅显示最近 7 天</span>
                 </div>
                 <div id="logsTimeline" class="timeline"></div>
+                <div class="list-pagination">
+                  <button id="logsPrevBtn" type="button" class="button-secondary button-small">上一页</button>
+                  <span id="logsPageInfo" class="card-caption">第 1 / 1 页</span>
+                  <button id="logsNextBtn" type="button" class="button-secondary button-small">下一页</button>
+                </div>
               </section>
             </div>
           </section>
