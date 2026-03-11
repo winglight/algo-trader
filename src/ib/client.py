@@ -2299,7 +2299,7 @@ class IBAsyncClient:
             try:
                 # For async functions, we can call them directly since we're already in an async context
                 return await func(ib)
-            except (ConnectionError, asyncio.TimeoutError) as exc:
+            except ConnectionError as exc:
                 last_exc = exc
                 LOGGER.warning(
                     "IB async call failed; scheduling reconnect (attempt %s, error=%s)",
@@ -2307,6 +2307,25 @@ class IBAsyncClient:
                     type(exc).__name__,
                 )
                 reason = f"async_call_failure:{getattr(func, '__name__', 'async_call')}"
+                await self._schedule_reconnect(reason=reason)
+            except asyncio.TimeoutError as exc:
+                last_exc = exc
+                connected = False
+                with suppress(Exception):
+                    connected = bool(self._connected.is_set() and ib.isConnected())
+                if connected:
+                    LOGGER.warning(
+                        "IB async call timed out while connection is still healthy; not reconnecting (attempt %s, call=%s)",
+                        attempt + 1,
+                        getattr(func, "__name__", "async_call"),
+                    )
+                    raise
+                LOGGER.warning(
+                    "IB async call timed out with disconnected client; scheduling reconnect (attempt %s, call=%s)",
+                    attempt + 1,
+                    getattr(func, "__name__", "async_call"),
+                )
+                reason = f"async_call_timeout:{getattr(func, '__name__', 'async_call')}"
                 await self._schedule_reconnect(reason=reason)
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
