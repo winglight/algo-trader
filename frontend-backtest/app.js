@@ -163,6 +163,7 @@ function formatDateTime(value) {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
   }).format(date);
 }
 
@@ -326,19 +327,22 @@ function renderLiveProgress(payload) {
             const context = item.context || {};
             const detailParts = [];
             if (context.symbol) {
-              detailParts.push(`Symbol: ${context.symbol}`);
+              detailParts.push(`symbol: ${context.symbol}`);
             }
             if (context.side) {
-              detailParts.push(`方向: ${String(context.side).toUpperCase()}`);
+              detailParts.push(`side: ${String(context.side).toUpperCase()}`);
             }
-            if (context.quantity != null) {
-              detailParts.push(`数量: ${formatInteger(context.quantity)}`);
+            if (context.amount != null || context.quantity != null) {
+              detailParts.push(`amount: ${formatNumber(context.amount ?? context.quantity, 2)}`);
             }
-            if (context.avg_fill_price != null) {
-              detailParts.push(`价格: ${formatMoney(context.avg_fill_price)}`);
+            if (context.price != null || context.avg_fill_price != null) {
+              detailParts.push(`price: ${formatNumber(context.price ?? context.avg_fill_price, 2)}`);
             }
-            if (context.current_position != null) {
-              detailParts.push(`当前仓位: ${formatInteger(context.current_position)}`);
+            detailParts.push(
+              `executed_at: ${context.executed_at ? formatDateTime(context.executed_at) : "missing"}`
+            );
+            if (context.position != null || context.current_position != null) {
+              detailParts.push(`position: ${formatNumber(context.position ?? context.current_position, 2)}`);
             }
             return `
         <article class="timeline-item">

@@ -3114,14 +3114,21 @@ class CandleSubscriptionStrategy(BaseStrategy):
             )
             self._record_closed_candle_summary(interval_hint, end_ts)
             # Snapshot payloads are historical catch-up bars emitted after (re)subscription.
-            # Keep indicators up to date, but suppress order generation during replay.
+            # Keep indicators up to date, but only suppress order generation for stale replay bars.
             previous_replay_state = bool(getattr(self, "_history_replay_in_progress", False))
-            if is_snapshot_candidate:
+            treat_snapshot_as_replay = bool(
+                is_snapshot_candidate
+                and self._should_treat_snapshot_as_history_replay(
+                    end_ts=end_ts,
+                    interval_hint=interval_hint,
+                )
+            )
+            if treat_snapshot_as_replay:
                 self._history_replay_in_progress = True
             try:
                 await self._invoke_candle_handlers(normalised)
             finally:
-                if is_snapshot_candidate:
+                if treat_snapshot_as_replay:
                     self._history_replay_in_progress = previous_replay_state
 
     # ------------------------------------------------------------------
@@ -3196,6 +3203,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
         """Return optional aggregation log details for a closed unified candle."""
 
         return None
+
+    # ------------------------------------------------------------------
+    def _should_treat_snapshot_as_history_replay(
+        self,
+        *,
+        end_ts: datetime,
+        interval_hint: str,
+    ) -> bool:
+        """Only stale catch-up snapshot bars should suppress order generation."""
+
+        if end_ts.tzinfo is None:
+            normalized_end = end_ts.replace(tzinfo=timezone.utc)
+        else:
+            normalized_end = end_ts.astimezone(timezone.utc)
+        interval_seconds = _interval_seconds(interval_hint)
+        if interval_seconds is None:
+            try:
+                interval_seconds = int(_interval_to_delta(interval_hint).total_seconds())
+            except ValueError:
+                interval_seconds = int(self._interval_delta.total_seconds())
+        allowed_lag = max(float(interval_seconds) * 2.0, 300.0)
+        now = datetime.now(timezone.utc)
+        return now - normalized_end > timedelta(seconds=allowed_lag)
 
     # ------------------------------------------------------------------
     async def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
@@ -3370,7 +3400,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         # Use _resolve_position_state which is standard in StrategyTemplate
         current_pos, _ = self._resolve_position_state()
         if abs(current_pos) > 1e-9:
-            forbid_pyramiding = bool(getattr(self, "forbid_pyramiding", False))
+            allow_pyramiding = bool(getattr(self, "allow_pyramiding", True))
+            forbid_pyramiding = bool(getattr(self, "forbid_pyramiding", False)) or not allow_pyramiding
             if forbid_pyramiding:
                 side_upper = str(side or "").strip().upper()
                 same_direction = (current_pos > 0 and side_upper == "BUY") or (

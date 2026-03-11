@@ -14,6 +14,18 @@ class _Facade:
         return True
 
 
+class _SignalOnCandleStrategy(CandleSubscriptionStrategy):
+    async def on_candle(self, candle):  # noqa: ANN001
+        self.queue_order(
+            {
+                "side": "BUY",
+                "quantity": 1,
+                "symbol": self.symbol,
+                "metadata": {"interval_end": candle["end"].isoformat()},
+            }
+        )
+
+
 @pytest.mark.asyncio
 async def test_check_bar_stream_health_skips_heavy_recovery_when_stream_active() -> None:
     strategy = CandleSubscriptionStrategy(name="CandleGuard", symbol="NQ", interval="1m")
@@ -104,3 +116,64 @@ async def test_unified_startup_backfill_prefers_cached_history_over_forced_ib() 
 
     assert force_ib_flags
     assert all(flag is False for flag in force_ib_flags)
+
+
+@pytest.mark.asyncio
+async def test_recent_snapshot_bar_allows_order_queue() -> None:
+    strategy = _SignalOnCandleStrategy(name="SnapshotRecent", symbol="MNQ", interval="1m")
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    end = now - timedelta(minutes=1)
+    start = end - timedelta(minutes=1)
+
+    await strategy._handle_runner_bar_payload(
+        {
+            "bar": {
+                "symbol": "MNQ",
+                "interval": "1m",
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.5,
+                "volume": 10.0,
+                "is_closed": True,
+                "is_snapshot": True,
+            },
+            "is_snapshot": True,
+        }
+    )
+
+    orders = await strategy.generate_orders()
+    assert len(orders) == 1
+    assert orders[0]["side"] == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_stale_snapshot_bar_still_suppresses_order_queue() -> None:
+    strategy = _SignalOnCandleStrategy(name="SnapshotStale", symbol="MNQ", interval="1m")
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    end = now - timedelta(minutes=15)
+    start = end - timedelta(minutes=1)
+
+    await strategy._handle_runner_bar_payload(
+        {
+            "bar": {
+                "symbol": "MNQ",
+                "interval": "1m",
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.5,
+                "volume": 10.0,
+                "is_closed": True,
+                "is_snapshot": True,
+            },
+            "is_snapshot": True,
+        }
+    )
+
+    orders = await strategy.generate_orders()
+    assert orders == []

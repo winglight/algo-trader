@@ -73,7 +73,15 @@ _RISK_LOG_HANDLER_LOCK = Lock()
 
 def resolve_strategy_risk_log_path() -> Path:
     base_directory = os.environ.get("LOG_DIRECTORY") or os.environ.get("LOG_DIR") or "logs"
-    return Path(base_directory) / _RISK_LOG_MODULE / f"{_RISK_LOG_MODULE}.log"
+    path = Path(base_directory) / _RISK_LOG_MODULE / f"{_RISK_LOG_MODULE}.log"
+    if not path.is_absolute():
+        root = Path(__file__).resolve().parents[2]
+        path = root / path
+    return path
+
+
+def _canonical_log_path(path: Path | str) -> Path:
+    return Path(path).expanduser().resolve(strict=False)
 
 
 def _coerce_retention_days(raw: str | None, default: int = 7) -> int:
@@ -90,16 +98,23 @@ def _ensure_risk_logger() -> logging.Logger:
     logger = logging.getLogger(_RISK_LOGGER_NAME)
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    log_path = resolve_strategy_risk_log_path()
+    log_path = _canonical_log_path(resolve_strategy_risk_log_path())
     log_path.parent.mkdir(parents=True, exist_ok=True)
     rotation = os.environ.get("LOG_ROTATION") or "midnight"
     retention_days = _coerce_retention_days(os.environ.get("LOG_RETENTION_DAYS"), default=7)
 
     with _RISK_LOG_HANDLER_LOCK:
-        for handler in logger.handlers:
+        matching_handlers: list[logging.Handler] = []
+        for handler in list(logger.handlers):
             filename = getattr(handler, "baseFilename", None)
-            if filename and Path(str(filename)) == log_path:
-                return logger
+            if filename and _canonical_log_path(filename) == log_path:
+                matching_handlers.append(handler)
+        if matching_handlers:
+            for redundant in matching_handlers[1:]:
+                logger.removeHandler(redundant)
+                with suppress(Exception):
+                    redundant.close()
+            return logger
         handler = TimedRotatingFileHandler(
             log_path,
             when=rotation,
@@ -1102,11 +1117,6 @@ class StrategyOrderExecutor:
         notes = order.get("notes") or _get_metadata_value(order, "notes")
         if isinstance(notes, str) and "strategy_exit" in notes:
             return True
-        if position_available:
-            if current_position > self._exit_position_epsilon and submission.side == OrderSide.SELL:
-                return True
-            if current_position < -self._exit_position_epsilon and submission.side == OrderSide.BUY:
-                return True
         return False
 
     def _exit_cooldown_key(self, strategy_id: StrategyIdentifier | None, symbol: str) -> str:
