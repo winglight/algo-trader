@@ -2005,6 +2005,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self.logger.exception("Failed to record stop levels telemetry")
 
     def _determine_quantity(self, price: float, stop_loss_price: float | None = None) -> int:
+        forced_quantity = getattr(self, "_force_trade_quantity", None)
+        if forced_quantity is not None:
+            try:
+                return max(1, int(forced_quantity))
+            except (TypeError, ValueError):
+                pass
         # Try risk-based sizing first if configured
         risk_amount = None
         max_quantity = 10

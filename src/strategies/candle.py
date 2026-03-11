@@ -1610,7 +1610,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 extra["block_message"] = message
             if details:
                 extra["block_details"] = dict(details)
-            log_method = self.logger.info if code == "history_replay" else self.logger.warning
+            is_backtest = str(getattr(self, "runtime_mode", "") or "").strip().lower() == "backtest"
+            log_method = self.logger.info if code == "history_replay" or is_backtest else self.logger.warning
             log_method(
                 "Order blocked for strategy %s (%s)", self.name, code, extra=extra
             )
@@ -3224,7 +3225,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
             except ValueError:
                 interval_seconds = int(self._interval_delta.total_seconds())
         allowed_lag = max(float(interval_seconds) * 2.0, 300.0)
-        now = datetime.now(timezone.utc)
+        try:
+            now = datetime.fromtimestamp(self._wall_clock_now(), tz=timezone.utc)
+        except Exception:
+            now = datetime.now(timezone.utc)
         return now - normalized_end > timedelta(seconds=allowed_lag)
 
     # ------------------------------------------------------------------
@@ -3247,7 +3251,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if end is not None:
             if end.tzinfo is None:
                 end = end.replace(tzinfo=timezone.utc)
-            now = datetime.now(timezone.utc)
+            try:
+                now = datetime.fromtimestamp(self._wall_clock_now(), tz=timezone.utc)
+            except Exception:
+                now = datetime.now(timezone.utc)
             interval_seconds = _interval_seconds(interval)
             if interval_seconds is None:
                 interval_seconds = int(self._interval_delta.total_seconds())

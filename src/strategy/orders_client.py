@@ -165,6 +165,14 @@ def _should_emit_strategy_risk_log(
     return True
 
 
+def _is_backtest_strategy(strategy: BaseStrategy) -> bool:
+    runtime_mode = str(getattr(strategy, "runtime_mode", "") or "").strip().lower()
+    if runtime_mode == "backtest":
+        return True
+    name = str(getattr(strategy, "name", "") or "")
+    return name.startswith("bt_")
+
+
 class OrdersClientError(RuntimeError):
     """Base exception raised for downstream orders client failures."""
 
@@ -681,70 +689,68 @@ class StrategyOrderExecutor:
             )
             runtime_mode = str(getattr(strategy, "runtime_mode", "") or "").strip().lower()
             if close_position_flag:
-                if runtime_mode == "backtest":
-                    close_position_flag = False
-                else:
-                    if self._exit_intent_recorder is None:
-                        reason = "risk_exit_intent_unavailable"
-                        self.logger.warning(
-                            "Exit order rejected because risk exit intent recorder is unavailable",
-                            extra={
-                                "event": "strategy.exit_intent.unavailable",
-                                "strategy": strategy.name,
-                                "symbol": submission.symbol,
-                                "side": submission.side.value,
-                                "quantity": submission.quantity,
-                            },
-                        )
-                        await self._record_execution_result(
-                            strategy,
-                            order=order,
-                            submission=submission,
-                            status="rejected",
-                            reason=reason,
-                        )
-                        await self._record_news_trade_execution(
-                            order,
-                            status="rejected",
-                            order_id=None,
-                            reason=reason,
-                        )
-                        continue
-                    delegated = await self._delegate_exit_intent(
+                if self._exit_intent_recorder is None:
+                    reason = "risk_exit_intent_unavailable"
+                    self.logger.warning(
+                        "Exit order rejected because risk exit intent recorder is unavailable",
+                        extra={
+                            "event": "strategy.exit_intent.unavailable",
+                            "strategy": strategy.name,
+                            "symbol": submission.symbol,
+                            "side": submission.side.value,
+                            "quantity": submission.quantity,
+                            "runtime_mode": runtime_mode,
+                        },
+                    )
+                    await self._record_execution_result(
                         strategy,
                         order=order,
                         submission=submission,
+                        status="rejected",
+                        reason=reason,
                     )
-                    if delegated:
-                        await self._record_execution_result(
-                            strategy,
-                            order=order,
-                            submission=submission,
-                            status="delegated",
-                            reason="risk_exit_intent",
-                        )
-                        await self._record_news_trade_execution(
-                            order,
-                            status="delegated",
-                            order_id=None,
-                            reason="risk_exit_intent",
-                        )
-                    else:
-                        reason = "risk_exit_intent_delegate_failed"
-                        await self._record_execution_result(
-                            strategy,
-                            order=order,
-                            submission=submission,
-                            status="rejected",
-                            reason=reason,
-                        )
-                        await self._record_news_trade_execution(
-                            order,
-                            status="rejected",
-                            order_id=None,
-                            reason=reason,
-                        )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="rejected",
+                        order_id=None,
+                        reason=reason,
+                    )
                     continue
+                delegated = await self._delegate_exit_intent(
+                    strategy,
+                    order=order,
+                    submission=submission,
+                )
+                if delegated:
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="delegated",
+                        reason="risk_exit_intent",
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="delegated",
+                        order_id=None,
+                        reason="risk_exit_intent",
+                    )
+                else:
+                    reason = "risk_exit_intent_delegate_failed"
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="rejected",
+                        reason=reason,
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="rejected",
+                        order_id=None,
+                        reason=reason,
+                    )
+                continue
 
             # Ensure strategy-origin notes are informative for UI rendering
             try:
@@ -777,12 +783,16 @@ class StrategyOrderExecutor:
                 await self._record_feedback_signal(strategy, submission, order, response)
             except OrdersClientError as exc:
                 expected_rejection = _is_expected_order_rejection(exc)
+                reason_text = _resolve_orders_error_reason(exc) or str(exc)
+                if not expected_rejection and _is_backtest_strategy(strategy):
+                    reason_hint = reason_text.lower()
+                    if "exceeds limit" in reason_hint or "projected position" in reason_hint:
+                        expected_rejection = True
                 submit_event = (
                     "strategy.order.submit_rejected"
                     if expected_rejection
                     else "strategy.order.submit_failed"
                 )
-                reason_text = _resolve_orders_error_reason(exc) or str(exc)
                 log_extra = {
                     "event": submit_event,
                     "strategy": strategy.name,
@@ -1347,11 +1357,12 @@ class StrategyOrderExecutor:
                         )
                         continue
                     if _is_less_conservative_than_risk_state(snapshot_position):
-                        self.logger.warning(
-                            "Ignoring account snapshot position for %s on %s because it underestimates open exposure",
-                            strategy_name or strategy_key,
-                            candidate_symbol,
-                        )
+                        if not _is_backtest_strategy(strategy):
+                            self.logger.warning(
+                                "Ignoring account snapshot position for %s on %s because it underestimates open exposure",
+                                strategy_name or strategy_key,
+                                candidate_symbol,
+                            )
                         continue
                     current_position = snapshot_position
                     position_source = "account_snapshot"

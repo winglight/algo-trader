@@ -1,7 +1,5 @@
 # syntax=docker/dockerfile:1
-
-ARG BASE_IMAGE=algo-trader/base:latest
-FROM ${BASE_IMAGE} AS runtime
+FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
 

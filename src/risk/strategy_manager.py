@@ -91,6 +91,7 @@ class StrategyRiskConfig:
     max_trade_quantity: float | None = None
     max_unrealized_loss: float | None = None
     allow_add_ons: bool = True
+    suppress_unset_loss_warning: bool = False
     stop_timeout: float | None = None  # maximum loss duration in seconds before forcing a stop
     stop_reason: str = "scheduled_stop_timeout"
     schedule: StrategySchedule | None = None
@@ -985,19 +986,23 @@ class StrategyRiskManager:
                     self._reset_loss_state(state)
             else:
                 if abs(state.net_position) >= 1e-9 and not state.loss_threshold_unset_warned:
+                    is_backtest_strategy = (
+                        str(key or "").startswith("bt_") or bool(config.suppress_unset_loss_warning)
+                    )
                     try:
-                        _LOGGER.warning(
-                            "Protective loss stop disabled: threshold unset",
-                            extra={
-                                "event": "strategy.risk.loss_threshold_unset",
-                                "payload": {
-                                    "strategy_id": key,
-                                    "symbol": symbol,
-                                    "net_position": state.net_position,
-                                    "unrealized_pnl": state.unrealized_pnl,
+                        if not is_backtest_strategy:
+                            _LOGGER.warning(
+                                "Protective loss stop disabled: threshold unset",
+                                extra={
+                                    "event": "strategy.risk.loss_threshold_unset",
+                                    "payload": {
+                                        "strategy_id": key,
+                                        "symbol": symbol,
+                                        "net_position": state.net_position,
+                                        "unrealized_pnl": state.unrealized_pnl,
+                                    },
                                 },
-                            },
-                        )
+                            )
                     except Exception:
                         pass
                     state.loss_threshold_unset_warned = True

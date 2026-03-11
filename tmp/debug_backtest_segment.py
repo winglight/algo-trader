@@ -25,10 +25,10 @@ async def main() -> None:
             "symbols": ["MNQ"],
             "timeframe": "5m",
             "start_time": "2023-12-31T16:00:00Z",
-            "end_time": "2025-12-31T16:00:00Z",
-            "exit_profile": "fixed",
+            "end_time": "2024-01-15T16:00:00Z",
+            "exit_profile": "atr",
             "use_precomputed": True,
-            "parameters": {"rr_ratio": 2, "risk_amount": 40},
+            "parameters": {"atr_period": 14, "atr_mult": 2, "default_quantity": 1, "allow_add_ons": True},
         }
     )
     session = await repo._build_playback_session(
@@ -47,16 +47,16 @@ async def main() -> None:
         for row in rows
         if datetime(2024, 1, 4, 8, 50, tzinfo=timezone.utc)
         <= row["end"]
-        <= datetime(2024, 1, 4, 13, 45, tzinfo=timezone.utc)
+        <= datetime(2024, 1, 15, 16, 0, tzinfo=timezone.utc)
     ]
     print("subset", len(subset))
 
     checkpoints = {
         "2024-01-04T08:55:00+00:00",
         "2024-01-04T09:00:00+00:00",
-        "2024-01-04T13:35:00+00:00",
-        "2024-01-04T13:40:00+00:00",
-        "2024-01-04T13:45:00+00:00",
+        "2024-01-10T14:00:00+00:00",
+        "2024-01-12T14:00:00+00:00",
+        "2024-01-15T15:55:00+00:00",
     }
 
     for row in subset:

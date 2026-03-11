@@ -161,6 +161,30 @@ def _fallback_strategies() -> list[BacktestStrategyOption]:
 
 
 def _exit_profiles() -> list[BacktestExitProfile]:
+    max_position_param = BacktestExitProfileParameter(
+        name="max_position",
+        label="Max Position",
+        type="number",
+        default_value=None,
+        min=0.0,
+        max=100000.0,
+        step=1.0,
+    )
+    allow_add_ons_param = BacktestExitProfileParameter(
+        name="allow_add_ons",
+        label="Allow Add-ons",
+        type="boolean",
+        default_value=True,
+    )
+    trade_quantity_param = BacktestExitProfileParameter(
+        name="trade_quantity",
+        label="Trade Quantity",
+        type="number",
+        default_value=1,
+        min=1.0,
+        max=100000.0,
+        step=1.0,
+    )
     return [
         BacktestExitProfile(
             id="fixed",
@@ -185,6 +209,9 @@ def _exit_profiles() -> list[BacktestExitProfile]:
                     max=100000.0,
                     step=1.0,
                 ),
+                max_position_param.model_copy(deep=True),
+                allow_add_ons_param.model_copy(deep=True),
+                trade_quantity_param.model_copy(deep=True),
             ],
         ),
         BacktestExitProfile(
@@ -210,6 +237,9 @@ def _exit_profiles() -> list[BacktestExitProfile]:
                     max=10.0,
                     step=0.1,
                 ),
+                max_position_param.model_copy(deep=True),
+                allow_add_ons_param.model_copy(deep=True),
+                trade_quantity_param.model_copy(deep=True),
             ],
         ),
         BacktestExitProfile(
@@ -235,6 +265,9 @@ def _exit_profiles() -> list[BacktestExitProfile]:
                     max=10.0,
                     step=0.1,
                 ),
+                max_position_param.model_copy(deep=True),
+                allow_add_ons_param.model_copy(deep=True),
+                trade_quantity_param.model_copy(deep=True),
             ],
         ),
     ]
