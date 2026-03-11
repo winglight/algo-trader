@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -16,6 +18,8 @@ APP_VERSION = "0.1.0"
 
 def create_app() -> FastAPI:
     settings = load_settings()
+    logging.getLogger("src.risk.strategy_manager").setLevel(logging.ERROR)
+    logging.getLogger("src.strategy.runner").setLevel(logging.ERROR)
 
     app = FastAPI(
         title=APP_TITLE,

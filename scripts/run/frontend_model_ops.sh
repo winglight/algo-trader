@@ -30,7 +30,7 @@ frontend_dir="${project_root}/frontend-model-ops"
 run_install() {
   ensure_npm
   cd "$frontend_dir"
-  if [ -d node_modules ]; then
+  if [ -x node_modules/.bin/vite ] && [ -x node_modules/.bin/tsc ]; then
     return
   fi
 

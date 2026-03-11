@@ -1206,6 +1206,9 @@ class _SubscriptionHandle:
     last_dom_monotonic: float = 0.0
     last_ticker_monotonic: float = 0.0
     started_at: float | None = field(default=None, init=False, repr=False)
+    bar_started_at: float | None = field(default=None, init=False, repr=False)
+    dom_started_at: float | None = field(default=None, init=False, repr=False)
+    ticker_started_at: float | None = field(default=None, init=False, repr=False)
     bar_request_id: int | None = field(default=None, init=False, repr=False)
     dom_request_id: int | None = field(default=None, init=False, repr=False)
     ticker_request_id: int | None = field(default=None, init=False, repr=False)
@@ -1230,20 +1233,49 @@ class _SubscriptionHandle:
         self.config.contract = contract
         return contract
 
+    def _mark_stream_started(self, stream: str) -> None:
+        now = monotonic()
+        if stream == "bars":
+            self.bar_started_at = now
+        elif stream == "dom":
+            self.dom_started_at = now
+        elif stream == "ticker":
+            self.ticker_started_at = now
+
+    def _mark_stream_stopped(self, stream: str) -> None:
+        if stream == "bars":
+            self.bar_started_at = None
+        elif stream == "dom":
+            self.dom_started_at = None
+        elif stream == "ticker":
+            self.ticker_started_at = None
+
+    def stream_started_at(self, stream: str) -> float | None:
+        if stream == "bars":
+            return self.bar_started_at
+        if stream == "dom":
+            return self.dom_started_at
+        if stream == "ticker":
+            return self.ticker_started_at
+        return self.started_at
+
     def ensure_bar_stream_started(self) -> None:
         if self.config.enable_bars and self.bar_task is None:
+            self._mark_stream_started("bars")
             self.bar_task = asyncio.create_task(
                 self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
             )
 
     def ensure_dom_stream_started(self) -> None:
         if self.config.enable_dom and self.dom_task is None:
+            self._mark_stream_started("dom")
             self.dom_task = asyncio.create_task(
                 self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
             )
 
     def ensure_ticker_stream_started(self) -> None:
         if self.config.enable_ticker and self.ticker_task is None:
+            self._mark_stream_started("ticker")
             self.ticker_task = asyncio.create_task(
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
             )
@@ -1256,6 +1288,7 @@ class _SubscriptionHandle:
         with suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await asyncio.wait_for(task, timeout=5.0)
         self.bar_task = None
+        self._mark_stream_stopped("bars")
 
     async def stop_dom_stream(self) -> None:
         task = self.dom_task
@@ -1265,6 +1298,7 @@ class _SubscriptionHandle:
         with suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await asyncio.wait_for(task, timeout=5.0)
         self.dom_task = None
+        self._mark_stream_stopped("dom")
 
     async def stop_ticker_stream(self) -> None:
         task = self.ticker_task
@@ -1274,6 +1308,7 @@ class _SubscriptionHandle:
         with suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await asyncio.wait_for(task, timeout=5.0)
         self.ticker_task = None
+        self._mark_stream_stopped("ticker")
 
     async def start(self) -> None:
         self.started_at = monotonic()
@@ -1287,14 +1322,17 @@ class _SubscriptionHandle:
             },
         )
         if self.config.enable_bars:
+            self._mark_stream_started("bars")
             self.bar_task = asyncio.create_task(
                 self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
             )
         if self.config.enable_dom:
+            self._mark_stream_started("dom")
             self.dom_task = asyncio.create_task(
                 self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
             )
         if self.config.enable_ticker:
+            self._mark_stream_started("ticker")
             self.ticker_task = asyncio.create_task(
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
             )
@@ -1327,124 +1365,132 @@ class _SubscriptionHandle:
             log_payload["duration_seconds"] = round(duration, 6)
         LOGGER.info(event_name, extra=log_payload)
         self.started_at = None
+        self.bar_started_at = None
+        self.dom_started_at = None
+        self.ticker_started_at = None
 
     async def _run_bar_stream(self) -> None:
         competing_session_failures = 0
-        while True:
-            self.bar_request_id = None
-            try:
-                client = await self.service._ensure_ib_client()
-                if client is None:
-                    if self.service.settings.allow_degraded_mode:
-                        LOGGER.warning(
-                            "IB client unavailable, bar stream disabled for %s in degraded mode",
-                            self.config.subscription_id
+        try:
+            while True:
+                self.bar_request_id = None
+                try:
+                    client = await self.service._ensure_ib_client()
+                    if client is None:
+                        if self.service.settings.allow_degraded_mode:
+                            LOGGER.warning(
+                                "IB client unavailable, bar stream disabled for %s in degraded mode",
+                                self.config.subscription_id
+                            )
+                            # In degraded mode, we'll just wait and retry periodically
+                            await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                            continue
+                        else:
+                            raise MarketDataServiceError(
+                                f"IB client unavailable for bar stream {self.config.subscription_id}"
+                            )
+
+                    contract = await self.ensure_contract()
+                    await asyncio.sleep(random.uniform(0.25, 0.5))
+                    historical_semaphore = getattr(self.service, "_historical_semaphore", None)
+                    async with _optional_semaphore(historical_semaphore):
+                        stream = await _resolve_async_iterator(
+                            client.stream_historical_bars(
+                                contract,
+                                end_datetime="",
+                                duration=self.config.resolved_bar_duration(self.service.settings),
+                                bar_size=self.config.resolved_bar_size(self.service.settings),
+                                what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
+                                use_rth=self.config.resolved_bar_use_rth(self.service.settings),
+                                keep_up_to_date=self.config.keep_up_to_date,
+                                emit_history=False,
+                            )
                         )
-                        # In degraded mode, we'll just wait and retry periodically
-                        await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                    async with aclosing(stream) as stream:
+                        self.bar_request_id = getattr(stream, "req_id", None)
+                        try:
+                            async for bar in stream:
+                                await self.service._handle_bar_update(self, bar)
+                                competing_session_failures = 0
+                        finally:
+                            self.bar_request_id = None
+                except asyncio.CancelledError:
+                    raise
+                except MarketDataServiceError as exc:
+                    LOGGER.error(
+                        "Bar stream provisioning failed for %s: %s",
+                        self.config.subscription_id,
+                        exc,
+                    )
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(
+                        max(0.5, self.config.restart_delay(self.service.settings))
+                    )
+                    continue
+                except IBMarketDataError as exc:
+                    error_text = str(exc)
+                    default_delay = max(0.1, self.config.restart_delay(self.service.settings))
+                    if _is_bar_stream_reset_error(error_text):
+                        LOGGER.warning(
+                            "Bar stream reset for %s: %s",
+                            self.config.subscription_id,
+                            error_text,
+                        )
+                        competing_session_failures = 0
+                    elif _is_competing_live_session_error(error_text):
+                        competing_session_failures += 1
+                        delay = _competing_session_backoff_seconds(
+                            failures=competing_session_failures,
+                            default_delay=default_delay,
+                        )
+                        LOGGER.error(
+                            "Bar stream blocked by competing live IB session for %s (attempt=%s, retry_in=%.1fs): %s",
+                            self.config.subscription_id,
+                            competing_session_failures,
+                            delay,
+                            error_text,
+                        )
+                        if not self.config.should_auto_restart(self.service.settings):
+                            break
+                        await asyncio.sleep(delay)
+                        continue
+                    elif _is_ib_gateway_host_resolution_error(error_text):
+                        competing_session_failures = 0
+                        delay = max(5.0, default_delay)
+                        LOGGER.error(
+                            "Bar stream failed due to IB gateway host resolution for %s (retry_in=%.1fs): %s",
+                            self.config.subscription_id,
+                            delay,
+                            error_text,
+                        )
+                        if not self.config.should_auto_restart(self.service.settings):
+                            break
+                        await asyncio.sleep(delay)
                         continue
                     else:
-                        raise MarketDataServiceError(
-                            f"IB client unavailable for bar stream {self.config.subscription_id}"
+                        competing_session_failures = 0
+                        LOGGER.exception(
+                            "Bar stream failed for %s", self.config.subscription_id
                         )
-                
-                contract = await self.ensure_contract()
-                await asyncio.sleep(random.uniform(0.25, 0.5))
-                historical_semaphore = getattr(self.service, "_historical_semaphore", None)
-                async with _optional_semaphore(historical_semaphore):
-                    stream = await _resolve_async_iterator(
-                        client.stream_historical_bars(
-                            contract,
-                            end_datetime="",
-                            duration=self.config.resolved_bar_duration(self.service.settings),
-                            bar_size=self.config.resolved_bar_size(self.service.settings),
-                            what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
-                            use_rth=self.config.resolved_bar_use_rth(self.service.settings),
-                            keep_up_to_date=self.config.keep_up_to_date,
-                            emit_history=False,
-                        )
-                    )
-                async with aclosing(stream) as stream:
-                    self.bar_request_id = getattr(stream, "req_id", None)
-                    try:
-                        async for bar in stream:
-                            await self.service._handle_bar_update(self, bar)
-                            competing_session_failures = 0
-                    finally:
-                        self.bar_request_id = None
-            except asyncio.CancelledError:
-                raise
-            except MarketDataServiceError as exc:
-                LOGGER.error(
-                    "Bar stream provisioning failed for %s: %s",
-                    self.config.subscription_id,
-                    exc,
-                )
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(
-                    max(0.5, self.config.restart_delay(self.service.settings))
-                )
-                continue
-            except IBMarketDataError as exc:
-                error_text = str(exc)
-                default_delay = max(0.1, self.config.restart_delay(self.service.settings))
-                if _is_bar_stream_reset_error(error_text):
-                    LOGGER.warning(
-                        "Bar stream reset for %s: %s",
-                        self.config.subscription_id,
-                        error_text,
-                    )
-                    competing_session_failures = 0
-                elif _is_competing_live_session_error(error_text):
-                    competing_session_failures += 1
-                    delay = _competing_session_backoff_seconds(
-                        failures=competing_session_failures,
-                        default_delay=default_delay,
-                    )
-                    LOGGER.error(
-                        "Bar stream blocked by competing live IB session for %s (attempt=%s, retry_in=%.1fs): %s",
-                        self.config.subscription_id,
-                        competing_session_failures,
-                        delay,
-                        error_text,
-                    )
                     if not self.config.should_auto_restart(self.service.settings):
                         break
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(default_delay)
                     continue
-                elif _is_ib_gateway_host_resolution_error(error_text):
-                    competing_session_failures = 0
-                    delay = max(5.0, default_delay)
-                    LOGGER.error(
-                        "Bar stream failed due to IB gateway host resolution for %s (retry_in=%.1fs): %s",
-                        self.config.subscription_id,
-                        delay,
-                        error_text,
-                    )
+                except Exception:
+                    LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)
                     if not self.config.should_auto_restart(self.service.settings):
                         break
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
                     continue
                 else:
-                    competing_session_failures = 0
-                    LOGGER.exception(
-                        "Bar stream failed for %s", self.config.subscription_id
-                    )
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(default_delay)
-                continue
-            except Exception:
-                LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
-                continue
-            else:
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+        finally:
+            self.bar_request_id = None
+            self.bar_task = None
+            self._mark_stream_stopped("bars")
 
     async def _run_dom_stream(self) -> None:
         depth = self.config.depth_rows or self.service.settings.default_depth_rows
@@ -1620,97 +1666,103 @@ class _SubscriptionHandle:
                 gate.release()
             self.dom_request_id = None
             self.dom_task = None
+            self._mark_stream_stopped("dom")
 
     async def _run_price_stream(self) -> None:
         snapshot_flag = False
         had_data = False
-        while True:
-            self.ticker_request_id = None
-            try:
-                client = await self.service._ensure_ib_client()
-                if client is None:
-                    if self.service.settings.allow_degraded_mode:
-                        LOGGER.warning(
-                            "IB client unavailable, price stream disabled for %s in degraded mode",
-                            self.config.subscription_id
+        try:
+            while True:
+                self.ticker_request_id = None
+                try:
+                    client = await self.service._ensure_ib_client()
+                    if client is None:
+                        if self.service.settings.allow_degraded_mode:
+                            LOGGER.warning(
+                                "IB client unavailable, price stream disabled for %s in degraded mode",
+                                self.config.subscription_id
+                            )
+                            # In degraded mode, we'll just wait and retry periodically
+                            await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
+                            continue
+                        else:
+                            raise MarketDataServiceError(
+                                f"IB client unavailable for price stream {self.config.subscription_id}"
+                            )
+
+                    contract = await self.ensure_contract()
+                    async with aclosing(
+                        await _resolve_async_iterator(
+                            client.stream_real_time_price(contract, snapshot=snapshot_flag)
                         )
-                        # In degraded mode, we'll just wait and retry periodically
-                        await asyncio.sleep(max(5.0, self.config.restart_delay(self.service.settings)))
-                        continue
-                    else:
-                        raise MarketDataServiceError(
-                            f"IB client unavailable for price stream {self.config.subscription_id}"
-                        )
-                
-                contract = await self.ensure_contract()
-                async with aclosing(
-                    await _resolve_async_iterator(
-                        client.stream_real_time_price(contract, snapshot=snapshot_flag)
-                    )
-                ) as stream:
-                    self.ticker_request_id = getattr(stream, "req_id", None)
-                    try:
-                        async for tick in stream:
-                            had_data = True
-                            await self.service._handle_price_tick(self, tick)
-                    finally:
-                        self.ticker_request_id = None
-            except asyncio.CancelledError:
-                raise
-            except MarketDataServiceError as exc:
-                LOGGER.error(
-                    "Real-time price stream provisioning failed for %s: %s",
-                    self.config.subscription_id,
-                    exc,
-                )
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(
-                    max(0.5, self.config.restart_delay(self.service.settings))
-                )
-                continue
-            except Exception as exc:
-                LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
-                error_text = str(exc).lower()
-                
-                if "10182" in error_text or "disconnected" in error_text:
-                    LOGGER.warning(
-                        "Price stream disconnected for %s: %s; forcing contract re-qualification",
+                    ) as stream:
+                        self.ticker_request_id = getattr(stream, "req_id", None)
+                        try:
+                            async for tick in stream:
+                                had_data = True
+                                await self.service._handle_price_tick(self, tick)
+                        finally:
+                            self.ticker_request_id = None
+                except asyncio.CancelledError:
+                    raise
+                except MarketDataServiceError as exc:
+                    LOGGER.error(
+                        "Real-time price stream provisioning failed for %s: %s",
                         self.config.subscription_id,
-                        error_text,
+                        exc,
                     )
-                    self.contract = None
-                    self.config.contract = None
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
                     await asyncio.sleep(
-                        max(1.0, self.config.restart_delay(self.service.settings))
+                        max(0.5, self.config.restart_delay(self.service.settings))
                     )
                     continue
+                except Exception as exc:
+                    LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
+                    error_text = str(exc).lower()
 
-                if (
-                    not self.config.should_auto_restart(self.service.settings)
-                    or "qualify" in error_text or "conid" in error_text
-                ):
-                    break
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
-                continue
-            else:
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                
-                if not had_data:
-                    LOGGER.warning(
-                        "Price stream closed without data for %s; forcing contract re-qualification",
-                        self.config.subscription_id
-                    )
-                    self.contract = None
-                    self.config.contract = None
-                    await asyncio.sleep(
-                        max(1.0, self.config.restart_delay(self.service.settings))
-                    )
-                else:
+                    if "10182" in error_text or "disconnected" in error_text:
+                        LOGGER.warning(
+                            "Price stream disconnected for %s: %s; forcing contract re-qualification",
+                            self.config.subscription_id,
+                            error_text,
+                        )
+                        self.contract = None
+                        self.config.contract = None
+                        await asyncio.sleep(
+                            max(1.0, self.config.restart_delay(self.service.settings))
+                        )
+                        continue
+
+                    if (
+                        not self.config.should_auto_restart(self.service.settings)
+                        or "qualify" in error_text or "conid" in error_text
+                    ):
+                        break
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
                     await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+                    continue
+                else:
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+
+                    if not had_data:
+                        LOGGER.warning(
+                            "Price stream closed without data for %s; forcing contract re-qualification",
+                            self.config.subscription_id
+                        )
+                        self.contract = None
+                        self.config.contract = None
+                        await asyncio.sleep(
+                            max(1.0, self.config.restart_delay(self.service.settings))
+                        )
+                    else:
+                        await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+        finally:
+            self.ticker_request_id = None
+            self.ticker_task = None
+            self._mark_stream_stopped("ticker")
 
 
 class MarketDataService:
@@ -4690,6 +4742,8 @@ class MarketDataService:
             LOGGER.exception("IB health monitor encountered an unexpected error")
 
     async def _check_stream_activity(self, *, timeout_seconds: float) -> None:
+        if not await self._watchdog_can_restart_streams():
+            return
         cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
@@ -4721,12 +4775,23 @@ class MarketDataService:
                 last_push = push_snapshot.get(subscription_id, {}).get(stream)
                 stale = False
                 if last_push is None:
-                    if handle.started_at is not None:
-                        stale = (monotonic() - handle.started_at) > timeout_seconds
+                    stream_started_at = handle.stream_started_at(stream)
+                    if stream_started_at is not None:
+                        stale = (monotonic() - stream_started_at) > timeout_seconds
                 else:
                     stale = last_push < cutoff
                 if stale:
                     await self._restart_stream(handle, stream)
+
+    async def _watchdog_can_restart_streams(self) -> bool:
+        client = self._ib_client
+        if client is None:
+            return False
+        try:
+            snapshot = client.connection_state_snapshot()
+        except Exception:
+            return False
+        return bool(snapshot.get("connected"))
 
     async def _probe_ib_health(self) -> None:
         try:

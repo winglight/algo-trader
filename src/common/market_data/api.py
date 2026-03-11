@@ -1775,24 +1775,29 @@ class MarketDataServiceClient:
         *,
         ensure_snapshot: bool = True,
     ) -> MarketLatestDOMResponse:
+        normalized_identifier = str(subscription_id).strip()
+        request_params: dict[str, Any] = {
+            "ensure_snapshot": "true" if ensure_snapshot else "false",
+        }
+        if "|" in normalized_identifier:
+            request_params["subscription_id"] = normalized_identifier
+        else:
+            request_params["symbol"] = normalized_identifier
         payload = await self._request(
             "GET",
             "/market/dom/latest",
-            params={
-                "subscription_id": subscription_id,
-                "ensure_snapshot": "true" if ensure_snapshot else "false",
-            },
+            params=request_params,
         )
-        hints = self._subscription_cache.get(subscription_id, {})
+        hints = self._subscription_cache.get(normalized_identifier, {})
         normalized = self._normalize_snapshot_payload(
             payload,
-            subscription_id,
+            normalized_identifier,
             kind="dom",
             symbol_hint=hints.get("symbol"),
             sec_type_hint=hints.get("sec_type"),
         )
         if isinstance(normalized, Mapping):
-            cache = self._subscription_cache.setdefault(subscription_id, {})
+            cache = self._subscription_cache.setdefault(normalized_identifier, {})
             symbol = normalized.get("symbol")
             if isinstance(symbol, str):
                 cache["symbol"] = symbol

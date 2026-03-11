@@ -76,7 +76,7 @@ services:
       [
         "bash",
         "-lc",
-        "./docker/replace_localhost.sh /app && if [ ! -f /app/config/ai_model_ops_service.env ]; then python /app/scripts/env/generate_ai_model_ops_env.py --overwrite || true; fi && set -a && if [ -f /app/.env ]; then source /app/.env; fi && if [ -f /app/config/ai_model_ops_service.env ]; then source /app/config/ai_model_ops_service.env; fi && set +a && exec python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train,ai_model_ops.optimize --concurrency 4 --loglevel info"
+        "./docker/replace_localhost.sh /app && if [ ! -f /app/config/ai_model_ops_service.env ]; then python /app/scripts/env/generate_ai_model_ops_env.py --overwrite || true; fi && set -a && if [ -f /app/.env ]; then source /app/.env; fi && if [ -f /app/config/ai_model_ops_service.env ]; then source /app/config/ai_model_ops_service.env; fi && set +a && if [ -n \"${REDIS_URL:-}\" ]; then export AI_MODEL_OPS_BROKER_URL=\"$REDIS_URL\"; export AI_MODEL_OPS_RESULT_BACKEND=\"${REDIS_URL%/*}/1\"; fi && exec python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train,ai_model_ops.optimize --concurrency 4 --loglevel info"
       ]
     environment:
       AI_MODEL_OPS_CONFIG: /app/config/ai_model_ops.compose.yml
@@ -100,7 +100,7 @@ services:
         "--port",
         "5000",
         "--backend-store-uri",
-        "sqlite:///mlflow/mlflow.db",
+        "sqlite:///mlflow/ai_model_ops_mlflow.db",
         "--default-artifact-root",
         "/mlflow/artifacts"
       ]

@@ -346,19 +346,20 @@ button:disabled {
 .run-item-stats {
   margin-left: auto;
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 14px;
+  gap: 6px;
   text-align: right;
 }
 
 .run-item-stat {
-  display: grid;
-  gap: 4px;
+  display: block;
 }
 
 .run-item-stat-value {
   font-size: 13px;
   font-weight: 700;
+  color: var(--ink-900);
 }
 
 .run-item-title {
