@@ -167,7 +167,6 @@
                 <section class="report-card">
                   <div class="card-title-row">
                     <h3>订单与信号</h3>
-                    <button id="toggleTradesBtn" type="button" class="button-secondary button-small">Trade List</button>
                   </div>
                   <div id="orderStats" class="stat-list"></div>
                 </section>
@@ -180,7 +179,7 @@
                 </section>
               </div>
 
-              <section id="tradesSection" class="report-card" hidden>
+              <section id="tradesSection" class="report-card">
                 <div class="card-title-row">
                   <h3>Trade List</h3>
                   <span id="tradesCount" class="card-caption"></span>
@@ -189,16 +188,18 @@
                   <table>
                     <thead>
                       <tr>
-                        <th>#</th>
-                        <th>Side</th>
-                        <th>Position</th>
-                        <th>Entry Time</th>
-                        <th>Entry Price</th>
-                        <th>Exit Time</th>
-                        <th>Exit Price</th>
-                        <th>Holding Time</th>
-                        <th>PnL</th>
-                        <th>Reason</th>
+                        <th id="trade-sort-index" data-sort="index">#</th>
+                        <th id="trade-sort-side" data-sort="side">Side</th>
+                        <th id="trade-sort-position" data-sort="position">Position</th>
+                        <th id="trade-sort-entry_time" data-sort="entry_time">Entry Time</th>
+                        <th id="trade-sort-entry_price" data-sort="entry_price">Entry Price</th>
+                        <th id="trade-sort-exit_time" data-sort="exit_time">Exit Time</th>
+                        <th id="trade-sort-exit_price" data-sort="exit_price">Exit Price</th>
+                        <th id="trade-sort-holding" data-sort="holding">Holding Time</th>
+                        <th id="trade-sort-pnl" data-sort="pnl">PnL</th>
+                        <th id="trade-sort-mae" data-sort="mae">MAE</th>
+                        <th id="trade-sort-mfe" data-sort="mfe">MFE</th>
+                        <th id="trade-sort-reason" data-sort="reason">Reason</th>
                       </tr>
                     </thead>
                     <tbody id="tradesTableBody"></tbody>
@@ -207,6 +208,10 @@
                 <div class="list-pagination">
                   <button id="tradesPrevBtn" type="button" class="button-secondary button-small">上一页</button>
                   <span id="tradesPageInfo" class="card-caption">第 1 / 1 页</span>
+                  <label class="page-jump">
+                    <span class="card-caption">跳转</span>
+                    <input id="tradesPageJumpInput" type="number" min="1" step="1" inputmode="numeric" />
+                  </label>
                   <button id="tradesNextBtn" type="button" class="button-secondary button-small">下一页</button>
                 </div>
               </section>
@@ -220,6 +225,10 @@
                 <div class="list-pagination">
                   <button id="logsPrevBtn" type="button" class="button-secondary button-small">上一页</button>
                   <span id="logsPageInfo" class="card-caption">第 1 / 1 页</span>
+                  <label class="page-jump">
+                    <span class="card-caption">跳转</span>
+                    <input id="logsPageJumpInput" type="number" min="1" step="1" inputmode="numeric" />
+                  </label>
                   <button id="logsNextBtn" type="button" class="button-secondary button-small">下一页</button>
                 </div>
               </section>

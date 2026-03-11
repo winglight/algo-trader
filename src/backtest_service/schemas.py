@@ -288,6 +288,8 @@ class BacktestRunSummary(BaseModel):
     strategy_name: str
     symbols: list[str] = Field(default_factory=list)
     timeframe: str
+    exit_profile: str | None = None
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
     status: str
     progress: float = Field(default=1.0, ge=0.0, le=1.0)
     start_time: datetime | None = None
@@ -301,6 +303,8 @@ class BacktestRunSummary(BaseModel):
     total_bars: int = Field(default=0, ge=0)
     current_bar_time: datetime | None = None
     live_trade_count: int = Field(default=0, ge=0)
+    total_pnl: float | None = None
+    win_rate: float | None = None
 
 
 class BacktestRunEvent(BaseModel):
@@ -334,10 +338,13 @@ class BacktestTradeRecord(BaseModel):
     entry_price: float
     exit_price: float
     side: str
+    position: float | None = None
     quantity: float
     pnl: float
     exit_reason: str
     holding_seconds: float
+    mae: float | None = None
+    mfe: float | None = None
 
 
 class BacktestRunTradesResponse(BaseModel):
@@ -432,7 +439,7 @@ class BacktestExitProfileParameter(BaseModel):
     name: str
     label: str
     type: str
-    default_value: float | int | str | None = None
+    default_value: float | int | str | bool | None = None
     min: float | int | None = None
     max: float | int | None = None
     step: float | int | None = None

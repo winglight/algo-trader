@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from datetime import UTC, datetime
 
 from src.strategy.exit import ExitConfig, ExitMode
+from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
 
 
@@ -79,6 +80,16 @@ def test_resolve_position_state_prefers_non_zero_strategy_position_over_flat_ris
     assert entry_price == pytest.approx(16549.75)
 
 
+def test_five_minute_momentum_respects_forced_trade_quantity_before_risk_sizing() -> None:
+    strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
+    strategy.exit_config = ExitConfig(mode=ExitMode.FIXED_RR, risk_amount=40.0, rr_ratio=2.0)
+    strategy._force_trade_quantity = 4
+
+    quantity = strategy._determine_quantity(price=16549.75, stop_loss_price=16589.75)
+
+    assert quantity == 4
+
+
 @pytest.mark.asyncio
 async def test_five_minute_momentum_entry_order_preserves_active_exit_levels() -> None:
     strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
@@ -123,3 +134,29 @@ async def test_close_position_uses_inverse_of_closing_side_when_position_unknown
     assert orders
     assert orders[0]["side"] == "BUY"
     assert orders[0]["quantity"] == pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_generic_candle_handler_uses_simulated_wall_clock_for_backtest_bars() -> None:
+    strategy = BuyTheDipStrategy(symbol="MNQ", interval="5m")
+    target_end = datetime(2024, 1, 4, 9, 0, tzinfo=UTC)
+    strategy.allow_history_replay_orders = True
+    strategy._wall_clock_now = lambda: target_end.timestamp()
+
+    await strategy._invoke_candle_handlers(
+        {
+            "symbol": "MNQ",
+            "interval": "5m",
+            "timeframe": "5m",
+            "start": datetime(2024, 1, 4, 8, 55, tzinfo=UTC),
+            "end": target_end,
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": 10.0,
+            "is_closed": True,
+        }
+    )
+
+    assert strategy._history_replay_in_progress is False

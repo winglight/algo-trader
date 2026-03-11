@@ -44,17 +44,18 @@ let chartModeDailyBtn = null;
 let reportOverview = null;
 let orderStats = null;
 let riskStats = null;
-let toggleTradesBtn = null;
 let tradesSection = null;
 let tradesCount = null;
 let tradesTableBody = null;
 let tradesPrevBtn = null;
 let tradesNextBtn = null;
 let tradesPageInfo = null;
+let tradesPageJumpInput = null;
 let logsTimeline = null;
 let logsPrevBtn = null;
 let logsNextBtn = null;
 let logsPageInfo = null;
+let logsPageJumpInput = null;
 
 let compareShell = null;
 let compareEmpty = null;
@@ -88,6 +89,8 @@ let currentLogsPage = 1;
 let currentLiveLogsPage = 1;
 let suppressRunFormPersistence = false;
 let domInitialized = false;
+let tradeSortField = "index";
+let tradeSortDir = "asc";
 
 const backtestCapabilities = {
   strategies: true,
@@ -117,6 +120,95 @@ function saveRunFormState() {
   localStorage.setItem(RUN_FORM_STORAGE_KEY, JSON.stringify(payload));
 }
 
+function formatContextValue(value) {
+  if (value == null) {
+    return "null";
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatContextValue(item)).join(", ");
+  }
+  if (typeof value === "object") {
+    try {
+      return JSON.stringify(value);
+    } catch (_error) {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+function buildContextEntries(context) {
+  const source = context && typeof context === "object" ? context : {};
+  const detailParts = [];
+  if (source.symbol) {
+    detailParts.push(`symbol: ${source.symbol}`);
+  }
+  if (source.side) {
+    detailParts.push(`side: ${String(source.side).toUpperCase()}`);
+  }
+  if (source.quantity != null || source.amount != null) {
+    detailParts.push(`quantity: ${formatNumber(source.quantity ?? source.amount, 2)}`);
+  }
+  if (source.price != null || source.avg_fill_price != null) {
+    detailParts.push(`price: ${formatNumber(source.avg_fill_price ?? source.price, 2)}`);
+  }
+  if (source.executed_at) {
+    detailParts.push(`executed_at: ${formatDateTime(source.executed_at)}`);
+  }
+  if (source.current_position != null || source.position != null) {
+    detailParts.push(`position: ${formatNumber(source.current_position ?? source.position, 2)}`);
+  }
+  Object.entries(source).forEach(([key, value]) => {
+    if (
+      [
+        "symbol",
+        "side",
+        "quantity",
+        "amount",
+        "price",
+        "avg_fill_price",
+        "executed_at",
+        "position",
+        "current_position",
+        "progress",
+      ].includes(key)
+    ) {
+      return;
+    }
+    detailParts.push(`${key}: ${formatContextValue(value)}`);
+  });
+  return detailParts;
+}
+
+function formatRunDateRange(run) {
+  return `${formatDate(run?.start_time)} - ${formatDate(run?.end_time)}`;
+}
+
+function formatRunParameters(run) {
+  const values = run?.parameters && typeof run.parameters === "object" ? run.parameters : {};
+  const parts = [];
+  const profile = exitProfiles.find((item) => item.id === run?.exit_profile);
+  if (profile) {
+    parts.push(`Exit Profile: ${profile.name}`);
+    profile.parameters.forEach((param) => {
+      if (!(param.name in values)) {
+        return;
+      }
+      const rawValue = values[param.name];
+      if (rawValue == null || rawValue === "") {
+        return;
+      }
+      const renderedValue =
+        param.type === "boolean"
+          ? (rawValue ? "Yes" : "No")
+          : formatContextValue(rawValue);
+      parts.push(`${param.label}: ${renderedValue}`);
+    });
+    return parts.join(" · ");
+  }
+  return "";
+}
+
 function loadRunFormState() {
   try {
     const raw = localStorage.getItem(RUN_FORM_STORAGE_KEY);
@@ -135,6 +227,10 @@ function applyStoredExitParams(parameters) {
   exitParams.querySelectorAll("input[data-param]").forEach((input) => {
     const name = input.dataset.param;
     if (!name || !(name in values)) {
+      return;
+    }
+    if (input.dataset.type === "boolean") {
+      input.checked = Boolean(values[name]);
       return;
     }
     input.value = values[name] == null ? "" : String(values[name]);
@@ -266,9 +362,17 @@ function formatDurationSeconds(value) {
     return "n/a";
   }
   const seconds = Math.max(0, Math.round(totalSeconds));
+  const days = Math.floor(seconds / 86400);
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remain = seconds % 60;
+  if (days > 0) {
+    const dayHours = Math.floor((seconds % 86400) / 3600);
+    if (minutes > 0) {
+      return `${days}d ${dayHours}h ${minutes}m`;
+    }
+    return `${days}d ${dayHours}h`;
+  }
   if (hours > 0) {
     return `${hours}h ${minutes}m`;
   }
@@ -358,6 +462,26 @@ function updatePaginationControls(prevBtn, nextBtn, infoNode, page, totalPages, 
   }
 }
 
+function bindPageJump(input, getter, setter, renderer) {
+  if (!input) {
+    return;
+  }
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") {
+      return;
+    }
+    event.preventDefault();
+    const value = Number(input.value);
+    const totalPages = Math.max(1, Number(getter()) || 1);
+    if (!Number.isFinite(value)) {
+      input.value = "";
+      return;
+    }
+    setter(Math.min(Math.max(1, Math.trunc(value)), totalPages));
+    renderer();
+  });
+}
+
 function renderLiveProgress(payload) {
   const run = payload?.run || {};
   const processed = Number(payload?.processed_bars ?? run?.processed_bars ?? 0);
@@ -413,26 +537,7 @@ function renderLiveProgressLogs() {
     ? items
         .map(
           (item) => {
-            const context = item.context || {};
-            const detailParts = [];
-            if (context.symbol) {
-              detailParts.push(`symbol: ${context.symbol}`);
-            }
-            if (context.side) {
-              detailParts.push(`side: ${String(context.side).toUpperCase()}`);
-            }
-            if (context.amount != null || context.quantity != null) {
-              detailParts.push(`amount: ${formatNumber(context.amount ?? context.quantity, 2)}`);
-            }
-            if (context.price != null || context.avg_fill_price != null) {
-              detailParts.push(`price: ${formatNumber(context.price ?? context.avg_fill_price, 2)}`);
-            }
-            detailParts.push(
-              `executed_at: ${context.executed_at ? formatDateTime(context.executed_at) : "missing"}`
-            );
-            if (context.position != null || context.current_position != null) {
-              detailParts.push(`position: ${formatNumber(context.position ?? context.current_position, 2)}`);
-            }
+            const detailParts = buildContextEntries(item.context || {});
             return `
         <article class="timeline-item">
           <div class="timeline-stamp">${formatDateTime(item.timestamp)}</div>
@@ -586,18 +691,30 @@ function renderExitParams(profileId) {
   profile.parameters.forEach((param) => {
     const wrapper = document.createElement("label");
     wrapper.className = "field";
-    wrapper.innerHTML = `
-      <span>${param.label}</span>
-      <input
-        data-param="${param.name}"
-        data-type="${param.type}"
-        type="${param.type === "number" ? "number" : "text"}"
-        step="${param.step ?? "any"}"
-        min="${param.min ?? ""}"
-        max="${param.max ?? ""}"
-        value="${param.default_value ?? ""}"
-      />
-    `;
+    if (param.type === "boolean") {
+      wrapper.innerHTML = `
+        <span>${param.label}</span>
+        <input
+          data-param="${param.name}"
+          data-type="${param.type}"
+          type="checkbox"
+          ${param.default_value ? "checked" : ""}
+        />
+      `;
+    } else {
+      wrapper.innerHTML = `
+        <span>${param.label}</span>
+        <input
+          data-param="${param.name}"
+          data-type="${param.type}"
+          type="${param.type === "number" ? "number" : "text"}"
+          step="${param.step ?? "any"}"
+          min="${param.min ?? ""}"
+          max="${param.max ?? ""}"
+          value="${param.default_value ?? ""}"
+        />
+      `;
+    }
     exitParams.appendChild(wrapper);
   });
   if (!suppressRunFormPersistence) {
@@ -609,8 +726,15 @@ function readExitParams() {
   const params = {};
   exitParams.querySelectorAll("input[data-param]").forEach((input) => {
     const name = input.dataset.param;
+    if (!name) {
+      return;
+    }
+    if (input.dataset.type === "boolean") {
+      params[name] = Boolean(input.checked);
+      return;
+    }
     const raw = input.value.trim();
-    if (!name || !raw) {
+    if (!raw) {
       return;
     }
     if (input.dataset.type === "number") {
@@ -644,6 +768,9 @@ function fallbackExitProfiles() {
       parameters: [
         { name: "rr_ratio", label: "RR Ratio", type: "number", default_value: 2 },
         { name: "risk_amount", label: "Risk Amount", type: "number", default_value: 100 },
+        { name: "max_position", label: "Max Position", type: "number", default_value: "" },
+        { name: "allow_add_ons", label: "Allow Add-ons", type: "boolean", default_value: true },
+        { name: "trade_quantity", label: "Trade Quantity", type: "number", default_value: 1 },
       ],
     },
     {
@@ -652,6 +779,9 @@ function fallbackExitProfiles() {
       parameters: [
         { name: "atr_period", label: "ATR Period", type: "number", default_value: 14 },
         { name: "atr_mult", label: "ATR Multiplier", type: "number", default_value: 2 },
+        { name: "max_position", label: "Max Position", type: "number", default_value: "" },
+        { name: "allow_add_ons", label: "Allow Add-ons", type: "boolean", default_value: true },
+        { name: "trade_quantity", label: "Trade Quantity", type: "number", default_value: 1 },
       ],
     },
     {
@@ -660,6 +790,9 @@ function fallbackExitProfiles() {
       parameters: [
         { name: "atr_period", label: "ATR Period", type: "number", default_value: 14 },
         { name: "atr_mult", label: "ATR Multiplier", type: "number", default_value: 2 },
+        { name: "max_position", label: "Max Position", type: "number", default_value: "" },
+        { name: "allow_add_ons", label: "Allow Add-ons", type: "boolean", default_value: true },
+        { name: "trade_quantity", label: "Trade Quantity", type: "number", default_value: 1 },
       ],
     },
   ];
@@ -731,11 +864,13 @@ async function loadExitProfiles() {
   });
   const stored = loadRunFormState();
   const storedProfile = stored && typeof stored.exit_profile === "string" ? stored.exit_profile : "";
+  suppressRunFormPersistence = true;
   exitProfileSelect.value = exitProfiles.some((profile) => profile.id === storedProfile)
     ? storedProfile
     : exitProfiles[0]?.id || "";
   renderExitParams(exitProfileSelect.value);
   applyStoredExitParams(stored?.parameters);
+  suppressRunFormPersistence = false;
 }
 
 async function applyStrategyDefaults() {
@@ -843,6 +978,15 @@ function renderRunList(items) {
     li.className = `run-item${run.run_id === activeRunId ? " is-active" : ""}`;
     const symbols = Array.isArray(run.symbols) && run.symbols.length ? run.symbols.join(", ") : "n/a";
     const checked = checkedRuns.has(run.run_id) ? "checked" : "";
+    const runParameters = formatRunParameters(run);
+    const pnl = Number(run.total_pnl);
+    const winRate = Number(run.win_rate);
+    const hasPnl = Number.isFinite(pnl);
+    const hasWinRate = Number.isFinite(winRate);
+    const statusLine =
+      run.status === "completed"
+        ? ""
+        : run.status_message || `进度 ${formatPercent(run.progress || 0)} · 已闭合交易 ${formatInteger(run.live_trade_count || 0)} 笔`;
     li.innerHTML = `
       <div class="run-item-head">
         <input type="checkbox" data-check="${run.run_id}" ${checked} />
@@ -850,14 +994,23 @@ function renderRunList(items) {
           <div class="run-item-title mono">${run.run_id}</div>
           <div class="run-item-subtitle">${run.strategy_name || "strategy"}</div>
         </div>
+        <div class="run-item-stats">
+          <div class="run-item-stat">
+            <span class="run-item-stat-value ${hasPnl ? textClassForValue(pnl) : ""}">${hasPnl ? formatMoney(pnl) : "n/a"}</span>
+          </div>
+          <div class="run-item-stat">
+            <span class="run-item-stat-value ${hasWinRate ? textClassForValue(winRate - 0.5) : ""}">${hasWinRate ? formatPercent(winRate) : "n/a"}</span>
+          </div>
+        </div>
       </div>
       <div class="run-item-meta">
         <span class="meta-pill">${symbols}</span>
         <span class="meta-pill">${run.timeframe || "n/a"}</span>
         <span class="status-chip ${statusClass(run.status)}">${run.status || "unknown"}</span>
       </div>
-      <div class="run-item-subtitle">运行区间: ${formatDateTime(run.start_time)} - ${formatDateTime(run.end_time)}</div>
-      <div class="run-item-subtitle">${run.status_message || `进度 ${formatPercent(run.progress || 0)}`}</div>
+      <div class="run-item-subtitle">日期范围: ${formatRunDateRange(run)}</div>
+      ${runParameters ? `<div class="run-item-subtitle run-item-params">参数: ${runParameters}</div>` : ""}
+      ${statusLine ? `<div class="run-item-subtitle">${statusLine}</div>` : ""}
       <div class="run-item-actions">
         <button data-report="${run.run_id}" type="button">查看报告</button>
       </div>
@@ -877,7 +1030,11 @@ async function refreshRuns(preferredRunId = activeRunId) {
     renderRunList(items);
     updateSelectionActions();
     if (!activeRunId && items.length > 0) {
-      await showReport(items[0].run_id);
+      const preferred =
+        items.find((item) => item.run_id === preferredRunId) ||
+        items.find((item) => item.status !== "failed") ||
+        items[0];
+      await showReport(preferred.run_id);
       return;
     }
     if (activeRunId) {
@@ -937,13 +1094,90 @@ function renderSummaryMetrics(report) {
   summaryMetrics.innerHTML = [
     metricCard("初始资金", formatMoney(summary.initial_cash), "回测初始权益"),
     metricCard("结束权益", formatMoney(summary.ending_equity), "回测结束权益"),
+    metricCard("总PnL", formatMoney(summary.total_pnl), "closed trades"),
     metricCard("总收益率", formatPercent(summary.return_ratio), "return_ratio", textClassForValue(summary.return_ratio)),
     metricCard("最大回撤", formatPercent(summary.max_drawdown), "max_drawdown", "metric-negative"),
+    metricCard("利润因子", formatNumber(summary.profit_factor, 2), "profit_factor"),
     metricCard("胜率", formatPercent(order.win_rate), `胜 ${formatInteger(order.wins)} / 负 ${formatInteger(order.losses)}`),
+    metricCard("平均单笔", formatMoney(summary.avg_pnl), "avg_pnl"),
     metricCard("订单数", formatInteger(order.total_orders), `信号 ${formatInteger(order.total_signals)}`),
+    metricCard("平均持仓", formatDurationSeconds(summary.avg_holding_seconds), "avg_holding"),
+    metricCard("平均日交易", formatNumber(summary.avg_daily_trades, 2), "avg_daily_trades"),
     metricCard("风控阻断", formatInteger(risk.blocked_by_risk), "blocked_by_risk"),
     metricCard("信号转化率", formatPercent(conversion.signal_to_order_conversion), "signal_to_order_conversion"),
   ].join("");
+}
+
+function getTradeSortValue(trade, index) {
+  switch (tradeSortField) {
+    case "index":
+      return index + 1;
+    case "side":
+      return String(trade.side || "");
+    case "position":
+      return Number(trade.position ?? trade.quantity) || 0;
+    case "entry_time":
+      return new Date(trade.entry_time || 0).valueOf();
+    case "entry_price":
+      return Number(trade.entry_price) || 0;
+    case "exit_time":
+      return new Date(trade.exit_time || 0).valueOf();
+    case "exit_price":
+      return Number(trade.exit_price) || 0;
+    case "holding":
+      return Number(trade.holding_seconds) || 0;
+    case "pnl":
+      return Number(trade.pnl) || 0;
+    case "mae":
+      return Number(trade.mae) || 0;
+    case "mfe":
+      return Number(trade.mfe) || 0;
+    case "reason":
+      return String(trade.exit_reason || "");
+    default:
+      return index + 1;
+  }
+}
+
+function getSortedTrades() {
+  const withIndex = currentTrades.map((trade, index) => ({ trade, index }));
+  const dir = tradeSortDir === "asc" ? 1 : -1;
+  withIndex.sort((left, right) => {
+    const a = getTradeSortValue(left.trade, left.index);
+    const b = getTradeSortValue(right.trade, right.index);
+    if (typeof a === "string" || typeof b === "string") {
+      return String(a).localeCompare(String(b), "zh-CN") * dir;
+    }
+    if (a < b) {
+      return -1 * dir;
+    }
+    if (a > b) {
+      return 1 * dir;
+    }
+    return left.index - right.index;
+  });
+  return withIndex.map((item) => item.trade);
+}
+
+function updateTradeSortHeaders() {
+  document.querySelectorAll("th[data-sort]").forEach((element) => {
+    const field = element.dataset.sort;
+    const base = String(element.dataset.label || element.textContent || "").replace(/[ ↑↓]+$/, "");
+    element.dataset.label = base;
+    element.style.cursor = "pointer";
+    element.textContent =
+      field === tradeSortField ? `${base}${tradeSortDir === "asc" ? " ↑" : " ↓"}` : base;
+  });
+}
+
+function sortTrades(field) {
+  if (tradeSortField === field) {
+    tradeSortDir = tradeSortDir === "asc" ? "desc" : "asc";
+  } else {
+    tradeSortField = field;
+    tradeSortDir = ["pnl", "mfe"].includes(field) ? "desc" : "asc";
+  }
+  renderTradesPage();
 }
 
 function renderStatList(target, rows) {
@@ -1112,14 +1346,20 @@ function renderTrades(trades) {
 }
 
 function renderTradesPage() {
-  const { items, page, totalPages, total } = paginateItems(currentTrades, currentTradesPage);
+  const sortedTrades = getSortedTrades();
+  const { items, page, totalPages, total } = paginateItems(sortedTrades, currentTradesPage);
   currentTradesPage = page;
+  if (tradesPageJumpInput) {
+    tradesPageJumpInput.value = "";
+    tradesPageJumpInput.placeholder = `1-${totalPages}`;
+  }
   tradesCount.textContent = `${formatInteger(total)} 笔已配对成交`;
   if (!items.length) {
-    tradesTableBody.innerHTML = `<tr><td colspan="10">暂无成交订单</td></tr>`;
+    tradesTableBody.innerHTML = `<tr><td colspan="12">暂无成交订单</td></tr>`;
     updatePaginationControls(tradesPrevBtn, tradesNextBtn, tradesPageInfo, 1, 1, 0, "成交");
     return;
   }
+  updateTradeSortHeaders();
   const offset = (currentTradesPage - 1) * PAGINATION_PAGE_SIZE;
   tradesTableBody.innerHTML = items
     .map(
@@ -1127,13 +1367,15 @@ function renderTradesPage() {
         <tr>
           <td>${offset + index + 1}</td>
           <td>${trade.side}</td>
-          <td>${formatNumber(trade.quantity, 2)}</td>
+          <td>${formatNumber(trade.position ?? trade.quantity, 2)}</td>
           <td>${formatDateTime(trade.entry_time)}</td>
           <td>${formatNumber(trade.entry_price, 4)}</td>
           <td>${formatDateTime(trade.exit_time)}</td>
           <td>${formatNumber(trade.exit_price, 4)}</td>
           <td>${formatDurationSeconds(trade.holding_seconds)}</td>
           <td class="${textClassForValue(trade.pnl)}">${formatMoney(trade.pnl)}</td>
+          <td>${trade.mae == null ? "n/a" : formatMoney(trade.mae)}</td>
+          <td>${trade.mfe == null ? "n/a" : formatMoney(trade.mfe)}</td>
           <td>${trade.exit_reason || "n/a"}</td>
         </tr>
       `
@@ -1159,6 +1401,10 @@ function renderLogs(logs) {
 function renderLogsPage() {
   const { items, page, totalPages, total } = paginateItems(currentLogs, currentLogsPage);
   currentLogsPage = page;
+  if (logsPageJumpInput) {
+    logsPageJumpInput.value = "";
+    logsPageJumpInput.placeholder = `1-${totalPages}`;
+  }
   if (!items.length) {
     logsTimeline.innerHTML = `<div class="empty-state empty-state-compact"><h3>暂无日志</h3><p>当前 run 没有可展示的最近 7 天日志。</p></div>`;
     updatePaginationControls(logsPrevBtn, logsNextBtn, logsPageInfo, 1, 1, 0, "日志");
@@ -1175,8 +1421,8 @@ function renderLogsPage() {
               <span class="timeline-badge">${entry.level || "info"}</span>
             </div>
             <div class="timeline-meta">
-              ${Object.entries(entry.context || {})
-                .map(([key, value]) => `<span>${key}: ${Array.isArray(value) ? value.join(", ") : value}</span>`)
+              ${buildContextEntries(entry.context || {})
+                .map((value) => `<span>${value}</span>`)
                 .join("")}
             </div>
           </div>
@@ -1196,6 +1442,7 @@ function renderLogsPage() {
 }
 
 function renderReport(run, report, trades, logs) {
+  renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
   currentReport = report;
   reportShell.classList.remove("is-empty");
   reportEmpty.hidden = true;
@@ -1206,8 +1453,7 @@ function renderReport(run, report, trades, logs) {
   reportStatus.textContent = report.status || "unknown";
   reportStatus.className = `status-chip ${statusClass(report.status)}`;
   reportGeneratedAt.textContent = `生成时间 ${formatDateTime(report.generated_at)}`;
-  toggleTradesBtn.textContent = "Trade List";
-  tradesSection.hidden = true;
+  tradesSection.hidden = false;
 
   renderSummaryMetrics(report);
   renderOverview(run, report);
@@ -1221,6 +1467,8 @@ function renderReport(run, report, trades, logs) {
     ["胜单", formatInteger(order.wins)],
     ["负单", formatInteger(order.losses)],
     ["胜率", formatPercent(order.win_rate), textClassForValue(order.win_rate - 0.5)],
+    ["总盈利", formatMoney(report.summary?.gross_profit)],
+    ["总亏损", formatMoney(-Math.abs(Number(report.summary?.gross_loss) || 0))],
   ]);
 
   const risk = report.risk_stats || {};
@@ -1230,6 +1478,9 @@ function renderReport(run, report, trades, logs) {
     ["平均持仓时长", formatDurationSeconds(risk.avg_holding_seconds)],
     ["信号到订单转化率", formatPercent(conversion.signal_to_order_conversion)],
     ["收益/回撤比", Number(report.summary?.max_drawdown) > 0 ? formatNumber((Number(report.summary?.return_ratio) || 0) / Number(report.summary?.max_drawdown), 2) : "n/a"],
+    ["平均仓位", formatNumber(report.summary?.avg_position_size, 2)],
+    ["中位仓位", formatNumber(report.summary?.median_position_size, 2)],
+    ["Sharpe", formatNumber(report.summary?.sharpe_ratio, 2)],
   ]);
 
   renderTrades(trades);
@@ -1301,7 +1552,7 @@ function clearReportView(run = null) {
   orderStats.innerHTML = `<div class="empty-state empty-state-compact"><h3>报告生成中</h3><p>${run?.status_message || "正在等待回测任务完成。"}</p></div>`;
   riskStats.innerHTML = "";
   renderEquityChart([]);
-  tradesSection.hidden = true;
+  tradesSection.hidden = false;
   tradesCount.textContent = "";
   tradesTableBody.innerHTML = "";
   renderLogs([]);
@@ -1480,17 +1731,18 @@ function initDom() {
   reportOverview = document.querySelector("#reportOverview");
   orderStats = document.querySelector("#orderStats");
   riskStats = document.querySelector("#riskStats");
-  toggleTradesBtn = document.querySelector("#toggleTradesBtn");
   tradesSection = document.querySelector("#tradesSection");
   tradesCount = document.querySelector("#tradesCount");
   tradesTableBody = document.querySelector("#tradesTableBody");
   tradesPrevBtn = document.querySelector("#tradesPrevBtn");
   tradesNextBtn = document.querySelector("#tradesNextBtn");
   tradesPageInfo = document.querySelector("#tradesPageInfo");
+  tradesPageJumpInput = document.querySelector("#tradesPageJumpInput");
   logsTimeline = document.querySelector("#logsTimeline");
   logsPrevBtn = document.querySelector("#logsPrevBtn");
   logsNextBtn = document.querySelector("#logsNextBtn");
   logsPageInfo = document.querySelector("#logsPageInfo");
+  logsPageJumpInput = document.querySelector("#logsPageJumpInput");
   compareShell = document.querySelector("#compareShell");
   compareEmpty = document.querySelector("#compareEmpty");
   compareView = document.querySelector("#compareView");
@@ -1545,17 +1797,18 @@ function initDom() {
     !reportOverview ||
     !orderStats ||
     !riskStats ||
-    !toggleTradesBtn ||
     !tradesSection ||
     !tradesCount ||
     !tradesTableBody ||
     !tradesPrevBtn ||
     !tradesNextBtn ||
     !tradesPageInfo ||
+    !tradesPageJumpInput ||
     !logsTimeline ||
     !logsPrevBtn ||
     !logsNextBtn ||
     !logsPageInfo ||
+    !logsPageJumpInput ||
     !compareShell ||
     !compareEmpty ||
     !compareView ||
@@ -1568,7 +1821,6 @@ function initDom() {
 
   apiBaseInput.value = localStorage.getItem(API_BASE_STORAGE_KEY) || apiBaseInput.value;
   setDefaultDates();
-  restoreRunFormState();
   updateSelectionActions();
 
   pingBtn.addEventListener("click", pingHealth);
@@ -1622,11 +1874,6 @@ function initDom() {
   chartModeDailyBtn.addEventListener("click", () => {
     renderEquityChart(currentCurve, "daily");
   });
-  toggleTradesBtn.addEventListener("click", () => {
-    const nextHidden = !tradesSection.hidden;
-    tradesSection.hidden = nextHidden;
-    toggleTradesBtn.textContent = nextHidden ? "Trade List" : "Hide Trades";
-  });
   liveLogsPrevBtn.addEventListener("click", () => {
     if (currentLiveLogsPage <= 1) {
       return;
@@ -1660,9 +1907,34 @@ function initDom() {
     currentLogsPage += 1;
     renderLogsPage();
   });
+  bindPageJump(
+    tradesPageJumpInput,
+    () => Math.ceil(currentTrades.length / PAGINATION_PAGE_SIZE),
+    (value) => {
+      currentTradesPage = value;
+    },
+    renderTradesPage
+  );
+  bindPageJump(
+    logsPageJumpInput,
+    () => Math.ceil(currentLogs.length / PAGINATION_PAGE_SIZE),
+    (value) => {
+      currentLogsPage = value;
+    },
+    renderLogsPage
+  );
+  document.querySelectorAll("th[data-sort]").forEach((element) => {
+    element.addEventListener("click", () => {
+      const field = element.dataset.sort;
+      if (field) {
+        sortTrades(field);
+      }
+    });
+  });
 
   runForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    saveRunFormState();
     const selectedValue = strategySelect.value;
     const strategy = strategyIndex.get(selectedValue);
     const strategyName = (strategy && (strategy.name || strategy.strategy_type)) || "strategy";
@@ -1854,7 +2126,10 @@ function initDom() {
   });
 
   detectBacktestCapabilities().then(() =>
-    Promise.all([loadStrategies(), loadExitProfiles()]).then(() => refreshRuns())
+    Promise.all([loadStrategies(), loadExitProfiles()]).then(() => {
+      restoreRunFormState();
+      return refreshRuns();
+    })
   );
 }
 

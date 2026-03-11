@@ -338,6 +338,29 @@ button:disabled {
   gap: 10px;
 }
 
+.run-item-head > div:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+
+.run-item-stats {
+  margin-left: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  text-align: right;
+}
+
+.run-item-stat {
+  display: grid;
+  gap: 4px;
+}
+
+.run-item-stat-value {
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .run-item-title {
   font-size: 14px;
   font-weight: 700;
@@ -347,6 +370,12 @@ button:disabled {
   margin-top: 4px;
   color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.run-item-params {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
 }
 
 .run-item-meta {
@@ -400,6 +429,19 @@ button:disabled {
 .run-item-actions button {
   flex: 1;
   min-height: 36px;
+}
+
+@media (max-width: 720px) {
+  .run-item-head {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .run-item-stats {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
 }
 
 .content {
@@ -657,6 +699,11 @@ button:disabled {
   font-size: 12px;
 }
 
+.timeline-meta span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .timeline-title {
   display: flex;
   flex-wrap: wrap;
@@ -738,6 +785,22 @@ button:disabled {
   gap: 10px;
   margin-top: 14px;
   flex-wrap: wrap;
+}
+
+.page-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-jump input {
+  width: 88px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
 }
 
 table {
