@@ -184,6 +184,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     bar_use_rth: bool | None = Field(None)
     metadata: dict[str, Any] | None = Field(None)
     contract: dict[str, Any] | None = Field(None)
+    force_restart: bool = Field(False)
 
     def to_payload(self) -> dict[str, Any]:
         allowed_fields = {
@@ -213,6 +214,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
             "bar_use_rth",
             "metadata",
             "contract",
+            "force_restart",
         }
         payload = self.model_dump(include=allowed_fields, exclude_none=True)
         return payload
@@ -901,6 +903,34 @@ class MarketDataSubscriptionConfig(BaseModel):
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
             data["bar_subscribers"] = bar_subscribers
+
+            if not data.get("timeframe"):
+                timeframe_candidate: str | None = None
+                metadata_block = data.get("metadata")
+                if isinstance(metadata_block, Mapping):
+                    raw_timeframe = metadata_block.get("timeframe") or metadata_block.get(
+                        "bar_timeframe"
+                    )
+                    if isinstance(raw_timeframe, str) and raw_timeframe.strip():
+                        timeframe_candidate = raw_timeframe.strip()
+                if timeframe_candidate is None:
+                    streams_block = data.get("streams")
+                    if isinstance(streams_block, Mapping):
+                        bars_block = streams_block.get("bars")
+                        if isinstance(bars_block, Mapping):
+                            raw_timeframe = bars_block.get("timeframe") or bars_block.get(
+                                "bar_timeframe"
+                            )
+                            if isinstance(raw_timeframe, str) and raw_timeframe.strip():
+                                timeframe_candidate = raw_timeframe.strip()
+                if timeframe_candidate is None:
+                    for subscriber in bar_subscribers:
+                        raw_timeframe = subscriber.get("timeframe")
+                        if isinstance(raw_timeframe, str) and raw_timeframe.strip():
+                            timeframe_candidate = raw_timeframe.strip()
+                            break
+                if timeframe_candidate is not None:
+                    data["timeframe"] = timeframe_candidate
 
             symbol_state = data.get("symbol_state")
             state_mapping: Mapping[str, Any] | None = None
@@ -1739,11 +1769,19 @@ class MarketDataServiceClient:
                 cache["sec_type"] = sec_type
         return MarketLatestBarResponse.model_validate(normalized)
 
-    async def fetch_latest_dom(self, subscription_id: str) -> MarketLatestDOMResponse:
+    async def fetch_latest_dom(
+        self,
+        subscription_id: str,
+        *,
+        ensure_snapshot: bool = True,
+    ) -> MarketLatestDOMResponse:
         payload = await self._request(
             "GET",
             "/market/dom/latest",
-            params={"subscription_id": subscription_id},
+            params={
+                "subscription_id": subscription_id,
+                "ensure_snapshot": "true" if ensure_snapshot else "false",
+            },
         )
         hints = self._subscription_cache.get(subscription_id, {})
         normalized = self._normalize_snapshot_payload(

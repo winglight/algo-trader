@@ -2003,6 +2003,7 @@ class StrategyMarketDataCoordinator:
             throttles=self._throttles,
             channels=channels,
             metadata=metadata_payload,
+            force_restart=True,
         )
 
         policy = RetryPolicy()

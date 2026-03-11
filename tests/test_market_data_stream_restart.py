@@ -1,0 +1,37 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
+from src.market_data.service import MarketDataService
+
+
+@pytest.mark.asyncio
+async def test_restart_stream_does_not_mark_push_without_new_data(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=True,
+        enable_bars=False,
+        enable_ticker=False,
+    )
+    stop_dom = AsyncMock()
+    start_dom = Mock()
+    mark_push = AsyncMock()
+    handle = SimpleNamespace(
+        config=config,
+        stop_dom_stream=stop_dom,
+        ensure_dom_stream_started=start_dom,
+    )
+
+    monkeypatch.setattr(service, "_mark_stream_push", mark_push)
+    monkeypatch.setattr(service, "_request_service_restart", AsyncMock(return_value=False))
+
+    await service._restart_stream(handle, "dom")
+
+    stop_dom.assert_awaited_once()
+    start_dom.assert_called_once_with()
+    mark_push.assert_not_awaited()

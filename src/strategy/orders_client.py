@@ -2021,32 +2021,49 @@ class StrategyOrderExecutor:
             if not isinstance(metadata, Mapping):
                 continue
             evaluations = metadata.get("evaluations")
-            if not isinstance(evaluations, Sequence) or not evaluations:
-                continue
             formatted_checks: list[str] = []
-            for evaluation in evaluations:
-                if not isinstance(evaluation, Mapping):
-                    continue
-                icon = "✅" if evaluation.get("passed") else "❌"
-                code = evaluation.get("code", "check")
-                current_value = evaluation.get("current_value")
-                threshold = evaluation.get("threshold")
-                value_parts: list[str] = []
-                if current_value is not None:
-                    value_parts.append(
-                        f"current={StrategyOrderExecutor._format_summary_value(current_value)}"
-                    )
-                if threshold is not None:
-                    value_parts.append(
-                        f"limit={StrategyOrderExecutor._format_summary_value(threshold)}"
-                    )
-                values = f" ({', '.join(value_parts)})" if value_parts else ""
-                formatted_checks.append(f"{icon} {code}{values}")
+            if isinstance(evaluations, Sequence) and evaluations:
+                for evaluation in evaluations:
+                    if not isinstance(evaluation, Mapping):
+                        continue
+                    icon = "✅" if evaluation.get("passed") else "❌"
+                    code = evaluation.get("code", "check")
+                    current_value = evaluation.get("current_value")
+                    threshold = evaluation.get("threshold")
+                    value_parts: list[str] = []
+                    if current_value is not None:
+                        value_parts.append(
+                            f"current={StrategyOrderExecutor._format_summary_value(current_value)}"
+                        )
+                    if threshold is not None:
+                        value_parts.append(
+                            f"limit={StrategyOrderExecutor._format_summary_value(threshold)}"
+                        )
+                    values = f" ({', '.join(value_parts)})" if value_parts else ""
+                    message = str(evaluation.get("message") or "").strip()
+                    message_suffix = ""
+                    if message and message.lower() != str(code).strip().lower():
+                        message_suffix = f" - {message}"
+                    formatted_checks.append(f"{icon} {code}{values}{message_suffix}")
             if formatted_checks:
                 summary_parts.append(f"{source}: {'; '.join(formatted_checks)}")
+                continue
+            permitted = metadata.get("permitted")
+            reason = str(metadata.get("reason") or "").strip()
+            if permitted is True:
+                if reason:
+                    summary_parts.append(f"{source}: permitted ({reason})")
+                else:
+                    summary_parts.append(f"{source}: permitted (no blocking events returned)")
+                continue
+            if permitted is False:
+                if reason:
+                    summary_parts.append(f"{source}: blocked ({reason})")
+                else:
+                    summary_parts.append(f"{source}: blocked")
         if summary_parts:
             return " | ".join(summary_parts)
-        return "No detailed risk checks"
+        return "No risk evaluation metadata returned"
 
     @staticmethod
     def _format_summary_value(value: Any) -> str:

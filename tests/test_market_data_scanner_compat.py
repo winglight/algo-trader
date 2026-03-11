@@ -1,6 +1,9 @@
 import pytest
 
-from src.common.market_data.api import MarketDataServiceClient
+from src.common.market_data.api import (
+    MarketDataServiceClient,
+    MarketDataSubscriptionConfig,
+)
 from src.market_data.config import load_market_data_settings
 from src.market_data.service import MarketDataService
 
@@ -89,3 +92,22 @@ async def test_market_data_client_run_scanner_accepts_list_payload(
     result = await client.run_scanner({"instrument": "STK"})
 
     assert result == [{"symbol": "AAPL"}]
+
+
+def test_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
+    config = MarketDataSubscriptionConfig.model_validate(
+        {
+            "subscription_id": "M2K",
+            "symbol": "M2K",
+            "enable_bars": True,
+            "bar_subscribers": [
+                {
+                    "owner_id": "strategy-service",
+                    "source": "Brr",
+                    "timeframe": "bar_1m",
+                }
+            ],
+        }
+    )
+
+    assert config.timeframe == "bar_1m"

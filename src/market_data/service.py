@@ -4883,7 +4883,6 @@ class MarketDataService:
             elif stream == "ticker":
                 await handle.stop_ticker_stream()
                 handle.ensure_ticker_stream_started()
-            await self._mark_stream_push(subscription_id, stream)
         except Exception:  # pragma: no cover - defensive restart logging
             LOGGER.exception(
                 "Failed to restart %s stream for %s", stream, subscription_id

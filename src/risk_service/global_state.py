@@ -81,6 +81,10 @@ class GlobalRiskCache:
         client = await self._client()
         await client.set(_KEY_INITIAL, str(float(value)))
 
+    async def clear_day_initial_equity(self) -> None:
+        client = await self._client()
+        await client.delete(_KEY_INITIAL)
+
     async def get_day_initial_equity(self) -> float | None:
         client = await self._client()
         raw = await client.get(_KEY_INITIAL)
@@ -265,6 +269,18 @@ class GlobalRiskRuntime:
     def _next_day_boundary_utc(self) -> datetime:
         now = datetime.now(self._tz)
         next_boundary = datetime(now.year, now.month, now.day, tzinfo=self._tz) + timedelta(days=1)
+        return next_boundary.astimezone(timezone.utc)
+
+    def _next_trading_day_boundary_utc(self) -> datetime:
+        next_boundary = datetime.now(self._tz)
+        next_boundary = datetime(
+            next_boundary.year,
+            next_boundary.month,
+            next_boundary.day,
+            tzinfo=self._tz,
+        ) + timedelta(days=1)
+        while next_boundary.weekday() >= 5:
+            next_boundary += timedelta(days=1)
         return next_boundary.astimezone(timezone.utc)
 
     async def start(self) -> None:
@@ -503,8 +519,8 @@ class GlobalRiskRuntime:
                              # But simpler to just ensure halt is set.
                              pass
                         
-                        # Set halt until next Monday
-                        until = self._compute_halt_until(3) # Ensure passing weekend
+                        # Weekend force-close pauses trading through the next trading-day boundary.
+                        until = self._next_trading_day_boundary_utc().isoformat()
                         await self._cache.set_halt_until(until)
                         try:
                             until_dt = datetime.fromisoformat(str(until))
@@ -523,6 +539,7 @@ class GlobalRiskRuntime:
         await self._cache.set_daily_halt(False)
         await self._cache.set_loss_streak_trades(0)
         await self._cache.set_drawdown_ratio(0.0)
+        await self._cache.clear_day_initial_equity()
 
     async def _ensure_initial_equity(self) -> None:
         # Placeholder for ensure initial equity logic if needed

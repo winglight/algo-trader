@@ -1037,9 +1037,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._listener_task = None
 
     # ------------------------------------------------------------------
+    def _clear_listener_task(self, task: asyncio.Task[None] | None) -> None:
+        if self._listener_task is task:
+            self._listener_task = None
+
+    # ------------------------------------------------------------------
     async def _run_listener(self) -> None:
         self.logger.debug(f"DEBUG: _run_listener STARTED for {self.name} {self.symbol} {self.intervals}")
         assert self._pubsub is not None
+        listener_task = asyncio.current_task()
         
         # History loader logic needs to handle multiple intervals if applicable
         # Current logic only loads for self.interval
@@ -1140,7 +1146,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 await asyncio.sleep(backoff)
                 backoff = min(30.0, backoff * 2)
         finally:
-            self._listener_task = None
+            self._clear_listener_task(listener_task)
             self._telemetry_log(
                 "Candle listener stopped",
                 level="INFO",
@@ -2435,7 +2441,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         interval=delta,
                         config=config,
                         raise_on_failure=True,
-                        force_ib=True,
+                        # Prefer local/data-layer history on startup to avoid
+                        # fan-out historical IB requests when multiple candle
+                        # strategies initialise at the same time.
+                        force_ib=False,
                     )
                     history_list = list(history_records or [])
                     history_by_interval[interval] = history_list

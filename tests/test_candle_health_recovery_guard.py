@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,3 +48,59 @@ def test_candle_symbol_aliases_refresh_after_symbol_parameter_update() -> None:
     strategy.apply_parameter_updates({"symbol": "MNQ"})
     assert strategy._accept_tick({"symbol": "MNQ"}) is True
     assert strategy._accept_tick({"symbol": "MNQZ6"}) is True
+
+
+def test_clear_listener_task_preserves_restarted_candle_listener() -> None:
+    strategy = CandleSubscriptionStrategy(name="ListenerRace", symbol="MNQ", interval="1m")
+    stale_task = object()
+    replacement_task = object()
+
+    strategy._listener_task = replacement_task
+    strategy._clear_listener_task(stale_task)  # type: ignore[arg-type]
+
+    assert strategy._listener_task is replacement_task
+
+
+def test_clear_listener_task_removes_current_candle_listener() -> None:
+    strategy = CandleSubscriptionStrategy(name="ListenerRace", symbol="MNQ", interval="1m")
+    current_task = object()
+
+    strategy._listener_task = current_task
+    strategy._clear_listener_task(current_task)  # type: ignore[arg-type]
+
+    assert strategy._listener_task is None
+
+
+@pytest.mark.asyncio
+async def test_unified_startup_backfill_prefers_cached_history_over_forced_ib() -> None:
+    strategy = CandleSubscriptionStrategy(name="BackfillMode", symbol="MNQ", interval="5m")
+    strategy._use_unified_data = True
+    strategy._telemetry_update_phase_metrics = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    strategy._telemetry_log = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    strategy._on_subscription_connected = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    strategy._schedule_coroutine = lambda coro: getattr(coro, "close", lambda: None)()  # type: ignore[method-assign]
+    strategy._check_bar_stream_health = lambda: None  # type: ignore[method-assign]
+    strategy._schedule_periodic_health_check = lambda: None  # type: ignore[method-assign]
+    strategy._retry_history_backfill_after_delay = lambda: None  # type: ignore[method-assign]
+
+    force_ib_flags: list[bool] = []
+
+    async def _capture_history(**kwargs):
+        force_ib_flags.append(bool(kwargs.get("force_ib")))
+        return []
+
+    strategy._load_history_records = _capture_history  # type: ignore[method-assign]
+
+    class _Manager:
+        def __init__(self) -> None:
+            self.event_bus = SimpleNamespace(subscribe=lambda *args, **kwargs: object())
+
+        async def subscribe(self, request):  # noqa: ANN001
+            return object()
+
+    strategy._data_layer_manager = _Manager()  # type: ignore[assignment]
+
+    await strategy._ensure_unified_subscription()
+
+    assert force_ib_flags
+    assert all(flag is False for flag in force_ib_flags)
