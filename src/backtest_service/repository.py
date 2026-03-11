@@ -7,8 +7,9 @@ import os
 import threading
 import hashlib
 import math
+from dataclasses import replace as dataclass_replace
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import contextlib
 import json
 from pathlib import Path
@@ -34,6 +35,7 @@ from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk.models import LossLimit, PositionLimit, RiskRule
 from src.risk.repository import RiskRuleRepository
 from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
+from src.strategy.exit import ExitMode
 from src.strategy.repository import StrategyRepository, StrategyRiskSettingsRepository
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
@@ -431,7 +433,20 @@ class BacktestRepository:
                 self._persistence_repository = BaseRepository(
                     create_session_factory(self._persistence_engine)
                 )
-                asyncio.run(self._restore_persisted_runs())
+                self._run_background_coro(self._restore_persisted_runs())
+
+    @contextlib.asynccontextmanager
+    async def _temporary_repository(self):
+        if not self._settings.mariadb_url:
+            yield None
+            return
+        engine = create_async_engine(DatabaseSettings(dsn=self._settings.mariadb_url))
+        repository = BaseRepository(create_session_factory(engine))
+        try:
+            yield repository
+        finally:
+            with contextlib.suppress(Exception):
+                await engine.dispose()
 
     def start_subscription(self, request: MarketSubscriptionStartRequest) -> MarketSubscriptionResponse:
         subscription_id = request.subscription_id or str(uuid4())
@@ -1153,7 +1168,6 @@ class BacktestRepository:
                 risk_db_engine = create_async_engine(DatabaseSettings(dsn=self._settings.mariadb_url))
                 risk_repository = RiskRuleRepository(create_session_factory(risk_db_engine))
                 await self._ensure_risk_rules_schema(risk_repository)
-                risk_service.set_repository(risk_repository)
             except Exception:
                 self._append_log(
                     log_path,
@@ -1252,6 +1266,10 @@ class BacktestRepository:
         )
         parameters = dict(persisted_parameters)
         parameters.update(dict(request.parameters or {}))
+        parameters = self._apply_requested_exit_profile(
+            parameters=parameters,
+            exit_profile=request.exit_profile,
+        )
         parameters.setdefault("symbol", symbols[0])
         if strategy_type == "brr":
             parameters.setdefault("entry_timeframe", timeframe)
@@ -1267,6 +1285,7 @@ class BacktestRepository:
             primary_symbol=symbols[0],
         )
         strategy = registry.create_instance(config)
+        setattr(strategy, "runtime_mode", "backtest")
         if hasattr(strategy, "allow_history_replay_orders"):
             setattr(strategy, "allow_history_replay_orders", True)
         if hasattr(strategy, "_history_replay_in_progress"):
@@ -1318,6 +1337,7 @@ class BacktestRepository:
             symbol=symbols[0],
             parameters=parameters,
             persisted_risk_settings=persisted_risk_settings,
+            risk_repository=risk_repository,
         )
         runner = resources.create_runner()
         playback = StrategyPlaybackEngine(
@@ -1424,6 +1444,53 @@ class BacktestRepository:
         await risk_service.upsert_rule(template_rule)
         await risk_service.upsert_rule(exit_rule)
 
+    @classmethod
+    def _apply_requested_exit_profile(
+        cls,
+        *,
+        parameters: Mapping[str, Any],
+        exit_profile: str | None,
+    ) -> dict[str, Any]:
+        merged = dict(parameters)
+        existing = merged.get("exit_config")
+        exit_config = dict(existing) if isinstance(existing, Mapping) else {}
+        profile = (exit_profile or "fixed").strip().lower()
+
+        rr_ratio = merged.get("rr_ratio", exit_config.get("rr_ratio"))
+        risk_amount = merged.get("risk_amount", exit_config.get("risk_amount"))
+        atr_length = merged.get("atr_length", exit_config.get("atr_length"))
+        atr_multiplier = merged.get("atr_multiplier", merged.get("atr_mult", exit_config.get("atr_multiplier")))
+        trailing_multiplier = merged.get(
+            "trailing_multiplier",
+            merged.get("atr_trailing_multiplier", exit_config.get("trailing_multiplier")),
+        )
+
+        if rr_ratio is not None:
+            exit_config["rr_ratio"] = max(0.1, cls._safe_float(rr_ratio, 2.0))
+            merged["rr_ratio"] = exit_config["rr_ratio"]
+        if risk_amount is not None:
+            exit_config["risk_amount"] = max(0.01, cls._safe_float(risk_amount, 40.0))
+            merged["risk_amount"] = exit_config["risk_amount"]
+        if atr_length is not None:
+            exit_config["atr_length"] = max(1, int(cls._safe_float(atr_length, 14.0)))
+            merged["atr_length"] = exit_config["atr_length"]
+        if atr_multiplier is not None:
+            exit_config["atr_multiplier"] = max(0.1, cls._safe_float(atr_multiplier, 2.0))
+            merged["atr_multiplier"] = exit_config["atr_multiplier"]
+        if trailing_multiplier is not None:
+            exit_config["trailing_multiplier"] = max(0.1, cls._safe_float(trailing_multiplier, 1.5))
+            merged["trailing_multiplier"] = exit_config["trailing_multiplier"]
+
+        if profile == "atr":
+            exit_config["mode"] = ExitMode.ATR.value
+        elif profile == "trail_atr":
+            exit_config["mode"] = ExitMode.TRAILING_ATR.value
+        else:
+            exit_config["mode"] = ExitMode.FIXED_RR.value
+
+        merged["exit_config"] = exit_config
+        return merged
+
     async def _configure_order_risk_rules(
         self,
         *,
@@ -1431,7 +1498,19 @@ class BacktestRepository:
         symbol: str,
         parameters: Mapping[str, Any],
         persisted_risk_settings: Mapping[str, Any] | None = None,
+        risk_repository: RiskRuleRepository | None = None,
     ) -> None:
+        loaded_rules = False
+        if risk_repository is not None:
+            persisted_rules = await self._load_persisted_risk_rules(
+                repository=risk_repository,
+                symbol=symbol,
+            )
+            if persisted_rules:
+                loaded_rules = True
+                for rule in persisted_rules:
+                    risk_service.engine.upsert_rule(rule)
+
         max_position = self._resolve_max_position_limit(
             parameters=parameters,
             persisted_risk_settings=persisted_risk_settings,
@@ -1439,21 +1518,55 @@ class BacktestRepository:
         if max_position is None or max_position <= 0:
             return
 
-        position_rule = RiskRule(
-            id=f"{symbol}:backtest_position_limit",
-            symbol=symbol,
-            enabled=True,
-            position_limit=PositionLimit(
+        updated = False
+        for existing in list(risk_service.engine.list_rules()):
+            if not existing.matches(symbol):
+                continue
+            if existing.position_limit is None:
+                continue
+            position_limit = PositionLimit(
                 max_net=max_position,
                 max_long=max_position,
                 max_short=max_position,
-            ),
-            rule_type="backtest_position_limit",
-            notes=(
-                f"backtest_risk: {json.dumps({'max_position': max_position}, ensure_ascii=True)}"
-            ),
+            )
+            risk_service.engine.upsert_rule(
+                dataclass_replace(existing, position_limit=position_limit)
+            )
+            updated = True
+        if updated or loaded_rules:
+            return
+
+        risk_service.engine.upsert_rule(
+            RiskRule(
+                id=f"{symbol}:backtest_position_limit",
+                symbol=symbol,
+                enabled=True,
+                position_limit=PositionLimit(
+                    max_net=max_position,
+                    max_long=max_position,
+                    max_short=max_position,
+                ),
+                rule_type="backtest_position_limit",
+                notes=(
+                    f"backtest_risk: {json.dumps({'max_position': max_position}, ensure_ascii=True)}"
+                ),
+            )
         )
-        await risk_service.upsert_rule(position_rule)
+
+    async def _load_persisted_risk_rules(
+        self,
+        *,
+        repository: RiskRuleRepository,
+        symbol: str,
+    ) -> list[RiskRule]:
+        rules = await repository.list_rules()
+        resolved: list[RiskRule] = []
+        for rule in rules:
+            if not rule.enabled:
+                continue
+            if rule.symbol is None or rule.matches(symbol):
+                resolved.append(rule)
+        return resolved
 
     async def _ensure_risk_rules_schema(self, repository: RiskRuleRepository) -> None:
         await repository.execute(
@@ -1682,38 +1795,48 @@ class BacktestRepository:
         strategy_name: str,
         log_path: Path,
     ) -> None:
-        for symbol in symbols:
-            state = self._positions.get(symbol)
-            if state is None or abs(state.quantity) < 1e-9:
-                continue
-            side = "SELL" if state.quantity > 0 else "BUY"
-            quantity = abs(state.quantity)
-            self.submit_order(
-                OrderSubmissionRequest.model_validate(
-                    {
-                        "symbol": symbol,
-                        "side": side,
-                        "quantity": quantity,
-                        "order_type": "MKT",
-                        "strategy_name": strategy_name,
-                        "notes": "end_of_backtest",
-                        "order_source": "backtest",
-                    }
+        run_state = self._runs.get(run_id)
+        flatten_time = None
+        if run_state is not None:
+            flatten_time = run_state.current_bar_time or run_state.end_time
+        previous_time = self._simulated_now()
+        try:
+            if flatten_time is not None:
+                self._set_simulated_time(flatten_time)
+            for symbol in symbols:
+                state = self._positions.get(symbol)
+                if state is None or abs(state.quantity) < 1e-9:
+                    continue
+                side = "SELL" if state.quantity > 0 else "BUY"
+                quantity = abs(state.quantity)
+                self.submit_order(
+                    OrderSubmissionRequest.model_validate(
+                        {
+                            "symbol": symbol,
+                            "side": side,
+                            "quantity": quantity,
+                            "order_type": "MKT",
+                            "strategy_name": strategy_name,
+                            "notes": "end_of_backtest",
+                            "order_source": "backtest",
+                        }
+                    )
                 )
-            )
-            self._append_run_event(
-                run_id,
-                stage="risk",
-                event_name="backtest.force_flattened",
-                message=f"{symbol} remaining position flattened at end of backtest",
-                payload={"symbol": symbol, "quantity": quantity, "side": side},
-            )
-            self._append_log(
-                log_path,
-                level="info",
-                message="Flattened remaining position",
-                context={"symbol": symbol, "quantity": quantity, "side": side},
-            )
+                self._append_run_event(
+                    run_id,
+                    stage="risk",
+                    event_name="backtest.force_flattened",
+                    message=f"{symbol} remaining position flattened at end of backtest",
+                    payload={"symbol": symbol, "quantity": quantity, "side": side},
+                )
+                self._append_log(
+                    log_path,
+                    level="info",
+                    message="Flattened remaining position",
+                    context={"symbol": symbol, "quantity": quantity, "side": side},
+                )
+        finally:
+            self._set_simulated_time(previous_time)
 
     def _accumulate_trade_from_order(
         self,
@@ -3143,7 +3266,7 @@ class BacktestRepository:
         strategy._suppress_order_queue = True
         try:
             for feature_row in dataset.get("features_5m") or []:
-                candle = dict(feature_row)
+                candle = self._normalize_precomputed_momentum_candle(feature_row)
                 candle_ts = self._bar_timestamp(candle)
                 if session_clock is not None:
                     session_clock["timestamp"] = candle_ts.timestamp()
@@ -3231,6 +3354,21 @@ class BacktestRepository:
             context={"symbol": symbol, "processed": processed, "total": total},
         )
         return processed
+
+    @staticmethod
+    def _normalize_precomputed_momentum_candle(feature_row: Mapping[str, Any]) -> dict[str, Any]:
+        candle = dict(feature_row)
+        candle.setdefault("interval", "5m")
+        candle.setdefault("timeframe", "5m")
+        candle.setdefault("is_closed", True)
+        timestamp = candle.get("timestamp")
+        start = candle.get("start")
+        end = candle.get("end")
+        if start is None and timestamp is not None:
+            candle["start"] = timestamp
+        if end is None and timestamp is not None:
+            candle["end"] = timestamp
+        return candle
 
     def _append_log(
         self,
@@ -3476,6 +3614,59 @@ class BacktestRepository:
             )
             """.strip()
         )
+        columns = await self._get_backtest_run_columns(repository)
+        alters: list[str] = []
+        if "strategy_id" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN strategy_id BIGINT NULL")
+        if "strategy_name" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN strategy_name VARCHAR(191) NOT NULL DEFAULT 'strategy'")
+        if "symbols_json" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN symbols_json LONGTEXT NULL")
+        if "timeframe" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN timeframe VARCHAR(32) NOT NULL DEFAULT '1m'")
+        if "status" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'running'")
+        if "progress" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN progress DOUBLE NOT NULL DEFAULT 0")
+        if "start_time" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN start_time DATETIME NULL")
+        if "end_time" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN end_time DATETIME NULL")
+        if "started_at" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN started_at DATETIME NULL")
+        if "finished_at" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN finished_at DATETIME NULL")
+        if "created_at" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN created_at DATETIME NULL")
+        if "updated_at" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN updated_at DATETIME NULL")
+        if "status_message" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN status_message TEXT NULL")
+        if "processed_bars" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN processed_bars INT NOT NULL DEFAULT 0")
+        if "total_bars" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN total_bars INT NOT NULL DEFAULT 0")
+        if "current_bar_time" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN current_bar_time DATETIME NULL")
+        if "live_trade_count" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN live_trade_count INT NOT NULL DEFAULT 0")
+        if "order_start_index" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN order_start_index INT NOT NULL DEFAULT 0")
+        if "report_json" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN report_json LONGTEXT NULL")
+        if "trades_json" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN trades_json LONGTEXT NULL")
+        if "events_json" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN events_json LONGTEXT NULL")
+        if "progress_messages_json" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN progress_messages_json LONGTEXT NULL")
+        if "log_path" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN log_path TEXT NULL")
+        if "request_json" not in columns:
+            alters.append("ALTER TABLE backtest_runs ADD COLUMN request_json LONGTEXT NULL")
+        for sql in alters:
+            with contextlib.suppress(Exception):
+                await repository.execute(sql)
         rows = await repository.fetch_all(
             """
             SELECT
@@ -3510,9 +3701,6 @@ class BacktestRepository:
         request: BacktestRunRequest | None = None,
         include_details: bool,
     ) -> None:
-        repository = self._persistence_repository
-        if repository is None:
-            return
         report_json = self._dump_json(state.report if include_details else None)
         trades_json = self._dump_json(
             [item.model_dump(mode="json") for item in state.trades] if include_details else None
@@ -3526,75 +3714,78 @@ class BacktestRepository:
             list(state.progress_messages) if include_details else None
         )
         request_json = self._dump_json(request.model_dump(mode="json")) if request is not None else None
-        await repository.execute(
-            """
-            INSERT INTO backtest_runs (
-                run_id, strategy_id, strategy_name, symbols_json, timeframe, status, progress,
-                start_time, end_time, started_at, finished_at, created_at, updated_at,
-                status_message, processed_bars, total_bars, current_bar_time, live_trade_count,
-                order_start_index, report_json, trades_json, events_json, progress_messages_json,
-                log_path, request_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                strategy_id = VALUES(strategy_id),
-                strategy_name = VALUES(strategy_name),
-                symbols_json = VALUES(symbols_json),
-                timeframe = VALUES(timeframe),
-                status = VALUES(status),
-                progress = VALUES(progress),
-                start_time = VALUES(start_time),
-                end_time = VALUES(end_time),
-                started_at = VALUES(started_at),
-                finished_at = VALUES(finished_at),
-                created_at = VALUES(created_at),
-                updated_at = VALUES(updated_at),
-                status_message = VALUES(status_message),
-                processed_bars = VALUES(processed_bars),
-                total_bars = VALUES(total_bars),
-                current_bar_time = VALUES(current_bar_time),
-                live_trade_count = VALUES(live_trade_count),
-                order_start_index = VALUES(order_start_index),
-                report_json = COALESCE(VALUES(report_json), report_json),
-                trades_json = COALESCE(VALUES(trades_json), trades_json),
-                events_json = COALESCE(VALUES(events_json), events_json),
-                progress_messages_json = COALESCE(VALUES(progress_messages_json), progress_messages_json),
-                log_path = VALUES(log_path),
-                request_json = COALESCE(VALUES(request_json), request_json)
-            """,
-            (
-                state.run_id,
-                state.strategy_id,
-                state.strategy_name,
-                self._dump_json(list(state.symbols)),
-                state.timeframe,
-                state.status,
-                float(state.progress),
-                state.start_time,
-                state.end_time,
-                state.started_at,
-                state.finished_at,
-                state.created_at,
-                state.updated_at,
-                state.status_message,
-                int(state.processed_bars),
-                int(state.total_bars),
-                state.current_bar_time,
-                int(state.live_trade_count),
-                int(state.order_start_index),
-                report_json,
-                trades_json,
-                events_json,
-                progress_messages_json,
-                state.log_path,
-                request_json,
-            ),
-        )
+        async with self._temporary_repository() as repository:
+            if repository is None:
+                return
+            await repository.execute(
+                """
+                INSERT INTO backtest_runs (
+                    run_id, strategy_id, strategy_name, symbols_json, timeframe, status, progress,
+                    start_time, end_time, started_at, finished_at, created_at, updated_at,
+                    status_message, processed_bars, total_bars, current_bar_time, live_trade_count,
+                    order_start_index, report_json, trades_json, events_json, progress_messages_json,
+                    log_path, request_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    strategy_id = VALUES(strategy_id),
+                    strategy_name = VALUES(strategy_name),
+                    symbols_json = VALUES(symbols_json),
+                    timeframe = VALUES(timeframe),
+                    status = VALUES(status),
+                    progress = VALUES(progress),
+                    start_time = VALUES(start_time),
+                    end_time = VALUES(end_time),
+                    started_at = VALUES(started_at),
+                    finished_at = VALUES(finished_at),
+                    created_at = VALUES(created_at),
+                    updated_at = VALUES(updated_at),
+                    status_message = VALUES(status_message),
+                    processed_bars = VALUES(processed_bars),
+                    total_bars = VALUES(total_bars),
+                    current_bar_time = VALUES(current_bar_time),
+                    live_trade_count = VALUES(live_trade_count),
+                    order_start_index = VALUES(order_start_index),
+                    report_json = COALESCE(VALUES(report_json), report_json),
+                    trades_json = COALESCE(VALUES(trades_json), trades_json),
+                    events_json = COALESCE(VALUES(events_json), events_json),
+                    progress_messages_json = COALESCE(VALUES(progress_messages_json), progress_messages_json),
+                    log_path = VALUES(log_path),
+                    request_json = COALESCE(VALUES(request_json), request_json)
+                """,
+                (
+                    state.run_id,
+                    state.strategy_id,
+                    state.strategy_name,
+                    self._dump_json(list(state.symbols)),
+                    state.timeframe,
+                    state.status,
+                    float(state.progress),
+                    state.start_time,
+                    state.end_time,
+                    state.started_at,
+                    state.finished_at,
+                    state.created_at,
+                    state.updated_at,
+                    state.status_message,
+                    int(state.processed_bars),
+                    int(state.total_bars),
+                    state.current_bar_time,
+                    int(state.live_trade_count),
+                    int(state.order_start_index),
+                    report_json,
+                    trades_json,
+                    events_json,
+                    progress_messages_json,
+                    state.log_path,
+                    request_json,
+                ),
+            )
 
     async def _delete_persisted_run(self, run_id: str) -> None:
-        repository = self._persistence_repository
-        if repository is None:
-            return
-        await repository.execute("DELETE FROM backtest_runs WHERE run_id = ?", (run_id,))
+        async with self._temporary_repository() as repository:
+            if repository is None:
+                return
+            await repository.execute("DELETE FROM backtest_runs WHERE run_id = ?", (run_id,))
 
     def _row_to_run_state(self, row: Mapping[str, Any]) -> _BacktestRunState | None:
         run_id = str(row.get("run_id") or "").strip()
@@ -3641,7 +3832,20 @@ class BacktestRepository:
     def _dump_json(value: Any) -> str | None:
         if value is None:
             return None
-        return json.dumps(value, ensure_ascii=True)
+        return json.dumps(value, ensure_ascii=True, default=BacktestRepository._json_default)
+
+    @staticmethod
+    def _json_default(value: Any) -> Any:
+        if isinstance(value, (datetime, date)):
+            return value.isoformat()
+        if hasattr(value, "model_dump"):
+            try:
+                return value.model_dump(mode="json")
+            except Exception:
+                return value.model_dump()
+        if hasattr(value, "__dict__"):
+            return dict(value.__dict__)
+        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
     @staticmethod
     def _decode_json(value: Any, *, default: Any) -> Any:
@@ -3679,6 +3883,16 @@ class BacktestRepository:
         with contextlib.suppress(TypeError, ValueError):
             return int(value)
         return None
+
+    @staticmethod
+    async def _get_backtest_run_columns(repository: BaseRepository) -> set[str]:
+        rows = await repository.fetch_all("SHOW COLUMNS FROM backtest_runs")
+        columns: set[str] = set()
+        for row in rows:
+            field = row.get("Field") or row.get("field")
+            if field:
+                columns.add(str(field))
+        return columns
 
     @staticmethod
     def _run_background_coro(coro: Any) -> None:

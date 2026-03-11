@@ -11,6 +11,12 @@ services:
     volumes:
       - ../:/app
       - ../logs:/app/logs
+    networks:
+      - default
+      - stack
+    extra_hosts:
+      - "mariadb:host-gateway"
+      - "redis:host-gateway"
 
   frontend-backtest:
     image: nginx:1.27-alpine
@@ -21,3 +27,10 @@ services:
       - "${FRONTEND_BACKTEST_PORT:-5188}:80"
     volumes:
       - ../frontend-backtest:/usr/share/nginx/html:ro
+    networks:
+      - default
+      - stack
+
+networks:
+  stack:
+    external: true

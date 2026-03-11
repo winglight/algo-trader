@@ -148,6 +148,23 @@ def _emit_risk_log(
     )
 
 
+def _should_emit_strategy_risk_log(
+    strategy: BaseStrategy,
+    order: Mapping[str, Any] | None = None,
+) -> bool:
+    runtime_mode = str(getattr(strategy, "runtime_mode", "") or "").strip().lower()
+    if runtime_mode == "backtest":
+        return False
+    name = str(getattr(strategy, "name", "") or "")
+    if name.startswith("bt_"):
+        return False
+    if isinstance(order, Mapping):
+        source = str(order.get("order_source") or order.get("source") or "").strip().lower()
+        if source == "backtest":
+            return False
+    return True
+
+
 class OrdersClientError(RuntimeError):
     """Base exception raised for downstream orders client failures."""
 
@@ -1766,19 +1783,20 @@ class StrategyOrderExecutor:
                 },
             },
         )
-        _emit_risk_log(
-            message=message,
-            event="strategy.order.blocked",
-            payload={
-                "strategy_id": normalized_strategy_id,
-                "strategy_name": strategy.name,
-                "risk_action": "order_block",
-                "risk_status": "failure",
-                "reason": reason or "risk_blocked",
-                "order": dict(order),
-            },
-            risk_log_level="INFO",
-        )
+        if _should_emit_strategy_risk_log(strategy, order):
+            _emit_risk_log(
+                message=message,
+                event="strategy.order.blocked",
+                payload={
+                    "strategy_id": normalized_strategy_id,
+                    "strategy_name": strategy.name,
+                    "risk_action": "order_block",
+                    "risk_status": "failure",
+                    "reason": reason or "risk_blocked",
+                    "order": dict(order),
+                },
+                risk_log_level="INFO",
+            )
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is not None:
             try:
@@ -1902,12 +1920,13 @@ class StrategyOrderExecutor:
                 "risk_log_level": risk_log_level,
             },
         )
-        _emit_risk_log(
-            message=message,
-            event="strategy.risk.evaluated",
-            payload=payload,
-            risk_log_level=risk_log_level,
-        )
+        if _should_emit_strategy_risk_log(strategy, order):
+            _emit_risk_log(
+                message=message,
+                event="strategy.risk.evaluated",
+                payload=payload,
+                risk_log_level=risk_log_level,
+            )
 
     @staticmethod
     def _serialize_strategy_risk_decision(
@@ -2252,17 +2271,13 @@ class StrategyOrderExecutor:
         # Prefer explicit strategy intent flags to avoid stale-position mislabeling.
         action = "strategy_exit" if close_position_flag or "_exit_" in reason_text else "strategy_entry"
 
-        # Determine action based on current net position and side
-        current_position = 0.0
-        state = None
-        if self._risk_manager is not None:
-            key = _strategy_identifier(strategy)
-            state = self._risk_manager.current_state(key)
-            if state is not None:
-                try:
-                    current_position = float(state.get("net_position", 0.0) or 0.0)
-                except (TypeError, ValueError):
-                    current_position = 0.0
+        # Prefer account snapshot state for annotation because in-memory risk state
+        # can be empty after a strategy-service restart while the account still carries exposure.
+        current_position = self._resolve_annotation_position(
+            strategy,
+            submission=submission,
+            order=order,
+        )
 
         side = submission.side
         if not close_position_flag and "_exit_" not in reason_text and side is not None:
@@ -2284,6 +2299,75 @@ class StrategyOrderExecutor:
 
         final_notes = annotations if not base else f"{base} | {annotations}"
         submission.notes = final_notes[:512]
+
+    def _resolve_annotation_position(
+        self,
+        strategy: BaseStrategy,
+        *,
+        submission: OrderSubmissionRequest,
+        order: Mapping[str, Any],
+    ) -> float:
+        metadata = _ensure_mapping(order.get("metadata")) or {}
+        strategy_key = _strategy_identifier(strategy)
+        strategy_name = getattr(strategy, "name", None)
+        metrics_owner_identifier = normalize_strategy_identifier(
+            submission.metrics_owner_id
+        )
+        if metrics_owner_identifier is None:
+            owner_candidate = order.get("metrics_owner_id")
+            if owner_candidate is None:
+                owner_candidate = _get_metadata_value(order, "metrics_owner_id")
+            metrics_owner_identifier = normalize_strategy_identifier(owner_candidate)
+
+        snapshot_lookup = self._snapshot_position_lookup
+        if snapshot_lookup is not None:
+            lookup_candidates: list[tuple[StrategyIdentifier | str | None, str]] = [
+                (strategy_key, submission.symbol)
+            ]
+            if (
+                metrics_owner_identifier is not None
+                and metrics_owner_identifier not in {strategy_key, strategy_name}
+            ):
+                lookup_candidates.append((metrics_owner_identifier, submission.symbol))
+            if strategy_name is not None and strategy_name != strategy_key:
+                lookup_candidates.append((strategy_name, submission.symbol))
+            lookup_candidates.append((None, submission.symbol))
+            for candidate_key, candidate_symbol in lookup_candidates:
+                try:
+                    snapshot_value = snapshot_lookup(candidate_key, candidate_symbol)
+                except Exception:
+                    LOGGER.debug(
+                        "Snapshot position lookup failed during note annotation for %s on %s",
+                        strategy_name or strategy_key,
+                        candidate_symbol,
+                        exc_info=True,
+                    )
+                    continue
+                if snapshot_value is None:
+                    continue
+                try:
+                    return float(snapshot_value)
+                except (TypeError, ValueError):
+                    LOGGER.debug(
+                        "Snapshot position lookup returned non-numeric value during note annotation for %s on %s",
+                        strategy_name or strategy_key,
+                        candidate_symbol,
+                    )
+
+        if self._risk_manager is not None:
+            state = self._risk_manager.current_state(strategy_key)
+            if (
+                state is None
+                and metrics_owner_identifier is not None
+                and metrics_owner_identifier != strategy_key
+            ):
+                state = self._risk_manager.current_state(metrics_owner_identifier)
+            if state is not None:
+                try:
+                    return float(state.get("net_position", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    return 0.0
+        return 0.0
 
     def _log_telemetry_event(
         self,

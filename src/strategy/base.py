@@ -162,9 +162,9 @@ class BaseStrategy:
                         OrderSide.SELL.value,
                     }:
                         virtual_position = (
-                            fallback_quantity
+                            -fallback_quantity
                             if side_value == OrderSide.BUY.value
-                            else -fallback_quantity
+                            else fallback_quantity
                         )
 
                 if abs(virtual_position) <= 1e-9:
@@ -736,6 +736,13 @@ class BaseStrategy:
     ) -> tuple[float, float | None]:
         resolved_position = position
         resolved_entry = entry_price
+        strategy_position = None
+        strategy_entry = None
+        if use_strategy_position:
+            strategy_position = (
+                self._coerce_float(getattr(self, "_position", 0.0), default=0.0) or 0.0
+            )
+            strategy_entry = self._coerce_float(getattr(self, "_entry_price", None))
         risk = getattr(self, "risk_manager", None)
         if risk is not None:
             identifier = getattr(self, "identifier", None) or self.name
@@ -757,15 +764,22 @@ class BaseStrategy:
                         )
                     except Exception:
                         resolved_entry = None
+        if (
+            use_strategy_position
+            and strategy_position is not None
+            and abs(float(strategy_position)) > 1e-9
+            and (resolved_position is None or abs(float(resolved_position)) <= 1e-9)
+        ):
+            resolved_position = float(strategy_position)
+            if resolved_entry is None and strategy_entry is not None:
+                resolved_entry = strategy_entry
         if resolved_position is None:
-            if use_strategy_position:
-                resolved_position = (
-                    self._coerce_float(getattr(self, "_position", 0.0), default=0.0) or 0.0
-                )
+            if use_strategy_position and strategy_position is not None:
+                resolved_position = strategy_position
             else:
                 resolved_position = 0.0
         if resolved_entry is None:
-            resolved_entry = self._coerce_float(getattr(self, "_entry_price", None))
+            resolved_entry = strategy_entry if strategy_entry is not None else self._coerce_float(getattr(self, "_entry_price", None))
         return resolved_position, resolved_entry
 
     # ------------------------------------------------------------------
