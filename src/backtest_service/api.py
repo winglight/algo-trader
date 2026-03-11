@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+import hashlib
 import json
+import logging
 from typing import Any
 import os
 
@@ -50,6 +52,7 @@ from .schemas import (
 )
 
 router = APIRouter(tags=["backtest-service"])
+LOGGER = logging.getLogger(__name__)
 
 
 
@@ -440,6 +443,28 @@ async def create_backtest_run(payload: BacktestRunRequest, request: Request) -> 
     if payload.start_time and payload.end_time and payload.end_time <= payload.start_time:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="end_time must be greater than start_time")
     repository = _repo(request)
+    fingerprint_payload = {
+        "strategy_id": payload.strategy_id,
+        "strategy_name": payload.strategy_name,
+        "symbols": payload.symbols,
+        "timeframe": payload.timeframe,
+        "start_time": payload.start_time.isoformat() if payload.start_time else None,
+        "end_time": payload.end_time.isoformat() if payload.end_time else None,
+        "exit_profile": payload.exit_profile,
+        "use_precomputed": payload.use_precomputed,
+        "parameters": payload.parameters,
+    }
+    fingerprint = hashlib.sha1(
+        json.dumps(fingerprint_payload, sort_keys=True, ensure_ascii=True, default=str).encode("utf-8")
+    ).hexdigest()[:12]
+    LOGGER.info(
+        "Received backtest run create request fingerprint=%s ua=%s origin=%s referer=%s sec_fetch_site=%s",
+        fingerprint,
+        request.headers.get("user-agent"),
+        request.headers.get("origin"),
+        request.headers.get("referer"),
+        request.headers.get("sec-fetch-site"),
+    )
     try:
         run = await repository.start_backtest_run(payload)
     except ValueError as exc:

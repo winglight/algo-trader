@@ -6,6 +6,7 @@ import asyncio
 import os
 import threading
 import hashlib
+import logging
 import math
 from dataclasses import replace as dataclass_replace
 from dataclasses import dataclass, field, replace
@@ -86,6 +87,8 @@ from .schemas import (
     PositionRecord,
     PositionsResponse,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -413,6 +416,8 @@ class BacktestRepository:
         self._runs: dict[str, _BacktestRunState] = {}
         self._run_events: dict[str, list[BacktestRunEvent]] = {}
         self._run_tasks: dict[str, threading.Thread] = {}
+        self._recent_run_requests: dict[str, tuple[datetime, str]] = {}
+        self._recent_run_requests_lock = threading.Lock()
         self._market_prices: dict[str, float] = {}
         self._latest_bars: dict[str, dict[str, Any]] = {}
         self._log_dir = Path(settings.log_dir)
@@ -833,6 +838,21 @@ class BacktestRepository:
         if request.start_time is None or request.end_time is None:
             raise ValueError("start_time and end_time are required")
         timeframe = (request.timeframe or "1m").strip() or "1m"
+        duplicate = self._find_recent_duplicate_run(
+            request=request,
+            symbols=symbols,
+            timeframe=timeframe,
+            now=now,
+        )
+        if duplicate is not None:
+            LOGGER.info(
+                "Reusing recent duplicate backtest request run_id=%s strategy=%s symbols=%s timeframe=%s",
+                duplicate.run_id,
+                request.strategy_name,
+                symbols,
+                timeframe,
+            )
+            return duplicate
 
         log_path = self._log_dir / f"{run_id}.jsonl"
         state = _BacktestRunState(
@@ -855,6 +875,13 @@ class BacktestRepository:
             log_path=str(log_path),
         )
         self._runs[run_id] = state
+        self._remember_recent_run_request(
+            request=request,
+            symbols=symbols,
+            timeframe=timeframe,
+            run_id=run_id,
+            created_at=now,
+        )
         await self._persist_run_state(state, request=request, include_details=False)
         self._update_run_state(run_id, progress=0.03, status_message="回测任务已创建，等待执行。")
         self._append_log(
@@ -886,6 +913,75 @@ class BacktestRepository:
         self._run_tasks[run_id] = worker
         worker.start()
         return self._to_run_summary(state)
+
+    def _normalize_run_request_payload(
+        self,
+        *,
+        request: BacktestRunRequest,
+        symbols: Sequence[str],
+        timeframe: str,
+    ) -> str:
+        payload = {
+            "strategy_id": request.strategy_id,
+            "strategy_name": (request.strategy_name or "").strip(),
+            "symbols": sorted(str(item).strip().upper() for item in symbols if str(item).strip()),
+            "timeframe": timeframe,
+            "start_time": request.start_time.isoformat() if request.start_time is not None else None,
+            "end_time": request.end_time.isoformat() if request.end_time is not None else None,
+            "exit_profile": (request.exit_profile or "").strip().lower() or None,
+            "use_precomputed": bool(request.use_precomputed),
+            "parameters": request.parameters or {},
+        }
+        return json.dumps(payload, sort_keys=True, ensure_ascii=True, default=str)
+
+    def _find_recent_duplicate_run(
+        self,
+        *,
+        request: BacktestRunRequest,
+        symbols: Sequence[str],
+        timeframe: str,
+        now: datetime,
+    ) -> BacktestRunSummary | None:
+        payload = self._normalize_run_request_payload(
+            request=request,
+            symbols=symbols,
+            timeframe=timeframe,
+        )
+        request_key = hashlib.sha1(payload.encode("utf-8")).hexdigest()
+        with self._recent_run_requests_lock:
+            expired = [
+                key
+                for key, (created_at, _) in self._recent_run_requests.items()
+                if (now - created_at).total_seconds() > 3.0
+            ]
+            for key in expired:
+                self._recent_run_requests.pop(key, None)
+            recent = self._recent_run_requests.get(request_key)
+        if recent is None:
+            return None
+        _, existing_run_id = recent
+        existing = self._runs.get(existing_run_id)
+        if existing is None:
+            return None
+        return self._to_run_summary(existing)
+
+    def _remember_recent_run_request(
+        self,
+        *,
+        request: BacktestRunRequest,
+        symbols: Sequence[str],
+        timeframe: str,
+        run_id: str,
+        created_at: datetime,
+    ) -> None:
+        payload = self._normalize_run_request_payload(
+            request=request,
+            symbols=symbols,
+            timeframe=timeframe,
+        )
+        request_key = hashlib.sha1(payload.encode("utf-8")).hexdigest()
+        with self._recent_run_requests_lock:
+            self._recent_run_requests[request_key] = (created_at, run_id)
 
     def _run_backtest_thread(
         self,
@@ -1361,6 +1457,7 @@ class BacktestRepository:
             "resources": resources,
             "risk_service": risk_service,
             "state_store": state_store,
+            "orders_adapter": orders_adapter,
             "runner": runner,
             "playback": playback,
             "strategy_name": strategy_title,
@@ -1755,6 +1852,30 @@ class BacktestRepository:
             setattr(strategy, "_position", quantity)
         if hasattr(strategy, "_entry_price"):
             setattr(strategy, "_entry_price", avg_cost if abs(quantity) > 1e-9 else None)
+        if abs(quantity) > 1e-9 and hasattr(strategy, "_active_exit_entry_price"):
+            stored_entry = getattr(strategy, "_active_exit_entry_price", None)
+            try:
+                stored_entry_value = float(stored_entry) if stored_entry is not None else None
+            except (TypeError, ValueError):
+                stored_entry_value = None
+            if stored_entry_value is not None and not math.isclose(stored_entry_value, avg_cost, abs_tol=1e-9):
+                delta = avg_cost - stored_entry_value
+                stop_loss = getattr(strategy, "_active_stop_loss", None)
+                take_profit = getattr(strategy, "_active_take_profit", None)
+                if stop_loss is not None:
+                    try:
+                        setattr(strategy, "_active_stop_loss", float(stop_loss) + delta)
+                    except (TypeError, ValueError):
+                        pass
+                if take_profit is not None:
+                    try:
+                        setattr(strategy, "_active_take_profit", float(take_profit) + delta)
+                    except (TypeError, ValueError):
+                        pass
+                setattr(strategy, "_active_exit_entry_price", avg_cost)
+        elif hasattr(strategy, "_active_exit_entry_price"):
+            with contextlib.suppress(Exception):
+                setattr(strategy, "_active_exit_entry_price", None)
 
     async def _update_risk_position_state(
         self,
@@ -3299,6 +3420,14 @@ class BacktestRepository:
                         "timestamp": candle_ts,
                     }
                 )
+                manual_exit_submitted = await self._maybe_submit_fixed_rr_exit(
+                    session=session,
+                    strategy=strategy,
+                    symbol=symbol,
+                    candle=candle,
+                    run_id=run_id,
+                    log_path=log_path,
+                )
                 atr_buffer.append(dict(candle))
                 if len(atr_buffer) > 256:
                     del atr_buffer[:-256]
@@ -3315,7 +3444,8 @@ class BacktestRepository:
                 strategy._candles_since_touch_long = candle.get("candles_since_touch_long")
                 strategy._candles_since_touch_short = candle.get("candles_since_touch_short")
                 strategy._hourly_bias_value = candle.get("hourly_bias") or strategy._hourly_bias_value
-                strategy._maybe_execute_base_exit(candle)
+                if not manual_exit_submitted:
+                    strategy._maybe_execute_base_exit(candle)
                 ema21 = self._safe_float(candle.get("ema21"))
                 ema50 = self._safe_float(candle.get("ema50"))
                 ema200 = self._safe_float(candle.get("ema200"))
@@ -3355,6 +3485,108 @@ class BacktestRepository:
         )
         return processed
 
+    async def _maybe_submit_fixed_rr_exit(
+        self,
+        *,
+        session: Mapping[str, Any],
+        strategy: Any,
+        symbol: str,
+        candle: Mapping[str, Any],
+        run_id: str,
+        log_path: Path,
+    ) -> bool:
+        state = self._positions.get(str(symbol).strip().upper())
+        if state is None or abs(float(state.quantity)) <= 1e-9:
+            return False
+        exit_config = getattr(strategy, "exit_config", None)
+        if getattr(exit_config, "mode", None) != ExitMode.FIXED_RR:
+            return False
+        risk_amount = self._safe_float(getattr(exit_config, "risk_amount", None))
+        if risk_amount <= 0:
+            return False
+        rr_ratio = max(0.0, self._safe_float(getattr(exit_config, "rr_ratio", None), 0.0))
+        entry_price = float(state.avg_cost)
+        position = float(state.quantity)
+        direction = 1.0 if position > 0 else -1.0
+        stop_loss = entry_price - direction * risk_amount
+        take_profit = entry_price + direction * risk_amount * rr_ratio if rr_ratio > 0 else None
+        triggered_sl, triggered_tp, _ = strategy.check_exit_conditions(
+            candle,
+            position,
+            stop_loss,
+            take_profit,
+        )
+        if not (triggered_sl or triggered_tp):
+            return False
+        orders_adapter = session.get("orders_adapter")
+        if orders_adapter is None:
+            return False
+        side = "SELL" if position > 0 else "BUY"
+        reason = "five_minute_momentum_exit_tp" if triggered_tp else "five_minute_momentum_exit_sl"
+        metadata = {
+            "symbol": symbol,
+            "entry_price": entry_price,
+            "close_position": True,
+            "exit_intent": "close_position",
+            "exit_mode": ExitMode.FIXED_RR.value,
+            "evaluated_stop_loss": stop_loss,
+            "evaluated_take_profit": take_profit,
+            "exit_label": "固定RR-止盈" if triggered_tp else "固定RR-止损",
+            "interval": candle.get("interval") or candle.get("timeframe") or "5m",
+        }
+        await orders_adapter.submit_order(
+            {
+                "symbol": symbol,
+                "side": side,
+                "quantity": abs(position),
+                "order_type": "MARKET",
+                "strategy_name": getattr(strategy, "name", None) or session.get("strategy_name"),
+                "notes": f"{reason} | strategy_exit",
+                "reason": reason,
+                "metadata": metadata,
+            }
+        )
+        self._sync_strategy_position_state(strategy, symbol)
+        clear_levels = getattr(strategy, "_clear_active_exit_levels", None)
+        if callable(clear_levels):
+            with contextlib.suppress(Exception):
+                clear_levels()
+        if hasattr(strategy, "_base_exit_dispatched"):
+            with contextlib.suppress(Exception):
+                setattr(strategy, "_base_exit_dispatched", True)
+        self._append_run_event(
+            run_id,
+            stage="risk",
+            event_name="backtest.fixed_rr_exit.submitted",
+            message=f"{symbol} fixed RR exit submitted",
+            payload={
+                "symbol": symbol,
+                "side": side,
+                "quantity": abs(position),
+                "reason": reason,
+                "entry_price": entry_price,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "candle_end": candle.get("end"),
+            },
+        )
+        self._append_log(
+            log_path,
+            level="info",
+            message="Backtest fixed RR exit submitted",
+            context={
+                "symbol": symbol,
+                "side": side,
+                "quantity": abs(position),
+                "reason": reason,
+                "entry_price": entry_price,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "candle_end": candle.get("end"),
+            },
+        )
+        return True
+
     @staticmethod
     def _normalize_precomputed_momentum_candle(feature_row: Mapping[str, Any]) -> dict[str, Any]:
         candle = dict(feature_row)
@@ -3385,7 +3617,7 @@ class BacktestRepository:
             "context": context or {},
         }
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=True) + "\n")
+            handle.write(json.dumps(payload, ensure_ascii=True, default=str) + "\n")
 
     def _purge_expired_logs(self) -> None:
         cutoff = datetime.now(UTC) - timedelta(days=self._settings.log_retention_days)

@@ -679,68 +679,72 @@ class StrategyOrderExecutor:
                 or notes_exit_flag
                 or exit_intent_flag
             )
+            runtime_mode = str(getattr(strategy, "runtime_mode", "") or "").strip().lower()
             if close_position_flag:
-                if self._exit_intent_recorder is None:
-                    reason = "risk_exit_intent_unavailable"
-                    self.logger.warning(
-                        "Exit order rejected because risk exit intent recorder is unavailable",
-                        extra={
-                            "event": "strategy.exit_intent.unavailable",
-                            "strategy": strategy.name,
-                            "symbol": submission.symbol,
-                            "side": submission.side.value,
-                            "quantity": submission.quantity,
-                        },
-                    )
-                    await self._record_execution_result(
-                        strategy,
-                        order=order,
-                        submission=submission,
-                        status="rejected",
-                        reason=reason,
-                    )
-                    await self._record_news_trade_execution(
-                        order,
-                        status="rejected",
-                        order_id=None,
-                        reason=reason,
-                    )
-                    continue
-                delegated = await self._delegate_exit_intent(
-                    strategy,
-                    order=order,
-                    submission=submission,
-                )
-                if delegated:
-                    await self._record_execution_result(
-                        strategy,
-                        order=order,
-                        submission=submission,
-                        status="delegated",
-                        reason="risk_exit_intent",
-                    )
-                    await self._record_news_trade_execution(
-                        order,
-                        status="delegated",
-                        order_id=None,
-                        reason="risk_exit_intent",
-                    )
+                if runtime_mode == "backtest":
+                    close_position_flag = False
                 else:
-                    reason = "risk_exit_intent_delegate_failed"
-                    await self._record_execution_result(
+                    if self._exit_intent_recorder is None:
+                        reason = "risk_exit_intent_unavailable"
+                        self.logger.warning(
+                            "Exit order rejected because risk exit intent recorder is unavailable",
+                            extra={
+                                "event": "strategy.exit_intent.unavailable",
+                                "strategy": strategy.name,
+                                "symbol": submission.symbol,
+                                "side": submission.side.value,
+                                "quantity": submission.quantity,
+                            },
+                        )
+                        await self._record_execution_result(
+                            strategy,
+                            order=order,
+                            submission=submission,
+                            status="rejected",
+                            reason=reason,
+                        )
+                        await self._record_news_trade_execution(
+                            order,
+                            status="rejected",
+                            order_id=None,
+                            reason=reason,
+                        )
+                        continue
+                    delegated = await self._delegate_exit_intent(
                         strategy,
                         order=order,
                         submission=submission,
-                        status="rejected",
-                        reason=reason,
                     )
-                    await self._record_news_trade_execution(
-                        order,
-                        status="rejected",
-                        order_id=None,
-                        reason=reason,
-                    )
-                continue
+                    if delegated:
+                        await self._record_execution_result(
+                            strategy,
+                            order=order,
+                            submission=submission,
+                            status="delegated",
+                            reason="risk_exit_intent",
+                        )
+                        await self._record_news_trade_execution(
+                            order,
+                            status="delegated",
+                            order_id=None,
+                            reason="risk_exit_intent",
+                        )
+                    else:
+                        reason = "risk_exit_intent_delegate_failed"
+                        await self._record_execution_result(
+                            strategy,
+                            order=order,
+                            submission=submission,
+                            status="rejected",
+                            reason=reason,
+                        )
+                        await self._record_news_trade_execution(
+                            order,
+                            status="rejected",
+                            order_id=None,
+                            reason=reason,
+                        )
+                    continue
 
             # Ensure strategy-origin notes are informative for UI rendering
             try:

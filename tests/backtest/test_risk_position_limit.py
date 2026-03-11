@@ -7,7 +7,7 @@ import pytest
 
 from src.backtest_service.config import BacktestServiceSettings
 from src.backtest_service.repository import BacktestRepository, _BacktestOrdersAdapter
-from src.backtest_service.schemas import OrderSubmissionRequest
+from src.backtest_service.schemas import BacktestRunRequest, OrderSubmissionRequest
 from src.common.orders import OrderSide
 from src.risk.engine import OrderEvaluationContext
 from src.risk.models import PositionLimit, RiskRule
@@ -15,6 +15,7 @@ from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
+from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
 
 
 def test_resolve_max_position_limit_prefers_request_parameters() -> None:
@@ -92,6 +93,63 @@ async def test_backtest_position_limit_blocks_second_same_side_order(tmp_path) -
 
 
 @pytest.mark.asyncio
+async def test_start_backtest_run_reuses_recent_duplicate_request(tmp_path) -> None:
+    repository = BacktestRepository(
+        BacktestServiceSettings(
+            market_data_root=str(tmp_path / "market-data"),
+            feature_cache_root=str(tmp_path / "feature-cache"),
+            log_dir=str(tmp_path / "logs"),
+        )
+    )
+    request = repository._row_to_run_state(
+        {
+            "run_id": "bt_existing",
+            "strategy_id": 1,
+            "strategy_name": "Momentum",
+            "symbols_json": '["MNQ"]',
+            "timeframe": "5m",
+            "status": "running",
+            "progress": 0.5,
+            "start_time": datetime(2023, 12, 31, 16, 0, tzinfo=UTC),
+            "end_time": datetime(2025, 12, 31, 16, 0, tzinfo=UTC),
+            "started_at": datetime(2026, 3, 11, 6, 16, 21, tzinfo=UTC),
+            "created_at": datetime(2026, 3, 11, 6, 16, 21, tzinfo=UTC),
+            "updated_at": datetime(2026, 3, 11, 6, 16, 21, tzinfo=UTC),
+            "processed_bars": 0,
+            "total_bars": 0,
+            "live_trade_count": 0,
+            "order_start_index": 0,
+        }
+    )
+    assert request is not None
+    repository._runs["bt_existing"] = request
+    model = BacktestRunRequest.model_validate(
+        {
+            "strategy_id": 1,
+            "strategy_name": "Momentum",
+            "symbols": ["MNQ"],
+            "timeframe": "5m",
+            "start_time": "2023-12-31T16:00:00Z",
+            "end_time": "2025-12-31T16:00:00Z",
+            "exit_profile": "fixed",
+            "use_precomputed": True,
+            "parameters": {"rr_ratio": 2, "risk_amount": 40},
+        }
+    )
+    repository._remember_recent_run_request(
+        request=model,
+        symbols=["MNQ"],
+        timeframe="5m",
+        run_id="bt_existing",
+        created_at=datetime.now(UTC),
+    )
+
+    summary = await repository.start_backtest_run(model)
+
+    assert summary.run_id == "bt_existing"
+
+
+@pytest.mark.asyncio
 async def test_backtest_uses_persisted_db_risk_rule_in_memory(tmp_path) -> None:
     repository = BacktestRepository(
         BacktestServiceSettings(
@@ -161,6 +219,28 @@ def test_backtest_dump_json_serializes_datetime() -> None:
     dumped = BacktestRepository._dump_json(payload)
     assert dumped is not None
     assert "2024-03-13T07:35:00+00:00" in dumped
+
+
+def test_append_log_serializes_datetime_context(tmp_path) -> None:
+    repository = BacktestRepository(
+        BacktestServiceSettings(
+            market_data_root=str(tmp_path / "market-data"),
+            feature_cache_root=str(tmp_path / "feature-cache"),
+            log_dir=str(tmp_path / "logs"),
+        )
+    )
+    log_path = tmp_path / "logs" / "append-log.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    repository._append_log(
+        log_path,
+        level="info",
+        message="datetime context",
+        context={"candle_end": datetime(2024, 1, 4, 13, 35, tzinfo=UTC)},
+    )
+
+    content = log_path.read_text(encoding="utf-8")
+    assert "2024-01-04 13:35:00+00:00" in content
 
 
 def test_apply_requested_exit_profile_overrides_persisted_exit_mode() -> None:
@@ -247,6 +327,30 @@ async def test_flatten_open_positions_uses_backtest_end_timestamp(tmp_path) -> N
 
     assert repository._orders[-1].updated_at == end_time
     assert repository._orders[-1].notes == "end_of_backtest"
+
+
+def test_sync_strategy_position_state_reanchors_active_exit_levels_to_fill_price(tmp_path) -> None:
+    repository = BacktestRepository(
+        BacktestServiceSettings(
+            market_data_root=str(tmp_path / "market-data"),
+            feature_cache_root=str(tmp_path / "feature-cache"),
+            log_dir=str(tmp_path / "logs"),
+        )
+    )
+    repository._positions["MNQ"] = SimpleNamespace(quantity=-1.0, avg_cost=16549.75)
+    strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
+    strategy._position = -1.0
+    strategy._entry_price = 16556.75
+    strategy._active_stop_loss = 16596.75
+    strategy._active_take_profit = 16476.75
+    strategy._active_exit_entry_price = 16556.75
+
+    repository._sync_strategy_position_state(strategy, "MNQ")
+
+    assert strategy._entry_price == pytest.approx(16549.75)
+    assert strategy._active_exit_entry_price == pytest.approx(16549.75)
+    assert strategy._active_stop_loss == pytest.approx(16589.75)
+    assert strategy._active_take_profit == pytest.approx(16469.75)
 
 
 @pytest.mark.asyncio
