@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -476,6 +477,8 @@ class AccountDataService:
         self._market_data_owner_id: str | None = None
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
         self._market_data_failure_state: dict[str, tuple[int, float]] = {}
+        self._last_ticker_publish_at: float = 0.0
+        self._ticker_publish_lock = asyncio.Lock()
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
@@ -850,18 +853,27 @@ class AccountDataService:
 
         pnl_snapshot: dict[str, float | None] | None = None
         async with self._refresh_lock:
+            refresh_started_at = time.monotonic()
             try:
                 summary = await client.get_account_summary()
                 account_id = next(
                     (item.account for item in summary if item.account),
                     None,
                 )
-                if account_id:
+                positions_task = asyncio.create_task(client.get_positions())
+                pnl_task: asyncio.Task[dict[str, float | None] | None] | None = None
+                pnl_timeout = self._compute_pnl_timeout_budget(refresh_started_at)
+                if account_id and pnl_timeout is not None:
+                    pnl_task = asyncio.create_task(
+                        client.get_account_pnl(account_id, timeout=pnl_timeout)
+                    )
+
+                positions = await positions_task
+                if pnl_task is not None:
                     try:
-                        pnl_snapshot = await client.get_account_pnl(account_id)
+                        pnl_snapshot = await pnl_task
                     except Exception:  # pragma: no cover - runtime errors
                         LOGGER.exception("Failed to retrieve live PnL snapshot")
-                positions = await client.get_positions()
             except Exception as exc:  # pragma: no cover - network/runtime errors
                 if self._settings.allow_degraded_mode:
                     # Return cached data if available
@@ -917,6 +929,17 @@ class AccountDataService:
         await self._cache.update(account_snapshot, position_snapshots)
         await self._sync_price_state(position_snapshots)
         return account_snapshot, position_snapshots
+
+    def _compute_pnl_timeout_budget(self, refresh_started_at: float) -> float | None:
+        """Keep optional PnL reads from consuming the whole refresh budget."""
+
+        snapshot_timeout = max(0.1, float(self._settings.snapshot_timeout))
+        elapsed = max(0.0, time.monotonic() - refresh_started_at)
+        remaining = snapshot_timeout - elapsed
+        if remaining <= 0.25:
+            return None
+        # Keep enough budget for positions and cache/publish work.
+        return max(0.1, min(1.0, remaining - 0.25))
 
     async def subscribe(self) -> dict[str, Any]:
         snapshot: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
@@ -1443,6 +1466,40 @@ class AccountDataService:
                 snapshot.market_price = price
                 snapshot.mark_price = price
                 self._update_position_metrics(snapshot)
+        await self._publish_cached_snapshot_on_ticker_update()
+
+    async def _publish_cached_snapshot_on_ticker_update(self) -> None:
+        throttle = self._settings.market_data_ticker_throttle_seconds
+        if throttle is not None and throttle > 0:
+            now = time.monotonic()
+            if now - self._last_ticker_publish_at < throttle:
+                return
+
+        async with self._ticker_publish_lock:
+            throttle = self._settings.market_data_ticker_throttle_seconds
+            if throttle is not None and throttle > 0:
+                now = time.monotonic()
+                if now - self._last_ticker_publish_at < throttle:
+                    return
+
+            account, positions = await self._cache.get()
+            if account is None:
+                return
+
+            unrealized_total = 0.0
+            has_unrealized = False
+            for snapshot in positions:
+                if snapshot.unrealized_pnl is None:
+                    continue
+                unrealized_total += float(snapshot.unrealized_pnl)
+                has_unrealized = True
+
+            account.updated_at = _now()
+            if has_unrealized:
+                account.metrics["UnrealizedPnL"] = unrealized_total
+
+            await self._publish(account, positions)
+            self._last_ticker_publish_at = time.monotonic()
 
     def _extract_tick_price(
         self,
