@@ -4641,36 +4641,40 @@ async def get_strategy_risk_logs(
 
     readers = [LogReader(path) for path in log_paths]
 
-    def _collect() -> tuple[int, list[StrategyRiskLogEntry]]:
+    def _collect() -> tuple[int, bool, list[StrategyRiskLogEntry]]:
         offset = (page - 1) * effective_page_size
-        fetch_limit = max(offset + effective_page_size, 1)
+        fetch_limit = max(offset + effective_page_size + 1, 1)
         floor_dt = datetime.min.replace(tzinfo=timezone.utc)
         top_entries: list[tuple[tuple[datetime, int], StrategyRiskLogEntry]] = []
-        total = 0
+        truncated = False
 
         for reader_index, reader in enumerate(readers):
             sequence_offset = reader_index * 1_000_000_000
-            for entry in reader.iter_entries():
+            matched = 0
+            for entry in reader.iter_entries_reverse():
                 processed = _normalise_risk_entry(entry, identifiers)
                 if processed is None:
                     continue
-                total += 1
                 timestamp_dt, sequence, model = processed
                 sort_key = (timestamp_dt or floor_dt, sequence + sequence_offset)
-                if len(top_entries) < fetch_limit:
-                    heapq.heappush(top_entries, (sort_key, model))
-                elif sort_key > top_entries[0][0]:
-                    heapq.heapreplace(top_entries, (sort_key, model))
+                heapq.heappush(top_entries, (sort_key, model))
+                matched += 1
+                if matched >= fetch_limit:
+                    truncated = True
+                    break
 
         if not top_entries:
-            return total, []
+            return 0, False, []
 
         top_entries.sort(key=lambda item: item[0], reverse=True)
+        has_next = len(top_entries) > offset + effective_page_size
         paginated = [model for _, model in top_entries[offset : offset + effective_page_size]]
-        return total, paginated
+        total = len(top_entries)
+        if truncated:
+            total = max(total, offset + len(paginated) + (1 if has_next else 0))
+        return total, has_next, paginated
 
-    total, paginated = await asyncio.to_thread(_collect)
-    has_next = (page - 1) * effective_page_size + len(paginated) < total
+    total, has_next, paginated = await asyncio.to_thread(_collect)
     generated_at = datetime.now(timezone.utc).isoformat()
 
     return StrategyRiskLogsResponse(

@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from src.common.log_files import LogFileTool
 from src.database import BaseRepository
 
 LOGGER = logging.getLogger(__name__)
@@ -1007,20 +1008,12 @@ def _is_sensitive_key(key: str) -> bool:
 
 
 def _iter_log_files(log_path: Path) -> list[Path]:
-    if not log_path.parent.exists():
-        return []
-    candidates = [path for path in log_path.parent.glob(f"{log_path.name}*") if path.is_file()]
-    return sorted(candidates, key=lambda path: path.stat().st_mtime, reverse=True)
+    return LogFileTool(log_path).iter_rotated_files()
 
 
 def _read_entries_from_file(path: Path) -> list[LlmLogEntry]:
     entries: list[LlmLogEntry] = []
-    try:
-        content = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return entries
-
-    for line in content.splitlines():
+    for line in LogFileTool(path).iter_lines():
         payload = _safe_parse_json(line.strip())
         if not isinstance(payload, Mapping):
             continue

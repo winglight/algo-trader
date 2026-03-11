@@ -8,6 +8,8 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Iterable
 
+from src.common.log_files import LogFileTool
+
 __all__ = [
     "LogEntry",
     "LogQuery",
@@ -139,23 +141,23 @@ class LogReader:
 
     def __init__(self, log_path: Path) -> None:
         self._path = log_path
+        self._tool = LogFileTool(log_path)
 
     @property
     def path(self) -> Path:
         return self._path
 
     def iter_entries(self) -> Iterable[LogEntry]:
-        if not self._path.exists():
-            return
+        for index, line in enumerate(self._tool.iter_lines()):
+            entry = self._parse_line(line, index)
+            if entry is not None and not self._should_skip(entry):
+                yield entry
 
-        with self._path.open("r", encoding="utf-8", errors="ignore") as handle:
-            for index, raw_line in enumerate(handle):
-                line = raw_line.strip()
-                if not line:
-                    continue
-                entry = self._parse_line(line, index)
-                if entry is not None and not self._should_skip(entry):
-                    yield entry
+    def iter_entries_reverse(self) -> Iterable[LogEntry]:
+        for reverse_index, line in enumerate(self._tool.iter_lines_reverse()):
+            entry = self._parse_line(line, -reverse_index)
+            if entry is not None and not self._should_skip(entry):
+                yield entry
 
     def _load_entries(self) -> tuple[LogEntry, ...]:
         return tuple(self.iter_entries())
@@ -382,7 +384,7 @@ def discover_log_files(base_directory: Path) -> dict[str, Path]:
             if candidate.exists():
                 discovered[module] = candidate
                 continue
-            alternatives = sorted(child.glob("*.log"))
+            alternatives = LogFileTool.find_logs_in_directory(child)
             if alternatives:
                 discovered[module] = alternatives[0]
         elif child.is_file() and child.suffix == ".log":

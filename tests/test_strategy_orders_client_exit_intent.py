@@ -252,6 +252,46 @@ async def test_exit_intent_is_rejected_when_recorder_is_unavailable() -> None:
 
 
 @pytest.mark.asyncio
+async def test_entry_order_is_not_treated_as_exit_from_stale_position_only() -> None:
+    strategy = _DummyStrategy(name="BuyTheDip")
+    client = _DummyClient()
+    delegated_payloads = []
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    async def _position_provider(_strategy_key, _symbol):
+        return -3.0
+
+    async def _risk_evaluator(_strategy_id, _submission):
+        return True
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+        risk_evaluator=_risk_evaluator,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "M2K",
+                "side": "BUY",
+                "quantity": 1,
+                "type": "MARKET",
+                "reason": "buy_the_dip_entry",
+            }
+        ],
+    )
+
+    assert delegated_payloads == []
+    assert len(client.calls) == 1
+    assert client.calls[0].side == OrderSide.BUY
+
+
+@pytest.mark.asyncio
 async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
     strategy = _DummyStrategy(name="dom1")
 

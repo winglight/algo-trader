@@ -26,11 +26,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.common.market_data.aggregation import aggregate_records, normalize_interval_token, resolve_interval_spec
+from src.common.orders import OrderSide
 from src.common.pricing_defaults import resolve_index_future_point_value
 from src.database import DatabaseSettings, create_async_engine, create_session_factory
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk.models import LossLimit, RiskRule
+from src.risk.repository import RiskRuleRepository
 from src.strategy.repository import StrategyRepository
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
@@ -170,9 +172,13 @@ class _BacktestOrdersAdapter:
             payload={
                 "symbol": order.symbol,
                 "side": order.side,
+                "amount": order.filled_quantity,
                 "quantity": order.filled_quantity,
+                "price": order.avg_fill_price,
                 "avg_fill_price": order.avg_fill_price,
+                "position": current_position,
                 "current_position": current_position,
+                "executed_at": order.updated_at.isoformat() if isinstance(order.updated_at, datetime) else None,
                 "strategy_name": getattr(order, "strategy_name", None),
                 "notes": getattr(order, "notes", None),
             },
@@ -184,9 +190,13 @@ class _BacktestOrdersAdapter:
             context={
                 "symbol": order.symbol,
                 "side": order.side,
+                "amount": order.filled_quantity,
                 "quantity": order.filled_quantity,
+                "price": order.avg_fill_price,
                 "avg_fill_price": order.avg_fill_price,
+                "position": current_position,
                 "current_position": current_position,
+                "executed_at": order.updated_at.isoformat() if isinstance(order.updated_at, datetime) else None,
                 "notes": getattr(order, "notes", None),
             },
         )
@@ -296,6 +306,13 @@ class _BacktestRunState:
     incremental_trades: list[_ClosedTrade] = field(default_factory=list)
     stream_version: int = 0
     stream_condition: threading.Condition = field(default_factory=threading.Condition)
+
+
+def _coerce_order_side(value: Any) -> OrderSide:
+    token = str(value or "").strip().upper()
+    if token in {"BUY", "BOT", "LONG"}:
+        return OrderSide.BUY
+    return OrderSide.SELL
 
 
 @dataclass(slots=True)
@@ -1056,6 +1073,11 @@ class BacktestRepository:
                 context={"run_id": run_id, "error": str(exc)},
             )
         finally:
+            if "session" in locals():
+                engine = session.get("risk_db_engine")
+                if engine is not None:
+                    with contextlib.suppress(Exception):
+                        await engine.dispose()
             self._run_tasks.pop(run_id, None)
 
     async def _build_playback_session(
@@ -1089,6 +1111,21 @@ class BacktestRepository:
         )
         state_store = RiskStateStore()
         risk_service = RiskService(risk_settings, state_store=state_store)
+        risk_db_engine = None
+        risk_repository = None
+        if self._settings.mariadb_url:
+            try:
+                risk_db_engine = create_async_engine(DatabaseSettings(dsn=self._settings.mariadb_url))
+                risk_repository = RiskRuleRepository(create_session_factory(risk_db_engine))
+                await self._ensure_risk_rules_schema(risk_repository)
+                risk_service.set_repository(risk_repository)
+            except Exception:
+                self._append_log(
+                    log_path,
+                    level="warning",
+                    message="Failed to initialize persisted risk rules for backtest",
+                    context={"mariadb_url": self._settings.mariadb_url},
+                )
         orders_adapter = _BacktestOrdersAdapter(
             self,
             state_store,
@@ -1102,6 +1139,7 @@ class BacktestRepository:
             run_id=run_id,
             log_path=log_path,
         )
+        await risk_service.startup()
         registry = StrategyRegistry()
         for template in discover_strategy_templates(strategy_settings.strategy_package):
             identifier = getattr(template, "strategy_type", None)
@@ -1148,7 +1186,7 @@ class BacktestRepository:
             decision = await risk_service.evaluate_order(
                 OrderEvaluationContext(
                     symbol=submission.symbol,
-                    side=submission.side,
+                    side=_coerce_order_side(getattr(submission, "side", None)),
                     quantity=float(submission.quantity),
                     current_position=float(current_position),
                     account_equity=float(self.account_summary().metrics.get("net_liquidation") or 0.0),
@@ -1244,6 +1282,7 @@ class BacktestRepository:
             "start_time": request.start_time,
             "timeframe": timeframe,
             "session_clock": session_clock,
+            "risk_db_engine": risk_db_engine,
         }
 
     async def _configure_exit_rules(
@@ -1317,6 +1356,40 @@ class BacktestRepository:
         )
         await risk_service.upsert_rule(template_rule)
         await risk_service.upsert_rule(exit_rule)
+
+    async def _ensure_risk_rules_schema(self, repository: RiskRuleRepository) -> None:
+        await repository.execute(
+            """
+            CREATE TABLE IF NOT EXISTS risk_rules (
+                id INTEGER PRIMARY KEY AUTO_INCREMENT,
+                symbol VARCHAR(64) NULL,
+                enabled TINYINT(1) NOT NULL DEFAULT 1,
+                position_limit TEXT NULL,
+                loss_limit TEXT NULL,
+                stop_loss_offset DOUBLE NULL,
+                take_profit_offset DOUBLE NULL,
+                stop_loss_price DOUBLE NULL,
+                take_profit_price DOUBLE NULL,
+                max_loss_percent DOUBLE NULL,
+                max_time_span INTEGER NULL,
+                trailing_stop TEXT NULL,
+                auto_trailing TINYINT(1) NOT NULL DEFAULT 0,
+                atr_params TEXT NULL,
+                atr_day_percentage DOUBLE NULL,
+                session_decay DOUBLE NULL,
+                rule_type VARCHAR(64) NOT NULL DEFAULT 'fixed',
+                min_adx DOUBLE NULL,
+                max_adx DOUBLE NULL,
+                min_atr_ratio DOUBLE NULL,
+                max_atr_ratio DOUBLE NULL,
+                max_bullish_fractals INTEGER NULL,
+                max_bearish_fractals INTEGER NULL,
+                notes TEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+            """.strip()
+        )
 
     async def _replay_symbol_bars(
         self,
@@ -2782,12 +2855,12 @@ class BacktestRepository:
             ema50 = ema_values.get(50)
             ema200 = ema_values.get(200)
             if ema21 is not None and ema50 is not None and ema200 is not None:
-                touched_long = 0 if any(low <= value * (1 + ema_touch_tolerance) for value in (ema21, ema50, ema200)) else (None if touch_long is None else touch_long + 1)
-                touched_short = 0 if any(high >= value * (1 - ema_touch_tolerance) for value in (ema21, ema50, ema200)) else (None if touch_short is None else touch_short + 1)
-                if touched_long is not None and touched_long > ema_touch_lookback:
-                    touched_long = None
-                if touched_short is not None and touched_short > ema_touch_lookback:
-                    touched_short = None
+                touch_long = 0 if any(low <= value * (1 + ema_touch_tolerance) for value in (ema21, ema50, ema200)) else (None if touch_long is None else touch_long + 1)
+                touch_short = 0 if any(high >= value * (1 - ema_touch_tolerance) for value in (ema21, ema50, ema200)) else (None if touch_short is None else touch_short + 1)
+                if touch_long is not None and touch_long > ema_touch_lookback:
+                    touch_long = None
+                if touch_short is not None and touch_short > ema_touch_lookback:
+                    touch_short = None
             body = close - open_price
             range_size = high - low
             body_ratio_long = (body / range_size) if range_size > 0 else 0.0
