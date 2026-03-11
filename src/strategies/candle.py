@@ -3399,6 +3399,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
         # 1. Check current position (prevent pyramiding if not supported)
         # Use _resolve_position_state which is standard in StrategyTemplate
         current_pos, _ = self._resolve_position_state()
+        if abs(current_pos) <= 1e-9:
+            current_position_getter = getattr(self, "_get_current_position", None)
+            if callable(current_position_getter):
+                try:
+                    current_pos = float(current_position_getter() or 0.0)
+                except Exception:
+                    current_pos = 0.0
         if abs(current_pos) > 1e-9:
             allow_pyramiding = bool(getattr(self, "allow_pyramiding", True))
             forbid_pyramiding = bool(getattr(self, "forbid_pyramiding", False)) or not allow_pyramiding

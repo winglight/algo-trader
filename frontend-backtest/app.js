@@ -63,6 +63,7 @@ let compareBars = null;
 let compareTableBody = null;
 
 const API_BASE_STORAGE_KEY = "backtest_console_api_base";
+const RUN_FORM_STORAGE_KEY = "backtest_console_run_form";
 const checkedRuns = new Set();
 const strategyIndex = new Map();
 const strategyDetailCache = new Map();
@@ -85,6 +86,7 @@ const PAGINATION_PAGE_SIZE = 10;
 let currentTradesPage = 1;
 let currentLogsPage = 1;
 let currentLiveLogsPage = 1;
+let suppressRunFormPersistence = false;
 
 const backtestCapabilities = {
   strategies: true,
@@ -95,6 +97,47 @@ function apiBase() {
   const value = apiBaseInput.value.trim().replace(/\/+$/, "");
   localStorage.setItem(API_BASE_STORAGE_KEY, value);
   return value;
+}
+
+function saveRunFormState() {
+  if (suppressRunFormPersistence || !strategySelect) {
+    return;
+  }
+  const payload = {
+    strategy_id: strategySelect.value || "",
+    symbols: symbolsInput.value || "",
+    timeframe: timeframeInput.value || "",
+    start_time: startTimeInput.value || "",
+    end_time: endTimeInput.value || "",
+    exit_profile: exitProfileSelect.value || "",
+    use_precomputed: Boolean(usePrecomputedInput.checked),
+    parameters: readExitParams(),
+  };
+  localStorage.setItem(RUN_FORM_STORAGE_KEY, JSON.stringify(payload));
+}
+
+function loadRunFormState() {
+  try {
+    const raw = localStorage.getItem(RUN_FORM_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function applyStoredExitParams(parameters) {
+  const values = parameters && typeof parameters === "object" ? parameters : {};
+  exitParams.querySelectorAll("input[data-param]").forEach((input) => {
+    const name = input.dataset.param;
+    if (!name || !(name in values)) {
+      return;
+    }
+    input.value = values[name] == null ? "" : String(values[name]);
+  });
 }
 
 async function request(path, options = {}) {
@@ -565,6 +608,9 @@ function renderExitParams(profileId) {
     `;
     exitParams.appendChild(wrapper);
   });
+  if (!suppressRunFormPersistence) {
+    saveRunFormState();
+  }
 }
 
 function readExitParams() {
@@ -645,7 +691,11 @@ function populateStrategies(items) {
     option.textContent = item.name || item.strategy_type || value;
     strategySelect.appendChild(option);
   });
-  strategySelect.value = strategySelect.options[0]?.value || "";
+  const stored = loadRunFormState();
+  const storedStrategyId = stored && typeof stored.strategy_id === "string" ? stored.strategy_id : "";
+  strategySelect.value = strategyIndex.has(storedStrategyId)
+    ? storedStrategyId
+    : strategySelect.options[0]?.value || "";
 }
 
 async function loadStrategies() {
@@ -687,8 +737,13 @@ async function loadExitProfiles() {
     option.textContent = profile.name;
     exitProfileSelect.appendChild(option);
   });
-  exitProfileSelect.value = exitProfiles[0]?.id || "";
+  const stored = loadRunFormState();
+  const storedProfile = stored && typeof stored.exit_profile === "string" ? stored.exit_profile : "";
+  exitProfileSelect.value = exitProfiles.some((profile) => profile.id === storedProfile)
+    ? storedProfile
+    : exitProfiles[0]?.id || "";
   renderExitParams(exitProfileSelect.value);
+  applyStoredExitParams(stored?.parameters);
 }
 
 async function applyStrategyDefaults() {
@@ -713,11 +768,11 @@ async function applyStrategyDefaults() {
   const parameters = detail?.strategy?.parameters || strategy.parameters || {};
   const definitions = Array.isArray(detail?.parameter_definitions) ? detail.parameter_definitions : [];
   const symbols = resolveSymbols(parameters, definitions, strategy);
-  if (symbols.length) {
+  if (symbols.length && !symbolsInput.value.trim()) {
     symbolsInput.value = symbols.join(",");
   }
   const timeframe = resolveTimeframe(parameters, definitions);
-  if (typeof timeframe === "string" && timeframe.trim()) {
+  if (typeof timeframe === "string" && timeframe.trim() && !timeframeInput.value.trim()) {
     timeframeInput.value = timeframe.trim();
   }
 }
@@ -737,6 +792,34 @@ function setDefaultDates() {
   if (!endTimeInput.value) {
     endTimeInput.value = format(end);
   }
+}
+
+function restoreRunFormState() {
+  const stored = loadRunFormState();
+  if (!stored) {
+    return;
+  }
+  suppressRunFormPersistence = true;
+  if (typeof stored.symbols === "string") {
+    symbolsInput.value = stored.symbols;
+  }
+  if (typeof stored.timeframe === "string") {
+    timeframeInput.value = stored.timeframe;
+  }
+  if (typeof stored.start_time === "string" && stored.start_time) {
+    startTimeInput.value = stored.start_time;
+  }
+  if (typeof stored.end_time === "string" && stored.end_time) {
+    endTimeInput.value = stored.end_time;
+  }
+  usePrecomputedInput.checked = Boolean(stored.use_precomputed);
+  if (typeof stored.exit_profile === "string" && stored.exit_profile) {
+    exitProfileSelect.value = stored.exit_profile;
+    renderExitParams(exitProfileSelect.value);
+    applyStoredExitParams(stored.parameters);
+  }
+  suppressRunFormPersistence = false;
+  saveRunFormState();
 }
 
 async function detectBacktestCapabilities() {
@@ -1491,14 +1574,31 @@ function initDom() {
 
   apiBaseInput.value = localStorage.getItem(API_BASE_STORAGE_KEY) || apiBaseInput.value;
   setDefaultDates();
+  restoreRunFormState();
   updateSelectionActions();
 
   pingBtn.addEventListener("click", pingHealth);
   strategySelect.addEventListener("change", () => {
-    applyStrategyDefaults();
+    symbolsInput.value = "";
+    timeframeInput.value = "";
+    applyStrategyDefaults().finally(() => {
+      saveRunFormState();
+    });
   });
   exitProfileSelect.addEventListener("change", () => {
     renderExitParams(exitProfileSelect.value);
+    saveRunFormState();
+  });
+  [symbolsInput, timeframeInput, startTimeInput, endTimeInput].forEach((input) => {
+    input.addEventListener("input", saveRunFormState);
+    input.addEventListener("change", saveRunFormState);
+  });
+  usePrecomputedInput.addEventListener("change", saveRunFormState);
+  exitParams.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement && target.dataset.param) {
+      saveRunFormState();
+    }
   });
   backfillBtn.addEventListener("click", async () => {
     if (!pendingBackfillPayload) {
@@ -1610,6 +1710,7 @@ function initDom() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      saveRunFormState();
       const run = created.run;
       runCache.set(run.run_id, run);
       setStatusCard(
