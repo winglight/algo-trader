@@ -15,6 +15,7 @@ let runsList = null;
 let refreshRunsBtn = null;
 let compareBtn = null;
 let deleteRunsBtn = null;
+let selectAllRunsBtn = null;
 let strategySelect = null;
 let symbolsInput = null;
 let timeframeInput = null;
@@ -74,8 +75,7 @@ let currentLiveProgressItems = [];
 let exitProfiles = [];
 let activeRunId = null;
 let pendingBackfillPayload = null;
-let currentRunRequestKey = null;
-const executedRunKeys = new Set();
+let lastRunSubmitAt = 0;
 let currentChartMode = "cumulative";
 let currentCurve = [];
 let currentReport = null;
@@ -87,6 +87,7 @@ let currentTradesPage = 1;
 let currentLogsPage = 1;
 let currentLiveLogsPage = 1;
 let suppressRunFormPersistence = false;
+let domInitialized = false;
 
 const backtestCapabilities = {
   strategies: true,
@@ -487,20 +488,6 @@ function showBackfillAction(detail) {
   backfillAction.hidden = false;
 }
 
-function buildRunRequestKey(payload) {
-  return JSON.stringify({
-    strategy_id: payload.strategy_id ?? null,
-    strategy_name: payload.strategy_name,
-    symbols: [...(payload.symbols || [])].sort(),
-    timeframe: payload.timeframe,
-    start_time: payload.start_time,
-    end_time: payload.end_time,
-    exit_profile: payload.exit_profile,
-    use_precomputed: Boolean(payload.use_precomputed),
-    parameters: payload.parameters || {},
-  });
-}
-
 function setButtonState(button, label, disabled) {
   if (!button) {
     return;
@@ -514,6 +501,11 @@ function updateSelectionActions() {
   const hasSelection = checkedRuns.size > 0;
   compareBtn.disabled = !hasSelection;
   deleteRunsBtn.disabled = !hasSelection;
+  if (selectAllRunsBtn) {
+    const totalRuns = runsList ? runsList.querySelectorAll('input[data-check]').length : 0;
+    selectAllRunsBtn.disabled = totalRuns === 0;
+    selectAllRunsBtn.textContent = totalRuns > 0 && checkedRuns.size === totalRuns ? "取消全选" : "全选";
+  }
 }
 
 function resolveParameterValue(parameters, definitions, keys) {
@@ -1322,7 +1314,7 @@ async function showReport(runId) {
   const run = runResponse?.run || runCache.get(runId) || runResponse;
   runCache.set(runId, run);
   if (run.status !== "completed") {
-    subscribeRunProgress(runId, currentRunRequestKey);
+    subscribeRunProgress(runId);
     clearReportView(run);
     setStatusCard(
       runResult,
@@ -1344,11 +1336,10 @@ async function showReport(runId) {
   );
 }
 
-function subscribeRunProgress(runId, requestKey = null) {
+function subscribeRunProgress(runId) {
   stopRunProgressStream();
   const source = new EventSource(streamUrl(`/backtest/runs/${runId}/stream`));
   source._runId = runId;
-  source._requestKey = requestKey;
   runProgressSource = source;
   source.addEventListener("progress", async (event) => {
     const payload = JSON.parse(event.data);
@@ -1369,10 +1360,6 @@ function subscribeRunProgress(runId, requestKey = null) {
     renderLiveProgress(payload);
     stopRunProgressStream();
     setButtonState(runSubmitBtn, "启动回测", false);
-    currentRunRequestKey = null;
-    if (run.status === "completed" && requestKey) {
-      executedRunKeys.add(requestKey);
-    }
     await refreshRuns(run.run_id);
     if (run.status === "completed") {
       await showReport(run.run_id);
@@ -1413,7 +1400,7 @@ function subscribeRunProgress(runId, requestKey = null) {
       } catch (error) {
         setStatusCard(runResult, `进度重连失败: ${String(error)}`, "error");
       }
-      subscribeRunProgress(runId, requestKey);
+      subscribeRunProgress(runId);
     }, 1500);
   };
 }
@@ -1443,6 +1430,10 @@ async function pingHealth() {
 }
 
 function initDom() {
+  if (domInitialized) {
+    return;
+  }
+  domInitialized = true;
   apiBaseInput = document.querySelector("#apiBase");
   pingBtn = document.querySelector("#pingBtn");
   pingResult = document.querySelector("#pingResult");
@@ -1460,6 +1451,7 @@ function initDom() {
   refreshRunsBtn = document.querySelector("#refreshRunsBtn");
   compareBtn = document.querySelector("#compareBtn");
   deleteRunsBtn = document.querySelector("#deleteRunsBtn");
+  selectAllRunsBtn = document.querySelector("#selectAllRunsBtn");
   strategySelect = document.querySelector("#strategySelect");
   symbolsInput = document.querySelector("#symbolsInput");
   timeframeInput = document.querySelector("#timeframeInput");
@@ -1524,6 +1516,7 @@ function initDom() {
     !refreshRunsBtn ||
     !compareBtn ||
     !deleteRunsBtn ||
+    !selectAllRunsBtn ||
     !strategySelect ||
     !symbolsInput ||
     !timeframeInput ||
@@ -1692,18 +1685,14 @@ function initDom() {
       setStatusCard(runResult, "请先填写开始/结束时间。", "error");
       return;
     }
-    const requestKey = buildRunRequestKey(payload);
-    if (currentRunRequestKey === requestKey) {
-      setStatusCard(runResult, "相同条件的回测正在运行中，请等待当前请求完成。", "error");
-      return;
-    }
-    if (executedRunKeys.has(requestKey)) {
-      setStatusCard(runResult, "相同条件的回测已在当前页面执行过，请直接查看运行列表结果。", "error");
+    const now = Date.now();
+    if (now - lastRunSubmitAt < 3000) {
+      setStatusCard(runResult, "请勿连续点击，3 秒后再试。", "error");
       return;
     }
     try {
       hideBackfillAction();
-      currentRunRequestKey = requestKey;
+      lastRunSubmitAt = now;
       setButtonState(runSubmitBtn, "回测运行中...", true);
       setStatusCard(runResult, "回测请求已提交，任务正在排队并准备回放本地数据。");
       const created = await request("/backtest/runs", {
@@ -1719,9 +1708,8 @@ function initDom() {
         `回测任务已创建 · ${run.strategy_name} · ${run.symbols.join(", ")} · ${run.timeframe} · Run ${run.run_id}`
       );
       await refreshRuns(run.run_id);
-      subscribeRunProgress(run.run_id, requestKey);
+      subscribeRunProgress(run.run_id);
     } catch (error) {
-      currentRunRequestKey = null;
       setButtonState(runSubmitBtn, "启动回测", false);
       setStatusCard(runResult, String(error), "error");
       showBackfillAction(error.detail);
@@ -1732,6 +1720,27 @@ function initDom() {
     setStatusCard(runResult, "正在刷新运行列表...");
     await refreshRuns(activeRunId);
     setStatusCard(runResult, "运行列表刷新完成。");
+  });
+
+  selectAllRunsBtn.addEventListener("click", () => {
+    const checkboxes = Array.from(runsList.querySelectorAll('input[data-check]'));
+    if (!checkboxes.length) {
+      return;
+    }
+    const shouldSelectAll = checkboxes.some((item) => !item.checked);
+    checkboxes.forEach((checkbox) => {
+      checkbox.checked = shouldSelectAll;
+      const runId = checkbox.dataset.check;
+      if (!runId) {
+        return;
+      }
+      if (shouldSelectAll) {
+        checkedRuns.add(runId);
+      } else {
+        checkedRuns.delete(runId);
+      }
+    });
+    updateSelectionActions();
   });
 
   runsList.addEventListener("click", async (event) => {
