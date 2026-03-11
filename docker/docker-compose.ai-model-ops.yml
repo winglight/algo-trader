@@ -1,82 +1,128 @@
-version: "3.9"
-
 services:
-  api:
+  ai-model-ops:
     build:
       context: ..
       dockerfile: docker/Dockerfile.ai-model-ops
     image: algo-trader/ai-model-ops:local
     container_name: algo-trader-ai-model-ops
+    command:
+      [
+        "bash",
+        "-lc",
+        "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload ai_model_ops"
+      ]
+    environment:
+      AI_MODEL_OPS_CONFIG: /app/config/ai_model_ops.compose.yml
+      AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE: docker
+      AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-ai-model-ops
+      AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     ports:
-      - "8000:8000"
-    environment:
-      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
-      - AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE=docker
-      - AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-ai-model-ops
-      - AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
+      - "8106:8106"
     volumes:
-      - ../artifacts:/app/artifacts
-      - ../logs:/app/logs
-      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+      - ../:/app
+      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - redis
       - mlflow
+    restart: unless-stopped
 
-  worker-train:
-    image: algo-trader/ai-model-ops:local
+  news-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.news-service
+      args:
+        INSTALL_NEWS_CRAWLER_DEPS: "1"
+    image: algo-trader/news-service:local
+    container_name: algo-trader-news-service
     command:
       [
-        "python",
-        "scripts/ai/ai_model_ops_worker.py",
-        "--queues",
-        "ai_model_ops.train",
-        "--concurrency",
-        "4",
+        "bash",
+        "-lc",
+        "./docker/replace_localhost.sh /app && ./scripts/run/backend.sh --no-reload news"
       ]
     environment:
-      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+      NEWS_SERVICE_SERVICE_REGISTRY_RESTART_MODE: docker
+      NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-news-service
+      NEWS_SERVICE_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+    ports:
+      - "8107:8107"
     volumes:
-      - ../artifacts:/app/artifacts
-      - ../logs:/app/logs
-      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+      - ../:/app
+      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - redis
-      - mlflow
+    restart: unless-stopped
 
-  worker-optimize:
+  frontend-model-ops:
+    image: node:20
+    container_name: algo-trader-frontend-model-ops
+    working_dir: /app
+    command: ["bash", "-lc", "./scripts/run/frontend_model_ops.sh dev"]
+    environment:
+      PORT: "5183"
+      VITE_MODEL_OPS_API_BASE_URL: http://localhost:8106/ai-model-ops
+      VITE_NEWS_API_BASE_URL: http://localhost:8107/news-service
+    ports:
+      - "5183:5183"
+    volumes:
+      - ../:/app
+      - frontend-model-ops-node-modules:/app/frontend-model-ops/node_modules
+    depends_on:
+      - ai-model-ops
+      - news-service
+    restart: unless-stopped
+
+  worker:
     image: algo-trader/ai-model-ops:local
+    container_name: algo-trader-ai-model-ops-worker
     command:
       [
-        "python",
-        "scripts/ai/ai_model_ops_worker.py",
-        "--queues",
-        "ai_model_ops.optimize",
-        "--concurrency",
-        "1",
+        "bash",
+        "-lc",
+        "./docker/replace_localhost.sh /app && if [ ! -f /app/config/ai_model_ops_service.env ]; then python /app/scripts/env/generate_ai_model_ops_env.py --overwrite || true; fi && set -a && if [ -f /app/.env ]; then source /app/.env; fi && if [ -f /app/config/ai_model_ops_service.env ]; then source /app/config/ai_model_ops_service.env; fi && set +a && exec python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train,ai_model_ops.optimize --concurrency 4 --loglevel info"
       ]
     environment:
-      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+      AI_MODEL_OPS_CONFIG: /app/config/ai_model_ops.compose.yml
     volumes:
-      - ../artifacts:/app/artifacts
-      - ../logs:/app/logs
-      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+      - ../:/app
     depends_on:
+      - ai-model-ops
+      - news-service
       - redis
       - mlflow
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
+    container_name: algo-trader-ai-model-ops-redis
     ports:
       - "6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
 
   mlflow:
     image: ghcr.io/mlflow/mlflow:2.9.2
-    volumes:
-      - ../mlruns:/mlflow/artifacts
-      - mlflow-db:/mlflow
-    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--backend-store-uri", "sqlite:///mlflow/mlflow.db", "--default-artifact-root", "/mlflow/artifacts"]
+    container_name: algo-trader-ai-model-ops-mlflow
+    command:
+      [
+        "mlflow",
+        "ui",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "5000",
+        "--backend-store-uri",
+        "sqlite:///mlflow/mlflow.db",
+        "--default-artifact-root",
+        "/mlflow/artifacts"
+      ]
     ports:
       - "5000:5000"
+    volumes:
+      - ../mlflow:/mlflow
+    restart: unless-stopped
 
 volumes:
-  mlflow-db:
+  redis-data:
+  frontend-model-ops-node-modules:

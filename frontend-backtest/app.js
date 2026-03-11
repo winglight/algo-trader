@@ -891,7 +891,7 @@ async function refreshRuns(preferredRunId = activeRunId) {
     if (activeRunId) {
       renderRunList(items);
       const activeRun = items.find((item) => item.run_id === activeRunId);
-      if (activeRun && activeRun.status !== "completed") {
+      if (activeRun) {
         setStatusCard(
           runResult,
           formatRunProgressHeadline(activeRun),
@@ -1318,7 +1318,8 @@ function clearReportView(run = null) {
 async function showReport(runId) {
   activeRunId = runId;
   renderRunList(Array.from(runCache.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
-  const run = runCache.get(runId) || (await request(`/backtest/runs/${runId}`)).run;
+  const runResponse = await request(`/backtest/runs/${runId}`);
+  const run = runResponse?.run || runCache.get(runId) || runResponse;
   runCache.set(runId, run);
   if (run.status !== "completed") {
     subscribeRunProgress(runId, currentRunRequestKey);

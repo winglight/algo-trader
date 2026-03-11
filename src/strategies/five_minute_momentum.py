@@ -1901,6 +1901,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         exchange, sec_type = self._resolve_instrument(self.symbol)
         metadata: Dict[str, Any] = {
             "entry_price": float(entry),
+            "entry_price_hint": float(entry),
             "interval_end": candle["end"].isoformat(),
         }
         if stop is not None and stop > 0:

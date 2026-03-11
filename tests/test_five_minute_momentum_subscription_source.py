@@ -1,5 +1,6 @@
 import pytest
 from types import SimpleNamespace
+from datetime import UTC, datetime
 
 from src.strategy.exit import ExitConfig, ExitMode
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
@@ -62,3 +63,63 @@ def test_five_minute_momentum_current_position_falls_back_to_strategy_position()
     strategy.risk_manager = SimpleNamespace(current_state=lambda _identifier: {"net_position": 0.0})
 
     assert strategy._get_current_position() == -3.0
+
+
+def test_resolve_position_state_prefers_non_zero_strategy_position_over_flat_risk_state() -> None:
+    strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
+    strategy._position = -1.0
+    strategy._entry_price = 16549.75
+    strategy.risk_manager = SimpleNamespace(
+        current_state=lambda _identifier: {"net_position": 0.0, "avg_entry_price": None}
+    )
+
+    position, entry_price = strategy._resolve_position_state()
+
+    assert position == pytest.approx(-1.0)
+    assert entry_price == pytest.approx(16549.75)
+
+
+@pytest.mark.asyncio
+async def test_five_minute_momentum_entry_order_preserves_active_exit_levels() -> None:
+    strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
+    strategy.exit_config = ExitConfig(mode=ExitMode.FIXED_RR, risk_amount=40.0, rr_ratio=2.0)
+
+    strategy._submit_order(
+        side="SELL",
+        entry=16549.75,
+        stop=16589.75,
+        target=16469.75,
+        candle={"end": datetime(2024, 1, 4, 8, 55, tzinfo=UTC)},
+        reason="test_entry",
+        metrics={},
+    )
+
+    orders = await strategy.generate_orders()
+
+    assert orders
+    assert orders[0]["metadata"]["entry_price_hint"] == pytest.approx(16549.75)
+    assert strategy._active_stop_loss == pytest.approx(16589.75)
+    assert strategy._active_take_profit == pytest.approx(16469.75)
+
+
+@pytest.mark.asyncio
+async def test_close_position_uses_inverse_of_closing_side_when_position_unknown() -> None:
+    strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
+    strategy._dependencies["position_provider"] = lambda _symbol: 0.0
+    strategy.risk_manager = SimpleNamespace(current_state=lambda _identifier: {"net_position": 0.0})
+    strategy.queue_order(
+        {
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1.0,
+            "order_type": "MARKET",
+            "reason": "test_close_short",
+            "metadata": {"close_position": True},
+        }
+    )
+
+    orders = await strategy.generate_orders()
+
+    assert orders
+    assert orders[0]["side"] == "BUY"
+    assert orders[0]["quantity"] == pytest.approx(1.0)

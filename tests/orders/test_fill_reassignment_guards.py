@@ -521,6 +521,87 @@ async def test_apply_trade_update_local_metric_fallback_for_futures_close_positi
     assert updated.raw_payload["metadata"]["pnl_estimated"] is True
 
 
+@pytest.mark.asyncio
+async def test_apply_trade_update_local_metric_fallback_for_strategy_exit_notes() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    service._resolve_contract_multiplier = lambda *_args, **_kwargs: 5.0  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=9002,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        notes="dom-structure | strategy_exit",
+        raw_payload={"metadata": {"entry_price_hint": 5100.0}},
+    )
+    update = TradeUpdate(
+        ib_order_id="65",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=5102.0,
+        event_time=datetime.now(timezone.utc),
+        message={},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.commission == pytest.approx(0.62, abs=1e-9)
+    assert updated.realized_pnl == pytest.approx(9.38, abs=0.02)
+    assert updated.pnl == pytest.approx(9.38, abs=0.02)
+    assert isinstance(updated.raw_payload, dict)
+    assert isinstance(updated.raw_payload.get("metadata"), dict)
+    assert updated.raw_payload["metadata"]["pnl_estimated"] is True
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_local_metric_fallback_for_exit_intent() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    service._resolve_contract_multiplier = lambda *_args, **_kwargs: 5.0  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=9003,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        raw_payload={"metadata": {"exit_intent": "close_position", "entry_price_hint": 5100.0}},
+    )
+    update = TradeUpdate(
+        ib_order_id="66",
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=5098.0,
+        event_time=datetime.now(timezone.utc),
+        message={},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.commission == pytest.approx(0.62, abs=1e-9)
+    assert updated.realized_pnl == pytest.approx(9.38, abs=0.02)
+    assert updated.pnl == pytest.approx(9.38, abs=0.02)
+    assert isinstance(updated.raw_payload, dict)
+    assert isinstance(updated.raw_payload.get("metadata"), dict)
+    assert updated.raw_payload["metadata"]["pnl_estimated"] is True
+
+
 def test_resolve_contract_multiplier_prefers_contract_metadata_multiplier() -> None:
     service = OrderExecutionService(
         repository=_EmptyRepository(),  # type: ignore[arg-type]

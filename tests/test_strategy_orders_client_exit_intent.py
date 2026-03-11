@@ -28,6 +28,57 @@ class _DummyStrategy(BaseStrategy):
     pass
 
 
+def test_annotate_submission_notes_prefers_account_snapshot_for_existing_long_position() -> None:
+    strategy = _DummyStrategy(name="dom1", identifier=1)
+    client = _DummyClient()
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        position_snapshot_lookup=lambda _strategy_id, _symbol: 9.0,
+    )
+    submission = OrderSubmissionRequest(
+        symbol="M2K",
+        side=OrderSide.SELL,
+        quantity=1,
+    )
+
+    executor._annotate_submission_notes(  # noqa: SLF001
+        strategy,
+        submission,
+        {"symbol": "M2K", "side": "SELL", "quantity": 1, "reason": "dom-structure"},
+    )
+
+    assert submission.notes == "strategy_exit"
+
+
+def test_annotate_submission_notes_falls_back_to_risk_state_without_snapshot() -> None:
+    strategy = _DummyStrategy(name="dom1", identifier=1)
+    client = _DummyClient()
+
+    class _RiskManager:
+        def current_state(self, strategy_id):  # noqa: ANN001
+            if strategy_id == 1:
+                return {"net_position": -3.0}
+            return None
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        risk_manager=_RiskManager(),  # type: ignore[arg-type]
+    )
+    submission = OrderSubmissionRequest(
+        symbol="M2K",
+        side=OrderSide.BUY,
+        quantity=1,
+    )
+
+    executor._annotate_submission_notes(  # noqa: SLF001
+        strategy,
+        submission,
+        {"symbol": "M2K", "side": "BUY", "quantity": 1, "reason": "dom-structure"},
+    )
+
+    assert submission.notes == "strategy_exit"
+
+
 @pytest.mark.asyncio
 async def test_exit_intent_delegates_to_risk_without_direct_submit() -> None:
     strategy = _DummyStrategy(name="dom1")

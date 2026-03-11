@@ -3545,10 +3545,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if observed is not None:
                 account_position = float(observed)
 
+        runtime_mode = str(getattr(self, "runtime_mode", "") or "").strip().lower()
         if (
+            runtime_mode != "backtest"
+            and (
             account_position is not None
             and abs(account_position) <= 1e-9
             and abs(position) > 1e-9
+            )
         ):
             self.logger.info(
                 "Skipping base exit due to stale position state for %s",

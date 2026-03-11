@@ -32,15 +32,15 @@ def _merge_url(base_url: str | None, template_url: str | None) -> str | None:
         return base_value
     base = urlparse(base_value)
     template = urlparse(template_value)
-    username = template.username or base.username
+    username = template.username if template.username is not None else base.username
     password = base.password if base.password is not None else template.password
     hostname = base.hostname or template.hostname
     port = base.port or template.port
     netloc = hostname or ""
-    if username:
-        auth = username
-        if password:
-            auth = f"{auth}:{password}"
+    if username is not None or password is not None:
+        auth = username or ""
+        if password is not None:
+            auth = f"{auth}:{password}" if auth else f":{password}"
         netloc = f"{auth}@{netloc}" if netloc else auth
     if port:
         netloc = f"{netloc}:{port}" if netloc else f":{port}"

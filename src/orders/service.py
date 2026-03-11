@@ -596,6 +596,18 @@ class OrderExecutionService:
                 return False
             return None
 
+        def _exit_intent(value: Any) -> bool | None:
+            if isinstance(value, bool):
+                return value
+            if value is None:
+                return None
+            text = str(value).strip().lower()
+            if not text:
+                return None
+            if text in {"0", "false", "no", "off"}:
+                return False
+            return True
+
         containers: list[Mapping[str, Any]] = []
         if isinstance(update.message, Mapping):
             containers.append(update.message)
@@ -618,6 +630,16 @@ class OrderExecutionService:
             )
             if reduce_flag is not None:
                 return reduce_flag
+            exit_intent = _exit_intent(container.get("exit_intent"))
+            if exit_intent is None and "exitIntent" in container:
+                exit_intent = _exit_intent(container.get("exitIntent"))
+            if exit_intent is not None:
+                return exit_intent
+            notes_value = container.get("notes")
+            if isinstance(notes_value, str) and "strategy_exit" in notes_value.lower():
+                return True
+        if isinstance(order.notes, str) and "strategy_exit" in order.notes.lower():
+            return True
         return False
 
     def _extract_entry_price_hint(self, order: OrderRecord, update: TradeUpdate) -> float | None:
