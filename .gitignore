@@ -255,4 +255,5 @@ reports/*
 !reports/manifest.json
 
 mlruns/
+mlflow/
 .gitnexus

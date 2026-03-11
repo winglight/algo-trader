@@ -1,3 +1,4 @@
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -35,3 +36,52 @@ async def test_restart_stream_does_not_mark_push_without_new_data(monkeypatch) -
     stop_dom.assert_awaited_once()
     start_dom.assert_called_once_with()
     mark_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_skips_restarts_while_ib_is_disconnected() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": False}
+    )
+    service._subscription_owners["MES"] = {"owner": SimpleNamespace(dom=1, ticker=0, bars=0)}
+    service._subscriptions["MES"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MES",
+            enable_dom=True,
+            enable_ticker=False,
+            enable_bars=False,
+        ),
+        stream_started_at=lambda stream: monotonic() - 120.0,
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_uses_per_stream_start_time_before_restarting() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MES"] = {"owner": SimpleNamespace(dom=1, ticker=0, bars=0)}
+    service._subscriptions["MES"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MES",
+            enable_dom=True,
+            enable_ticker=False,
+            enable_bars=False,
+        ),
+        started_at=monotonic() - 300.0,
+        stream_started_at=lambda stream: monotonic() - 5.0,
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()

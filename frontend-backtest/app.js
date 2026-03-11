@@ -999,7 +999,7 @@ function renderRunList(items) {
             <span class="run-item-stat-value ${hasPnl ? textClassForValue(pnl) : ""}">${hasPnl ? formatMoney(pnl) : "n/a"}</span>
           </div>
           <div class="run-item-stat">
-            <span class="run-item-stat-value ${hasWinRate ? textClassForValue(winRate - 0.5) : ""}">${hasWinRate ? formatPercent(winRate) : "n/a"}</span>
+            <span class="run-item-stat-value">${hasWinRate ? formatPercent(winRate) : "n/a"}</span>
           </div>
         </div>
       </div>
