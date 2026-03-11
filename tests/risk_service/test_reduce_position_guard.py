@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -220,3 +220,85 @@ async def test_close_position_skips_duplicate_when_position_is_unchanged() -> No
     await service._process_order_queue(orders)
 
     assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_close_position_keeps_blocking_after_short_guard_window_until_position_changes() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -10,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=300.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
+        observed_position=-10.0,
+        side=OrderSide.BUY,
+        submitted_at=datetime.now(timezone.utc) - timedelta(seconds=45),
+        account="DU123",
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.BUY, quantity=10.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_close_position_releases_stale_guard_after_extended_timeout() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -10,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=120.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
+        observed_position=-10.0,
+        side=OrderSide.BUY,
+        submitted_at=datetime.now(timezone.utc) - timedelta(seconds=180),
+        account="DU123",
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.BUY, quantity=10.0))
+
+    await service._process_order_queue(orders)
+
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].side is OrderSide.BUY
+    assert orders.submissions[0].quantity == 10.0

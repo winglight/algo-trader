@@ -90,6 +90,7 @@ class RiskServiceSettings:
     market_timezone: str = "America/New_York"
     exit_position_epsilon: float = 1e-4
     exit_order_guard_seconds: float = 30.0
+    exit_order_guard_stale_seconds: float = 300.0
     alert_dedup_seconds: float = 180.0
     price_ticker_stale_seconds: float | None = 3.0
     price_account_stale_seconds: float | None = 15.0
@@ -187,6 +188,7 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
         "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "RISK_EXIT_ORDER_GUARD_SECONDS": defaults.exit_order_guard_seconds,
+        "RISK_EXIT_ORDER_GUARD_STALE_SECONDS": defaults.exit_order_guard_stale_seconds,
         "RISK_ALERT_DEDUP_SECONDS": defaults.alert_dedup_seconds,
         "RISK_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "RISK_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
@@ -522,6 +524,16 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     if exit_order_guard_seconds is None or exit_order_guard_seconds <= 0:
         exit_order_guard_seconds = defaults.exit_order_guard_seconds
+    exit_order_guard_stale_seconds = _coerce_optional_float(
+        env_map.get("RISK_EXIT_ORDER_GUARD_STALE_SECONDS"),
+        default=defaults.exit_order_guard_stale_seconds,
+    )
+    if exit_order_guard_stale_seconds is None:
+        exit_order_guard_stale_seconds = defaults.exit_order_guard_stale_seconds
+    exit_order_guard_stale_seconds = max(
+        exit_order_guard_seconds,
+        exit_order_guard_stale_seconds,
+    )
     alert_dedup_seconds = _coerce_optional_float(
         env_map.get("RISK_ALERT_DEDUP_SECONDS"),
         default=defaults.alert_dedup_seconds,
@@ -587,6 +599,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         market_timezone=market_timezone,
         exit_position_epsilon=exit_position_epsilon,
         exit_order_guard_seconds=exit_order_guard_seconds,
+        exit_order_guard_stale_seconds=exit_order_guard_stale_seconds,
         alert_dedup_seconds=alert_dedup_seconds,
         price_ticker_stale_seconds=price_ticker_stale_seconds,
         price_account_stale_seconds=price_account_stale_seconds,

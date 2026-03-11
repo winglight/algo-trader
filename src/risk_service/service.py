@@ -311,6 +311,17 @@ class RiskService:
         self._exit_order_guard_seconds = max(
             1.0, float(getattr(self.settings, "exit_order_guard_seconds", 30.0) or 30.0)
         )
+        self._exit_order_guard_stale_seconds = max(
+            self._exit_order_guard_seconds,
+            float(
+                getattr(
+                    self.settings,
+                    "exit_order_guard_stale_seconds",
+                    self._exit_order_guard_seconds,
+                )
+                or self._exit_order_guard_seconds
+            ),
+        )
         self._exit_cooldown_cache: dict[str, datetime] = {}
         self._alert_dedup_seconds = max(
             0.0, float(getattr(self.settings, "alert_dedup_seconds", 0.0) or 0.0)
@@ -2498,6 +2509,16 @@ class RiskService:
     def _clear_reduce_order_guard(self, *, symbol: str, account: str | None) -> None:
         self._reduce_order_guards.pop(self._reduce_order_guard_key(symbol, account), None)
 
+    def _close_guard_block_reason(self, age_seconds: float) -> str:
+        if age_seconds <= self._exit_order_guard_seconds:
+            return "close_guard_active"
+        return "close_guard_waiting_position_sync"
+
+    def _reduce_guard_block_reason(self, age_seconds: float) -> str:
+        if age_seconds <= self._exit_order_guard_seconds:
+            return "reduce_guard_active"
+        return "reduce_guard_waiting_position_sync"
+
     def _resolve_reduce_target_abs(
         self,
         pending: "_PendingOrder",
@@ -2565,37 +2586,60 @@ class RiskService:
         now = datetime.now(timezone.utc)
         if (
             guard is not None
-            and (now - guard.submitted_at).total_seconds() <= self._exit_order_guard_seconds
             and abs(current_position - guard.observed_position) <= epsilon
             and abs(target_abs - guard.target_abs) <= epsilon
         ):
-            stats = self._stats_for_symbol(symbol)
-            stats.blocked_orders += 1
-            stats.intercepted_orders += 1
-            self._append_exit_log(
-                symbol=symbol,
-                event="exit.order.blocked",
-                level="WARN",
-                details={
-                    "rule_id": pending.event.rule_id,
-                    "reason": "reduce_guard_active",
-                    "current_position": current_position,
-                    "target_abs": target_abs,
-                },
-            )
-            LOGGER.warning(
-                "Skipping duplicate risk reduce for %s; position has not changed since last reduction submission",
+            guard_age_seconds = (now - guard.submitted_at).total_seconds()
+            if guard_age_seconds <= self._exit_order_guard_stale_seconds:
+                reason = self._reduce_guard_block_reason(guard_age_seconds)
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="exit.order.blocked",
+                    level="WARN",
+                    details={
+                        "rule_id": pending.event.rule_id,
+                        "reason": reason,
+                        "current_position": current_position,
+                        "target_abs": target_abs,
+                        "guard_age_seconds": guard_age_seconds,
+                        "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                    },
+                )
+                LOGGER.warning(
+                    "Skipping duplicate risk reduce for %s; position has not changed since last reduction submission",
+                    symbol,
+                    extra={
+                        "event": "risk.reduce.blocked",
+                        "rule_id": pending.event.rule_id,
+                        "symbol": symbol,
+                        "reason": reason,
+                        "current_position": current_position,
+                        "target_abs": target_abs,
+                        "guard_age_seconds": guard_age_seconds,
+                        "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                    },
+                )
+                return False, reason
+            self._clear_reduce_order_guard(symbol=symbol, account=position.account)
+            LOGGER.error(
+                "Releasing stale reduce guard for %s after %ss with unchanged position; allowing a retry",
                 symbol,
+                round(guard_age_seconds, 3),
                 extra={
-                    "event": "risk.reduce.blocked",
+                    "event": "risk.reduce.guard_released",
                     "rule_id": pending.event.rule_id,
                     "symbol": symbol,
-                    "reason": "reduce_guard_active",
                     "current_position": current_position,
                     "target_abs": target_abs,
+                    "guard_age_seconds": guard_age_seconds,
+                    "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
                 },
             )
-            return False, "reduce_guard_active"
+        elif guard is not None:
+            self._clear_reduce_order_guard(symbol=symbol, account=position.account)
 
         pending.submission.side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
         pending.submission.quantity = current_abs - target_abs
@@ -2691,37 +2735,60 @@ class RiskService:
         now = datetime.now(timezone.utc)
         if (
             guard is not None
-            and (now - guard.submitted_at).total_seconds() <= self._exit_order_guard_seconds
             and abs(current_position - guard.observed_position) <= epsilon
             and guard.side == expected_side
         ):
-            stats = self._stats_for_symbol(symbol)
-            stats.blocked_orders += 1
-            stats.intercepted_orders += 1
-            self._append_exit_log(
-                symbol=symbol,
-                event="exit.order.blocked",
-                level="WARN",
-                details={
-                    "rule_id": pending.event.rule_id,
-                    "reason": "close_guard_active",
-                    "current_position": current_position,
-                    "expected_side": expected_side.value,
-                },
-            )
-            LOGGER.warning(
-                "Skipping duplicate risk close for %s; position has not changed since last close submission",
+            guard_age_seconds = (now - guard.submitted_at).total_seconds()
+            if guard_age_seconds <= self._exit_order_guard_stale_seconds:
+                reason = self._close_guard_block_reason(guard_age_seconds)
+                stats = self._stats_for_symbol(symbol)
+                stats.blocked_orders += 1
+                stats.intercepted_orders += 1
+                self._append_exit_log(
+                    symbol=symbol,
+                    event="exit.order.blocked",
+                    level="WARN",
+                    details={
+                        "rule_id": pending.event.rule_id,
+                        "reason": reason,
+                        "current_position": current_position,
+                        "expected_side": expected_side.value,
+                        "guard_age_seconds": guard_age_seconds,
+                        "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                    },
+                )
+                LOGGER.warning(
+                    "Skipping duplicate risk close for %s; position has not changed since last close submission",
+                    symbol,
+                    extra={
+                        "event": "risk.close.blocked",
+                        "rule_id": pending.event.rule_id,
+                        "symbol": symbol,
+                        "reason": reason,
+                        "current_position": current_position,
+                        "expected_side": expected_side.value,
+                        "guard_age_seconds": guard_age_seconds,
+                        "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                    },
+                )
+                return False, reason, position.account
+            self._clear_close_order_guard(symbol=symbol, account=position.account)
+            LOGGER.error(
+                "Releasing stale close guard for %s after %ss with unchanged position; allowing a retry",
                 symbol,
+                round(guard_age_seconds, 3),
                 extra={
-                    "event": "risk.close.blocked",
+                    "event": "risk.close.guard_released",
                     "rule_id": pending.event.rule_id,
                     "symbol": symbol,
-                    "reason": "close_guard_active",
                     "current_position": current_position,
                     "expected_side": expected_side.value,
+                    "guard_age_seconds": guard_age_seconds,
+                    "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
                 },
             )
-            return False, "close_guard_active", position.account
+        elif guard is not None:
+            self._clear_close_order_guard(symbol=symbol, account=position.account)
 
         pending.submission.side = expected_side
         pending.submission.quantity = close_quantity

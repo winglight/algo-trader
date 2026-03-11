@@ -22,7 +22,6 @@ services:
       - ../:/app
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
-      - redis
       - mlflow
     restart: unless-stopped
 
@@ -49,8 +48,6 @@ services:
     volumes:
       - ../:/app
       - /var/run/docker.sock:/var/run/docker.sock
-    depends_on:
-      - redis
     restart: unless-stopped
 
   frontend-model-ops:
@@ -88,17 +85,7 @@ services:
     depends_on:
       - ai-model-ops
       - news-service
-      - redis
       - mlflow
-    restart: unless-stopped
-
-  redis:
-    image: redis:7-alpine
-    container_name: algo-trader-ai-model-ops-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
     restart: unless-stopped
 
   mlflow:
@@ -123,6 +110,10 @@ services:
       - ../mlflow:/mlflow
     restart: unless-stopped
 
+networks:
+  default:
+    name: stack
+    external: true
+        
 volumes:
-  redis-data:
   frontend-model-ops-node-modules:
