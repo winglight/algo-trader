@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 from src.strategy.exit import ExitConfig, ExitMode
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
@@ -52,3 +53,12 @@ def test_five_minute_momentum_recomputes_fixed_rr_levels_for_new_entry() -> None
     assert result.take_profit == pytest.approx(180.0)
     assert strategy._active_stop_loss is None
     assert strategy._active_take_profit is None
+
+
+def test_five_minute_momentum_current_position_falls_back_to_strategy_position() -> None:
+    strategy = FiveMinuteMomentumStrategy()
+    strategy._position = -3.0
+    strategy._dependencies["position_provider"] = lambda _symbol: 0.0
+    strategy.risk_manager = SimpleNamespace(current_state=lambda _identifier: {"net_position": 0.0})
+
+    assert strategy._get_current_position() == -3.0

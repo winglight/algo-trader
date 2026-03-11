@@ -1381,12 +1381,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._evaluate_long(candle, ema21, ema50, ema200, rsi_value, allow_order=False)
 
     def _get_current_position(self) -> float:
-        # Check injected position provider first (used in simulation/backtest)
-        # Try attribute first, then fallback to _dependencies dict (safeguard for slots/dataclass issues)
+        # Prefer any non-flat view of exposure. Backtests can briefly lag between
+        # account snapshots, risk-state updates, and the strategy's own `_position`.
         provider = getattr(self, "position_provider", None)
         if provider is None:
             provider = self._dependencies.get("position_provider")
-        
+
+        provider_position: float | None = None
         if callable(provider):
             try:
                 resolved = self._resolve_maybe_awaitable_float(
@@ -1394,27 +1395,43 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     default=0.0,
                     label=f"{self.name}.position_provider",
                 )
-                return float(resolved or 0.0)
+                provider_position = float(resolved or 0.0)
             except Exception:
-                pass
+                provider_position = None
 
         risk = getattr(self, "risk_manager", None)
         if risk is None:
             risk = self._dependencies.get("risk_manager")
-        if risk is None:
-            return 0.0
-        identifier = getattr(self, "identifier", None) or self.name
-        try:
-            state = risk.current_state(identifier)
-        except Exception:
-            state = None
-            
-        if isinstance(state, Mapping):
+        risk_position: float | None = None
+        if risk is not None:
+            identifier = getattr(self, "identifier", None) or self.name
             try:
-                return float(state.get("net_position", 0.0) or 0.0)
+                state = risk.current_state(identifier)
             except Exception:
-                pass
-        return 0.0
+                state = None
+
+            if isinstance(state, Mapping):
+                try:
+                    risk_position = float(state.get("net_position", 0.0) or 0.0)
+                except Exception:
+                    risk_position = None
+
+        strategy_position, _ = self._resolve_position_state()
+        internal_position = getattr(self, "_position", 0.0)
+        try:
+            internal_position_value = float(internal_position or 0.0)
+        except (TypeError, ValueError):
+            internal_position_value = 0.0
+        candidates = [
+            provider_position,
+            risk_position,
+            float(strategy_position or 0.0),
+            internal_position_value,
+        ]
+        for candidate in candidates:
+            if candidate is not None and abs(candidate) > 1e-9:
+                return float(candidate)
+        return float(provider_position or risk_position or strategy_position or internal_position_value or 0.0)
 
     def _update_touch_counters(
         self,
