@@ -635,6 +635,7 @@ class MarketDataSubscriptionBootstrapper:
         metadata: Mapping[str, Any] | None = None,
         bar_timeframe: str | None = None,
         bar_duration: str | None = None,
+        force_restart: bool = False,
     ) -> MarketDataSubscriptionStartRequest:
         throttle_map = throttles or {}
         channel_map = channels or {}
@@ -656,6 +657,7 @@ class MarketDataSubscriptionBootstrapper:
             bar_timeframe=bar_timeframe,
             bar_duration=bar_duration,
             metadata=metadata_map,
+            force_restart=force_restart,
         )
 
     @staticmethod
@@ -1228,7 +1230,10 @@ class MarketDataSubscriptionBootstrapper:
             return None
 
         async def _refresh() -> Mapping[str, Any]:
-            response = await self._client.fetch_latest_dom(subscription_id)
+            response = await self._client.fetch_latest_dom(
+                subscription_id,
+                ensure_snapshot=False,
+            )
             return response.model_dump()
 
         success, payload, _attempts, _error = await self._execute_with_retry(_refresh)

@@ -118,6 +118,7 @@ class SubscriptionRequest(BaseModel):
     keep_up_to_date: bool = True
     auto_restart: bool | None = None
     restart_delay_seconds: float | None = Field(None, ge=0)
+    force_restart: bool = False
     metadata: dict[str, Any] | None = None
     contract: dict[str, Any] | None = None
     streams: Any = None
@@ -670,7 +671,7 @@ async def start_subscription(
                         config,
                         replace_subscription_id=subscription_id_hint if index == 0 else None,
                         owner_id=owner_token,
-                        force_restart=True,
+                        force_restart=payload.force_restart,
                     )
                 except TypeError:
                     last_result = await service.upsert_subscription(

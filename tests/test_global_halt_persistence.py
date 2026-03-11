@@ -94,6 +94,7 @@ async def test_order_service_risk_gate_allows_close_position_submission_when_hal
 class _SpyCache:
     def __init__(self) -> None:
         self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
+        self.cleared_initial_equity = False
 
     async def load_settings(self):
         return SimpleNamespace(
@@ -111,16 +112,28 @@ class _SpyCache:
     async def is_daily_halt(self) -> bool:
         return False
 
+    async def set_daily_halt(self, active: bool) -> None:
+        self.daily_halt_calls.append((active, None))
+
     async def set_daily_halt_with_ttl(
         self, active: bool, *, until: datetime | None
     ) -> None:
         self.daily_halt_calls.append((active, until))
+
+    async def set_loss_streak_trades(self, count: int) -> None:
+        self.loss_streak_trades = count
+
+    async def set_drawdown_ratio(self, ratio: float) -> None:
+        self.drawdown_ratio = ratio
 
     async def get_day_date(self) -> str | None:
         return None
 
     async def set_day_date(self, date_key: str) -> None:
         self.day_date = date_key
+
+    async def clear_day_initial_equity(self) -> None:
+        self.cleared_initial_equity = True
 
 
 @pytest.mark.asyncio
@@ -187,3 +200,47 @@ async def test_day_boundary_watcher_bootstrap_does_not_clear_existing_halt(
 
     assert sleep_calls["count"] == 1
     assert reset_calls["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_reset_daily_halt_clears_initial_equity() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    await runtime._reset_daily_halt()
+
+    assert spy_cache.daily_halt_calls[-1] == (False, None)
+    assert spy_cache.cleared_initial_equity is True
+
+
+def test_next_trading_day_boundary_skips_weekend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = datetime(2026, 3, 13, 15, 30)
+            if tz is not None:
+                return base.replace(tzinfo=tz)
+            return base
+
+    monkeypatch.setattr("src.risk_service.global_state.datetime", _FrozenDateTime)
+
+    boundary = runtime._next_trading_day_boundary_utc()
+
+    boundary_local = boundary.astimezone(runtime._tz)
+    assert boundary_local.weekday() == 0
+    assert (boundary_local.hour, boundary_local.minute) == (0, 0)

@@ -255,7 +255,30 @@ class DomServiceSubscriptionMixin:
                     "attempt": attempts,
                 },
             )
+            await self._prime_dom_snapshot()
             await self._verify_dom_stream_health()
+
+    async def _prime_dom_snapshot(self) -> None:
+        service = self._dom_service
+        symbol = self._dom_subscription_symbol
+        if service is None or not symbol:
+            return
+        refresher = getattr(service, "refresh_symbol", None)
+        if not callable(refresher):
+            return
+        try:
+            primed = await refresher(symbol)
+        except Exception:
+            self.logger.exception("Failed to prime DOM snapshot for %s", symbol)
+            return
+        if primed:
+            self._telemetry_log(
+                "DOM snapshot primed from cached market data",
+                level="INFO",
+                tone="neutral",
+                deduplicate=False,
+                details={"symbol": symbol},
+            )
 
 
 def _coerce_float(value: Any) -> float:
@@ -862,6 +885,11 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         return True
 
     # ------------------------------------------------------------------
+    def _clear_listener_task(self, task: asyncio.Task[None] | None) -> None:
+        if self._listener_task is task:
+            self._listener_task = None
+
+    # ------------------------------------------------------------------
     async def recover_streams(self, streams: set[str], reason: str | None = None) -> None:
         if not getattr(self, "active", False):
             return
@@ -903,6 +931,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
         dispatcher = self._dispatch_event
         if dispatcher is None:
             return
+        listener_task = asyncio.current_task()
         channel = self._resolve_channel(self.dom_channel)
         backoff = 1.0
         try:
@@ -933,7 +962,7 @@ class DOMSubscriptionStrategy(DomStreamHealthMixin, DomServiceSubscriptionMixin,
                 await asyncio.sleep(backoff)
                 backoff = min(30.0, backoff * 2)
         finally:
-            self._listener_task = None
+            self._clear_listener_task(listener_task)
             self._telemetry_log(
                 "DOM listener stopped",
                 level="INFO",

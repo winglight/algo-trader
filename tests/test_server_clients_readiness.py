@@ -4,6 +4,7 @@ import httpx
 from src.server.account import AccountServiceClient, AccountServiceUnavailable
 from src.server.market_data import (
     MarketDataServiceClient as ServerMarketDataServiceClient,
+    MarketDataSubscriptionConfig,
     MarketDataServiceUnavailable,
 )
 from src.server.orders import OrderServiceClient, OrderServiceUnavailable
@@ -202,6 +203,25 @@ async def test_server_market_data_client_raises_when_health_never_ready() -> Non
     with pytest.raises(MarketDataServiceUnavailable):
         await client.list_subscriptions()
     await client.aclose()
+
+
+def test_server_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
+    config = MarketDataSubscriptionConfig.model_validate(
+        {
+            "subscription_id": "MNQ",
+            "symbol": "MNQ",
+            "enable_bars": True,
+            "bar_subscribers": [
+                {
+                    "owner_id": "strategy-service",
+                    "source": "5Momentum",
+                    "timeframe": "bar_1m",
+                }
+            ],
+        }
+    )
+
+    assert config.timeframe == "bar_1m"
 
 
 @pytest.mark.asyncio
