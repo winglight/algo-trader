@@ -126,27 +126,9 @@ def _get_repository(request: Request) -> OrderRepository:
     return repository
 
 
-def _extract_pnl_estimated(raw_payload: Any) -> bool:
-    if not isinstance(raw_payload, dict):
-        return False
-    metadata = raw_payload.get("metadata")
-    if not isinstance(metadata, dict):
-        return False
-    value = metadata.get("pnl_estimated")
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        token = value.strip().lower()
-        if token in {"1", "true", "yes", "on"}:
-            return True
-        if token in {"0", "false", "no", "off"}:
-            return False
-    return False
-
-
 def _record_payload(record: OrderRecord) -> dict[str, Any]:
     payload = record.as_dict()
-    payload["pnl_estimated"] = _extract_pnl_estimated(payload.get("raw_payload"))
+    payload["pnl_estimated"] = False
     return payload
 
 

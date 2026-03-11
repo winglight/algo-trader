@@ -473,10 +473,12 @@ class AccountDataService:
         self._price_listener_tasks: dict[str, asyncio.Task[None]] = {}
         self._price_listener_disabled = False
         self._last_refresh_warning: str | None = None
+        self._market_data_sync_lock = asyncio.Lock()
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
         self._market_data_failure_state: dict[str, tuple[int, float]] = {}
+        self._market_data_retry_tasks: dict[str, asyncio.Task[None]] = {}
         self._last_ticker_publish_at: float = 0.0
         self._ticker_publish_lock = asyncio.Lock()
 
@@ -725,6 +727,7 @@ class AccountDataService:
 
     async def shutdown(self) -> None:
         await self._sync_market_data_subscriptions({})
+        await self._stop_market_subscription_retries()
         await self._stop_price_listeners()
         await self._stop_publisher()
         supervisor = self._ib_supervisor
@@ -852,36 +855,115 @@ class AccountDataService:
                 raise
 
         pnl_snapshot: dict[str, float | None] | None = None
+        cached_account, cached_positions = await self._cache.get()
         async with self._refresh_lock:
             refresh_started_at = time.monotonic()
+            snapshot_budget = max(0.1, float(self._settings.snapshot_timeout))
+            summary: list[AccountSummaryItem] | None = None
+            positions: list[PositionItem] | None = None
+            summary_task: asyncio.Task[list[AccountSummaryItem]] | None = asyncio.create_task(
+                client.get_account_summary()
+            )
+            positions_task: asyncio.Task[list[PositionItem]] | None = asyncio.create_task(
+                client.get_positions()
+            )
+            pnl_task: asyncio.Task[dict[str, float | None] | None] | None = None
             try:
-                summary = await client.get_account_summary()
-                account_id = next(
-                    (item.account for item in summary if item.account),
-                    None,
-                )
-                positions_task = asyncio.create_task(client.get_positions())
-                pnl_task: asyncio.Task[dict[str, float | None] | None] | None = None
-                pnl_timeout = self._compute_pnl_timeout_budget(refresh_started_at)
-                if account_id and pnl_timeout is not None:
-                    pnl_task = asyncio.create_task(
-                        client.get_account_pnl(account_id, timeout=pnl_timeout)
+                pending: set[asyncio.Task[Any]] = {summary_task, positions_task}
+                while pending:
+                    remaining = snapshot_budget - max(
+                        0.0, time.monotonic() - refresh_started_at
                     )
+                    if remaining <= 0:
+                        break
+                    done, pending = await asyncio.wait(
+                        pending,
+                        timeout=remaining,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        break
+                    for task in done:
+                        if task is summary_task:
+                            summary = task.result()
+                        elif task is positions_task:
+                            positions = task.result()
 
-                positions = await positions_task
+                    if summary is not None and pnl_task is None:
+                        account_id = next(
+                            (item.account for item in summary if item.account),
+                            None,
+                        )
+                        pnl_timeout = self._compute_pnl_timeout_budget(refresh_started_at)
+                        if account_id and pnl_timeout is not None:
+                            pnl_task = asyncio.create_task(
+                                client.get_account_pnl(account_id, timeout=pnl_timeout)
+                            )
+
+                if summary is None and summary_task is not None and summary_task.done():
+                    summary = summary_task.result()
+                if positions is None and positions_task is not None and positions_task.done():
+                    positions = positions_task.result()
+
                 if pnl_task is not None:
                     try:
-                        pnl_snapshot = await pnl_task
+                        remaining = snapshot_budget - max(
+                            0.0, time.monotonic() - refresh_started_at
+                        )
+                        if remaining > 0:
+                            pnl_snapshot = await asyncio.wait_for(
+                                pnl_task,
+                                timeout=remaining,
+                            )
+                        else:
+                            await self._cancel_pending_task(pnl_task)
                     except Exception:  # pragma: no cover - runtime errors
                         LOGGER.exception("Failed to retrieve live PnL snapshot")
             except Exception as exc:  # pragma: no cover - network/runtime errors
+                await self._cancel_pending_task(summary_task)
+                await self._cancel_pending_task(positions_task)
+                await self._cancel_pending_task(pnl_task)
                 if self._settings.allow_degraded_mode:
                     # Return cached data if available
-                    cached_account, cached_positions = await self._cache.get()
                     if cached_account is not None:
                         LOGGER.warning("IB data unavailable, returning cached data")
                         return cached_account, cached_positions
                 raise AccountDataUnavailable("Failed to retrieve account data") from exc
+            finally:
+                await self._cancel_pending_task(summary_task)
+                await self._cancel_pending_task(positions_task)
+                await self._cancel_pending_task(pnl_task)
+
+        if summary is None:
+            if cached_account is not None:
+                LOGGER.warning(
+                    "Account summary refresh exceeded %.2fs; reusing cached account summary",
+                    snapshot_budget,
+                )
+            else:
+                LOGGER.warning(
+                    "Account summary refresh exceeded %.2fs and no cached summary is available",
+                    snapshot_budget,
+                )
+        if positions is None:
+            if cached_account is not None:
+                LOGGER.warning(
+                    "Position refresh exceeded %.2fs; reusing cached positions",
+                    snapshot_budget,
+                )
+            else:
+                LOGGER.warning(
+                    "Position refresh exceeded %.2fs and no cached positions are available",
+                    snapshot_budget,
+                )
+
+        if summary is None and positions is None:
+            if self._settings.allow_degraded_mode and cached_account is not None:
+                LOGGER.warning("IB snapshot refresh timed out, returning cached account snapshot")
+                return cached_account, cached_positions
+            raise AccountDataUnavailable(
+                f"Timed out refreshing account snapshot after {snapshot_budget:.2f}s"
+            )
 
         pnl_metrics: dict[str, float] = {}
         if pnl_snapshot is not None:
@@ -899,22 +981,64 @@ class AccountDataService:
         elif self._latest_pnl:
             pnl_metrics.update(self._latest_pnl)
 
-        account_snapshot = AccountSnapshot.from_summary(summary)
+        if summary is not None:
+            account_snapshot = AccountSnapshot.from_summary(summary)
+        elif cached_account is not None:
+            account_snapshot = AccountSnapshot(
+                account=cached_account.account,
+                currency=cached_account.currency,
+                fields=dict(cached_account.fields),
+                metrics=dict(cached_account.metrics),
+                updated_at=_now(),
+            )
+        else:
+            account_snapshot = AccountSnapshot(
+                account="",
+                currency=None,
+                fields={},
+                metrics={},
+                updated_at=_now(),
+            )
         if pnl_metrics:
             account_snapshot.metrics.update(pnl_metrics)
         position_list = []
-        for item in positions:
-            symbol_for_rule = item.symbol
-            try:
-                sec = (item.sec_type or "").upper()
-            except Exception:
-                sec = ""
-            if sec in {"FUT", "FOP"}:
-                root = extract_index_future_root(item.symbol)
-                if root:
-                    symbol_for_rule = root
-            context = self._price_normalizer.resolve(symbol_for_rule, item.sec_type)
-            position_list.append(PositionSnapshot.from_ib(item, context=context))
+        if positions is not None:
+            for item in positions:
+                symbol_for_rule = item.symbol
+                try:
+                    sec = (item.sec_type or "").upper()
+                except Exception:
+                    sec = ""
+                if sec in {"FUT", "FOP"}:
+                    root = extract_index_future_root(item.symbol)
+                    if root:
+                        symbol_for_rule = root
+                context = self._price_normalizer.resolve(symbol_for_rule, item.sec_type)
+                position_list.append(PositionSnapshot.from_ib(item, context=context))
+        else:
+            position_list = [
+                PositionSnapshot(
+                    account=snapshot.account,
+                    contract_id=snapshot.contract_id,
+                    symbol=snapshot.symbol,
+                    sec_type=snapshot.sec_type,
+                    exchange=snapshot.exchange,
+                    currency=snapshot.currency,
+                    position=snapshot.position,
+                    avg_cost=snapshot.avg_cost,
+                    price_scale=snapshot.price_scale,
+                    price_scale_source=snapshot.price_scale_source,
+                    local_symbol=snapshot.local_symbol,
+                    primary_exchange=snapshot.primary_exchange,
+                    trading_class=snapshot.trading_class,
+                    market_price=snapshot.market_price,
+                    mark_price=snapshot.mark_price,
+                    unrealized_pnl=snapshot.unrealized_pnl,
+                    loss_started_at=snapshot.loss_started_at,
+                    loss_duration=snapshot.loss_duration,
+                )
+                for snapshot in cached_positions
+            ]
         update_timestamp = _now()
         async with self._price_state_lock:
             for snapshot in position_list:
@@ -940,6 +1064,21 @@ class AccountDataService:
             return None
         # Keep enough budget for positions and cache/publish work.
         return max(0.1, min(1.0, remaining - 0.25))
+
+    async def _cancel_pending_task(self, task: asyncio.Task[Any] | None) -> None:
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=0.25)
+        except asyncio.CancelledError:
+            return
+        except asyncio.TimeoutError:
+            LOGGER.debug(
+                "Timed out waiting for account refresh task cancellation; leaving task to unwind",
+            )
+        except Exception:
+            LOGGER.debug("Suppressed error while cancelling pending account refresh task", exc_info=True)
 
     async def subscribe(self) -> dict[str, Any]:
         snapshot: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
@@ -1153,50 +1292,87 @@ class AccountDataService:
     async def _sync_market_data_subscriptions(
         self, snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]]
     ) -> None:
-        if self._market_data_subscriptions:
-            updated: dict[str, _MarketDataSubscriptionRecord] = {}
-            for key, value in self._market_data_subscriptions.items():
-                if not isinstance(key, str):
+        async with self._market_data_sync_lock:
+            if self._market_data_subscriptions:
+                updated: dict[str, _MarketDataSubscriptionRecord] = {}
+                for key, value in self._market_data_subscriptions.items():
+                    if not isinstance(key, str):
+                        continue
+                    trimmed = key.strip()
+                    if not trimmed:
+                        continue
+                    normalized_key = trimmed.upper()
+                    if isinstance(value, _MarketDataSubscriptionRecord):
+                        updated[normalized_key] = value
+                    elif isinstance(value, str) or value is None:
+                        updated[normalized_key] = _MarketDataSubscriptionRecord(
+                            symbol=normalized_key,
+                            subscription_id=value,
+                            owner_id=self._market_data_owner_id,
+                            streams=("ticker",),
+                            metadata=None,
+                            requested_at=_now(),
+                        )
+                self._market_data_subscriptions = updated
+
+            normalized_symbols: dict[str, str] = {}
+            for symbol, snapshots in snapshot_map.items():
+                if not isinstance(symbol, str):
                     continue
-                trimmed = key.strip()
+                trimmed = symbol.strip()
                 if not trimmed:
                     continue
-                normalized_key = trimmed.upper()
-                if isinstance(value, _MarketDataSubscriptionRecord):
-                    updated[normalized_key] = value
-                elif isinstance(value, str) or value is None:
-                    updated[normalized_key] = _MarketDataSubscriptionRecord(
-                        symbol=normalized_key,
-                        subscription_id=value,
-                        owner_id=self._market_data_owner_id,
-                        streams=("ticker",),
-                        metadata=None,
-                        requested_at=_now(),
-                    )
-            self._market_data_subscriptions = updated
+                normalized_symbols[trimmed.upper()] = trimmed
 
-        normalized_symbols: dict[str, str] = {}
-        for symbol, snapshots in snapshot_map.items():
-            if not isinstance(symbol, str):
-                continue
-            trimmed = symbol.strip()
-            if not trimmed:
-                continue
-            normalized_symbols[trimmed.upper()] = trimmed
+            helper = self._market_data_helper
+            owner = self._market_data_owner_id
+            if helper is None or not owner:
+                snapshot: dict[str, _MarketDataSubscriptionRecord] = {}
+                for key in normalized_symbols.keys():
+                    record = self._market_data_subscriptions.get(key)
+                    if record is not None:
+                        updated_record = _MarketDataSubscriptionRecord(
+                            symbol=record.symbol,
+                            subscription_id=record.subscription_id,
+                            owner_id=record.owner_id,
+                            streams=record.streams,
+                            metadata=record.metadata,
+                            requested_at=_now(),
+                            symbol_state=record.symbol_state,
+                            subscribers=record.subscribers,
+                            dom_subscribers=record.dom_subscribers,
+                            ticker_subscribers=record.ticker_subscribers,
+                            bar_subscribers=record.bar_subscribers,
+                        )
+                        snapshot[key] = updated_record
+                self._market_data_subscriptions = snapshot
+                return
 
-        helper = self._market_data_helper
-        owner = self._market_data_owner_id
-        if helper is None or not owner:
-            snapshot: dict[str, _MarketDataSubscriptionRecord] = {}
-            for key in normalized_symbols.keys():
+            current = set(self._market_data_subscriptions.keys())
+            desired = set(normalized_symbols.keys())
+            new_symbols = desired - current
+            removed_symbols = current - desired
+
+            stream_keys: tuple[str, ...] = ("ticker",)
+
+            metadata_by_symbol: dict[str, dict[str, Any]] = {}
+            for key in desired:
+                source_symbol = normalized_symbols.get(key, key)
+                positions = snapshot_map.get(source_symbol, tuple())
+                metadata_by_symbol[key] = self._build_subscription_metadata(
+                    key, positions
+                )
+
+            for key in sorted(desired & current):
                 record = self._market_data_subscriptions.get(key)
+                metadata = metadata_by_symbol.get(key, {"source": "account-service"})
                 if record is not None:
-                    updated_record = _MarketDataSubscriptionRecord(
-                        symbol=record.symbol,
+                    self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                        symbol=record.symbol or normalized_symbols.get(key, key),
                         subscription_id=record.subscription_id,
-                        owner_id=record.owner_id,
-                        streams=record.streams,
-                        metadata=record.metadata,
+                        owner_id=owner,
+                        streams=record.streams or tuple(stream_keys),
+                        metadata=dict(metadata),
                         requested_at=_now(),
                         symbol_state=record.symbol_state,
                         subscribers=record.subscribers,
@@ -1204,125 +1380,95 @@ class AccountDataService:
                         ticker_subscribers=record.ticker_subscribers,
                         bar_subscribers=record.bar_subscribers,
                     )
-                    snapshot[key] = updated_record
-            self._market_data_subscriptions = snapshot
-            return
 
-        current = set(self._market_data_subscriptions.keys())
-        desired = set(normalized_symbols.keys())
-        new_symbols = desired - current
-        removed_symbols = current - desired
+            for key in sorted(new_symbols):
+                if not self._can_attempt_market_subscription(key):
+                    self._schedule_market_subscription_retry(key)
+                    continue
+                source_symbol = normalized_symbols.get(key, key)
+                positions = snapshot_map.get(source_symbol, tuple())
+                metadata = metadata_by_symbol.get(key, {
+                    "source": "account-service",
+                    "symbol": key,
+                })
+                try:
+                    result = await helper.ensure_subscription(
+                        owner,
+                        key,
+                        None,
+                        source="account-service",
+                        streams=stream_keys,
+                        metadata=metadata,
+                    )
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to ensure market data subscription for %s", key
+                    )
+                    self._record_market_subscription_failure(key)
+                    self._schedule_market_subscription_retry(key)
+                    continue
 
-        stream_keys: tuple[str, ...] = ("ticker",)
+                if not result.success:
+                    LOGGER.warning(
+                        "Market data subscription rejected for %s: %s",
+                        key,
+                        result.error,
+                    )
+                    self._record_market_subscription_failure(key)
+                    self._schedule_market_subscription_retry(key)
+                    continue
 
-        metadata_by_symbol: dict[str, dict[str, Any]] = {}
-        for key in desired:
-            source_symbol = normalized_symbols.get(key, key)
-            positions = snapshot_map.get(source_symbol, tuple())
-            metadata_by_symbol[key] = self._build_subscription_metadata(
-                key, positions
-            )
-
-        for key in sorted(desired & current):
-            record = self._market_data_subscriptions.get(key)
-            metadata = metadata_by_symbol.get(key, {"source": "account-service"})
-            if record is not None:
+                self._clear_market_subscription_failure(key)
+                self._cancel_market_subscription_retry_task(key)
+                if "ticker" not in (result.enabled_streams or frozenset()):
+                    LOGGER.debug(
+                        "Market data subscription for %s did not enable ticker stream; enabled=%s",
+                        key,
+                        sorted(result.enabled_streams),
+                    )
+                subscription_id = getattr(result, "subscription_id", None)
+                subscription_token = (
+                    subscription_id.strip() if isinstance(subscription_id, str) else None
+                )
                 self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
-                    symbol=record.symbol or normalized_symbols.get(key, key),
-                    subscription_id=record.subscription_id,
+                    symbol=source_symbol,
+                    subscription_id=subscription_token,
                     owner_id=owner,
-                    streams=record.streams or tuple(stream_keys),
+                    streams=tuple(stream_keys),
                     metadata=dict(metadata),
                     requested_at=_now(),
-                    symbol_state=record.symbol_state,
-                    subscribers=record.subscribers,
-                    dom_subscribers=record.dom_subscribers,
-                    ticker_subscribers=record.ticker_subscribers,
-                    bar_subscribers=record.bar_subscribers,
+                    symbol_state=_clone_mapping(getattr(result, "symbol_state", None)),
+                    subscribers=_clone_subscriber_list(
+                        getattr(result, "subscribers", None)
+                    ),
+                    dom_subscribers=_clone_subscriber_list(
+                        getattr(result, "dom_subscribers", None)
+                    ),
+                    ticker_subscribers=_clone_subscriber_list(
+                        getattr(result, "ticker_subscribers", None)
+                    ),
+                    bar_subscribers=_clone_subscriber_list(
+                        getattr(result, "bar_subscribers", None)
+                    ),
                 )
 
-        for key in sorted(new_symbols):
-            if not self._can_attempt_market_subscription(key):
-                continue
-            source_symbol = normalized_symbols.get(key, key)
-            positions = snapshot_map.get(source_symbol, tuple())
-            metadata = metadata_by_symbol.get(key, {
-                "source": "account-service",
-                "symbol": key,
-            })
-            try:
-                result = await helper.ensure_subscription(
-                    owner,
-                    key,
-                    None,
-                    source="account-service",
-                    streams=stream_keys,
-                    metadata=metadata,
-                )
-            except Exception:
-                LOGGER.exception(
-                    "Failed to ensure market data subscription for %s", key
-                )
-                self._record_market_subscription_failure(key)
-                continue
-
-            if not result.success:
-                LOGGER.warning(
-                    "Market data subscription rejected for %s: %s",
-                    key,
-                    result.error,
-                )
-                self._record_market_subscription_failure(key)
-                continue
-
-            self._clear_market_subscription_failure(key)
-            if "ticker" not in (result.enabled_streams or frozenset()):
-                LOGGER.debug(
-                    "Market data subscription for %s did not enable ticker stream; enabled=%s",
-                    key,
-                    sorted(result.enabled_streams),
-                )
-            subscription_id = getattr(result, "subscription_id", None)
-            subscription_token = (
-                subscription_id.strip() if isinstance(subscription_id, str) else None
-            )
-            self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
-                symbol=source_symbol,
-                subscription_id=subscription_token,
-                owner_id=owner,
-                streams=tuple(stream_keys),
-                metadata=dict(metadata),
-                requested_at=_now(),
-                symbol_state=_clone_mapping(getattr(result, "symbol_state", None)),
-                subscribers=_clone_subscriber_list(
-                    getattr(result, "subscribers", None)
-                ),
-                dom_subscribers=_clone_subscriber_list(
-                    getattr(result, "dom_subscribers", None)
-                ),
-                ticker_subscribers=_clone_subscriber_list(
-                    getattr(result, "ticker_subscribers", None)
-                ),
-                bar_subscribers=_clone_subscriber_list(
-                    getattr(result, "bar_subscribers", None)
-                ),
-            )
-
-        for key in sorted(removed_symbols):
-            try:
-                await helper.release_subscription(
-                    owner,
-                    key,
-                    None,
-                    source="account-service",
-                    streams=stream_keys,
-                )
-            except Exception:
-                LOGGER.exception(
-                    "Failed to release market data subscription for %s", key
-                )
-            finally:
-                self._market_data_subscriptions.pop(key, None)
+            for key in sorted(removed_symbols):
+                self._cancel_market_subscription_retry_task(key)
+                try:
+                    await helper.release_subscription(
+                        owner,
+                        key,
+                        None,
+                        source="account-service",
+                        streams=stream_keys,
+                    )
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to release market data subscription for %s", key
+                    )
+                finally:
+                    self._market_data_subscriptions.pop(key, None)
+                    self._market_data_failure_state.pop(key, None)
 
     async def _sync_price_state(
         self, positions: Sequence[PositionSnapshot]
@@ -1605,6 +1751,79 @@ class AccountDataService:
 
     def _clear_market_subscription_failure(self, key: str) -> None:
         self._market_data_failure_state.pop(key, None)
+        self._cancel_market_subscription_retry_task(key)
+
+    def _cancel_market_subscription_retry_task(self, key: str) -> None:
+        task = self._market_data_retry_tasks.pop(key, None)
+        if task is not None:
+            task.cancel()
+
+    def _schedule_market_subscription_retry(self, key: str) -> None:
+        normalized_key = key.strip().upper()
+        if not normalized_key:
+            return
+        task = self._market_data_retry_tasks.get(normalized_key)
+        if task is not None and not task.done():
+            return
+        retry_task = asyncio.create_task(
+            self._retry_market_data_subscription(normalized_key),
+            name=f"account-market-subscription-retry-{normalized_key}",
+        )
+        self._market_data_retry_tasks[normalized_key] = retry_task
+        retry_task.add_done_callback(
+            lambda t, symbol=normalized_key: self._on_market_subscription_retry_done(symbol, t)
+        )
+
+    def _on_market_subscription_retry_done(
+        self,
+        key: str,
+        task: asyncio.Task[None],
+    ) -> None:
+        if self._market_data_retry_tasks.get(key) is task:
+            self._market_data_retry_tasks.pop(key, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            LOGGER.warning(
+                "Market data subscription retry task exited with error for %s: %s",
+                key,
+                exc,
+            )
+
+    async def _retry_market_data_subscription(self, key: str) -> None:
+        state = self._market_data_failure_state.get(key)
+        if state is None:
+            return
+        _, next_ts = state
+        try:
+            now = asyncio.get_running_loop().time()
+        except Exception:
+            now = 0.0
+        delay = max(0.0, next_ts - now)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        async with self._price_state_lock:
+            if key not in self._positions_by_symbol:
+                return
+            snapshot_map = dict(self._positions_by_symbol)
+        await self._sync_market_data_subscriptions(snapshot_map)
+
+    async def _stop_market_subscription_retries(self) -> None:
+        tasks = list(self._market_data_retry_tasks.values())
+        self._market_data_retry_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                LOGGER.debug(
+                    "Suppressed error while stopping market subscription retry task",
+                    exc_info=True,
+                )
 
     async def _stop_publisher(self) -> None:
         scheduler = self._scheduler
