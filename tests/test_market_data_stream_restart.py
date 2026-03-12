@@ -85,3 +85,28 @@ async def test_stream_watchdog_uses_per_stream_start_time_before_restarting() ->
     await service._check_stream_activity(timeout_seconds=30.0)
 
     restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {"owner": SimpleNamespace(dom=0, ticker=0, bars=1)}
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=True,
+            resolved_bar_timeframe=lambda _settings: "bar_1m",
+        ),
+        stream_started_at=lambda stream: monotonic() - 45.0,
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()

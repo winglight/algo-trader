@@ -36,9 +36,10 @@ class AccountServiceSettings:
     cors_allow_headers: Tuple[str, ...] = field(default_factory=lambda: ("*",))
     redis_account_channel: str = "account.snapshots"
     redis_positions_channel: str = "account.positions"
+    redis_position_prices_channel: str = "account.position_pricing"
     redis_channel_prefix: str = ""
     publish_on_startup: bool = True
-    subscription_poll_interval: float = 2.0
+    subscription_poll_interval: float = 3.0
     snapshot_timeout: float = 4.0
     request_id_header: str = "X-Request-ID"
     subscription_queue_name: str | None = None
@@ -63,7 +64,7 @@ class AccountServiceSettings:
     market_data_owner_id: str | None = "account-service"
     market_data_channel_prefix: str | None = ""
     market_data_ticker_channel: str | None = "market.ticker"
-    market_data_ticker_throttle_seconds: float | None = 0.25
+    market_data_ticker_throttle_seconds: float | None = 1.0
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
     ib_connection_required: bool = True
@@ -138,6 +139,7 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_CORS_ALLOW_HEADERS": defaults.cors_allow_headers,
         "ACCOUNT_REDIS_ACCOUNT_CHANNEL": defaults.redis_account_channel,
         "ACCOUNT_REDIS_POSITIONS_CHANNEL": defaults.redis_positions_channel,
+        "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL": defaults.redis_position_prices_channel,
         "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
         "ACCOUNT_PUBLISH_ON_STARTUP": defaults.publish_on_startup,
         "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": defaults.subscription_poll_interval,
@@ -234,6 +236,9 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
     )
     redis_positions_channel = env_map.get(
         "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.redis_positions_channel
+    )
+    redis_position_prices_channel = env_map.get(
+        "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL", defaults.redis_position_prices_channel
     )
     redis_channel_prefix = env_map.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
@@ -414,6 +419,7 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         cors_allow_headers=cors_allow_headers,
         redis_account_channel=redis_account_channel,
         redis_positions_channel=redis_positions_channel,
+        redis_position_prices_channel=redis_position_prices_channel,
         redis_channel_prefix=redis_channel_prefix,
         publish_on_startup=publish_on_startup,
         subscription_poll_interval=subscription_poll_interval,

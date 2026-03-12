@@ -13,6 +13,9 @@ services:
       ]
     environment:
       AI_MODEL_OPS_CONFIG: /app/config/ai_model_ops.compose.yml
+      REDIS_URL: ${REDIS_URL}
+      AI_MODEL_OPS_BROKER_URL: ${REDIS_URL}
+      AI_MODEL_OPS_RESULT_BACKEND: ${REDIS_URL}
       AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE: docker
       AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-ai-model-ops
       AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
@@ -76,10 +79,13 @@ services:
       [
         "bash",
         "-lc",
-        "./docker/replace_localhost.sh /app && if [ ! -f /app/config/ai_model_ops_service.env ]; then python /app/scripts/env/generate_ai_model_ops_env.py --overwrite || true; fi && set -a && if [ -f /app/.env ]; then source /app/.env; fi && if [ -f /app/config/ai_model_ops_service.env ]; then source /app/config/ai_model_ops_service.env; fi && set +a && if [ -n \"${REDIS_URL:-}\" ]; then export AI_MODEL_OPS_BROKER_URL=\"$REDIS_URL\"; export AI_MODEL_OPS_RESULT_BACKEND=\"${REDIS_URL%/*}/1\"; fi && exec python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train,ai_model_ops.optimize --concurrency 4 --loglevel info"
+        "./docker/replace_localhost.sh /app && exec python scripts/ai/ai_model_ops_worker.py --queues ai_model_ops.train,ai_model_ops.optimize --concurrency 4 --loglevel info"
       ]
     environment:
       AI_MODEL_OPS_CONFIG: /app/config/ai_model_ops.compose.yml
+      REDIS_URL: ${REDIS_URL}
+      AI_MODEL_OPS_BROKER_URL: ${REDIS_URL}
+      AI_MODEL_OPS_RESULT_BACKEND: ${REDIS_URL}
     volumes:
       - ../:/app
     depends_on:

@@ -27,6 +27,7 @@ ACCOUNT_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "ACCOUNT_REDIS_CHANNEL_PREFIX",
     "ACCOUNT_REDIS_ACCOUNT_CHANNEL",
     "ACCOUNT_REDIS_POSITIONS_CHANNEL",
+    "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL",
 )
 
 MARKET_CHANNEL_ENV_VARS: tuple[str, ...] = (
@@ -52,6 +53,7 @@ def _load_account_example_defaults() -> Mapping[str, str]:
         "ACCOUNT_REDIS_CHANNEL_PREFIX": "",
         "ACCOUNT_REDIS_ACCOUNT_CHANNEL": "account.snapshots",
         "ACCOUNT_REDIS_POSITIONS_CHANNEL": "account.positions",
+        "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL": "account.position_pricing",
     }
 
 
@@ -104,6 +106,9 @@ def resolve_account_channels(env: Mapping[str, str] | None = None) -> dict[str, 
         ),
         "ACCOUNT_REDIS_POSITIONS_CHANNEL": _pick_channel_value(
             merged_env, baseline, "ACCOUNT_REDIS_POSITIONS_CHANNEL"
+        ),
+        "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL"
         ),
     }
 

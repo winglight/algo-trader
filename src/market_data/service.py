@@ -4744,7 +4744,6 @@ class MarketDataService:
     async def _check_stream_activity(self, *, timeout_seconds: float) -> None:
         if not await self._watchdog_can_restart_streams():
             return
-        cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
             owner_snapshot = {
@@ -4772,12 +4771,16 @@ class MarketDataService:
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
+                stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
+                    handle, stream, timeout_seconds
+                )
+                cutoff = datetime.now(UTC) - timedelta(seconds=stream_timeout_seconds)
                 last_push = push_snapshot.get(subscription_id, {}).get(stream)
                 stale = False
                 if last_push is None:
                     stream_started_at = handle.stream_started_at(stream)
                     if stream_started_at is not None:
-                        stale = (monotonic() - stream_started_at) > timeout_seconds
+                        stale = (monotonic() - stream_started_at) > stream_timeout_seconds
                 else:
                     stale = last_push < cutoff
                 if stale:
@@ -4792,6 +4795,24 @@ class MarketDataService:
         except Exception:
             return False
         return bool(snapshot.get("connected"))
+
+    def _stream_watchdog_timeout_seconds(
+        self,
+        handle: _SubscriptionHandle,
+        stream: str,
+        default_timeout_seconds: float,
+    ) -> float:
+        timeout_seconds = max(float(default_timeout_seconds), 1.0)
+        if stream != "bars":
+            return timeout_seconds
+        try:
+            timeframe = handle.config.resolved_bar_timeframe(self.settings)
+            interval_seconds = _timeframe_interval(timeframe).total_seconds()
+        except Exception:
+            interval_seconds = 0.0
+        if interval_seconds <= 0.0:
+            return timeout_seconds
+        return max(timeout_seconds, interval_seconds * 2.0)
 
     async def _probe_ib_health(self) -> None:
         try:
