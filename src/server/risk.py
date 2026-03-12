@@ -578,12 +578,12 @@ class RiskServiceClient:
     ) -> None:
         self._base_url_resolver = resolver
 
-    async def _refresh_base_url(self) -> None:
+    async def _refresh_base_url(self, *, force: bool = False) -> None:
         if self._base_url_resolver is None:
             return
         async with self._base_url_lock:
             try:
-                resolved = await self._base_url_resolver()
+                resolved = await self._resolve_base_url(force=force)
             except Exception:
                 return
             if not resolved:
@@ -595,6 +595,31 @@ class RiskServiceClient:
             if self._client is not None:
                 await self._client.aclose()
                 self._client = None
+
+    async def _resolve_base_url(self, *, force: bool = False) -> str | None:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return None
+        if force:
+            owner = getattr(resolver, "__self__", None)
+            refresh = getattr(owner, "refresh", None) if owner is not None else None
+            if callable(refresh):
+                try:
+                    refreshed = await refresh(force=True)
+                except TypeError:
+                    refreshed = await refresh()
+                if isinstance(refreshed, str):
+                    return refreshed
+                if refreshed is not None:
+                    return str(refreshed)
+                current = getattr(owner, "current", None)
+                if callable(current):
+                    existing = current()
+                    if isinstance(existing, str):
+                        return existing
+                    if existing is not None:
+                        return str(existing)
+        return await resolver()
 
     async def list_rules(self) -> RiskRuleListResponse:
         payload = await self._request("GET", "/risk/rules")
@@ -853,7 +878,7 @@ class RiskServiceClient:
         json: Mapping[str, Any] | None = None,
         retry_attempts: int | None = None,
     ) -> Mapping[str, Any] | None:
-        await self._refresh_base_url()
+        await self._refresh_base_url(force=False)
         await self._wait_until_ready()
         request_headers: dict[str, str] = {}
         request_id = self._request_id_manager.get_request_id()
@@ -875,7 +900,7 @@ class RiskServiceClient:
                     json=json,
                     headers=request_headers or None,
                 ),
-                refresh_base_url=self._refresh_base_url,
+                refresh_base_url=lambda: self._refresh_base_url(force=True),
                 retry_attempts=effective_retries,
                 retry_backoff=self._retry_backoff,
                 retry_max_backoff=self._retry_max_backoff,
@@ -909,7 +934,7 @@ class RiskServiceClient:
     async def _wait_until_ready(self) -> None:
         self._ready_until = await await_service_readiness(
             ready_until=self._ready_until,
-            refresh_base_url=self._refresh_base_url,
+            refresh_base_url=lambda: self._refresh_base_url(force=True),
             probe_ready=self._probe_ready,
             readiness_max_wait=self._readiness_max_wait,
             readiness_retry_backoff=self._readiness_retry_backoff,

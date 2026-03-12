@@ -1236,7 +1236,12 @@ class MarketDataSubscriptionBootstrapper:
             )
             return response.model_dump()
 
-        success, payload, _attempts, _error = await self._execute_with_retry(_refresh)
+        try:
+            success, payload, _attempts, _error = await self._execute_with_retry(_refresh)
+        except MarketDataServiceResponseError as exc:
+            if exc.status_code == httpx.codes.NOT_FOUND:
+                return None
+            raise
         if not success or payload is None:
             return None
         payload.setdefault("subscription_id", subscription_id)

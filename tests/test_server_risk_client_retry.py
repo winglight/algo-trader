@@ -94,3 +94,52 @@ async def test_risk_client_allows_degraded_health_for_order_evaluation() -> None
     assert result.permitted is True
     assert attempts == 1
     await client.aclose()
+
+
+class _EndpointResolver:
+    def __init__(self) -> None:
+        self.url = "http://risk-old:8103"
+        self.refresh_calls = 0
+
+    async def resolve(self) -> str:
+        return self.url
+
+    async def refresh(self, *, force: bool = False) -> str:
+        if force:
+            self.refresh_calls += 1
+            self.url = "http://risk-new:8103"
+        return self.url
+
+
+@pytest.mark.asyncio
+async def test_risk_client_forces_refresh_when_resolver_owner_supports_refresh() -> None:
+    resolver = _EndpointResolver()
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "risk-old":
+            raise httpx.ConnectError("stale endpoint", request=request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/risk/evaluate/order":
+            return httpx.Response(
+                200,
+                json={"permitted": True, "reason": None, "events": []},
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = RiskServiceClient(
+        "http://risk-old:8103",
+        transport=httpx.MockTransport(_handler),
+        base_url_resolver=resolver.resolve,
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+        retry_backoff=0.0,
+        retry_max_backoff=0.0,
+    )
+
+    payload = OrderEvaluationRequest(symbol="MNQ", side="BUY", quantity=1.0)
+    result = await client.evaluate_order(payload)
+
+    assert result.permitted is True
+    assert resolver.refresh_calls >= 1
+    await client.aclose()
