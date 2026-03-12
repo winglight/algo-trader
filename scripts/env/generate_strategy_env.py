@@ -159,6 +159,11 @@ def _default_content() -> str:
             "account-service",
             8100,
         ),
+        "STRATEGY_RISK_BASE_URL": resolve_service_base_url(
+            service_settings.risk_service_base_url or "http://127.0.0.1:8103",
+            "risk-service",
+            8103,
+        ),
         "STRATEGY_MARKET_DATA_SYMBOLS": market_data_symbols,
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.market_data_dom_throttle_seconds,
         "STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS": service_settings.market_data_ticker_throttle_seconds,
