@@ -774,6 +774,123 @@ class IBAsyncClient:
 
         return await self._run_with_ib_async(fetch)
 
+    async def request_contract_details(self, contract: Any) -> list[dict[str, Any]]:
+        """Fetch contract details and normalize them for downstream services."""
+
+        contract = _require_contract(contract)
+
+        async def fetch(ib: IB) -> list[dict[str, Any]]:
+            method = getattr(ib, "reqContractDetailsAsync", None)
+            if method is not None:
+                details = await method(contract)  # type: ignore[misc]
+            else:
+                sync_method = getattr(ib, "reqContractDetails", None)
+                if sync_method is None:
+                    raise IBMarketDataError("IB client does not support contract detail requests")
+                details = sync_method(contract)  # type: ignore[misc]
+            return [_contract_details_to_dict(item) for item in list(details or [])]
+
+        return await self._run_with_ib_async(fetch)
+
+    async def request_option_parameters(
+        self,
+        *,
+        symbol: str,
+        con_id: int,
+        sec_type: str = "STK",
+        exchange: str = "",
+    ) -> list[dict[str, Any]]:
+        """Fetch IB option parameter sets for an underlying contract."""
+
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not normalized_symbol:
+            raise IBMarketDataError("symbol must not be empty for option parameter requests")
+        if not con_id:
+            raise IBMarketDataError("con_id must not be empty for option parameter requests")
+
+        async def fetch(ib: IB) -> list[dict[str, Any]]:
+            method = getattr(ib, "reqSecDefOptParamsAsync", None)
+            if method is not None:
+                payload = await method(normalized_symbol, exchange or "", sec_type or "STK", int(con_id))  # type: ignore[misc]
+            else:
+                sync_method = getattr(ib, "reqSecDefOptParams", None)
+                if sync_method is None:
+                    raise IBMarketDataError("IB client does not support option parameter requests")
+                payload = sync_method(normalized_symbol, exchange or "", sec_type or "STK", int(con_id))  # type: ignore[misc]
+            return [_option_parameter_to_dict(item) for item in list(payload or [])]
+
+        return await self._run_with_ib_async(fetch)
+
+    async def request_market_snapshot(
+        self,
+        contract: Any,
+        *,
+        generic_tick_list: str = "",
+        snapshot_timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Request a one-shot market snapshot for a contract."""
+
+        contract = _require_contract(contract)
+        try:
+            if not getattr(contract, "conId", None):
+                contract = await self.qualify_contract(contract)
+        except Exception as exc:
+            raise IBMarketDataError("Failed to qualify contract for market snapshot") from exc
+
+        async def fetch(ib: IB) -> dict[str, Any]:
+            timeout = float(snapshot_timeout or getattr(self._settings, "historical_timeout", 15.0) or 15.0)
+            ticker: Any | None = None
+            req_tickers = getattr(ib, "reqTickersAsync", None)
+            if callable(req_tickers) and not generic_tick_list:
+                try:
+                    tickers = await asyncio.wait_for(req_tickers(contract), timeout=timeout)  # type: ignore[misc]
+                    if tickers:
+                        ticker = tickers[0]
+                except Exception:
+                    ticker = None
+
+            if ticker is None:
+                req_mkt_data = getattr(ib, "reqMktData", None)
+                if not callable(req_mkt_data):
+                    raise IBMarketDataError("IB client does not support market snapshot requests")
+                ticker = req_mkt_data(contract, generic_tick_list or "", True, False)  # type: ignore[misc]
+                deadline = time.monotonic() + max(timeout, 1.0)
+                while time.monotonic() < deadline:
+                    snapshot = _ticker_to_snapshot(ticker, contract=contract)
+                    if _snapshot_has_market_data(snapshot):
+                        break
+                    await asyncio.sleep(0.25)
+                with suppress(Exception):
+                    _cancel_market_data(ib, ticker, contract)
+
+            return _ticker_to_snapshot(ticker, contract=contract)
+
+        return await self._run_with_ib_async(fetch)
+
+    async def request_option_snapshot(
+        self,
+        contract: Any,
+        *,
+        snapshot_timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Request a one-shot option quote and greeks snapshot."""
+
+        return await self.request_market_snapshot(
+            contract,
+            generic_tick_list="100,101,104,106",
+            snapshot_timeout=snapshot_timeout,
+        )
+
+    async def request_option_greeks(
+        self,
+        contract: Any,
+        *,
+        snapshot_timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Alias for option quote snapshots when callers only need greeks."""
+
+        return await self.request_option_snapshot(contract, snapshot_timeout=snapshot_timeout)
+
     @staticmethod
     def _normalize_pnl_key(account: str, model_code: str | None) -> tuple[str, str]:
         return (account.strip(), (model_code or "").strip())
@@ -3086,6 +3203,121 @@ def _parse_ib_datetime(value: Any) -> datetime:
         except ValueError:
             continue
     return datetime.now(timezone.utc)
+
+
+def _option_greeks_to_dict(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    payload = {
+        "impliedVol": _optional_float(getattr(value, "impliedVol", None)),
+        "delta": _optional_float(getattr(value, "delta", None)),
+        "gamma": _optional_float(getattr(value, "gamma", None)),
+        "vega": _optional_float(getattr(value, "vega", None)),
+        "theta": _optional_float(getattr(value, "theta", None)),
+        "optPrice": _optional_price(getattr(value, "optPrice", None)),
+        "pvDividend": _optional_float(getattr(value, "pvDividend", None)),
+        "undPrice": _optional_price(getattr(value, "undPrice", None)),
+    }
+    if any(item is not None for item in payload.values()):
+        return payload
+    return None
+
+
+def _ticker_to_snapshot(
+    ticker: Any,
+    *,
+    contract: Any | None = None,
+) -> dict[str, Any]:
+    active_contract = getattr(ticker, "contract", None) or contract
+    timestamp = getattr(ticker, "time", None)
+    return {
+        "contract": _contract_to_dict(active_contract),
+        "timestamp": _parse_ib_datetime(timestamp).isoformat() if timestamp is not None else None,
+        "bid": _optional_price(getattr(ticker, "bid", None)),
+        "ask": _optional_price(getattr(ticker, "ask", None)),
+        "last": _optional_price(getattr(ticker, "last", None)),
+        "close": _optional_price(getattr(ticker, "close", None)),
+        "open": _optional_price(getattr(ticker, "open", None)),
+        "high": _optional_price(getattr(ticker, "high", None)),
+        "low": _optional_price(getattr(ticker, "low", None)),
+        "midpoint": _optional_price(getattr(ticker, "midpoint", lambda: None)()),
+        "bidSize": _optional_float(getattr(ticker, "bidSize", None)),
+        "askSize": _optional_float(getattr(ticker, "askSize", None)),
+        "lastSize": _optional_float(getattr(ticker, "lastSize", None)),
+        "volume": _optional_float(getattr(ticker, "volume", None)),
+        "callOpenInterest": _optional_float(getattr(ticker, "callOpenInterest", None)),
+        "putOpenInterest": _optional_float(getattr(ticker, "putOpenInterest", None)),
+        "histVolatility": _optional_float(getattr(ticker, "histVolatility", None)),
+        "impliedVolatility": _optional_float(getattr(ticker, "impliedVolatility", None)),
+        "markPrice": _optional_price(getattr(ticker, "marketPrice", lambda: None)()),
+        "modelGreeks": _option_greeks_to_dict(getattr(ticker, "modelGreeks", None)),
+        "bidGreeks": _option_greeks_to_dict(getattr(ticker, "bidGreeks", None)),
+        "askGreeks": _option_greeks_to_dict(getattr(ticker, "askGreeks", None)),
+        "lastGreeks": _option_greeks_to_dict(getattr(ticker, "lastGreeks", None)),
+    }
+
+
+def _snapshot_has_market_data(snapshot: Mapping[str, Any]) -> bool:
+    direct_fields = (
+        snapshot.get("bid"),
+        snapshot.get("ask"),
+        snapshot.get("last"),
+        snapshot.get("close"),
+        snapshot.get("volume"),
+        snapshot.get("callOpenInterest"),
+        snapshot.get("putOpenInterest"),
+        snapshot.get("impliedVolatility"),
+    )
+    if any(value is not None for value in direct_fields):
+        return True
+    for key in ("modelGreeks", "bidGreeks", "askGreeks", "lastGreeks"):
+        payload = snapshot.get(key)
+        if isinstance(payload, Mapping) and any(item is not None for item in payload.values()):
+            return True
+    return False
+
+
+def _contract_details_to_dict(item: Any) -> dict[str, Any]:
+    contract = getattr(item, "contract", None) or getattr(item, "summary", None)
+    result = {
+        "contract": _contract_to_dict(contract),
+        "marketName": _safe_get(item, "marketName"),
+        "longName": _safe_get(item, "longName"),
+        "minTick": _optional_float(_safe_get(item, "minTick")),
+        "orderTypes": _safe_get(item, "orderTypes"),
+        "validExchanges": _safe_get(item, "validExchanges"),
+        "priceMagnifier": _optional_int(_safe_get(item, "priceMagnifier")),
+        "underConId": _optional_int(_safe_get(item, "underConId")),
+        "tradingHours": _safe_get(item, "tradingHours"),
+        "liquidHours": _safe_get(item, "liquidHours"),
+        "timeZoneId": _safe_get(item, "timeZoneId"),
+        "industry": _safe_get(item, "industry"),
+        "category": _safe_get(item, "category"),
+        "subcategory": _safe_get(item, "subcategory"),
+        "minSize": _optional_float(_safe_get(item, "minSize")),
+        "sizeIncrement": _optional_float(_safe_get(item, "sizeIncrement")),
+        "suggestedSizeIncrement": _optional_float(_safe_get(item, "suggestedSizeIncrement")),
+        "contractMonth": _safe_get(item, "contractMonth"),
+        "realExpirationDate": _safe_get(item, "realExpirationDate"),
+    }
+    return {key: value for key, value in result.items() if value not in (None, "", [], {})}
+
+
+def _option_parameter_to_dict(item: Any) -> dict[str, Any]:
+    expirations = sorted(str(value) for value in list(getattr(item, "expirations", []) or []) if value)
+    strikes: list[float] = []
+    for value in list(getattr(item, "strikes", []) or []):
+        parsed = _optional_float(value)
+        if parsed is not None:
+            strikes.append(parsed)
+    return {
+        "exchange": _safe_get(item, "exchange"),
+        "underlyingConId": _optional_int(_safe_get(item, "underlyingConId")),
+        "tradingClass": _safe_get(item, "tradingClass"),
+        "multiplier": _safe_get(item, "multiplier"),
+        "expirations": expirations,
+        "strikes": sorted(set(strikes)),
+    }
 
 
 def _contract_to_dict(contract: Any) -> dict[str, Any]:

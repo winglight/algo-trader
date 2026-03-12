@@ -419,6 +419,143 @@ def _contract_debug_snapshot(contract: Any) -> dict[str, Any]:
     return snapshot
 
 
+def _option_reference_price_from_snapshot(snapshot: Mapping[str, Any] | None) -> float | None:
+    if not isinstance(snapshot, Mapping):
+        return None
+    for key in ("last", "markPrice", "midpoint", "close", "bid", "ask"):
+        value = snapshot.get(key)
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            return float(value)
+    return None
+
+
+def _parse_option_expiry(value: str) -> date | None:
+    token = str(value or "").strip()
+    if not token:
+        return None
+    for fmt in ("%Y%m%d", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(token, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _calculate_dte_days(expiry: str) -> int | None:
+    parsed = _parse_option_expiry(expiry)
+    if parsed is None:
+        return None
+    return max((parsed - datetime.now(UTC).date()).days, 0)
+
+
+def _normalize_option_rights(value: str | None) -> tuple[str, ...]:
+    token = _string_upper(value)
+    if token in {"C", "CALL"}:
+        return ("C",)
+    if token in {"P", "PUT"}:
+        return ("P",)
+    return ("C", "P")
+
+
+def _select_option_parameter_entry(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    preferred_exchange: str | None,
+) -> Mapping[str, Any]:
+    normalized_exchange = _string_upper(preferred_exchange)
+    ranked = sorted(
+        items,
+        key=lambda item: (
+            0 if normalized_exchange and _string_upper(item.get("exchange")) == normalized_exchange else 1,
+            -len(list(item.get("expirations") or [])),
+            -len(list(item.get("strikes") or [])),
+        ),
+    )
+    return ranked[0]
+
+
+def _select_option_expirations(
+    expirations: Sequence[str],
+    *,
+    target_dte_days: int,
+    min_dte_days: int,
+    max_dte_days: int,
+) -> list[str]:
+    ranked: list[tuple[int, str]] = []
+    for expiry in expirations:
+        dte = _calculate_dte_days(expiry)
+        if dte is None:
+            continue
+        if dte < min_dte_days or dte > max_dte_days:
+            continue
+        ranked.append((abs(dte - target_dte_days), expiry))
+    ranked.sort(key=lambda item: item[0])
+    if ranked:
+        return [ranked[0][1]]
+
+    fallback: list[tuple[int, str]] = []
+    for expiry in expirations:
+        dte = _calculate_dte_days(expiry)
+        if dte is None:
+            continue
+        fallback.append((abs(dte - target_dte_days), expiry))
+    fallback.sort(key=lambda item: item[0])
+    return [fallback[0][1]] if fallback else []
+
+
+def _select_nearby_strikes(
+    strikes: Sequence[float],
+    *,
+    reference_price: float | None,
+    count: int,
+) -> list[float]:
+    if not strikes:
+        return []
+    unique = sorted(set(float(item) for item in strikes if math.isfinite(float(item))))
+    if not unique:
+        return []
+    if reference_price is None:
+        midpoint_index = len(unique) // 2
+        start = max(0, midpoint_index - count)
+        end = min(len(unique), midpoint_index + count + 1)
+        return unique[start:end]
+    ranked = sorted(unique, key=lambda item: abs(item - reference_price))
+    chosen = sorted(ranked[: max(1, (count * 2) + 1)])
+    return chosen
+
+
+def _bounded_timeout(value: float | None, *, fallback: float, minimum: float, maximum: float) -> float:
+    try:
+        numeric = float(value or 0.0)
+    except (TypeError, ValueError):
+        numeric = 0.0
+    if numeric <= 0:
+        numeric = fallback
+    return max(minimum, min(maximum, numeric))
+
+
+def _option_snapshot_has_signal(snapshot: Mapping[str, Any] | None) -> bool:
+    if not isinstance(snapshot, Mapping):
+        return False
+    direct_fields = (
+        snapshot.get("bid"),
+        snapshot.get("ask"),
+        snapshot.get("last"),
+        snapshot.get("close"),
+        snapshot.get("markPrice"),
+        snapshot.get("volume"),
+        snapshot.get("callOpenInterest"),
+        snapshot.get("putOpenInterest"),
+        snapshot.get("impliedVolatility"),
+    )
+    if any(value is not None for value in direct_fields):
+        return True
+    model_greeks = snapshot.get("modelGreeks")
+    if isinstance(model_greeks, Mapping):
+        return any(value is not None for value in model_greeks.values())
+    return False
+
+
 def _extract_metadata_sec_type(metadata: Mapping[str, Any]) -> str | None:
     for key in (
         "sec_type",
@@ -1982,6 +2119,344 @@ class MarketDataService:
         if isinstance(result, list):
             return result
         return list(result or [])
+
+    async def get_option_chain(
+        self,
+        *,
+        symbol: str,
+        sec_type: str = "STK",
+        exchange: str | None = None,
+        currency: str | None = None,
+        target_dte_days: int = 7,
+        min_dte_days: int = 3,
+        max_dte_days: int = 14,
+        strike_count: int = 3,
+        include_quotes: bool = True,
+        right: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a normalized option chain snapshot for an underlying symbol."""
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not normalized_symbol:
+            raise MarketDataServiceError("symbol must not be empty for option chain queries")
+
+        base_timeout = _bounded_timeout(
+            getattr(self.settings, "ib_connection_timeout", None),
+            fallback=8.0,
+            minimum=3.0,
+            maximum=20.0,
+        )
+        qualification_timeout = _bounded_timeout(
+            base_timeout / 2.0,
+            fallback=4.0,
+            minimum=2.0,
+            maximum=8.0,
+        )
+        option_parameter_timeout = _bounded_timeout(
+            base_timeout,
+            fallback=6.0,
+            minimum=3.0,
+            maximum=10.0,
+        )
+        snapshot_timeout = _bounded_timeout(
+            base_timeout / 3.0,
+            fallback=2.0,
+            minimum=1.0,
+            maximum=3.0,
+        )
+        notes: list[str] = []
+        try:
+            client = await asyncio.wait_for(self._ensure_ib_client(), timeout=base_timeout)
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"IB client unavailable for option chain query {normalized_symbol}: {exc}"
+            ) from exc
+        if client is None:
+            raise MarketDataServiceError(
+                f"IB client unavailable for option chain query {normalized_symbol}"
+            )
+
+        underlying_config = MarketDataSubscription(
+            symbol=normalized_symbol,
+            sec_type=(sec_type or "STK").upper(),
+            exchange=exchange,
+            currency=currency,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
+            ticker_snapshot=True,
+        )
+        try:
+            underlying_contract = await asyncio.wait_for(
+                self._resolve_contract(underlying_config),
+                timeout=qualification_timeout,
+            )
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"Failed to resolve underlying contract for {normalized_symbol}: {exc}"
+            ) from exc
+
+        try:
+            qualified_underlying = await asyncio.wait_for(
+                client.qualify_contract(underlying_contract),
+                timeout=qualification_timeout,
+            )
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"Failed to qualify underlying contract for {normalized_symbol}: {exc}"
+            ) from exc
+
+        try:
+            underlying_snapshot = await asyncio.wait_for(
+                client.request_market_snapshot(
+                    qualified_underlying,
+                    snapshot_timeout=snapshot_timeout,
+                ),
+                timeout=snapshot_timeout + 1.0,
+            )
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"Failed to load underlying snapshot for {normalized_symbol}: {exc}"
+            ) from exc
+        reference_price = _option_reference_price_from_snapshot(underlying_snapshot)
+        if reference_price is None:
+            raise MarketDataServiceError(
+                f"Underlying snapshot for {normalized_symbol} did not include a usable reference price"
+            )
+
+        try:
+            option_parameters = await asyncio.wait_for(
+                client.request_option_parameters(
+                    symbol=normalized_symbol,
+                    con_id=int(getattr(qualified_underlying, "conId", 0) or 0),
+                    sec_type=(
+                        getattr(qualified_underlying, "secType", underlying_config.sec_type)
+                        or underlying_config.sec_type
+                    ),
+                    exchange=(exchange or "").strip().upper(),
+                ),
+                timeout=option_parameter_timeout,
+            )
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"Failed to fetch option parameter set for {normalized_symbol}: {exc}"
+            ) from exc
+        if not option_parameters:
+            raise MarketDataServiceError(f"No option parameter set available for {normalized_symbol}")
+
+        selected_parameter = _select_option_parameter_entry(option_parameters, preferred_exchange=exchange)
+        expirations = list(selected_parameter.get("expirations") or [])
+        selected_expiries = _select_option_expirations(
+            expirations,
+            target_dte_days=max(1, int(target_dte_days)),
+            min_dte_days=max(0, int(min_dte_days)),
+            max_dte_days=max(max_dte_days, min_dte_days),
+        )
+        if not selected_expiries:
+            raise MarketDataServiceError(
+                f"No option expiry matched the requested DTE window for {normalized_symbol}"
+            )
+
+        strikes = [
+            float(value)
+            for value in list(selected_parameter.get("strikes") or [])
+            if isinstance(value, (int, float))
+        ]
+        selected_strikes = _select_nearby_strikes(
+            strikes,
+            reference_price=reference_price,
+            count=max(1, int(strike_count)),
+        )
+        if not selected_strikes:
+            raise MarketDataServiceError(f"No option strikes available for {normalized_symbol}")
+
+        rights = _normalize_option_rights(right)
+        contracts: list[dict[str, Any]] = []
+        quote_semaphore = asyncio.Semaphore(4)
+
+        async def _build_option_contract_snapshot(
+            expiry: str,
+            strike: float,
+            item_right: str,
+        ) -> dict[str, Any] | None:
+            contract_params = ContractParams(
+                symbol=normalized_symbol,
+                sec_type="OPT",
+                exchange=str(selected_parameter.get("exchange") or exchange or "SMART"),
+                currency=(currency or getattr(qualified_underlying, "currency", None) or "USD"),
+                last_trade_date_or_contract_month=expiry,
+                strike=float(strike),
+                right=item_right,
+                multiplier=str(selected_parameter.get("multiplier") or "100"),
+                trading_class=str(selected_parameter.get("tradingClass") or ""),
+                metadata={
+                    "exchange": str(selected_parameter.get("exchange") or exchange or "SMART"),
+                    "currency": currency or getattr(qualified_underlying, "currency", None) or "USD",
+                    "tradingClass": str(selected_parameter.get("tradingClass") or ""),
+                    "multiplier": str(selected_parameter.get("multiplier") or "100"),
+                },
+            )
+            built_contract = self._contract_factory.build(contract_params).contract
+            try:
+                qualified_contract = await asyncio.wait_for(
+                    client.qualify_contract(built_contract),
+                    timeout=qualification_timeout,
+                )
+            except Exception as exc:
+                raise MarketDataServiceError(
+                    f"Failed to qualify option contract {normalized_symbol} {expiry} {strike} {item_right}: {exc}"
+                ) from exc
+
+            snapshot: dict[str, Any] = {}
+            if include_quotes:
+                try:
+                    async with quote_semaphore:
+                        snapshot = await asyncio.wait_for(
+                            client.request_option_snapshot(
+                                qualified_contract,
+                                snapshot_timeout=snapshot_timeout,
+                            ),
+                            timeout=snapshot_timeout + 1.0,
+                        )
+                except Exception as exc:
+                    raise MarketDataServiceError(
+                        f"Failed to load option snapshot {normalized_symbol} {expiry} {strike} {item_right}: {exc}"
+                    ) from exc
+                if not _option_snapshot_has_signal(snapshot):
+                    raise MarketDataServiceError(
+                        f"Option snapshot returned no market data for {normalized_symbol} {expiry} {strike} {item_right}"
+                    )
+
+            return {
+                **_contract_debug_snapshot(qualified_contract),
+                "expiry": expiry,
+                "dte_days": _calculate_dte_days(expiry),
+                "strike": float(strike),
+                "right": item_right,
+                "snapshot": snapshot,
+            }
+
+        tasks = [
+            _build_option_contract_snapshot(expiry, strike, item_right)
+            for expiry in selected_expiries
+            for strike in selected_strikes
+            for item_right in rights
+        ]
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=False)
+            contracts = [item for item in results if item is not None]
+
+        return {
+            "symbol": normalized_symbol,
+            "generated_at": datetime.now(UTC).isoformat(),
+            "source": "ib",
+            "live_data": True,
+            "underlying": {
+                "contract": _contract_debug_snapshot(qualified_underlying),
+                "snapshot": underlying_snapshot,
+                "reference_price": reference_price,
+            },
+            "parameter_set": selected_parameter,
+            "selected_expiries": selected_expiries,
+            "selected_strikes": selected_strikes,
+            "contracts": contracts,
+            "notes": notes,
+        }
+
+    async def get_option_snapshot(
+        self,
+        *,
+        symbol: str,
+        expiry: str,
+        strike: float,
+        right: str,
+        exchange: str | None = None,
+        currency: str | None = None,
+        multiplier: str | None = None,
+        trading_class: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch a normalized option snapshot for a single contract."""
+
+        base_timeout = _bounded_timeout(
+            getattr(self.settings, "ib_connection_timeout", None),
+            fallback=8.0,
+            minimum=3.0,
+            maximum=20.0,
+        )
+        qualification_timeout = _bounded_timeout(
+            base_timeout / 2.0,
+            fallback=4.0,
+            minimum=2.0,
+            maximum=8.0,
+        )
+        snapshot_timeout = _bounded_timeout(
+            base_timeout / 3.0,
+            fallback=2.0,
+            minimum=1.0,
+            maximum=3.0,
+        )
+        normalized_symbol = str(symbol or "").strip().upper()
+        normalized_expiry = str(expiry or "").strip()
+        normalized_right = str(right or "").strip().upper()
+        try:
+            client = await asyncio.wait_for(self._ensure_ib_client(), timeout=base_timeout)
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"IB client unavailable for option snapshot {normalized_symbol} {normalized_expiry} {strike} {normalized_right}: {exc}"
+            ) from exc
+        if client is None:
+            raise MarketDataServiceError("IB client unavailable for option snapshot queries")
+
+        contract_params = ContractParams(
+            symbol=normalized_symbol,
+            sec_type="OPT",
+            exchange=exchange or "SMART",
+            currency=currency or "USD",
+            last_trade_date_or_contract_month=normalized_expiry,
+            strike=float(strike),
+            right=normalized_right,
+            multiplier=multiplier,
+            trading_class=trading_class,
+            metadata={
+                "exchange": exchange or "SMART",
+                "currency": currency or "USD",
+                "tradingClass": trading_class,
+                "multiplier": multiplier,
+            },
+        )
+        built_contract = self._contract_factory.build(contract_params).contract
+        try:
+            qualified_contract = await asyncio.wait_for(
+                client.qualify_contract(built_contract),
+                timeout=qualification_timeout,
+            )
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"Failed to qualify option contract {symbol} {expiry} {strike} {right}: {exc}"
+            ) from exc
+        try:
+            snapshot = await asyncio.wait_for(
+                client.request_option_snapshot(
+                    qualified_contract,
+                    snapshot_timeout=snapshot_timeout,
+                ),
+                timeout=snapshot_timeout + 1.0,
+            )
+        except Exception as exc:
+            raise MarketDataServiceError(
+                f"Failed to fetch option snapshot {normalized_symbol} {normalized_expiry} {strike} {normalized_right}: {exc}"
+            ) from exc
+        if not _option_snapshot_has_signal(snapshot):
+            raise MarketDataServiceError(
+                f"Option snapshot returned no market data for {normalized_symbol} {normalized_expiry} {strike} {normalized_right}"
+            )
+        return {
+            "symbol": normalized_symbol,
+            "contract": _contract_debug_snapshot(qualified_contract),
+            "snapshot": snapshot,
+            "generated_at": datetime.now(UTC).isoformat(),
+            "source": "ib",
+            "live_data": True,
+        }
 
     async def upsert_subscription(
         self,

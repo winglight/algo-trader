@@ -111,6 +111,8 @@ class AppSettings:
     strategy_service_url: str | None = None
     strategy_request_timeout: float = 5.0
     strategy_long_request_timeout: float = 30.0
+    strategy_studio_service_url: str | None = None
+    strategy_studio_request_timeout: float = 10.0
     strategy_screener_results_channel: str = "strategy.screener"
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
@@ -233,6 +235,15 @@ class AppSettings:
             channel_mappings.setdefault(
                 self.strategy_screener_results_channel, "strategy.screener"
             )
+
+        if self.strategy_studio_service_url:
+            base_url = self.strategy_studio_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "strategy-studio" for doc in docs):
+                    docs.append(
+                        ServiceDocConfig(name="strategy-studio", openapi_url=openapi_url)
+                    )
 
         websocket_channels.add("services.status")
         channel_mappings.setdefault("services.status", "services.status")
@@ -815,6 +826,14 @@ def load_app_settings(
         env.get("STRATEGY_SERVICE_LONG_TIMEOUT"),
         defaults.strategy_long_request_timeout,
     )
+    strategy_studio_fallback = env.get("STRATEGY_STUDIO_SERVICE_URL") or None
+    strategy_studio_service_url = _service_url_from_discovery(
+        "strategy-studio", discovered_services, strategy_studio_fallback
+    )
+    strategy_studio_request_timeout = _coerce_float(
+        env.get("STRATEGY_STUDIO_SERVICE_TIMEOUT"),
+        defaults.strategy_studio_request_timeout,
+    )
     strategy_screener_results_channel = _coerce_str(
         env.get("STRATEGY_SCREENER_RESULTS_CHANNEL"),
         defaults.strategy_screener_results_channel,
@@ -919,6 +938,8 @@ def load_app_settings(
         strategy_service_url=strategy_service_url,
         strategy_request_timeout=strategy_request_timeout,
         strategy_long_request_timeout=strategy_long_request_timeout,
+        strategy_studio_service_url=strategy_studio_service_url,
+        strategy_studio_request_timeout=strategy_studio_request_timeout,
         strategy_screener_results_channel=strategy_screener_results_channel,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,

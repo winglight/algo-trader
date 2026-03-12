@@ -106,6 +106,26 @@ class MarketDataAvailability(BaseModel):
     backfill_job_id: str | None = Field(None)
 
 
+class MarketDataOptionSnapshotResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    symbol: str = Field(...)
+    contract: dict[str, Any] = Field(default_factory=dict)
+    snapshot: dict[str, Any] = Field(default_factory=dict)
+    generated_at: datetime | None = Field(None)
+
+
+class MarketDataOptionChainResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    symbol: str = Field(...)
+    generated_at: datetime | None = Field(None)
+    underlying: dict[str, Any] = Field(default_factory=dict)
+    parameter_set: dict[str, Any] = Field(default_factory=dict)
+    selected_expiries: list[str] = Field(default_factory=list)
+    selected_strikes: list[float] = Field(default_factory=list)
+    contracts: list[dict[str, Any]] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
 class MarketLatestBarResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
     status: str = Field("ok")
@@ -1272,6 +1292,67 @@ class MarketDataServiceClient:
 
         payload = await self._request("GET", "/market/availability", params=params)
         return MarketDataAvailability.model_validate(payload)
+
+    async def fetch_option_chain(
+        self,
+        *,
+        symbol: str,
+        sec_type: str = "STK",
+        exchange: str | None = None,
+        currency: str | None = None,
+        target_dte_days: int = 7,
+        min_dte_days: int = 3,
+        max_dte_days: int = 14,
+        strike_count: int = 3,
+        include_quotes: bool = True,
+        right: str | None = None,
+    ) -> MarketDataOptionChainResponse:
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "sec_type": sec_type,
+            "target_dte_days": int(target_dte_days),
+            "min_dte_days": int(min_dte_days),
+            "max_dte_days": int(max_dte_days),
+            "strike_count": int(strike_count),
+            "include_quotes": "true" if include_quotes else "false",
+        }
+        if exchange:
+            params["exchange"] = exchange
+        if currency:
+            params["currency"] = currency
+        if right:
+            params["right"] = right
+        payload = await self._request("GET", "/market/options/chain", params=params)
+        return MarketDataOptionChainResponse.model_validate(payload)
+
+    async def fetch_option_snapshot(
+        self,
+        *,
+        symbol: str,
+        expiry: str,
+        strike: float,
+        right: str,
+        exchange: str | None = None,
+        currency: str | None = None,
+        multiplier: str | None = None,
+        trading_class: str | None = None,
+    ) -> MarketDataOptionSnapshotResponse:
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "expiry": expiry,
+            "strike": strike,
+            "right": right,
+        }
+        if exchange:
+            params["exchange"] = exchange
+        if currency:
+            params["currency"] = currency
+        if multiplier:
+            params["multiplier"] = multiplier
+        if trading_class:
+            params["trading_class"] = trading_class
+        payload = await self._request("GET", "/market/options/snapshot", params=params)
+        return MarketDataOptionSnapshotResponse.model_validate(payload)
 
     async def get_scanner_parameters(self) -> str:
         payload = await self._request(
