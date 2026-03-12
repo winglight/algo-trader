@@ -11,6 +11,7 @@ from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
 from src.app_logging.environment import build_logging_config
@@ -265,6 +266,36 @@ def create_app(
         openapi_url=APP_OPENAPI_URL,
     )
     install_audit_http_middleware(app, service="news", reporter=audit_reporter)
+    settings = load_settings()
+    if settings.cors_enabled:
+        allow_origin_regex = None
+        allow_origins = [origin for origin in settings.cors_allow_origins if origin != "*"]
+        if "*" in settings.cors_allow_origins and settings.cors_allow_credentials:
+            allow_origin_regex = ".*"
+        elif "*" in settings.cors_allow_origins:
+            allow_origins = ["*"]
+        if "*" in settings.cors_allow_methods:
+            allow_methods = ["*"]
+        else:
+            allow_methods = sorted(
+                {method.upper() for method in settings.cors_allow_methods if method}
+                | {"OPTIONS"}
+            )
+        if "*" in settings.cors_allow_headers:
+            allow_headers = ["*"]
+        else:
+            allow_headers = sorted(
+                {header.lower() for header in settings.cors_allow_headers if header}
+            )
+        cors_kwargs = dict(
+            allow_origins=allow_origins,
+            allow_methods=allow_methods,
+            allow_headers=allow_headers,
+            allow_credentials=settings.cors_allow_credentials,
+        )
+        if allow_origin_regex is not None:
+            cors_kwargs["allow_origin_regex"] = allow_origin_regex
+        app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     @app.get("/swagger", include_in_schema=False)
     async def swagger_redirect() -> RedirectResponse:
@@ -297,7 +328,6 @@ def create_app(
             await audit_reporter.start()
         application.state.audit_reporter = audit_reporter
 
-        settings = load_settings()
         application.state.settings = settings
 
         database_engine = _resolve_database_engine(env_map)

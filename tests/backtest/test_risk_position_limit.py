@@ -73,7 +73,7 @@ def test_backtest_request_symbol_and_interval_override_persisted_strategy_defaul
 def test_resolve_backtest_replay_mode_uses_target_timeframe_for_generic_cached_replay() -> None:
     strategy = BuyTheDipStrategy(symbol="MNQ", interval="5m")
 
-    interval, use_momentum_precomputed = BacktestRepository._resolve_backtest_replay_mode(
+    interval, precomputed_strategy_type = BacktestRepository._resolve_backtest_replay_mode(
         strategy=strategy,
         strategy_type="buy_the_dip",
         timeframe="5m",
@@ -81,13 +81,13 @@ def test_resolve_backtest_replay_mode_uses_target_timeframe_for_generic_cached_r
     )
 
     assert interval == "5m"
-    assert use_momentum_precomputed is False
+    assert precomputed_strategy_type == "buy_the_dip"
 
 
 def test_resolve_backtest_replay_mode_keeps_momentum_feature_cache_path() -> None:
     strategy = FiveMinuteMomentumStrategy(symbol="MNQ")
 
-    interval, use_momentum_precomputed = BacktestRepository._resolve_backtest_replay_mode(
+    interval, precomputed_strategy_type = BacktestRepository._resolve_backtest_replay_mode(
         strategy=strategy,
         strategy_type="momentum",
         timeframe="5m",
@@ -95,7 +95,7 @@ def test_resolve_backtest_replay_mode_keeps_momentum_feature_cache_path() -> Non
     )
 
     assert interval == "5m"
-    assert use_momentum_precomputed is True
+    assert precomputed_strategy_type == "momentum"
 
 
 @pytest.mark.asyncio
@@ -397,6 +397,34 @@ def test_normalize_precomputed_momentum_candle_injects_interval_fields() -> None
     assert candle["is_closed"] is True
     assert candle["start"] == "2024-01-04T09:00:00Z"
     assert candle["end"] == "2024-01-04T09:00:00Z"
+
+
+def test_normalize_precomputed_momentum_candle_maps_standard_aliases() -> None:
+    candle = BacktestRepository._normalize_precomputed_momentum_candle(
+        {
+            "timestamp": "2024-01-04T09:00:00Z",
+            "open": 100.0,
+            "high": 105.0,
+            "low": 95.0,
+            "close": 101.0,
+            "ema_fast": 100.5,
+            "ema_mid": 100.0,
+            "ema_slow": 99.5,
+            "rsi": 56.0,
+            "atr": 12.0,
+            "bias": "long",
+            "touch_count_long": 2,
+            "touch_count_short": None,
+        }
+    )
+
+    assert candle["ema21"] == 100.5
+    assert candle["ema50"] == 100.0
+    assert candle["ema200"] == 99.5
+    assert candle["rsi14"] == 56.0
+    assert candle["atr14"] == 12.0
+    assert candle["hourly_bias"] == "long"
+    assert candle["candles_since_touch_long"] == 2
 
 
 @pytest.mark.asyncio

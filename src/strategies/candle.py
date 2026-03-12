@@ -3234,6 +3234,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     async def _invoke_candle_handlers(self, candle: Mapping[str, Any]) -> None:
         snapshot = dict(candle)
+        is_backtest = getattr(self, "runtime_mode", "") == "backtest"
         interval = _normalize_interval_token(snapshot.get("interval")) or self.interval
         start = self._maybe_parse_timestamp(
             snapshot.get("start") or snapshot.get("open_time")
@@ -3281,24 +3282,25 @@ class CandleSubscriptionStrategy(BaseStrategy):
             res = self.on_candle(dict(snapshot))
             if asyncio.iscoroutine(res):
                 await res
-            self._telemetry_set_phase_status(
-                self._PHASE_AGGREGATION,
-                status="active",
-                status_code="aggregated",
-                status_reason="Candle data aggregated",
-            )
-            self._telemetry_set_phase_status(
-                self._PHASE_DISPATCH,
-                status="active",
-                status_code="dispatched",
-                status_reason="Candle data dispatched",
-            )
-            self._telemetry_set_phase_status(
-                self._PHASE_SIGNALS,
-                status="active",
-                status_code="monitoring",
-                status_reason="Monitoring for signals",
-            )
+            if not is_backtest:
+                self._telemetry_set_phase_status(
+                    self._PHASE_AGGREGATION,
+                    status="active",
+                    status_code="aggregated",
+                    status_reason="Candle data aggregated",
+                )
+                self._telemetry_set_phase_status(
+                    self._PHASE_DISPATCH,
+                    status="active",
+                    status_code="dispatched",
+                    status_reason="Candle data dispatched",
+                )
+                self._telemetry_set_phase_status(
+                    self._PHASE_SIGNALS,
+                    status="active",
+                    status_code="monitoring",
+                    status_reason="Monitoring for signals",
+                )
         except Exception:  # pragma: no cover - defensive logging
             self.logger.exception("Candle handler failed for %s", self.symbol)
         try:
@@ -3314,12 +3316,13 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
 
         # Update dispatch status to active
-        self._telemetry_set_phase_status(
-            self._PHASE_DISPATCH,
-            status="active",
-            status_code="dispatching",
-            status_reason="Dispatching candle event",
-        )
+        if not is_backtest:
+            self._telemetry_set_phase_status(
+                self._PHASE_DISPATCH,
+                status="active",
+                status_code="dispatching",
+                status_reason="Dispatching candle event",
+            )
 
         coroutine = dispatcher(dict(snapshot))
         if asyncio.iscoroutine(coroutine):
@@ -3335,7 +3338,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         last_order_side = last_order.get("side")
                         last_order_quantity = last_order.get("quantity")
                         last_order_type = last_order.get("type")
-            if queued_orders:
+            if queued_orders and not is_backtest:
                 self._telemetry_log(
                     "Dispatching candle with queued orders",
                     level="INFO",
