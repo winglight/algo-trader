@@ -784,7 +784,7 @@
           "nodeId": "flow-momentum-screener",
           "stageId": "screener",
           "ok": true,
-          "updatedAt": "2026-03-12T12:32:07.352675+00:00",
+          "updatedAt": "2026-03-12T12:36:55.656934+00:00",
           "jsonPayload": null,
           "dataContext": {
             "stage": "screener",
@@ -797,189 +797,166 @@
             "scannerQuery": {
               "instrument": "STK",
               "locationCode": "STK.US.MAJOR",
-              "scanCode": "MOST_ACTIVE",
+              "scanCode": "TOP_PERC_GAIN",
               "numberOfRows": 10,
-              "filterCount": 0
+              "filterCount": 5
             },
             "scannerResults": [
               {
                 "rank": 0,
-                "symbol_raw": "WGRX",
-                "localSymbol": "WGRX",
-                "symbol": "WGRX",
+                "symbol_raw": "LWLG",
+                "localSymbol": "LWLG",
+                "symbol": "LWLG",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 762277018
+                "conId": 49462420
               },
               {
                 "rank": 1,
-                "symbol_raw": "DXST",
-                "localSymbol": "DXST",
-                "symbol": "DXST",
+                "symbol_raw": "FLY",
+                "localSymbol": "FLY",
+                "symbol": "FLY",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 756364801
+                "conId": 804733304
               },
               {
                 "rank": 2,
-                "symbol_raw": "LNAI",
-                "localSymbol": "LNAI",
-                "symbol": "LNAI",
+                "symbol_raw": "UVIX",
+                "localSymbol": "UVIX",
+                "symbol": "UVIX",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 818268371
+                "conId": 752090595
               },
               {
                 "rank": 3,
-                "symbol_raw": "ORBS",
-                "localSymbol": "ORBS",
-                "symbol": "ORBS",
+                "symbol_raw": "USO",
+                "localSymbol": "USO",
+                "symbol": "USO",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 722696516
+                "conId": 418893644
               },
               {
                 "rank": 4,
-                "symbol_raw": "TLYS",
-                "localSymbol": "TLYS",
-                "symbol": "TLYS",
+                "symbol_raw": "HIMS",
+                "localSymbol": "HIMS",
+                "symbol": "HIMS",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 106894641
+                "conId": 466188387
               },
               {
                 "rank": 5,
-                "symbol_raw": "POLA",
-                "localSymbol": "POLA",
-                "symbol": "POLA",
+                "symbol_raw": "UCO",
+                "localSymbol": "UCO",
+                "symbol": "UCO",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 742769326
+                "conId": 416180803
               },
               {
                 "rank": 6,
-                "symbol_raw": "SLAI",
-                "localSymbol": "SLAI",
-                "symbol": "SLAI",
+                "symbol_raw": "TZA",
+                "localSymbol": "TZA",
+                "symbol": "TZA",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 602596427
+                "conId": 468796852
               },
               {
                 "rank": 7,
-                "symbol_raw": "BNRG",
-                "localSymbol": "BNRG",
-                "symbol": "BNRG",
+                "symbol_raw": "SOXS",
+                "localSymbol": "SOXS",
+                "symbol": "SOXS",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 849142060
+                "conId": 854072548
               },
               {
                 "rank": 8,
-                "symbol_raw": "YYGH",
-                "localSymbol": "YYGH",
-                "symbol": "YYGH",
+                "symbol_raw": "NOK",
+                "localSymbol": "NOK",
+                "symbol": "NOK",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 698258904
+                "conId": 661513
               },
               {
                 "rank": 9,
-                "symbol_raw": "SAFX",
-                "localSymbol": "SAFX",
-                "symbol": "SAFX",
+                "symbol_raw": "OXY",
+                "localSymbol": "OXY",
+                "symbol": "OXY",
                 "exchange": "SMART",
                 "primaryExchange": "",
                 "currency": "USD",
                 "secType": "STK",
-                "conId": 790157956
+                "conId": 10880
               }
             ],
             "symbolsMeasured": [
-              "WGRX",
-              "DXST",
-              "LNAI",
-              "ORBS",
-              "TLYS",
-              "POLA",
-              "SLAI",
-              "BNRG",
-              "YYGH",
-              "SAFX"
+              "LWLG",
+              "FLY",
+              "UVIX",
+              "USO",
+              "HIMS",
+              "UCO"
             ],
             "skippedSymbols": [
               {
-                "symbol": "WGRX",
+                "symbol": "LWLG",
                 "step": "historical_bars",
-                "reason": "No historical bars returned for WGRX (1d)"
+                "reason": "No historical bars returned for LWLG (1d)"
               },
               {
-                "symbol": "DXST",
+                "symbol": "FLY",
                 "step": "historical_bars",
-                "reason": "No historical bars returned for DXST (1d)"
+                "reason": "No historical bars returned for FLY (1d)"
               },
               {
-                "symbol": "LNAI",
+                "symbol": "UVIX",
                 "step": "historical_bars",
-                "reason": "Failed to load historical bars for LNAI (1d): Market data service request timed out: ReadTimeout"
+                "reason": "No historical bars returned for UVIX (1d)"
               },
               {
-                "symbol": "ORBS",
+                "symbol": "USO",
                 "step": "historical_bars",
-                "reason": "No historical bars returned for ORBS (1d)"
+                "reason": "No historical bars returned for USO (1d)"
               },
               {
-                "symbol": "TLYS",
+                "symbol": "HIMS",
                 "step": "historical_bars",
-                "reason": "No historical bars returned for TLYS (1d)"
+                "reason": "No historical bars returned for HIMS (1d)"
               },
               {
-                "symbol": "POLA",
+                "symbol": "UCO",
                 "step": "historical_bars",
-                "reason": "No historical bars returned for POLA (1d)"
-              },
-              {
-                "symbol": "SLAI",
-                "step": "historical_bars",
-                "reason": "No historical bars returned for SLAI (1d)"
-              },
-              {
-                "symbol": "BNRG",
-                "step": "historical_bars",
-                "reason": "No historical bars returned for BNRG (1d)"
-              },
-              {
-                "symbol": "YYGH",
-                "step": "historical_bars",
-                "reason": "No historical bars returned for YYGH (1d)"
-              },
-              {
-                "symbol": "SAFX",
-                "step": "historical_bars",
-                "reason": "Failed to load historical bars for SAFX (1d): Market data service request timed out: ReadTimeout"
+                "reason": "No historical bars returned for UCO (1d)"
               }
             ],
             "abnormalOptionsActivityRequired": true,
             "monthlyChangeThresholdPct": 5.0,
             "shortlistSize": 3,
+            "measurementLimit": 6,
             "expectedOptionFlowFields": [
               "roc_pct",
               "flow_premium",
@@ -987,13 +964,153 @@
               "flow_direction",
               "relative_volume"
             ],
-            "marketSnapshots": [],
+            "marketSnapshots": [
+              {
+                "symbol": "LWLG",
+                "close": null,
+                "monthly_roc_pct": null,
+                "average_volume_20d": null,
+                "latest_volume": null,
+                "relative_volume": null,
+                "flow_premium": 0.0,
+                "iv_rank": null,
+                "flow_direction": "BALANCED",
+                "abnormal_options_activity": null,
+                "passes_momentum_filter": true,
+                "passes_abnormal_options_filter": false,
+                "momentum_source": "scanner",
+                "scanner_rank": 0.0,
+                "scanner_scan_code": "TOP_PERC_GAIN",
+                "market_data_points": 0,
+                "option_chain_summary": {},
+                "data_status": "scanner_only",
+                "option_chain_warning": "Failed to load option chain for LWLG: Failed to load underlying snapshot for LWLG:  (status=503)"
+              },
+              {
+                "symbol": "FLY",
+                "close": null,
+                "monthly_roc_pct": null,
+                "average_volume_20d": null,
+                "latest_volume": null,
+                "relative_volume": null,
+                "flow_premium": 0.0,
+                "iv_rank": null,
+                "flow_direction": "BALANCED",
+                "abnormal_options_activity": null,
+                "passes_momentum_filter": true,
+                "passes_abnormal_options_filter": false,
+                "momentum_source": "scanner",
+                "scanner_rank": 1.0,
+                "scanner_scan_code": "TOP_PERC_GAIN",
+                "market_data_points": 0,
+                "option_chain_summary": {},
+                "data_status": "scanner_only",
+                "option_chain_warning": "Failed to load option chain for FLY: Market data service request timed out: ReadTimeout"
+              },
+              {
+                "symbol": "UVIX",
+                "close": null,
+                "monthly_roc_pct": null,
+                "average_volume_20d": null,
+                "latest_volume": null,
+                "relative_volume": null,
+                "flow_premium": 0.0,
+                "iv_rank": null,
+                "flow_direction": "BALANCED",
+                "abnormal_options_activity": null,
+                "passes_momentum_filter": true,
+                "passes_abnormal_options_filter": false,
+                "momentum_source": "scanner",
+                "scanner_rank": 2.0,
+                "scanner_scan_code": "TOP_PERC_GAIN",
+                "market_data_points": 0,
+                "option_chain_summary": {},
+                "data_status": "scanner_only",
+                "option_chain_warning": "Failed to load option chain for UVIX: Market data service request timed out: ReadTimeout"
+              },
+              {
+                "symbol": "USO",
+                "close": null,
+                "monthly_roc_pct": null,
+                "average_volume_20d": null,
+                "latest_volume": null,
+                "relative_volume": null,
+                "flow_premium": 0.0,
+                "iv_rank": null,
+                "flow_direction": "BALANCED",
+                "abnormal_options_activity": null,
+                "passes_momentum_filter": true,
+                "passes_abnormal_options_filter": false,
+                "momentum_source": "scanner",
+                "scanner_rank": 3.0,
+                "scanner_scan_code": "TOP_PERC_GAIN",
+                "market_data_points": 0,
+                "option_chain_summary": {},
+                "data_status": "scanner_only",
+                "option_chain_warning": "Failed to load option chain for USO: Market data service request timed out: ReadTimeout"
+              },
+              {
+                "symbol": "HIMS",
+                "close": null,
+                "monthly_roc_pct": null,
+                "average_volume_20d": null,
+                "latest_volume": null,
+                "relative_volume": null,
+                "flow_premium": 0.0,
+                "iv_rank": null,
+                "flow_direction": "BALANCED",
+                "abnormal_options_activity": null,
+                "passes_momentum_filter": true,
+                "passes_abnormal_options_filter": false,
+                "momentum_source": "scanner",
+                "scanner_rank": 4.0,
+                "scanner_scan_code": "TOP_PERC_GAIN",
+                "market_data_points": 0,
+                "option_chain_summary": {},
+                "data_status": "scanner_only",
+                "option_chain_warning": "Failed to load option chain for HIMS: Market data service request timed out: ReadTimeout"
+              },
+              {
+                "symbol": "UCO",
+                "close": null,
+                "monthly_roc_pct": null,
+                "average_volume_20d": null,
+                "latest_volume": null,
+                "relative_volume": null,
+                "flow_premium": 0.0,
+                "iv_rank": null,
+                "flow_direction": "BALANCED",
+                "abnormal_options_activity": null,
+                "passes_momentum_filter": true,
+                "passes_abnormal_options_filter": false,
+                "momentum_source": "scanner",
+                "scanner_rank": 5.0,
+                "scanner_scan_code": "TOP_PERC_GAIN",
+                "market_data_points": 0,
+                "option_chain_summary": {},
+                "data_status": "scanner_only",
+                "option_chain_warning": "Failed to load option chain for UCO: Market data service request timed out: ReadTimeout"
+              }
+            ],
             "eligibleSymbols": [],
             "previousStageResults": {},
             "notes": [
               "当前节点未提供专门的期权流量快照，Flow Premium / IV Rank / Flow Direction 将改用近端期权链横截面代理值。",
-              "本阶段会为每个候选 symbol 拉取日线历史数据，用于计算近 1 个月涨跌幅和相对成交量。",
-              "IV Rank 当前使用 IB 近端期权链的横截面 IV 百分位代理值，不是严格的 52 周 IV Rank。"
+              "本阶段先用 IB scanner 预筛选，再最多对前 6 个 symbol 拉取日线历史，用于计算近 1 个月涨跌幅和相对成交量。",
+              "IV Rank 当前使用 IB 近端期权链的横截面 IV 百分位代理值，不是严格的 52 周 IV Rank。",
+              "本次 scanner 预过滤条件: priceAbove=5.0, volumeAbove=500000, hasOptionsIs=True, optOpenInterestAbove=500, optVolumeAbove=100",
+              "LWLG 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: Failed to load option chain for LWLG: Failed to load underlying snapshot for LWLG:  (status=503)",
+              "LWLG 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。",
+              "FLY 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: Failed to load option chain for FLY: Market data service request timed out: ReadTimeout",
+              "FLY 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。",
+              "UVIX 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: Failed to load option chain for UVIX: Market data service request timed out: ReadTimeout",
+              "UVIX 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。",
+              "USO 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: Failed to load option chain for USO: Market data service request timed out: ReadTimeout",
+              "USO 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。",
+              "HIMS 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: Failed to load option chain for HIMS: Market data service request timed out: ReadTimeout",
+              "HIMS 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。",
+              "UCO 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: Failed to load option chain for UCO: Market data service request timed out: ReadTimeout",
+              "UCO 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。"
             ]
           },
           "text": "数据准备完成，可继续执行 AI 分析。",
@@ -1002,10 +1119,10 @@
           "durationMs": null,
           "model": null,
           "logId": null,
-          "auditEventId": "f51bacb4-7d8d-4da6-8162-18af39576690",
+          "auditEventId": "b42118f1-118f-4ba2-a67e-6e8b47c3282f",
           "logs": [
             {
-              "timestamp": "2026-03-12T12:30:45.450399+00:00",
+              "timestamp": "2026-03-12T12:35:14.346438+00:00",
               "phase": "collect",
               "level": "info",
               "message": "开始准备节点数据上下文",
@@ -1015,7 +1132,7 @@
               }
             },
             {
-              "timestamp": "2026-03-12T12:32:07.351266+00:00",
+              "timestamp": "2026-03-12T12:36:55.655264+00:00",
               "phase": "collect",
               "level": "info",
               "message": "节点数据上下文准备完成",
@@ -1025,6 +1142,7 @@
                   "eligibleSymbols",
                   "expectedOptionFlowFields",
                   "marketSnapshots",
+                  "measurementLimit",
                   "monthlyChangeThresholdPct",
                   "notes",
                   "previousStageResults",
@@ -1045,5 +1163,5 @@
       }
     }
   ],
-  "updatedAt": "2026-03-12T12:32:07.353228+00:00"
+  "updatedAt": "2026-03-12T12:36:55.657238+00:00"
 }
