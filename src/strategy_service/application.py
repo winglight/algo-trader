@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -132,6 +132,115 @@ def _build_market_data_subscription_retry_policy() -> RetryPolicy:
         backoff_multiplier=1.0,
         max_delay=0.0,
     )
+
+
+def _clear_risk_evaluator(resources: StrategyServiceResources) -> None:
+    resources.shared_dependencies.pop("risk_evaluator", None)
+    if resources.order_executor is not None:
+        resources.order_executor._risk_evaluator = None
+    resources.manager.set_shared_dependencies(**resources.shared_dependencies)
+
+
+async def _configure_risk_client(
+    *,
+    app: FastAPI,
+    resources: StrategyServiceResources,
+    settings: StrategyServiceSettings,
+    risk_endpoint: object | None,
+    risk_config_resolver: ServiceConfigResolver | None,
+    resolve_endpoint_url: Callable[[object | None, str | None], Awaitable[str | None]],
+) -> bool:
+    risk_client = resources.risk_client
+    risk_url = await resolve_endpoint_url(risk_endpoint, settings.risk_service_base_url)
+    risk_resolver = (
+        risk_endpoint.resolve
+        if risk_endpoint is not None and hasattr(risk_endpoint, "resolve")
+        else None
+    )
+
+    if risk_client is None:
+        if not risk_url:
+            app.state.risk_client = None
+            _clear_risk_evaluator(resources)
+            return False
+        try:
+            risk_client = RiskServiceClient(
+                risk_url,
+                base_url_resolver=risk_resolver,
+            )
+        except Exception:
+            LOGGER.debug("Failed to initialise risk service client", exc_info=True)
+            app.state.risk_client = None
+            _clear_risk_evaluator(resources)
+            return False
+        resources.risk_client = risk_client
+    elif hasattr(risk_client, "set_base_url_resolver"):
+        try:
+            risk_client.set_base_url_resolver(risk_resolver)
+        except Exception:
+            LOGGER.debug("Failed to update risk service base URL resolver", exc_info=True)
+
+    resources.risk_config_resolver = risk_config_resolver
+    app.state.risk_client = risk_client
+
+    if resources.stop_handler is not None:
+
+        async def _record_protective_stop_exit_intent(
+            payload: Mapping[str, Any]
+        ) -> None:
+            data = ExitIntentPayload.model_validate(payload)
+            await risk_client.create_exit_intent(data)
+
+        resources.stop_handler._exit_intent_recorder = _record_protective_stop_exit_intent
+
+    async def _risk_evaluator(
+        strategy_id: str, submission: OrderSubmissionRequest
+    ) -> Any:
+        raw_payload = submission.raw_payload or {}
+        current_position: float | None = None
+        try:
+            raw_position = raw_payload.get("current_position")
+            if raw_position is not None:
+                current_position = float(raw_position)
+        except (TypeError, ValueError):
+            current_position = None
+        account_equity = raw_payload.get("account_equity")
+        if account_equity is not None:
+            try:
+                account_equity = float(account_equity)
+            except (TypeError, ValueError):
+                account_equity = None
+        payload = OrderEvaluationRequest(
+            symbol=submission.symbol,
+            side=submission.side.value,
+            quantity=float(submission.quantity),
+            current_position=current_position,
+            account_equity=account_equity,
+        )
+        return await risk_client.evaluate_order(payload)
+
+    resources.shared_dependencies["risk_evaluator"] = _risk_evaluator
+    if resources.order_executor is not None:
+        resources.order_executor._risk_evaluator = _risk_evaluator
+    resources.manager.set_shared_dependencies(**resources.shared_dependencies)
+    return True
+
+
+async def _retry_risk_client_binding(
+    *,
+    bind_risk_client: Callable[[], Awaitable[bool]],
+    retry_interval: float,
+) -> None:
+    interval = max(1.0, float(retry_interval))
+    while True:
+        try:
+            if await bind_risk_client():
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Unexpected failure while retrying risk service client binding")
+        await asyncio.sleep(interval)
 
 
 def _pubsub_kwargs(settings: StrategyServiceSettings) -> dict[str, float]:
@@ -1147,76 +1256,22 @@ def create_app(
             await account_endpoint.refresh(force=True)
         if risk_endpoint is not None:
             await risk_endpoint.refresh(force=True)
-        risk_url = await _resolve_endpoint_url(
-            risk_endpoint, settings.risk_service_base_url
+        risk_client_bound = await _configure_risk_client(
+            app=app,
+            resources=resources,
+            settings=settings,
+            risk_endpoint=risk_endpoint,
+            risk_config_resolver=risk_config_resolver,
+            resolve_endpoint_url=_resolve_endpoint_url,
         )
-        risk_client = resources.risk_client
-        risk_resolver = (
-            risk_endpoint.resolve
-            if risk_endpoint is not None and hasattr(risk_endpoint, "resolve")
-            else None
-        )
-        if risk_client is None and risk_url:
-            try:
-                risk_client = RiskServiceClient(
-                    risk_url,
-                    base_url_resolver=risk_resolver,
-                )
-                resources.risk_client = risk_client
-                resources.risk_config_resolver = risk_config_resolver
-            except Exception:
-                LOGGER.debug("Failed to initialise risk service client", exc_info=True)
-        elif risk_client is not None and hasattr(risk_client, "set_base_url_resolver"):
-            try:
-                risk_client.set_base_url_resolver(risk_resolver)
-            except Exception:
-                LOGGER.debug("Failed to update risk service base URL resolver", exc_info=True)
-        if risk_client is not None:
-            app.state.risk_client = risk_client
-
-            if resources.stop_handler is not None:
-                async def _record_protective_stop_exit_intent(
-                    payload: Mapping[str, Any]
-                ) -> None:
-                    data = ExitIntentPayload.model_validate(payload)
-                    await risk_client.create_exit_intent(data)
-
-                resources.stop_handler._exit_intent_recorder = _record_protective_stop_exit_intent
-
-            async def _risk_evaluator(
-                strategy_id: str, submission: OrderSubmissionRequest
-            ) -> Any:
-                raw_payload = submission.raw_payload or {}
-                current_position: float | None = None
-                try:
-                    raw_position = raw_payload.get("current_position")
-                    if raw_position is not None:
-                        current_position = float(raw_position)
-                except (TypeError, ValueError):
-                    current_position = None
-                account_equity = raw_payload.get("account_equity")
-                if account_equity is not None:
-                    try:
-                        account_equity = float(account_equity)
-                    except (TypeError, ValueError):
-                        account_equity = None
-                payload = OrderEvaluationRequest(
-                    symbol=submission.symbol,
-                    side=submission.side.value,
-                    quantity=float(submission.quantity),
-                    current_position=current_position,
-                    account_equity=account_equity,
-                )
-                return await risk_client.evaluate_order(payload)
-
-            resources.shared_dependencies["risk_evaluator"] = _risk_evaluator
-            if resources.order_executor is not None:
-                resources.order_executor._risk_evaluator = _risk_evaluator
-            resources.manager.set_shared_dependencies(**resources.shared_dependencies)
-        else:
-            resources.shared_dependencies.pop("risk_evaluator", None)
-            if resources.order_executor is not None:
-                resources.order_executor._risk_evaluator = None
+        if not risk_client_bound:
+            LOGGER.warning(
+                "Risk service client unavailable at startup; evaluator will retry in background",
+                extra={
+                    "event": "strategy.risk.client_binding_deferred",
+                    "risk_service_name": settings.risk_service_name,
+                },
+            )
 
         async def _seed_market_data_subscriptions() -> bool:
             try:
@@ -1332,6 +1387,25 @@ def create_app(
                     return
                 await asyncio.sleep(retry_interval)
 
+        async def _bind_risk_client() -> bool:
+            bound = await _configure_risk_client(
+                app=app,
+                resources=resources,
+                settings=settings,
+                risk_endpoint=risk_endpoint,
+                risk_config_resolver=risk_config_resolver,
+                resolve_endpoint_url=_resolve_endpoint_url,
+            )
+            if bound:
+                LOGGER.info(
+                    "Risk service client binding recovered",
+                    extra={
+                        "event": "strategy.risk.client_binding_recovered",
+                        "risk_service_name": settings.risk_service_name,
+                    },
+                )
+            return bound
+
         if market_data_helper is not None:
             market_data_helper.set_base_url_resolver(
                 market_data_endpoint.resolve if market_data_endpoint else None
@@ -1406,6 +1480,21 @@ def create_app(
         if repository is not None:
             task = asyncio.create_task(
                 _bootstrap_strategies_with_retry(), name="strategy-bootstrap"
+            )
+            background_tasks.append(task)
+
+        if not risk_client_bound:
+            risk_retry_interval = (
+                settings.market_data_retry_interval_seconds
+                if settings.market_data_retry_interval_seconds is not None
+                else _DEFAULT_MARKET_DATA_RETRY_INTERVAL
+            )
+            task = asyncio.create_task(
+                _retry_risk_client_binding(
+                    bind_risk_client=_bind_risk_client,
+                    retry_interval=risk_retry_interval,
+                ),
+                name="strategy-risk-client-retry",
             )
             background_tasks.append(task)
 
@@ -2137,6 +2226,8 @@ def create_app(
             reset_data_source_manager()
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
+            if resources.risk_client is not None:
+                await resources.risk_client.aclose()
             if resources.orders_client is not None:
                 await resources.orders_client.aclose()
             if audit_reporter is not None:
