@@ -609,7 +609,7 @@ async def delete_backtest_run_compat(run_id: str, request: Request) -> Response:
 async def get_backtest_run_events(run_id: str, request: Request) -> BacktestRunEventsResponse:
     repository = _repo(request)
     try:
-        items = repository.get_run_events(run_id)
+        items = await repository.get_run_events(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
     return BacktestRunEventsResponse(run_id=run_id, items=items, total=len(items))
@@ -619,7 +619,7 @@ async def get_backtest_run_events(run_id: str, request: Request) -> BacktestRunE
 async def get_backtest_run_trades(run_id: str, request: Request) -> BacktestRunTradesResponse:
     repository = _repo(request)
     try:
-        return repository.get_run_trades(run_id)
+        return await repository.get_run_trades(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
 
@@ -637,7 +637,7 @@ async def get_backtest_run_logs(run_id: str, request: Request) -> BacktestRunLog
 async def get_backtest_report(run_id: str, request: Request) -> BacktestReportResponse:
     repository = _repo(request)
     try:
-        return repository.get_report(run_id)
+        return await repository.get_report(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
 

@@ -873,7 +873,10 @@ def _read_filtered_records(
         parquet_file = pq_module.ParquetFile(path)
         chunks: list["pa.Table"] = []
         for row_group in range(parquet_file.num_row_groups):
-            chunk = parquet_file.read_row_group(row_group)
+            try:
+                chunk = parquet_file.read_row_group(row_group, use_threads=False)
+            except TypeError:
+                chunk = parquet_file.read_row_group(row_group)
             chunks.append(_cast_dictionary_columns(chunk))
         if not chunks:
             return pa_module.table({})
@@ -883,7 +886,10 @@ def _read_filtered_records(
             return pa_module.concat_tables(chunks, promote=True)
 
     try:
-        table = pq_module.read_table(path, use_dictionary=False)
+        try:
+            table = pq_module.read_table(path, use_dictionary=False, use_threads=False)
+        except TypeError:
+            table = pq_module.read_table(path, use_dictionary=False)
         table = _cast_dictionary_columns(table)
     except TypeError:
         # Older versions of pyarrow do not support ``use_dictionary``; fall back to
@@ -891,7 +897,10 @@ def _read_filtered_records(
         # ``ArrowTypeError`` we re-read row groups individually to force a schema
         # cast that avoids dictionary fields.
         try:
-            table = pq_module.read_table(path)
+            try:
+                table = pq_module.read_table(path, use_threads=False)
+            except TypeError:
+                table = pq_module.read_table(path)
             table = _cast_dictionary_columns(table)
         except pa_module.ArrowTypeError:
             table = _read_via_row_groups()

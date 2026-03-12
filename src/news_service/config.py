@@ -125,6 +125,23 @@ class NewsServiceSettings:
     service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
     market_data: MarketDataClientSettings = MarketDataClientSettings()
     news_llm_scheduler: NewsLlmSchedulerSettings = NewsLlmSchedulerSettings()
+    cors_enabled: bool = True
+    cors_allow_origins: tuple[str, ...] = (
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5183",
+        "http://127.0.0.1:5183",
+    )
+    cors_allow_methods: tuple[str, ...] = (
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS",
+    )
+    cors_allow_headers: tuple[str, ...] = ("*",)
+    cors_allow_credentials: bool = True
 
 
 def _load_yaml(path: Path) -> Mapping[str, object]:
@@ -214,6 +231,22 @@ def _build_settings_from_mapping(
                 continue
             normalized[text] = item
         return normalized
+
+    def _split_env_list(value: object | None) -> tuple[str, ...]:
+        if value is None:
+            return tuple()
+        if isinstance(value, str):
+            items = [segment.strip() for segment in value.split(",")]
+            return tuple(item for item in items if item)
+        if isinstance(value, Iterable) and not isinstance(value, (bytes, bytearray)):
+            normalized: list[str] = []
+            for item in value:
+                text = str(item).strip()
+                if text:
+                    normalized.append(text)
+            return tuple(normalized)
+        text = str(value).strip()
+        return (text,) if text else tuple()
 
     def _parse_source_settings(
         raw: Mapping[str, object],
@@ -480,6 +513,30 @@ def _build_settings_from_mapping(
         _coerce_bool(scheduler_section.get("enabled"), NewsLlmSchedulerSettings().enabled),
     )
     news_llm_scheduler = NewsLlmSchedulerSettings(enabled=scheduler_enabled)
+    defaults = NewsServiceSettings()
+    cors_enabled = _coerce_bool(
+        env_map.get("NEWS_SERVICE_CORS_ENABLED"),
+        _coerce_bool(data.get("cors_enabled"), defaults.cors_enabled),
+    )
+    cors_allow_origins = (
+        _split_env_list(env_map.get("NEWS_SERVICE_CORS_ALLOW_ORIGINS"))
+        or _split_env_list(data.get("cors_allow_origins"))
+        or defaults.cors_allow_origins
+    )
+    cors_allow_methods = (
+        _split_env_list(env_map.get("NEWS_SERVICE_CORS_ALLOW_METHODS"))
+        or _split_env_list(data.get("cors_allow_methods"))
+        or defaults.cors_allow_methods
+    )
+    cors_allow_headers = (
+        _split_env_list(env_map.get("NEWS_SERVICE_CORS_ALLOW_HEADERS"))
+        or _split_env_list(data.get("cors_allow_headers"))
+        or defaults.cors_allow_headers
+    )
+    cors_allow_credentials = _coerce_bool(
+        env_map.get("NEWS_SERVICE_CORS_ALLOW_CREDENTIALS"),
+        _coerce_bool(data.get("cors_allow_credentials"), defaults.cors_allow_credentials),
+    )
 
     env_namespace = _env("NEWS_SERVICE_NAMESPACE")
     env_api_prefix = _env("NEWS_SERVICE_API_PREFIX")
@@ -501,6 +558,11 @@ def _build_settings_from_mapping(
         service_registry=service_registry,
         market_data=market_data,
         news_llm_scheduler=news_llm_scheduler,
+        cors_enabled=cors_enabled,
+        cors_allow_origins=cors_allow_origins,
+        cors_allow_methods=cors_allow_methods,
+        cors_allow_headers=cors_allow_headers,
+        cors_allow_credentials=cors_allow_credentials,
     )
 
 

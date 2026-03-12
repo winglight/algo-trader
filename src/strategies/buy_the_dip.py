@@ -342,16 +342,18 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     # ------------------------------------------------------------------
     async def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        is_backtest = getattr(self, "runtime_mode", "") == "backtest"
         # Add immediate heartbeat to confirm data reception
         ts = self._extract_candle_end(candle)
-        self._telemetry_set_phase_status(
-            self._PHASE_SIGNALS,
-            status="running",
-            status_code="receiving_data",
-            status_reason="Received candle event",
-            status_details={"symbol": self.symbol},
-            timestamp=ts if isinstance(ts, datetime) else None,
-        )
+        if not is_backtest:
+            self._telemetry_set_phase_status(
+                self._PHASE_SIGNALS,
+                status="running",
+                status_code="receiving_data",
+                status_reason="Received candle event",
+                status_details={"symbol": self.symbol},
+                timestamp=ts if isinstance(ts, datetime) else None,
+            )
 
         bar_end_dt = self._extract_candle_end(candle)
         bar_end = bar_end_dt.isoformat() if isinstance(bar_end_dt, datetime) else None
@@ -378,8 +380,8 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 self.logger.debug(f"Skipping stale candle: time_diff={time_diff}s > delta={delta_seconds}s. Now={now}, Bar={bar_end_dt}")
                 return
 
-        # Visible heartbeat for user
-        self.logger.info(f"Processing candle: {bar_end} (Close: {bar_close})")
+        if getattr(self, "runtime_mode", "") != "backtest":
+            self.logger.info(f"Processing candle: {bar_end} (Close: {bar_close})")
 
         candles = [
             item
@@ -387,6 +389,9 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if bool(item.get("is_closed", True))
         ]
         minimum_history = max(self.ma_slow_period, self.cvd_window) + 5
+        history_window = max(minimum_history, int(self.history_limit or minimum_history))
+        if len(candles) > history_window:
+            candles = candles[-history_window:]
         self.logger.debug(f"on_candle: have {len(candles)} candles, need {minimum_history}")
         
         # Active history retrieval (Backfill)
@@ -467,29 +472,30 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     self._initial_backfill_requested = True
 
         if len(candles) < minimum_history:
-            self._telemetry_set_phase_status(
-                self._PHASE_SIGNALS,
-                status="running",
-                status_code="accumulating_history",
-                status_reason=f"Accumulating history ({len(candles)}/{minimum_history})",
-                status_details={
-                    "have_bars": len(candles),
-                    "need_bars": minimum_history,
-                    "symbol": self.symbol,
-                },
-            )
-            self._telemetry_log_signal_waiting(
-                step="等待K线历史",
-                reason="等待足够的历史K线以计算指标",
-                metric=float(len(candles)),
-                threshold=float(minimum_history),
-                comparison="bars",
-                details={
-                    "have_bars": len(candles),
-                    "need_bars": minimum_history,
-                    "symbol": self.symbol,
-                },
-            )
+            if not is_backtest:
+                self._telemetry_set_phase_status(
+                    self._PHASE_SIGNALS,
+                    status="running",
+                    status_code="accumulating_history",
+                    status_reason=f"Accumulating history ({len(candles)}/{minimum_history})",
+                    status_details={
+                        "have_bars": len(candles),
+                        "need_bars": minimum_history,
+                        "symbol": self.symbol,
+                    },
+                )
+                self._telemetry_log_signal_waiting(
+                    step="等待K线历史",
+                    reason="等待足够的历史K线以计算指标",
+                    metric=float(len(candles)),
+                    threshold=float(minimum_history),
+                    comparison="bars",
+                    details={
+                        "have_bars": len(candles),
+                        "need_bars": minimum_history,
+                        "symbol": self.symbol,
+                    },
+                )
             self.logger.debug(
                 "Buy-the-dip shortfall: insufficient candle history",
                 extra={
@@ -512,29 +518,30 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             processed.append({"close": close, "open": open_, "volume": volume})
         if len(processed) < minimum_history:
             self.logger.debug(f"Insufficient processed candles: {len(processed)} < {minimum_history}")
-            self._telemetry_set_phase_status(
-                self._PHASE_SIGNALS,
-                status="running",
-                status_code="accumulating_history",
-                status_reason=f"Accumulating valid history ({len(processed)}/{minimum_history})",
-                status_details={
-                    "valid_bars": len(processed),
-                    "need_bars": minimum_history,
-                    "symbol": self.symbol,
-                },
-            )
-            self._telemetry_log_signal_waiting(
-                step="K线清洗",
-                reason="有效K线数量不足，继续等待",
-                metric=float(len(processed)),
-                threshold=float(minimum_history),
-                comparison="bars",
-                details={
-                    "valid_bars": len(processed),
-                    "need_bars": minimum_history,
-                    "symbol": self.symbol,
-                },
-            )
+            if not is_backtest:
+                self._telemetry_set_phase_status(
+                    self._PHASE_SIGNALS,
+                    status="running",
+                    status_code="accumulating_history",
+                    status_reason=f"Accumulating valid history ({len(processed)}/{minimum_history})",
+                    status_details={
+                        "valid_bars": len(processed),
+                        "need_bars": minimum_history,
+                        "symbol": self.symbol,
+                    },
+                )
+                self._telemetry_log_signal_waiting(
+                    step="K线清洗",
+                    reason="有效K线数量不足，继续等待",
+                    metric=float(len(processed)),
+                    threshold=float(minimum_history),
+                    comparison="bars",
+                    details={
+                        "valid_bars": len(processed),
+                        "need_bars": minimum_history,
+                        "symbol": self.symbol,
+                    },
+                )
             self.logger.debug(
                 "Buy-the-dip filtered: missing valid candles after coercion",
                 extra={
@@ -570,12 +577,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         rsi_value = rsi_series[-1]
         if rsi_value is None or math.isnan(rsi_value):
             self.logger.debug(f"Invalid RSI: {rsi_value}")
-            self._telemetry_log_signal_waiting(
-                step="RSI计算",
-                reason="RSI尚未计算完成，等待更多数据",
-                details={"symbol": self.symbol},
-                comparison="status",
-            )
+            if not is_backtest:
+                self._telemetry_log_signal_waiting(
+                    step="RSI计算",
+                    reason="RSI尚未计算完成，等待更多数据",
+                    details={"symbol": self.symbol},
+                    comparison="status",
+                )
             self.logger.debug(
                 "Buy-the-dip filtered: RSI unavailable",
                 extra={
@@ -621,128 +629,130 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         ma_threshold = float(slow) * (1 - self.trend_tolerance)
         ma_threshold_short = float(slow) * (1 + self.trend_tolerance)
         timestamp = bar_end_dt
-        self._telemetry_log(
-            "Buy-the-dip long conditions evaluated",
-            level="INFO",
-            tone="neutral",
-            phase=self._PHASE_SIGNALS,
-            details={
-                "symbol": getattr(self, "symbol", "") or "",
-                "interval": self.interval,
-                "bar_end": bar_end,
-                "close": bar_close,
-                "ma_gap": f"{float(ma_gap):.3f} <= {-float(self.dip_threshold):.3f} -> {'PASS' if dip_ok else 'FAIL'}",
-                "rsi": f"{float(rsi_value):.3f} <= {float(self.rsi_oversold):.3f} -> {'PASS' if rsi_ok else 'FAIL'}",
-                "z_cvd": f"{float(z_cvd):.3f} >= {float(self.cvd_z_entry):.3f} -> {'PASS' if cvd_ok else 'FAIL'}",
-                "ma_fast_vs_slow": f"{float(fast):.3f} >= {ma_threshold:.3f} -> {'PASS' if trend_ok else 'FAIL'}",
-            },
-            deduplicate=False,
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="ma_gap",
-            metric=float(ma_gap),
-            threshold=-float(self.dip_threshold),
-            comparison="<=",
-            passed=bool(dip_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="rsi",
-            metric=float(rsi_value),
-            threshold=float(self.rsi_oversold),
-            comparison="<=",
-            passed=bool(rsi_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="z_cvd",
-            metric=float(z_cvd),
-            threshold=float(self.cvd_z_entry),
-            comparison=">=",
-            passed=bool(cvd_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="ma_fast_vs_slow",
-            metric=float(fast),
-            threshold=float(slow) * (1 - self.trend_tolerance),
-            comparison=">=",
-            passed=bool(trend_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log(
-            "Buy-the-dip short conditions evaluated",
-            level="INFO",
-            tone="neutral",
-            phase=self._PHASE_SIGNALS,
-            details={
-                "symbol": getattr(self, "symbol", "") or "",
-                "interval": self.interval,
-                "bar_end": bar_end,
-                "close": bar_close,
-                "ma_gap_short": f"{float(ma_gap):.3f} >= {float(self.dip_threshold):.3f} -> {'PASS' if short_gap_ok else 'FAIL'}",
-                "rsi_short": f"{float(rsi_value):.3f} >= {float(self.rsi_overbought):.3f} -> {'PASS' if short_rsi_ok else 'FAIL'}",
-                "z_cvd_short": f"{float(z_cvd):.3f} <= {-float(short_cvd_threshold):.3f} -> {'PASS' if short_cvd_ok else 'FAIL'}",
-                "ma_fast_vs_slow_short": f"{float(fast):.3f} <= {ma_threshold_short:.3f} -> {'PASS' if short_trend_ok else 'FAIL'}",
-            },
-            deduplicate=False,
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="ma_gap_short",
-            metric=float(ma_gap),
-            threshold=float(self.dip_threshold),
-            comparison=">=",
-            passed=bool(short_gap_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="rsi_short",
-            metric=float(rsi_value),
-            threshold=float(self.rsi_overbought),
-            comparison=">=",
-            passed=bool(short_rsi_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="z_cvd_short",
-            metric=float(z_cvd),
-            threshold=-float(short_cvd_threshold),
-            comparison="<=",
-            passed=bool(short_cvd_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        self._telemetry_log_processing_step(
-            step="ma_fast_vs_slow_short",
-            metric=float(fast),
-            threshold=float(slow) * (1 + self.trend_tolerance),
-            comparison="<=",
-            passed=bool(short_trend_ok),
-            stage=self._PHASE_SIGNALS,
-            details={"symbol": self.symbol},
-            timestamp=timestamp,
-        )
-        if not (long_pass or short_pass):
-            self._telemetry_set_phase_status(
-                self._PHASE_SIGNALS,
-                status="evaluated",
-                status_code="conditions_checked",
+        if not is_backtest:
+            self._telemetry_log(
+                "Buy-the-dip long conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "interval": self.interval,
+                    "bar_end": bar_end,
+                    "close": bar_close,
+                    "ma_gap": f"{float(ma_gap):.3f} <= {-float(self.dip_threshold):.3f} -> {'PASS' if dip_ok else 'FAIL'}",
+                    "rsi": f"{float(rsi_value):.3f} <= {float(self.rsi_oversold):.3f} -> {'PASS' if rsi_ok else 'FAIL'}",
+                    "z_cvd": f"{float(z_cvd):.3f} >= {float(self.cvd_z_entry):.3f} -> {'PASS' if cvd_ok else 'FAIL'}",
+                    "ma_fast_vs_slow": f"{float(fast):.3f} >= {ma_threshold:.3f} -> {'PASS' if trend_ok else 'FAIL'}",
+                },
+                deduplicate=False,
+                timestamp=timestamp,
             )
+            self._telemetry_log_processing_step(
+                step="ma_gap",
+                metric=float(ma_gap),
+                threshold=-float(self.dip_threshold),
+                comparison="<=",
+                passed=bool(dip_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="rsi",
+                metric=float(rsi_value),
+                threshold=float(self.rsi_oversold),
+                comparison="<=",
+                passed=bool(rsi_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="z_cvd",
+                metric=float(z_cvd),
+                threshold=float(self.cvd_z_entry),
+                comparison=">=",
+                passed=bool(cvd_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="ma_fast_vs_slow",
+                metric=float(fast),
+                threshold=float(slow) * (1 - self.trend_tolerance),
+                comparison=">=",
+                passed=bool(trend_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log(
+                "Buy-the-dip short conditions evaluated",
+                level="INFO",
+                tone="neutral",
+                phase=self._PHASE_SIGNALS,
+                details={
+                    "symbol": getattr(self, "symbol", "") or "",
+                    "interval": self.interval,
+                    "bar_end": bar_end,
+                    "close": bar_close,
+                    "ma_gap_short": f"{float(ma_gap):.3f} >= {float(self.dip_threshold):.3f} -> {'PASS' if short_gap_ok else 'FAIL'}",
+                    "rsi_short": f"{float(rsi_value):.3f} >= {float(self.rsi_overbought):.3f} -> {'PASS' if short_rsi_ok else 'FAIL'}",
+                    "z_cvd_short": f"{float(z_cvd):.3f} <= {-float(short_cvd_threshold):.3f} -> {'PASS' if short_cvd_ok else 'FAIL'}",
+                    "ma_fast_vs_slow_short": f"{float(fast):.3f} <= {ma_threshold_short:.3f} -> {'PASS' if short_trend_ok else 'FAIL'}",
+                },
+                deduplicate=False,
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="ma_gap_short",
+                metric=float(ma_gap),
+                threshold=float(self.dip_threshold),
+                comparison=">=",
+                passed=bool(short_gap_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="rsi_short",
+                metric=float(rsi_value),
+                threshold=float(self.rsi_overbought),
+                comparison=">=",
+                passed=bool(short_rsi_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="z_cvd_short",
+                metric=float(z_cvd),
+                threshold=-float(short_cvd_threshold),
+                comparison="<=",
+                passed=bool(short_cvd_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+            self._telemetry_log_processing_step(
+                step="ma_fast_vs_slow_short",
+                metric=float(fast),
+                threshold=float(slow) * (1 + self.trend_tolerance),
+                comparison="<=",
+                passed=bool(short_trend_ok),
+                stage=self._PHASE_SIGNALS,
+                details={"symbol": self.symbol},
+                timestamp=timestamp,
+            )
+        if not (long_pass or short_pass):
+            if not is_backtest:
+                self._telemetry_set_phase_status(
+                    self._PHASE_SIGNALS,
+                    status="evaluated",
+                    status_code="conditions_checked",
+                )
             return
         if price <= 0:
             return
