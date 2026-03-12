@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import sqrt
 from statistics import mean, pstdev
@@ -18,11 +20,14 @@ from .repository import StrategyStudioWorkspaceStore
 from .schemas import (
     StrategyStudioBinding,
     StrategyStudioBlueprintResponse,
+    StrategyStudioExecutionLogEntry,
     StrategyStudioNodeRunState,
     StrategyStudioOptionsCapabilityResponse,
     StrategyStudioSignalPublishRequest,
     StrategyStudioSignalPublishResponse,
     StrategyStudioStageDescriptor,
+    StrategyStudioStageJobRequest,
+    StrategyStudioStageJobStatusResponse,
     StrategyStudioStageRunRequest,
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftResponse,
@@ -43,6 +48,8 @@ _STAGE_TO_LLM_MODULE = {
     "options": "strategy_studio_options",
     "signal": "strategy_studio_signal",
 }
+
+_STAGE_JOB_TOPIC = "strategy_studio.job"
 
 _WORKFLOW_SUMMARY = [
     "Step 1: 在候选股票池中做选标，先准备结构化市场数据，再由 AI 输出候选标的。",
@@ -113,6 +120,57 @@ def _dedupe_symbols(values: Sequence[Any]) -> list[str]:
         seen.add(symbol)
         items.append(symbol)
     return items
+
+
+def _coerce_non_empty_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def _default_scanner_scan_code(instrument: str) -> str:
+    normalized = (instrument or "").strip().upper()
+    if normalized == "STK" or normalized.startswith("ETF"):
+        return "TOP_PERC_GAIN"
+    return "TOP_PERC_GAIN"
+
+
+def _normalize_scanner_filters(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return []
+    normalized: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in value:
+        if not isinstance(entry, Mapping):
+            continue
+        tag = _coerce_non_empty_str(entry.get("tag") or entry.get("name"))
+        if tag is None:
+            continue
+        raw_value = entry.get("value") if "value" in entry else entry.get("tagValue")
+        if raw_value is None:
+            continue
+        dedupe_key = (tag, str(raw_value).strip().lower())
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        normalized.append({"tag": tag, "value": raw_value})
+    return normalized
+
+
+def _instrument_supports_equity_option_filters(instrument: str) -> bool:
+    normalized = (instrument or "").strip().upper()
+    return normalized == "STK" or normalized.startswith("ETF")
+
+
+def _scan_code_implies_positive_momentum(scan_code: str | None) -> bool:
+    normalized = (scan_code or "").strip().upper()
+    return normalized in {
+        "TOP_PERC_GAIN",
+        "TOP_OPEN_PERC_GAIN",
+        "TOP_AFTER_HOURS_PERC_GAIN",
+        "SCAN_CHANGEPERC_DESC",
+    }
 
 
 def _bars_to_dicts(items: Sequence[MarketDataBarPayload]) -> list[dict[str, Any]]:
@@ -281,12 +339,30 @@ def _option_mid_price(snapshot: Mapping[str, Any]) -> float | None:
     return bid or ask
 
 
+@dataclass
+class _StageJobState:
+    job_id: str
+    client_request_id: str | None
+    workspace_id: str | None
+    node_id: str | None
+    action: str
+    stage_id: str
+    status: str
+    created_at: str
+    updated_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    error: str | None = None
+    result: StrategyStudioStageRunResponse | None = None
+
+
 class StrategyStudioService:
     def __init__(
         self,
         *,
         workspace_store: StrategyStudioWorkspaceStore,
         signal_channel: str,
+        stage_job_channel: str,
         market_data_service_url: str | None,
         market_data_request_timeout: float,
         publisher: PubSubChannel | None = None,
@@ -296,6 +372,7 @@ class StrategyStudioService:
     ) -> None:
         self._workspace_store = workspace_store
         self._signal_channel = signal_channel.strip() or "strategy_studio.trade_signals"
+        self._stage_job_channel = stage_job_channel.strip() or _STAGE_JOB_TOPIC
         self._market_data_service_url = (
             market_data_service_url.strip().rstrip("/") if isinstance(market_data_service_url, str) else None
         )
@@ -304,6 +381,8 @@ class StrategyStudioService:
         self._llm_service = llm_service
         self._audit_reporter = audit_reporter
         self._market_data_client = market_data_client
+        self._stage_jobs: dict[str, _StageJobState] = {}
+        self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
 
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
@@ -572,22 +651,273 @@ class StrategyStudioService:
         self,
         request: StrategyStudioStageRunRequest,
     ) -> StrategyStudioStageRunResponse:
-        llm_service = self._llm_service
-        if llm_service is None:
-            return StrategyStudioStageRunResponse(
-                ok=False,
-                stageId=request.stage_id,
-                llmModule=_STAGE_TO_LLM_MODULE[request.stage_id],
-                error="LLM service is not configured",
-                dataContext={},
-            )
+        return await self._run_stage_analyze(request, require_existing_data=False)
 
-        workspace = request.workspace or self._workspace_store.get_workspace()
+    async def start_stage_job(
+        self,
+        request: StrategyStudioStageJobRequest,
+    ) -> StrategyStudioStageJobStatusResponse:
+        job_id = f"studio-job-{uuid4().hex[:12]}"
+        now = datetime.now(UTC).isoformat()
+        workspace = self._normalize_workspace_request(request.workspace)
+        client_request_id = _coerce_non_empty_str(request.variables.get("clientRequestId"))
+        node_id = _coerce_non_empty_str(request.variables.get("nodeId"))
+        state = _StageJobState(
+            job_id=job_id,
+            client_request_id=client_request_id,
+            workspace_id=workspace.workspace_id,
+            node_id=node_id,
+            action=request.action,
+            stage_id=request.stage_id,
+            status="queued",
+            created_at=now,
+            updated_at=now,
+        )
+        self._stage_jobs[job_id] = state
+        await self._publish_stage_job_event(state)
+        task = asyncio.create_task(self._run_stage_job(job_id, request))
+        self._stage_job_tasks[job_id] = task
+        return self.get_stage_job(job_id)
+
+    def get_stage_job(self, job_id: str) -> StrategyStudioStageJobStatusResponse:
+        state = self._stage_jobs.get(job_id)
+        if state is None:
+            raise KeyError(job_id)
+        return StrategyStudioStageJobStatusResponse(
+            jobId=state.job_id,
+            clientRequestId=state.client_request_id,
+            action=state.action,
+            stageId=state.stage_id,
+            status=state.status,
+            createdAt=state.created_at,
+            updatedAt=state.updated_at,
+            startedAt=state.started_at,
+            finishedAt=state.finished_at,
+            error=state.error,
+            result=state.result,
+        )
+
+    async def _run_stage_job(
+        self,
+        job_id: str,
+        request: StrategyStudioStageJobRequest,
+    ) -> None:
+        state = self._stage_jobs[job_id]
+        started_at = datetime.now(UTC).isoformat()
+        state.status = "running"
+        state.started_at = started_at
+        state.updated_at = started_at
+        await self._publish_stage_job_event(state)
+        try:
+            if request.action == "collect":
+                result = await self._run_stage_collect(
+                    StrategyStudioStageRunRequest(
+                        stageId=request.stage_id,
+                        symbol=request.symbol,
+                        templateId=request.template_id,
+                        workspace=request.workspace,
+                        variables=request.variables,
+                    )
+                )
+            else:
+                result = await self._run_stage_analyze(
+                    StrategyStudioStageRunRequest(
+                        stageId=request.stage_id,
+                        symbol=request.symbol,
+                        templateId=request.template_id,
+                        workspace=request.workspace,
+                        variables=request.variables,
+                    ),
+                    require_existing_data=True,
+                )
+            state.result = result
+            state.error = result.error
+            state.status = "completed" if result.ok else "failed"
+        except Exception as exc:
+            state.error = str(exc)
+            state.status = "failed"
+        finally:
+            finished_at = datetime.now(UTC).isoformat()
+            state.finished_at = finished_at
+            state.updated_at = finished_at
+            await self._publish_stage_job_event(state)
+            self._stage_job_tasks.pop(job_id, None)
+
+    async def _publish_stage_job_event(self, state: _StageJobState) -> None:
+        if self._publisher is None:
+            return
+        payload = {
+            "jobId": state.job_id,
+            "clientRequestId": state.client_request_id,
+            "workspaceId": state.workspace_id,
+            "nodeId": state.node_id,
+            "action": state.action,
+            "stageId": state.stage_id,
+            "status": state.status,
+            "createdAt": state.created_at,
+            "updatedAt": state.updated_at,
+            "startedAt": state.started_at,
+            "finishedAt": state.finished_at,
+            "error": state.error,
+            "result": state.result.model_dump(mode="json", by_alias=True) if state.result is not None else None,
+        }
+        await self._publisher.publish(self._stage_job_channel, payload)
+
+    def _normalize_workspace_request(
+        self,
+        request_workspace: StrategyStudioWorkspace | None,
+    ) -> StrategyStudioWorkspace:
+        if request_workspace is None:
+            return self._workspace_store.get_workspace()
+        workspace = request_workspace.model_copy(deep=True)
+        try:
+            persisted = self._workspace_store.get_workspace(workspace.workspace_id)
+        except Exception:
+            return workspace
+        merged_stage_runs = dict(persisted.stage_runs)
+        merged_stage_runs.update(workspace.stage_runs)
+        workspace.stage_runs = merged_stage_runs
+        return workspace
+
+    def _append_execution_log(
+        self,
+        logs: list[StrategyStudioExecutionLogEntry],
+        *,
+        phase: str,
+        message: str,
+        level: str = "info",
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        logs.append(
+            StrategyStudioExecutionLogEntry(
+                timestamp=datetime.now(UTC).isoformat(),
+                phase=phase,
+                level=level,
+                message=message,
+                details=dict(details or {}),
+            )
+        )
+
+    def _build_default_scanner_filters(
+        self,
+        *,
+        instrument: str,
+        require_abnormal_options_activity: bool,
+        min_open_interest: int,
+        min_option_volume: int,
+        node_config: Mapping[str, Any],
+    ) -> list[dict[str, Any]]:
+        if not _instrument_supports_equity_option_filters(instrument):
+            return []
+
+        filters: list[dict[str, Any]] = []
+        min_price = _coerce_float(
+            node_config.get("scanner_price_above") or node_config.get("priceAbove")
+        )
+        min_volume = _coerce_int(
+            node_config.get("scanner_volume_above") or node_config.get("volumeAbove"),
+            default=500_000,
+        )
+        if min_price is None:
+            min_price = 5.0
+        if min_price > 0:
+            filters.append({"tag": "priceAbove", "value": min_price})
+        if min_volume > 0:
+            filters.append({"tag": "volumeAbove", "value": min_volume})
+
+        require_has_options = _coerce_bool(
+            node_config.get("scanner_has_options"),
+            default=require_abnormal_options_activity,
+        )
+        if require_has_options:
+            filters.append({"tag": "hasOptionsIs", "value": True})
+
+        option_open_interest = _coerce_int(
+            node_config.get("scanner_option_open_interest_above") or node_config.get("optOpenInterestAbove"),
+            default=max(min_open_interest, 0),
+        )
+        option_volume = _coerce_int(
+            node_config.get("scanner_option_volume_above") or node_config.get("optVolumeAbove"),
+            default=max(min_option_volume, 0),
+        )
+        if option_open_interest > 0:
+            filters.append({"tag": "optOpenInterestAbove", "value": option_open_interest})
+        if option_volume > 0:
+            filters.append({"tag": "optVolumeAbove", "value": option_volume})
+        return filters
+
+    async def _persist_stage_result(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace,
+        node_id: str,
+        stage_id: str,
+        ok: bool,
+        status: str,
+        data_context: Mapping[str, Any],
+        json_payload: Any,
+        text: str | None,
+        error_message: str | None,
+        duration_ms: float | None,
+        model: str | None,
+        log_id: str | None,
+        logs: Sequence[StrategyStudioExecutionLogEntry],
+    ) -> tuple[StrategyStudioWorkspace, str | None]:
+        audit_event_id = self._emit_audit_event(
+            "strategy_studio.stage.ran",
+            strategy_id=workspace.workspace_id,
+            level="info" if ok else "error",
+            params={
+                "workspace_id": workspace.workspace_id,
+                "node_id": node_id,
+                "stage_id": stage_id,
+                "ok": ok,
+                "status": status,
+                "model": model,
+                "duration_ms": duration_ms,
+                "log_id": log_id,
+                "error": error_message,
+                "data_context_keys": sorted(data_context.keys()),
+            },
+        )
+        updated_workspace = workspace.model_copy(deep=True)
+        stage_runs = dict(updated_workspace.stage_runs)
+        stage_runs[node_id] = StrategyStudioNodeRunState(
+            nodeId=node_id,
+            stageId=stage_id,
+            ok=ok,
+            updatedAt=datetime.now(UTC).isoformat(),
+            jsonPayload=json_payload,
+            dataContext=dict(data_context),
+            text=text,
+            error=error_message,
+            status=status,
+            durationMs=duration_ms,
+            model=model,
+            logId=log_id,
+            auditEventId=audit_event_id,
+            logs=list(logs),
+        )
+        updated_workspace.stage_runs = stage_runs
+        saved = await self._workspace_store.save_workspace(updated_workspace)
+        return saved.workspace, audit_event_id
+
+    async def _run_stage_collect(
+        self,
+        request: StrategyStudioStageRunRequest,
+    ) -> StrategyStudioStageRunResponse:
+        workspace = self._normalize_workspace_request(request.workspace)
         node, node_index = self._resolve_requested_node(workspace, request)
         node_id = node.node_id if node is not None else str(request.variables.get("nodeId") or request.stage_id).strip()
         previous_stage_results = self._collect_previous_stage_results(workspace, until_index=node_index)
+        logs: list[StrategyStudioExecutionLogEntry] = []
         data_context: dict[str, Any] = {}
-
+        self._append_execution_log(
+            logs,
+            phase="collect",
+            message="开始准备节点数据上下文",
+            details={"node_id": node_id, "stage_id": request.stage_id},
+        )
         try:
             data_context = await self._build_stage_data_context(
                 workspace=workspace,
@@ -595,6 +925,178 @@ class StrategyStudioService:
                 node=node,
                 previous_stage_results=previous_stage_results,
             )
+            self._append_execution_log(
+                logs,
+                phase="collect",
+                message="节点数据上下文准备完成",
+                details={"data_context_keys": sorted(data_context.keys())},
+            )
+            await self._persist_stage_result(
+                workspace=workspace,
+                node_id=node_id,
+                stage_id=request.stage_id,
+                ok=True,
+                status="collected",
+                data_context=data_context,
+                json_payload=None,
+                text="数据准备完成，可继续执行 AI 分析。",
+                error_message=None,
+                duration_ms=None,
+                model=None,
+                log_id=None,
+                logs=logs,
+            )
+            return StrategyStudioStageRunResponse(
+                ok=True,
+                stageId=request.stage_id,
+                llmModule=_STAGE_TO_LLM_MODULE[request.stage_id],
+                text="数据准备完成，可继续执行 AI 分析。",
+                jsonPayload=None,
+                dataContext=data_context,
+                error=None,
+                status="collected",
+                durationMs=None,
+                model=None,
+                logId=None,
+                logs=logs,
+            )
+        except Exception as exc:
+            error_message = str(exc)
+            self._append_execution_log(
+                logs,
+                phase="collect",
+                level="error",
+                message="节点数据准备失败",
+                details={"error": error_message},
+            )
+            await self._persist_stage_result(
+                workspace=workspace,
+                node_id=node_id,
+                stage_id=request.stage_id,
+                ok=False,
+                status="failed",
+                data_context=data_context,
+                json_payload=None,
+                text=None,
+                error_message=error_message,
+                duration_ms=None,
+                model=None,
+                log_id=None,
+                logs=logs,
+            )
+            return StrategyStudioStageRunResponse(
+                ok=False,
+                stageId=request.stage_id,
+                llmModule=_STAGE_TO_LLM_MODULE[request.stage_id],
+                text=None,
+                jsonPayload=None,
+                dataContext=data_context,
+                error=error_message,
+                status="failed",
+                durationMs=None,
+                model=None,
+                logId=None,
+                logs=logs,
+            )
+
+    async def _run_stage_analyze(
+        self,
+        request: StrategyStudioStageRunRequest,
+        *,
+        require_existing_data: bool,
+    ) -> StrategyStudioStageRunResponse:
+        llm_service = self._llm_service
+        logs: list[StrategyStudioExecutionLogEntry] = []
+        workspace = self._normalize_workspace_request(request.workspace)
+        node, node_index = self._resolve_requested_node(workspace, request)
+        node_id = node.node_id if node is not None else str(request.variables.get("nodeId") or request.stage_id).strip()
+        previous_stage_results = self._collect_previous_stage_results(workspace, until_index=node_index)
+        data_context: dict[str, Any] = {}
+        if llm_service is None:
+            self._append_execution_log(
+                logs,
+                phase="analyze",
+                level="error",
+                message="LLM 服务未配置",
+            )
+            response = StrategyStudioStageRunResponse(
+                ok=False,
+                stageId=request.stage_id,
+                llmModule=_STAGE_TO_LLM_MODULE[request.stage_id],
+                error="LLM service is not configured",
+                dataContext={},
+                status="failed",
+                logs=logs,
+            )
+            await self._persist_stage_result(
+                workspace=workspace,
+                node_id=node_id,
+                stage_id=request.stage_id,
+                ok=False,
+                status="failed",
+                data_context={},
+                json_payload=None,
+                text=None,
+                error_message=response.error,
+                duration_ms=None,
+                model=None,
+                log_id=None,
+                logs=logs,
+            )
+            return response
+
+        existing_state = workspace.stage_runs.get(node_id)
+        if existing_state and existing_state.data_context:
+            data_context = dict(existing_state.data_context)
+        if not data_context and not require_existing_data:
+            data_context = await self._build_stage_data_context(
+                workspace=workspace,
+                request=request,
+                node=node,
+                previous_stage_results=previous_stage_results,
+            )
+        if not data_context:
+            message = "请先点击“取数”，等待节点数据准备完成后再执行 AI 分析。"
+            self._append_execution_log(
+                logs,
+                phase="analyze",
+                level="error",
+                message=message,
+                details={"node_id": node_id},
+            )
+            response = StrategyStudioStageRunResponse(
+                ok=False,
+                stageId=request.stage_id,
+                llmModule=_STAGE_TO_LLM_MODULE[request.stage_id],
+                error=message,
+                dataContext={},
+                status="failed",
+                logs=logs,
+            )
+            await self._persist_stage_result(
+                workspace=workspace,
+                node_id=node_id,
+                stage_id=request.stage_id,
+                ok=False,
+                status="failed",
+                data_context={},
+                json_payload=None,
+                text=None,
+                error_message=message,
+                duration_ms=None,
+                model=None,
+                log_id=None,
+                logs=logs,
+            )
+            return response
+
+        self._append_execution_log(
+            logs,
+            phase="analyze",
+            message="开始执行 AI 分析",
+            details={"node_id": node_id, "template_id": request.template_id or (node.prompt_template_id if node else None)},
+        )
+        try:
             variables = self._build_stage_variables(
                 workspace=workspace,
                 request=request,
@@ -615,6 +1117,18 @@ class StrategyStudioService:
             duration_ms = result.duration_ms
             model = result.model
             log_id = result.log_id
+            self._append_execution_log(
+                logs,
+                phase="analyze",
+                level="info" if ok else "error",
+                message="AI 分析完成" if ok else "AI 分析失败",
+                details={
+                    "model": model,
+                    "duration_ms": duration_ms,
+                    "log_id": log_id,
+                    "error": error_message,
+                },
+            )
         except Exception as exc:
             ok = False
             text = None
@@ -623,42 +1137,29 @@ class StrategyStudioService:
             duration_ms = None
             model = None
             log_id = None
-
-        audit_event_id = self._emit_audit_event(
-            "strategy_studio.stage.ran",
-            strategy_id=workspace.workspace_id,
-            level="info" if ok else "error",
-            params={
-                "workspace_id": workspace.workspace_id,
-                "node_id": node_id,
-                "stage_id": request.stage_id,
-                "ok": ok,
-                "model": model,
-                "duration_ms": duration_ms,
-                "log_id": log_id,
-                "error": error_message,
-                "data_context_keys": sorted(data_context.keys()),
-            },
-        )
-        if node_id:
-            updated_workspace = workspace.model_copy(deep=True)
-            stage_runs = dict(updated_workspace.stage_runs)
-            stage_runs[node_id] = StrategyStudioNodeRunState(
-                nodeId=node_id,
-                stageId=request.stage_id,
-                ok=ok,
-                updatedAt=datetime.now(UTC).isoformat(),
-                jsonPayload=json_payload,
-                dataContext=data_context,
-                text=text,
-                error=error_message,
-                durationMs=duration_ms,
-                model=model,
-                logId=log_id,
-                auditEventId=audit_event_id,
+            self._append_execution_log(
+                logs,
+                phase="analyze",
+                level="error",
+                message="AI 分析调用异常",
+                details={"error": error_message},
             )
-            updated_workspace.stage_runs = stage_runs
-            await self._workspace_store.save_workspace(updated_workspace)
+
+        await self._persist_stage_result(
+            workspace=workspace,
+            node_id=node_id,
+            stage_id=request.stage_id,
+            ok=ok,
+            status="completed" if ok else "failed",
+            data_context=data_context,
+            json_payload=json_payload,
+            text=text,
+            error_message=error_message,
+            duration_ms=duration_ms,
+            model=model,
+            log_id=log_id,
+            logs=logs,
+        )
         return StrategyStudioStageRunResponse(
             ok=ok,
             stageId=request.stage_id,
@@ -667,9 +1168,11 @@ class StrategyStudioService:
             jsonPayload=json_payload,
             dataContext=data_context,
             error=error_message,
+            status="completed" if ok else "failed",
             durationMs=duration_ms,
             model=model,
             logId=log_id,
+            logs=logs,
         )
 
     def _resolve_requested_node(
@@ -770,6 +1273,21 @@ class StrategyStudioService:
             node_config.get("monthly_change_threshold_pct", workspace.screener.monthly_change_threshold_pct)
         )
         monthly_threshold = threshold if threshold is not None else workspace.screener.monthly_change_threshold_pct
+        require_abnormal_options_activity = _coerce_bool(
+            node_config.get("abnormal_options_activity", workspace.screener.abnormal_options_activity),
+            default=workspace.screener.abnormal_options_activity,
+        )
+        universe_instrument = str(
+            node_config.get("instrument")
+            or workspace.screener.instrument
+            or "STK"
+        ).strip() or "STK"
+        universe_location = str(
+            node_config.get("location_code")
+            or node_config.get("locationCode")
+            or workspace.screener.location_code
+            or "STK.US.MAJOR"
+        ).strip() or "STK.US.MAJOR"
         watchlist = _dedupe_symbols(workspace.watchlist_symbols)[: max(top_candidates, 1)]
         flow_snapshots = _extract_symbol_snapshot_map(
             node_config,
@@ -780,21 +1298,59 @@ class StrategyStudioService:
         )
         notes: list[str] = []
         if not flow_snapshots:
-            notes.append("当前节点未提供期权流量快照，Flow Premium / IV Rank / Flow Direction 将保持为空。")
+            notes.append("当前节点未提供专门的期权流量快照，Flow Premium / IV Rank / Flow Direction 将改用近端期权链横截面代理值。")
 
         scanner_results: list[dict[str, Any]] = []
         scanner_subscription = node_config.get("scannerSubscription", node_config.get("scanner_subscription"))
-        scanner_filters = node_config.get("scannerFilters", node_config.get("scanner_filters"))
+        raw_scanner_filters = node_config.get("scannerFilters", node_config.get("scanner_filters"))
+        scanner_scan_code = (
+            _coerce_non_empty_str(node_config.get("scan_code"))
+            or _coerce_non_empty_str(node_config.get("scanCode"))
+            or _coerce_non_empty_str(getattr(workspace.screener, "scan_code", None))
+            or _default_scanner_scan_code(universe_instrument)
+        )
+        if not isinstance(scanner_subscription, Mapping):
+            scanner_subscription = {
+                "instrument": universe_instrument,
+                "location_code": universe_location,
+                "scan_code": scanner_scan_code,
+                "number_of_rows": top_candidates,
+            }
+        else:
+            scanner_subscription = {
+                **dict(scanner_subscription),
+                "instrument": universe_instrument,
+                "location_code": universe_location,
+                "scan_code": _coerce_non_empty_str(
+                    dict(scanner_subscription).get("scan_code") or dict(scanner_subscription).get("scanCode")
+                )
+                or scanner_scan_code,
+                "number_of_rows": top_candidates,
+            }
+        scanner_filters = _normalize_scanner_filters(raw_scanner_filters)
+        if not scanner_filters:
+            scanner_filters = self._build_default_scanner_filters(
+                instrument=universe_instrument,
+                require_abnormal_options_activity=require_abnormal_options_activity,
+                min_open_interest=workspace.options.min_open_interest,
+                min_option_volume=workspace.options.min_volume,
+                node_config=node_config,
+            )
+        scanner_result_map: dict[str, dict[str, Any]] = {}
         if self._market_data_client is not None and isinstance(scanner_subscription, Mapping):
             try:
                 results = await self._market_data_client.run_scanner(
                     dict(scanner_subscription),
-                    list(scanner_filters) if isinstance(scanner_filters, list) else None,
+                    scanner_filters or None,
                 )
                 scanner_results = [dict(item) for item in results if isinstance(item, Mapping)]
             except Exception as exc:
-                notes.append(f"IB scanner 查询失败，已回退到 watchlist 历史数据模式: {exc}")
+                raise RuntimeError(f"IB scanner 查询失败: {exc}") from exc
 
+        for item in scanner_results:
+            symbol = _normalize_symbol(item.get("symbol"))
+            if symbol:
+                scanner_result_map[symbol] = item
         scanner_symbols = _dedupe_symbols(
             [
                 item.get("symbol")
@@ -802,18 +1358,53 @@ class StrategyStudioService:
                 if isinstance(item, Mapping)
             ]
         )
-        symbols_to_measure = scanner_symbols or watchlist
+        measurement_limit = _coerce_int(
+            node_config.get("measurement_limit", node_config.get("measurementLimit")),
+            default=min(top_candidates, max(shortlist_size * 2, shortlist_size, 5)),
+        )
+        symbols_to_measure = scanner_symbols[:measurement_limit]
         metrics: list[dict[str, Any]] = []
+        skipped_symbols: list[dict[str, Any]] = []
+        notes.append(
+            f"本阶段先用 IB scanner 预筛选，再最多对前 {measurement_limit} 个 symbol 拉取日线历史，用于计算近 1 个月涨跌幅和相对成交量。"
+        )
         notes.append("IV Rank 当前使用 IB 近端期权链的横截面 IV 百分位代理值，不是严格的 52 周 IV Rank。")
-        for symbol in symbols_to_measure[:top_candidates]:
-            bars = await self._fetch_symbol_bars(symbol, timeframe=workspace.technical.primary_interval, lookback_days=90)
-            option_chain_summary = await self._fetch_option_chain_summary(
-                symbol,
-                target_dte_days=workspace.options.target_dte_days,
-                min_dte_days=max(0, workspace.options.target_dte_days - 4),
-                max_dte_days=max(workspace.options.max_dte_days, workspace.options.target_dte_days + 4),
-                strike_count=2,
+        if scanner_filters:
+            notes.append(
+                "本次 scanner 预过滤条件: "
+                + ", ".join(f"{item['tag']}={item['value']}" for item in scanner_filters)
             )
+        for symbol in symbols_to_measure:
+            scanner_snapshot = scanner_result_map.get(symbol)
+            option_chain_summary: dict[str, Any] | None = None
+            option_warning: str | None = None
+            if require_abnormal_options_activity or not flow_snapshots:
+                try:
+                    option_chain_summary = await self._fetch_option_chain_summary(
+                        symbol,
+                        target_dte_days=workspace.options.target_dte_days,
+                        min_dte_days=max(0, workspace.options.target_dte_days - 4),
+                        max_dte_days=max(workspace.options.max_dte_days, workspace.options.target_dte_days + 4),
+                        strike_count=2,
+                    )
+                except Exception as exc:
+                    option_warning = str(exc)
+                    option_chain_summary = None
+            try:
+                bars = await self._fetch_symbol_bars(
+                    symbol,
+                    timeframe=workspace.technical.primary_interval,
+                    lookback_days=90,
+                )
+            except Exception as exc:
+                skipped_symbols.append(
+                    {
+                        "symbol": symbol,
+                        "step": "historical_bars",
+                        "reason": str(exc),
+                    }
+                )
+                bars = []
             metrics.append(
                 self._build_screener_symbol_snapshot(
                     symbol=symbol,
@@ -821,12 +1412,32 @@ class StrategyStudioService:
                     flow_snapshot=flow_snapshots.get(symbol),
                     option_chain_summary=option_chain_summary,
                     monthly_threshold=monthly_threshold,
+                    scanner_snapshot=scanner_snapshot,
+                    scanner_scan_code=scanner_scan_code,
                 )
             )
-        eligible = [item for item in metrics if item.get("passes_momentum_filter") is True]
+            if option_warning:
+                metrics[-1]["option_chain_warning"] = option_warning
+                notes.append(f"{symbol} 期权链快照不可用，本次仅用 K 线数据完成涨跌幅筛选: {option_warning}")
+            if not bars and _scan_code_implies_positive_momentum(scanner_scan_code):
+                notes.append(
+                    f"{symbol} 历史 K 线不可用，本次使用 scanner 排名作为动量代理，不再因为单票缺失历史而丢掉整轮候选。"
+                )
+        eligible = [
+            item
+            for item in metrics
+            if item.get("passes_momentum_filter") is True
+            and (
+                not require_abnormal_options_activity
+                or item.get("passes_abnormal_options_filter") is True
+            )
+        ]
         eligible.sort(
             key=lambda item: (
-                _coerce_float(item.get("monthly_roc_pct")) or float("-inf"),
+                _coerce_float(item.get("monthly_roc_pct"))
+                if _coerce_float(item.get("monthly_roc_pct")) is not None
+                else float(top_candidates) - (_coerce_float(item.get("scanner_rank")) or float(top_candidates)),
+                _coerce_float(item.get("flow_premium")) or float("-inf"),
                 _coerce_float(item.get("relative_volume")) or float("-inf"),
             ),
             reverse=True,
@@ -834,11 +1445,25 @@ class StrategyStudioService:
         return {
             "stage": "screener",
             "workflowIntent": "prepare_data_then_ai_analysis",
+            "universe": {
+                "instrument": universe_instrument,
+                "locationCode": universe_location,
+            },
             "watchlistSymbols": watchlist,
+            "scannerQuery": {
+                "instrument": universe_instrument,
+                "locationCode": universe_location,
+                "scanCode": scanner_subscription.get("scan_code") or scanner_subscription.get("scanCode"),
+                "numberOfRows": scanner_subscription.get("number_of_rows") or scanner_subscription.get("numberOfRows"),
+                "filterCount": len(scanner_filters),
+            },
             "scannerResults": scanner_results[:top_candidates],
-            "symbolsMeasured": symbols_to_measure[:top_candidates],
+            "symbolsMeasured": list(symbols_to_measure),
+            "skippedSymbols": skipped_symbols,
+            "abnormalOptionsActivityRequired": require_abnormal_options_activity,
             "monthlyChangeThresholdPct": monthly_threshold,
             "shortlistSize": shortlist_size,
+            "measurementLimit": measurement_limit,
             "expectedOptionFlowFields": list(_FLOW_FIELD_KEYS),
             "marketSnapshots": metrics,
             "eligibleSymbols": eligible[:shortlist_size],
@@ -1022,7 +1647,6 @@ class StrategyStudioService:
                 timeframe=timeframe,
                 start=datetime.now(UTC) - timedelta(days=max(lookback_days, 5)),
                 end=datetime.now(UTC),
-                source="ib",
             )
         except Exception as exc:
             raise RuntimeError(
@@ -1069,6 +1693,8 @@ class StrategyStudioService:
         flow_snapshot: Mapping[str, Any] | None,
         option_chain_summary: Mapping[str, Any] | None,
         monthly_threshold: float,
+        scanner_snapshot: Mapping[str, Any] | None,
+        scanner_scan_code: str | None,
     ) -> dict[str, Any]:
         closes = [_coerce_float(bar.get("close")) for bar in bars]
         volumes = [_coerce_float(bar.get("volume")) for bar in bars]
@@ -1128,7 +1754,14 @@ class StrategyStudioService:
             abnormal_options_activity = snapshot.get("abnormalOptionsActivity")
         if abnormal_options_activity is None and derived_flow_premium > 0:
             abnormal_options_activity = True
+        momentum_source = "historical"
         passes_momentum_filter = monthly_roc is not None and monthly_roc >= monthly_threshold
+        if monthly_roc is None:
+            momentum_source = "unavailable"
+            if _scan_code_implies_positive_momentum(scanner_scan_code) and scanner_snapshot is not None:
+                passes_momentum_filter = True
+                momentum_source = "scanner"
+        passes_abnormal_options_filter = bool(abnormal_options_activity)
         return {
             "symbol": symbol,
             "close": last_close,
@@ -1141,9 +1774,13 @@ class StrategyStudioService:
             "flow_direction": flow_direction or derived_flow_direction,
             "abnormal_options_activity": abnormal_options_activity,
             "passes_momentum_filter": passes_momentum_filter,
+            "passes_abnormal_options_filter": passes_abnormal_options_filter,
+            "momentum_source": momentum_source,
+            "scanner_rank": _coerce_float((scanner_snapshot or {}).get("rank")),
+            "scanner_scan_code": scanner_scan_code,
             "market_data_points": len(bars),
             "option_chain_summary": dict(option_chain_summary or {}),
-            "data_status": "partial" if not flow_snapshot else "ready",
+            "data_status": "scanner_only" if not bars else ("partial" if not flow_snapshot else "ready"),
         }
 
     def _build_technical_snapshot(

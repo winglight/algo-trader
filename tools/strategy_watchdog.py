@@ -281,7 +281,12 @@ async def _post_json(
 
 
 def _strategy_api_base() -> str:
-    api_url = os.getenv("API_SERVICE_URL") or DEFAULT_API_URL
+    api_url = (
+        os.getenv("STRATEGY_WATCHDOG_API_URL")
+        or os.getenv("STRATEGY_SERVICE_URL")
+        or os.getenv("API_SERVICE_URL")
+        or DEFAULT_API_URL
+    )
     return api_url.rstrip("/")
 
 

@@ -19,6 +19,7 @@ class StrategyStudioServiceSettings:
     market_data_service_url: str | None = "http://127.0.0.1:8102"
     market_data_request_timeout: float = 10.0
     signal_channel: str = "strategy_studio.trade_signals"
+    stage_job_channel: str = "strategy_studio.job"
 
 
 def _coerce_float(value: str | None, default: float) -> float:
@@ -65,5 +66,9 @@ def load_strategy_studio_service_settings(
         signal_channel=(
             env_map.get("STRATEGY_STUDIO_SIGNAL_CHANNEL", defaults.signal_channel)
             or defaults.signal_channel
+        ),
+        stage_job_channel=(
+            env_map.get("STRATEGY_STUDIO_STAGE_JOB_CHANNEL", defaults.stage_job_channel)
+            or defaults.stage_job_channel
         ),
     )

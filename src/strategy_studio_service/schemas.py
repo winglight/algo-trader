@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 class StrategyStudioScreenerProfile(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    instrument: str = Field(default="STK", alias="instrument")
+    location_code: str = Field(default="STK.US.MAJOR", alias="locationCode")
     abnormal_options_activity: bool = Field(default=True, alias="abnormalOptionsActivity")
     monthly_change_threshold_pct: float = Field(default=5.0, alias="monthlyChangeThresholdPct")
     top_candidates: int = Field(default=10, alias="topCandidates")
@@ -65,10 +67,22 @@ class StrategyStudioNodeRunState(BaseModel):
     data_context: dict[str, Any] = Field(default_factory=dict, alias="dataContext")
     text: str | None = None
     error: str | None = None
+    status: str | None = None
     duration_ms: float | None = Field(default=None, alias="durationMs")
     model: str | None = None
     log_id: str | None = Field(default=None, alias="logId")
     audit_event_id: str | None = Field(default=None, alias="auditEventId")
+    logs: list["StrategyStudioExecutionLogEntry"] = Field(default_factory=list)
+
+
+class StrategyStudioExecutionLogEntry(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    timestamp: str
+    phase: str
+    level: str = "info"
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class StrategyStudioWorkflowNode(BaseModel):
@@ -96,6 +110,13 @@ def default_workflow_nodes() -> list[StrategyStudioWorkflowNode]:
                 "monthly_change_threshold_pct": 5,
                 "top_candidates": 10,
                 "shortlist_size": 3,
+                "measurement_limit": 5,
+                "scanner_subscription": {
+                    "instrument": "STK",
+                    "location_code": "STK.US.MAJOR",
+                    "scan_code": "TOP_PERC_GAIN",
+                    "number_of_rows": 10,
+                },
             },
         ),
         StrategyStudioWorkflowNode(
@@ -288,6 +309,38 @@ class StrategyStudioStageRunResponse(BaseModel):
     json_payload: Any = Field(default=None, alias="jsonPayload")
     data_context: dict[str, Any] = Field(default_factory=dict, alias="dataContext")
     error: str | None = None
+    status: str | None = None
     duration_ms: float | None = Field(default=None, alias="durationMs")
     model: str | None = None
     log_id: str | None = Field(default=None, alias="logId")
+    logs: list[StrategyStudioExecutionLogEntry] = Field(default_factory=list)
+
+
+class StrategyStudioStageJobRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    action: Literal["collect", "analyze"]
+    stage_id: Literal["screener", "technical", "options", "signal"] = Field(alias="stageId")
+    symbol: str | None = None
+    template_id: str | None = Field(default=None, alias="templateId")
+    workspace: StrategyStudioWorkspace | None = None
+    variables: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioStageJobStatusResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    job_id: str = Field(alias="jobId")
+    client_request_id: str | None = Field(default=None, alias="clientRequestId")
+    action: Literal["collect", "analyze"]
+    stage_id: Literal["screener", "technical", "options", "signal"] = Field(alias="stageId")
+    status: Literal["queued", "running", "completed", "failed"]
+    created_at: str = Field(alias="createdAt")
+    updated_at: str = Field(alias="updatedAt")
+    started_at: str | None = Field(default=None, alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+    error: str | None = None
+    result: StrategyStudioStageRunResponse | None = None
+
+
+StrategyStudioNodeRunState.model_rebuild()

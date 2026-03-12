@@ -7,6 +7,8 @@ from fastapi import APIRouter, HTTPException, Request, status
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
     StrategyStudioBlueprintResponse,
+    StrategyStudioStageJobRequest,
+    StrategyStudioStageJobStatusResponse,
     StrategyStudioWorkspaceCreateRequest,
     StrategyStudioWorkspaceListResponse,
     StrategyStudioOptionsCapabilityResponse,
@@ -187,3 +189,28 @@ async def run_stage(
     payload: StrategyStudioStageRunRequest,
 ) -> StrategyStudioStageRunResponse:
     return await _get_service(request).run_stage(payload)
+
+
+@router.post(
+    "/strategy-studio/stages/jobs",
+    response_model=StrategyStudioStageJobStatusResponse,
+)
+async def create_stage_job(
+    request: Request,
+    payload: StrategyStudioStageJobRequest,
+) -> StrategyStudioStageJobStatusResponse:
+    return await _get_service(request).start_stage_job(payload)
+
+
+@router.get(
+    "/strategy-studio/stages/jobs/{job_id}",
+    response_model=StrategyStudioStageJobStatusResponse,
+)
+async def get_stage_job(
+    job_id: str,
+    request: Request,
+) -> StrategyStudioStageJobStatusResponse:
+    try:
+        return _get_service(request).get_stage_job(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stage job not found") from exc

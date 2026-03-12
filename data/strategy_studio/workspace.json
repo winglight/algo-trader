@@ -8,6 +8,8 @@
       "notes": null,
       "watchlistSymbols": [],
       "screener": {
+        "instrument": "STK",
+        "locationCode": "STK.US.MAJOR",
         "abnormalOptionsActivity": true,
         "monthlyChangeThresholdPct": 5.0,
         "topCandidates": 10,
@@ -118,10 +120,12 @@
           "dataContext": {},
           "text": null,
           "error": "No historical bars returned for NVDA (1d)",
+          "status": null,
           "durationMs": null,
           "model": null,
           "logId": null,
-          "auditEventId": "0a82abd0-50d1-460c-a94d-b8f13b68fca5"
+          "auditEventId": "0a82abd0-50d1-460c-a94d-b8f13b68fca5",
+          "logs": []
         },
         "signal-plan": {
           "nodeId": "signal-plan",
@@ -140,17 +144,17 @@
               "symbol": "NVDA",
               "contract": null,
               "expiry": "20260318",
-              "dte_days": 6.0,
+              "dte_days": 6,
               "right": "C",
-              "strike": 186.0,
+              "strike": 186,
               "entry_price": 2.95,
               "take_profit": 5.61,
               "stop_loss": 2.12,
               "score": 65.3,
               "gamma": 0.118,
               "iv": 0.2443,
-              "volume": 358.0,
-              "open_interest": 1418.0,
+              "volume": 358,
+              "open_interest": 1418,
               "risk_reward_ratio": 6.79
             },
             "llmError": "peer closed connection without sending complete message body (incomplete chunked read)"
@@ -163,17 +167,17 @@
               "symbol": "NVDA",
               "contract": null,
               "expiry": "20260318",
-              "dte_days": 6.0,
+              "dte_days": 6,
               "right": "C",
-              "strike": 186.0,
+              "strike": 186,
               "entry_price": 2.95,
               "take_profit": 5.61,
               "stop_loss": 2.12,
               "score": 65.3,
               "gamma": 0.118,
               "iv": 0.2443,
-              "volume": 358.0,
-              "open_interest": 1418.0,
+              "volume": 358,
+              "open_interest": 1418,
               "risk_reward_ratio": 6.79
             },
             "binding": {
@@ -200,75 +204,75 @@
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
-                      "strike": 186.0,
+                      "strike": 186,
                       "entry_price": 2.95,
                       "take_profit": 5.61,
                       "stop_loss": 2.12,
                       "score": 65.3,
                       "gamma": 0.118,
                       "iv": 0.2443,
-                      "volume": 358.0,
-                      "open_interest": 1418.0,
+                      "volume": 358,
+                      "open_interest": 1418,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
-                      "strike": 186.0,
+                      "strike": 186,
                       "entry_price": 3.9,
                       "take_profit": 7.41,
                       "stop_loss": 2.81,
                       "score": 65.3,
                       "gamma": 0.118,
                       "iv": 0.2443,
-                      "volume": 358.0,
-                      "open_interest": 1418.0,
+                      "volume": 358,
+                      "open_interest": 1418,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
-                      "strike": 184.0,
+                      "strike": 184,
                       "entry_price": 4.01,
                       "take_profit": 7.62,
                       "stop_loss": 2.89,
                       "score": 63.33,
                       "gamma": 0.1177,
                       "iv": 0.2449,
-                      "volume": 337.0,
-                      "open_interest": 1311.0,
+                      "volume": 337,
+                      "open_interest": 1311,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
-                      "strike": 184.0,
+                      "strike": 184,
                       "entry_price": 2.95,
                       "take_profit": 5.61,
                       "stop_loss": 2.12,
                       "score": 63.33,
                       "gamma": 0.1177,
                       "iv": 0.2449,
-                      "volume": 337.0,
-                      "open_interest": 1311.0,
+                      "volume": 337,
+                      "open_interest": 1311,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": "NVDA  260318C00182500",
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
                       "strike": 182.5,
                       "entry_price": 5.5,
@@ -277,15 +281,15 @@
                       "score": 63.2,
                       "gamma": 0.1145,
                       "iv": 0.2518,
-                      "volume": 341.0,
-                      "open_interest": 1347.0,
+                      "volume": 341,
+                      "open_interest": 1347,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": "NVDA  260318P00182500",
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
                       "strike": 182.5,
                       "entry_price": 2.93,
@@ -294,15 +298,15 @@
                       "score": 63.2,
                       "gamma": 0.1145,
                       "iv": 0.2518,
-                      "volume": 341.0,
-                      "open_interest": 1347.0,
+                      "volume": 341,
+                      "open_interest": 1347,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": "NVDA  260318C00187500",
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
                       "strike": 187.5,
                       "entry_price": 2.93,
@@ -311,15 +315,15 @@
                       "score": 62.68,
                       "gamma": 0.1147,
                       "iv": 0.2512,
-                      "volume": 335.0,
-                      "open_interest": 1315.0,
+                      "volume": 335,
+                      "open_interest": 1315,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": "NVDA  260318P00187500",
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
                       "strike": 187.5,
                       "entry_price": 5.38,
@@ -328,110 +332,110 @@
                       "score": 62.68,
                       "gamma": 0.1147,
                       "iv": 0.2512,
-                      "volume": 335.0,
-                      "open_interest": 1315.0,
+                      "volume": 335,
+                      "open_interest": 1315,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
-                      "strike": 187.0,
+                      "strike": 187,
                       "entry_price": 2.94,
                       "take_profit": 5.59,
                       "stop_loss": 2.12,
                       "score": 59.96,
                       "gamma": 0.1158,
                       "iv": 0.2489,
-                      "volume": 303.0,
-                      "open_interest": 1148.0,
+                      "volume": 303,
+                      "open_interest": 1148,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
-                      "strike": 187.0,
+                      "strike": 187,
                       "entry_price": 4.88,
                       "take_profit": 9.27,
                       "stop_loss": 3.51,
                       "score": 59.96,
                       "gamma": 0.1158,
                       "iv": 0.2489,
-                      "volume": 303.0,
-                      "open_interest": 1148.0,
+                      "volume": 303,
+                      "open_interest": 1148,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": "NVDA  260318C00185000",
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
-                      "strike": 185.0,
+                      "strike": 185,
                       "entry_price": 3.02,
                       "take_profit": 5.74,
                       "stop_loss": 2.17,
                       "score": 59.78,
                       "gamma": 0.1199,
                       "iv": 0.2403,
-                      "volume": 294.0,
-                      "open_interest": 1084.0,
+                      "volume": 294,
+                      "open_interest": 1084,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": "NVDA  260318P00185000",
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
-                      "strike": 185.0,
+                      "strike": 185,
                       "entry_price": 2.96,
                       "take_profit": 5.62,
                       "stop_loss": 2.13,
                       "score": 59.78,
                       "gamma": 0.1199,
                       "iv": 0.2403,
-                      "volume": 294.0,
-                      "open_interest": 1084.0,
+                      "volume": 294,
+                      "open_interest": 1084,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "C",
-                      "strike": 183.0,
-                      "entry_price": 5.0,
+                      "strike": 183,
+                      "entry_price": 5,
                       "take_profit": 9.5,
                       "stop_loss": 3.6,
                       "score": 56.02,
                       "gamma": 0.1155,
                       "iv": 0.2495,
-                      "volume": 260.0,
-                      "open_interest": 932.0,
+                      "volume": 260,
+                      "open_interest": 932,
                       "risk_reward_ratio": 6.79
                     },
                     {
                       "symbol": "NVDA",
                       "contract": null,
                       "expiry": "20260318",
-                      "dte_days": 6.0,
+                      "dte_days": 6,
                       "right": "P",
-                      "strike": 183.0,
+                      "strike": 183,
                       "entry_price": 2.94,
                       "take_profit": 5.59,
                       "stop_loss": 2.12,
                       "score": 56.02,
                       "gamma": 0.1155,
                       "iv": 0.2495,
-                      "volume": 260.0,
-                      "open_interest": 932.0,
+                      "volume": 260,
+                      "open_interest": 932,
                       "risk_reward_ratio": 6.79
                     }
                   ],
@@ -439,17 +443,17 @@
                     "symbol": "NVDA",
                     "contract": null,
                     "expiry": "20260318",
-                    "dte_days": 6.0,
+                    "dte_days": 6,
                     "right": "C",
-                    "strike": 186.0,
+                    "strike": 186,
                     "entry_price": 2.95,
                     "take_profit": 5.61,
                     "stop_loss": 2.12,
                     "score": 65.3,
                     "gamma": 0.118,
                     "iv": 0.2443,
-                    "volume": 358.0,
-                    "open_interest": 1418.0,
+                    "volume": 358,
+                    "open_interest": 1418,
                     "risk_reward_ratio": 6.79
                   },
                   "llmError": "peer closed connection without sending complete message body (incomplete chunked read)"
@@ -502,7 +506,7 @@
                         {
                           "contract": "NVDA  260318C00182500",
                           "expiry": "20260318",
-                          "dte_days": 6.0,
+                          "dte_days": 6,
                           "strike": 182.5,
                           "right": "C",
                           "bid": 5.28,
@@ -514,13 +518,13 @@
                           "theta": -0.3297,
                           "vega": 0.4396,
                           "iv": 0.2518,
-                          "open_interest": 1347.0,
-                          "volume": 341.0
+                          "open_interest": 1347,
+                          "volume": 341
                         },
                         {
                           "contract": "NVDA  260318P00182500",
                           "expiry": "20260318",
-                          "dte_days": 6.0,
+                          "dte_days": 6,
                           "strike": 182.5,
                           "right": "P",
                           "bid": 2.82,
@@ -532,32 +536,32 @@
                           "theta": -0.1761,
                           "vega": 0.2348,
                           "iv": 0.2518,
-                          "open_interest": 1347.0,
-                          "volume": 341.0
+                          "open_interest": 1347,
+                          "volume": 341
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 183.0,
+                          "dte_days": 6,
+                          "strike": 183,
                           "right": "C",
                           "bid": 4.8,
                           "ask": 5.2,
-                          "mid": 5.0,
-                          "last": 5.0,
+                          "mid": 5,
+                          "last": 5,
                           "delta": 0.5467,
                           "gamma": 0.1155,
                           "theta": -0.3,
                           "vega": 0.4,
                           "iv": 0.2495,
-                          "open_interest": 932.0,
-                          "volume": 260.0
+                          "open_interest": 932,
+                          "volume": 260
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 183.0,
+                          "dte_days": 6,
+                          "strike": 183,
                           "right": "P",
                           "bid": 2.82,
                           "ask": 3.06,
@@ -568,14 +572,14 @@
                           "theta": -0.1764,
                           "vega": 0.2352,
                           "iv": 0.2495,
-                          "open_interest": 932.0,
-                          "volume": 260.0
+                          "open_interest": 932,
+                          "volume": 260
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 184.0,
+                          "dte_days": 6,
+                          "strike": 184,
                           "right": "C",
                           "bid": 3.85,
                           "ask": 4.17,
@@ -586,14 +590,14 @@
                           "theta": -0.2406,
                           "vega": 0.3208,
                           "iv": 0.2449,
-                          "open_interest": 1311.0,
-                          "volume": 337.0
+                          "open_interest": 1311,
+                          "volume": 337
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 184.0,
+                          "dte_days": 6,
+                          "strike": 184,
                           "right": "P",
                           "bid": 2.83,
                           "ask": 3.07,
@@ -604,14 +608,14 @@
                           "theta": -0.177,
                           "vega": 0.236,
                           "iv": 0.2449,
-                          "open_interest": 1311.0,
-                          "volume": 337.0
+                          "open_interest": 1311,
+                          "volume": 337
                         },
                         {
                           "contract": "NVDA  260318C00185000",
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 185.0,
+                          "dte_days": 6,
+                          "strike": 185,
                           "right": "C",
                           "bid": 2.9,
                           "ask": 3.14,
@@ -622,14 +626,14 @@
                           "theta": -0.1812,
                           "vega": 0.2416,
                           "iv": 0.2403,
-                          "open_interest": 1084.0,
-                          "volume": 294.0
+                          "open_interest": 1084,
+                          "volume": 294
                         },
                         {
                           "contract": "NVDA  260318P00185000",
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 185.0,
+                          "dte_days": 6,
+                          "strike": 185,
                           "right": "P",
                           "bid": 2.84,
                           "ask": 3.08,
@@ -640,14 +644,14 @@
                           "theta": -0.1776,
                           "vega": 0.2368,
                           "iv": 0.2403,
-                          "open_interest": 1084.0,
-                          "volume": 294.0
+                          "open_interest": 1084,
+                          "volume": 294
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 186.0,
+                          "dte_days": 6,
+                          "strike": 186,
                           "right": "C",
                           "bid": 2.83,
                           "ask": 3.07,
@@ -658,14 +662,14 @@
                           "theta": -0.1771,
                           "vega": 0.2361,
                           "iv": 0.2443,
-                          "open_interest": 1418.0,
-                          "volume": 358.0
+                          "open_interest": 1418,
+                          "volume": 358
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 186.0,
+                          "dte_days": 6,
+                          "strike": 186,
                           "right": "P",
                           "bid": 3.74,
                           "ask": 4.05,
@@ -676,14 +680,14 @@
                           "theta": -0.2335,
                           "vega": 0.3113,
                           "iv": 0.2443,
-                          "open_interest": 1418.0,
-                          "volume": 358.0
+                          "open_interest": 1418,
+                          "volume": 358
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 187.0,
+                          "dte_days": 6,
+                          "strike": 187,
                           "right": "C",
                           "bid": 2.82,
                           "ask": 3.06,
@@ -694,14 +698,14 @@
                           "theta": -0.1765,
                           "vega": 0.2353,
                           "iv": 0.2489,
-                          "open_interest": 1148.0,
-                          "volume": 303.0
+                          "open_interest": 1148,
+                          "volume": 303
                         },
                         {
                           "contract": null,
                           "expiry": "20260318",
-                          "dte_days": 6.0,
-                          "strike": 187.0,
+                          "dte_days": 6,
+                          "strike": 187,
                           "right": "P",
                           "bid": 4.69,
                           "ask": 5.08,
@@ -712,13 +716,13 @@
                           "theta": -0.2929,
                           "vega": 0.3905,
                           "iv": 0.2489,
-                          "open_interest": 1148.0,
-                          "volume": 303.0
+                          "open_interest": 1148,
+                          "volume": 303
                         },
                         {
                           "contract": "NVDA  260318C00187500",
                           "expiry": "20260318",
-                          "dte_days": 6.0,
+                          "dte_days": 6,
                           "strike": 187.5,
                           "right": "C",
                           "bid": 2.82,
@@ -730,13 +734,13 @@
                           "theta": -0.1762,
                           "vega": 0.2349,
                           "iv": 0.2512,
-                          "open_interest": 1315.0,
-                          "volume": 335.0
+                          "open_interest": 1315,
+                          "volume": 335
                         },
                         {
                           "contract": "NVDA  260318P00187500",
                           "expiry": "20260318",
-                          "dte_days": 6.0,
+                          "dte_days": 6,
                           "strike": 187.5,
                           "right": "P",
                           "bid": 5.16,
@@ -748,8 +752,8 @@
                           "theta": -0.3226,
                           "vega": 0.4301,
                           "iv": 0.2512,
-                          "open_interest": 1315.0,
-                          "volume": 335.0
+                          "open_interest": 1315,
+                          "volume": 335
                         }
                       ]
                     }
@@ -769,13 +773,277 @@
           },
           "text": "LLM unavailable; signal payload was derived directly from the best available setup.",
           "error": null,
+          "status": null,
           "durationMs": 62162.4,
           "model": "heuristic-fallback",
           "logId": "3d6a3654-37ac-4651-b27b-5e4d6b492593",
-          "auditEventId": "944313ab-ef66-4692-b68a-fd757f3ee79c"
+          "auditEventId": "944313ab-ef66-4692-b68a-fd757f3ee79c",
+          "logs": []
+        },
+        "flow-momentum-screener": {
+          "nodeId": "flow-momentum-screener",
+          "stageId": "screener",
+          "ok": true,
+          "updatedAt": "2026-03-12T12:32:07.352675+00:00",
+          "jsonPayload": null,
+          "dataContext": {
+            "stage": "screener",
+            "workflowIntent": "prepare_data_then_ai_analysis",
+            "universe": {
+              "instrument": "STK",
+              "locationCode": "STK.US.MAJOR"
+            },
+            "watchlistSymbols": [],
+            "scannerQuery": {
+              "instrument": "STK",
+              "locationCode": "STK.US.MAJOR",
+              "scanCode": "MOST_ACTIVE",
+              "numberOfRows": 10,
+              "filterCount": 0
+            },
+            "scannerResults": [
+              {
+                "rank": 0,
+                "symbol_raw": "WGRX",
+                "localSymbol": "WGRX",
+                "symbol": "WGRX",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 762277018
+              },
+              {
+                "rank": 1,
+                "symbol_raw": "DXST",
+                "localSymbol": "DXST",
+                "symbol": "DXST",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 756364801
+              },
+              {
+                "rank": 2,
+                "symbol_raw": "LNAI",
+                "localSymbol": "LNAI",
+                "symbol": "LNAI",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 818268371
+              },
+              {
+                "rank": 3,
+                "symbol_raw": "ORBS",
+                "localSymbol": "ORBS",
+                "symbol": "ORBS",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 722696516
+              },
+              {
+                "rank": 4,
+                "symbol_raw": "TLYS",
+                "localSymbol": "TLYS",
+                "symbol": "TLYS",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 106894641
+              },
+              {
+                "rank": 5,
+                "symbol_raw": "POLA",
+                "localSymbol": "POLA",
+                "symbol": "POLA",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 742769326
+              },
+              {
+                "rank": 6,
+                "symbol_raw": "SLAI",
+                "localSymbol": "SLAI",
+                "symbol": "SLAI",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 602596427
+              },
+              {
+                "rank": 7,
+                "symbol_raw": "BNRG",
+                "localSymbol": "BNRG",
+                "symbol": "BNRG",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 849142060
+              },
+              {
+                "rank": 8,
+                "symbol_raw": "YYGH",
+                "localSymbol": "YYGH",
+                "symbol": "YYGH",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 698258904
+              },
+              {
+                "rank": 9,
+                "symbol_raw": "SAFX",
+                "localSymbol": "SAFX",
+                "symbol": "SAFX",
+                "exchange": "SMART",
+                "primaryExchange": "",
+                "currency": "USD",
+                "secType": "STK",
+                "conId": 790157956
+              }
+            ],
+            "symbolsMeasured": [
+              "WGRX",
+              "DXST",
+              "LNAI",
+              "ORBS",
+              "TLYS",
+              "POLA",
+              "SLAI",
+              "BNRG",
+              "YYGH",
+              "SAFX"
+            ],
+            "skippedSymbols": [
+              {
+                "symbol": "WGRX",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for WGRX (1d)"
+              },
+              {
+                "symbol": "DXST",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for DXST (1d)"
+              },
+              {
+                "symbol": "LNAI",
+                "step": "historical_bars",
+                "reason": "Failed to load historical bars for LNAI (1d): Market data service request timed out: ReadTimeout"
+              },
+              {
+                "symbol": "ORBS",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for ORBS (1d)"
+              },
+              {
+                "symbol": "TLYS",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for TLYS (1d)"
+              },
+              {
+                "symbol": "POLA",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for POLA (1d)"
+              },
+              {
+                "symbol": "SLAI",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for SLAI (1d)"
+              },
+              {
+                "symbol": "BNRG",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for BNRG (1d)"
+              },
+              {
+                "symbol": "YYGH",
+                "step": "historical_bars",
+                "reason": "No historical bars returned for YYGH (1d)"
+              },
+              {
+                "symbol": "SAFX",
+                "step": "historical_bars",
+                "reason": "Failed to load historical bars for SAFX (1d): Market data service request timed out: ReadTimeout"
+              }
+            ],
+            "abnormalOptionsActivityRequired": true,
+            "monthlyChangeThresholdPct": 5.0,
+            "shortlistSize": 3,
+            "expectedOptionFlowFields": [
+              "roc_pct",
+              "flow_premium",
+              "iv_rank",
+              "flow_direction",
+              "relative_volume"
+            ],
+            "marketSnapshots": [],
+            "eligibleSymbols": [],
+            "previousStageResults": {},
+            "notes": [
+              "当前节点未提供专门的期权流量快照，Flow Premium / IV Rank / Flow Direction 将改用近端期权链横截面代理值。",
+              "本阶段会为每个候选 symbol 拉取日线历史数据，用于计算近 1 个月涨跌幅和相对成交量。",
+              "IV Rank 当前使用 IB 近端期权链的横截面 IV 百分位代理值，不是严格的 52 周 IV Rank。"
+            ]
+          },
+          "text": "数据准备完成，可继续执行 AI 分析。",
+          "error": null,
+          "status": "collected",
+          "durationMs": null,
+          "model": null,
+          "logId": null,
+          "auditEventId": "f51bacb4-7d8d-4da6-8162-18af39576690",
+          "logs": [
+            {
+              "timestamp": "2026-03-12T12:30:45.450399+00:00",
+              "phase": "collect",
+              "level": "info",
+              "message": "开始准备节点数据上下文",
+              "details": {
+                "node_id": "flow-momentum-screener",
+                "stage_id": "screener"
+              }
+            },
+            {
+              "timestamp": "2026-03-12T12:32:07.351266+00:00",
+              "phase": "collect",
+              "level": "info",
+              "message": "节点数据上下文准备完成",
+              "details": {
+                "data_context_keys": [
+                  "abnormalOptionsActivityRequired",
+                  "eligibleSymbols",
+                  "expectedOptionFlowFields",
+                  "marketSnapshots",
+                  "monthlyChangeThresholdPct",
+                  "notes",
+                  "previousStageResults",
+                  "scannerQuery",
+                  "scannerResults",
+                  "shortlistSize",
+                  "skippedSymbols",
+                  "stage",
+                  "symbolsMeasured",
+                  "universe",
+                  "watchlistSymbols",
+                  "workflowIntent"
+                ]
+              }
+            }
+          ]
         }
       }
     }
   ],
-  "updatedAt": "2026-03-12T08:39:31.529776+00:00"
+  "updatedAt": "2026-03-12T12:32:07.353228+00:00"
 }

@@ -121,8 +121,8 @@
   - 右侧：风险规则列表、策略列表及相关操作。
   - 中部：TradingView（或等价）K 线组件，支持标的切换、技术指标及可选 DOM 深度视图。
 - 需要支持通知弹窗、日志查看弹窗等交互，保证风险事件、策略消息可及时提醒。
-- 所有实时数据经由 WebSocket 推送，前端需处理断线重连与节流；行情模块已实现 WebSocket→HTTP 轮询回退逻辑（详见《Market Data 服务前端集成与回退策略说明》）。
-- 风险面板和独立页面同样复用 `risk.alert`/`risk.metric` 推送并在断线时回退至 HTTP 轮询，界面会展示当前模式标签，详细设计参见《Risk 服务前端改造与回退策略说明》。
+- 所有页面级“状态刷新 / 作业进度 / 运行结果更新”一律经由 WebSocket 或流式推送完成，前端需处理断线重连与节流；不得通过 HTTP 轮询方式持续查询后端状态。
+- 行情、风险、仿真、Strategy Studio 等实时页面在需要刷新数据时，必须优先复用主程序 `/ws/events` 网关与 Redis 推送频道；如需回放或补历史数据，应通过显式接口拉取快照，而不是前端定时轮询。
 - 前端新增 `Strategy Studio` 一级入口页 `/strategy-studio`，页面结构为“左侧策略列表 + 右侧详情标签页”，用于 workspace 配置、workflow node CRUD、每步 Prompt 模板选择与结果生成、节点输入输出查看、options readiness 检查、策略草稿生成、绑定上线与测试信号发布；真实执行页面仍保留在现有策略中心。
 
 ## 8. 认证与安全
@@ -241,12 +241,14 @@
   - Redis：`src/redis_client`
 - 工作台配置优先写入数据库 `config` 表中的 `strategy_studio.workspace`，文件 `data/strategy_studio/workspace.json` 仅作为 fallback。
 - Strategy Studio 持久化对象不是单一 workspace，而是 `workspaces[] + selectedWorkspaceId`；页面需要支持多策略切换、创建、删除与选择。
+- Strategy Studio 的异步阶段任务必须通过 Redis -> 主程序 WebSocket 网关 -> 前端订阅链路推送状态，禁止前端对 `stages/jobs/{job_id}` 做轮询刷新；当前推送主题为 `strategy_studio.job`。
 - 当前首个 workflow 的阶段拆分为：
   - `screener`：异常期权活跃度 + 近 1 月价格变化
   - `technical`：1m/1h/1d/1w K 线与技术面 thesis
   - `options`：近端期权链 / Greeks / gamma / risk-reward
   - `signal`：发布到 `strategy_studio.trade_signals`
 - `screener` 与 `options` 阶段应优先调用 `market_data` 的真实期权接口；当 IB 原生缺少完全等价字段时，允许使用基于期权链 snapshot 的派生指标，但必须在结果或 notes 中显式说明该字段为代理值。
+- `screener` 阶段允许在 scanner 返回候选后，为每个 symbol 拉取日线历史 K 线以计算 `月涨跌幅 / relative volume`；若单个 symbol 缺少历史数据或期权链快照，应将该 symbol 标记为 skipped 并在结果中展示原因，不得让整个阶段因此失败。
 - 阶段执行必须分为：
   - `data collection / indicator calculation`
   - `llm analysis`

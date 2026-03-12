@@ -207,6 +207,7 @@ def create_app(
             service = StrategyStudioService(
                 workspace_store=workspace_store,
                 signal_channel=settings.signal_channel,
+                stage_job_channel=settings.stage_job_channel,
                 market_data_service_url=settings.market_data_service_url,
                 market_data_request_timeout=settings.market_data_request_timeout,
                 publisher=publisher,
