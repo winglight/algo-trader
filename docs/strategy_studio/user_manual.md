@@ -1,0 +1,337 @@
+# Strategy Studio 使用说明
+
+## 1. 适用范围
+
+当前版本的 Strategy Studio 已经打通以下闭环：
+
+- 独立服务启动
+- 主程序代理
+- 前端页面入口
+- 多策略列表与工作台配置保存
+- options readiness 检查
+- workflow 节点逐步执行
+- 节点输入数据上下文展示
+- 策略草稿生成
+- 策略实例创建
+- 绑定与上线
+- 审计事件 / LLM 日志查看
+- 测试信号发布
+- market_data options chain 自动查询
+
+当前版本还没有完全打通：
+
+- 完整 options flow 原始字段自动采集
+- 严格意义上的 52 周 IV Rank
+- 多次运行历史回放
+
+因此当前正确使用方式是：把它当成“真实依赖驱动的 Strategy Setup 工作台”。如果 `market_data` 或 LLM 不可用，节点会直接失败，并在页面上显示具体原因。
+
+## 2. 环境准备
+
+先生成服务 env：
+
+```bash
+python scripts/env/generate_strategy_studio_service_env.py --overwrite
+```
+
+重点检查这些变量：
+
+- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL`
+- `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`
+- `STRATEGY_STUDIO_SIGNAL_CHANNEL`
+- `STRATEGY_STUDIO_WORKSPACE_PATH`
+- `REDIS_URL`
+- `MARIADB_URL`
+
+如果你使用 Docker Compose，容器内地址应指向容器网络，例如：
+
+- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL=http://market-data-service:8102`
+
+如果你使用本地脚本，通常应指向：
+
+- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL=http://127.0.0.1:8102`
+
+## 3. 启动方式
+
+### 3.1 本地脚本
+
+只启动 Strategy Studio：
+
+```bash
+./scripts/run/backend.sh restart strategy_studio
+```
+
+启动完整后端链路：
+
+```bash
+./scripts/run/backend.sh restart
+```
+
+### 3.2 Docker Compose
+
+只启动 Strategy Studio 容器：
+
+```bash
+docker compose -f docker/docker-compose.yml up -d strategy-studio-service
+```
+
+如果要同时使用 audit / watchdog / strategy / market_data，建议直接启动整套后端容器。
+
+## 4. 健康检查
+
+直接访问服务：
+
+```bash
+curl -sS http://127.0.0.1:8112/healthz
+```
+
+通过主程序代理访问：
+
+```bash
+curl -sS http://127.0.0.1:8000/strategy-studio/workspace
+```
+
+检查期权 readiness：
+
+```bash
+curl -sS http://127.0.0.1:8102/market/options/capabilities
+curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
+```
+
+## 5. 前端入口
+
+前端开发服务启动后，打开：
+
+- `http://127.0.0.1:5173/strategy-studio`
+
+页面入口位于左侧导航 `Strategy Studio`。
+
+当前页面改成了：
+
+1. 左侧 `策略列表`
+2. 右侧 `详情标签页`
+3. 标签页包括：`策略配置 / 工作流 / 绑定上线 / 运行状态 / Prompt`
+
+## 6. 标准使用流程
+
+### 6.1 选择或新建 Studio 策略
+
+左侧会显示 Strategy Studio 策略列表。
+
+支持：
+
+- 新建
+- 删除
+- 切换当前策略
+
+切换后右侧详情标签页会恢复该策略最近保存的：
+
+- 通用配置
+- workflow nodes
+- 绑定状态
+- 最近一次 stage 输出
+- 对应的 audit / llm 日志
+
+### 6.2 保存工作台配置
+
+在 `策略配置` 标签页中填写：
+
+- `策略实例名`
+- `Watchlist Symbols`
+- `主分析周期`
+- `执行周期`
+- `计划持仓天数`
+- `目标 DTE`
+- `默认下单数量`
+- `运行模式`
+
+点击 `保存配置` 后，配置会写入：
+
+- 数据库 `config` 表
+- 或 `data/strategy_studio/workspace.json` fallback
+
+### 6.3 配置并运行 Workflow 节点
+
+在 `工作流` 标签页中：
+
+- `选标的`
+- `技术面筛选`
+- `定价`
+- `交易信号`
+
+每个节点都支持：
+
+- 选择节点
+- 选择 Prompt 模板
+- 编辑节点配置 JSON
+- 点击“生成结果”
+- 查看 `输入数据上下文`
+- 查看 `节点输出`
+- 查看错误文本
+
+节点执行遵循统一模式：
+
+- 先从 `market_data` 或节点配置中准备结构化数据
+- 再把 `dataContext` 作为 prompt 上下文提供给 LLM
+- 最后把结果写回 `stageRuns` 并提交 audit
+
+对于后续策略，可以通过增删节点、调整顺序、替换 prompt 模板的方式复用同一套 setup workflow。
+
+### 6.4 先看 Options Readiness
+
+右侧会显示：
+
+- `ready`
+- `partial`
+- `blocked`
+
+解读方式：
+
+- `ready`：可以继续做真实 options workflow 开发
+- `partial`：合约能力存在，但 chain / Greeks 还没补齐
+- `blocked`：连 market_data 基础接入都没完成
+
+如果结果不是 `ready`，应优先修复 `market_data` 期权能力；当前页面会直接显示节点失败原因，不再使用降级数据继续执行。
+
+### 6.5 绑定与上线
+
+在 `绑定上线` 标签页中，把当前 Studio 策略绑定到 `strategy_service` 中的执行策略。
+
+流程：
+
+1. 先用“生成策略草稿 / 创建策略实例”创建执行策略
+2. 在绑定下拉中选择该策略
+3. 点击“绑定并同步”
+4. 点击“上线”后，Studio 信号会进入执行链路
+
+### 6.6 生成策略草稿
+
+点击 `生成策略草稿` 后，页面会调用：
+
+- `POST /strategy-studio/strategies/draft`
+
+返回的是一个现有策略中心可直接创建的 payload，模板默认为：
+
+- `strategy_studio_signal`
+
+### 6.7 创建策略实例
+
+点击 `创建策略实例` 后，前端会继续调用现有策略创建接口，把草稿真正写入策略服务。
+
+这一步创建的是“执行实例”，不是 Strategy Studio 自己执行。
+
+### 6.8 查看运行状态与日志
+
+在 `运行状态` 标签页中可以看到：
+
+- 每个节点最近一次运行结果
+- 最近一次 `dataContext`
+- audit 事件
+- audit issues
+- llm logs
+
+上线后的每一步都会向 audit 服务提交事件；失败节点会以 `error` 级别写入，便于在 audit 服务里排查。
+
+### 6.9 发布测试信号
+
+填写：
+
+- `symbol`
+- `BUY / SELL / CLOSE`
+- `quantity`
+
+点击发布后，Strategy Studio 会把消息写入：
+
+- `strategy_studio.trade_signals`
+
+然后由 `strategy_service` 中的 `strategy_studio_signal` 策略消费。
+
+## 7. 关键接口
+
+### 7.1 Strategy Studio Service
+
+- `GET /healthz`
+- `GET /strategy-studio/workspace`
+- `PUT /strategy-studio/workspace`
+- `GET /strategy-studio/blueprints/default`
+- `GET /strategy-studio/options/capability`
+- `POST /strategy-studio/strategies/draft`
+- `POST /strategy-studio/signals/publish`
+- `POST /strategy-studio/stages/run`
+
+### 7.2 Main API Gateway
+
+- `GET /strategy-studio/*`
+- `GET /api/strategy-studio/*`
+
+两套路由都经过主程序鉴权和代理。
+
+### 7.3 Market Data
+
+- `GET /market/options/capabilities`
+
+这是当前阶段最重要的开发门禁接口。
+
+## 8. 日志与审计
+
+当前链路使用统一审计基础设施：
+
+- `AUDIT_COLLECTOR_URL`
+- `src/common/audit.py`
+- `src/common/audit_middleware.py`
+
+建议检查：
+
+- `logs/strategy_studio_service/*`
+- `logs/service_watchdog.collector.queue.jsonl`
+- Audit 页面中的相关事件
+
+当前会产生的关键事件包括：
+
+- workspace 保存
+- stage 运行
+- signal 发布
+- binding 更新
+- 上线 / 下线后的异常可在 Audit 页面中查看
+
+## 9. 排查建议
+
+### 9.1 页面打不开或接口 503
+
+优先检查：
+
+- `STRATEGY_STUDIO_SERVICE_URL`
+- `http://127.0.0.1:8112/healthz`
+- 主程序是否已注册 `strategy-studio` 服务
+
+### 9.2 readiness 一直是 blocked
+
+优先检查：
+
+- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL`
+- `http://127.0.0.1:8102/market/options/capabilities`
+- market_data 是否已启动
+
+### 9.3 发布信号成功，但策略没反应
+
+优先检查：
+
+- 是否已创建 `strategy_studio_signal` 类型策略实例
+- `STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL`
+- workspace `workflow_id`
+- 策略实例的 `symbol_whitelist`
+
+### 9.4 Docker Compose 启动失败
+
+优先检查：
+
+- `strategy-studio-service` 容器是否成功生成 `config/strategy_studio_service.env`
+- Compose 网络 `stack` 是否存在
+- `market-data-service` 和 `strategy-service` 是否已启动
+
+## 10. 当前限制
+
+- 还没有真实的 `GET /market/options/chain`
+- 还没有真实的 `GET /market/options/greeks`
+- 帖子里的完整 options ranking 还没有进入自动化
+- 当前更适合用来验证 pipeline 设计与运行边界，而不是直接上线实盘

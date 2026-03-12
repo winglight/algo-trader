@@ -7,8 +7,8 @@ usage() {
 Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [uvicorn-args...]
 
 Commands:
-  start                 Start selected services: market_data, account, orders, risk, strategy, audit, sim, api
-  main                  Start only core services: market_data, account, strategy, audit, sim, orders, risk, api
+  start                 Start selected services: market_data, account, orders, risk, strategy, audit, sim, strategy_studio, api
+  main                  Start only core services: market_data, account, strategy, audit, sim, strategy_studio, orders, risk, api
   stop                  Stop all backend microservices started via this script
   restart [service]     Stop then start selected services (or a single service)
   api                   Run only the API gateway
@@ -22,6 +22,7 @@ Commands:
   news                  Run only the News service (alias: news_service)
   audit                 Run only the Audit service (alias: audit_service)
   sim                   Run only the Simulation service (alias: simulation_service)
+  strategy_studio       Run only the Strategy Studio service (alias: strategy-studio-service)
   backtest              Run only the Backtest service (alias: backtest_service)
   -h, --help            Show this help message
 
@@ -43,6 +44,8 @@ Environment overrides:
   BACKEND_NEWS_PORT           Override port for the News service (default: 8107)
   BACKEND_AUDIT_PORT          Override port for the Audit service (default: 8109)
   BACKEND_SIM_PORT            Override port for the Simulation service (default: 8111)
+  BACKEND_STRATEGY_STUDIO_PORT
+                              Override port for the Strategy Studio service (default: 8112)
   BACKEND_BACKTEST_PORT       Override port for the Backtest service (default: 8108)
   BACKEND_WATCHDOG_ENABLED    Enable watchdog stack (default: 1)
   STRATEGY_WATCHDOG_ENABLED   Enable standalone strategy watchdog (default: 1)
@@ -128,6 +131,7 @@ SERVICE_ORDER=(
   news
   audit
   sim
+  strategy_studio
   backtest
   api
 )
@@ -159,6 +163,7 @@ display_name_to_service_key() {
     "News Service") echo "news" ;;
     "Audit Service") echo "audit" ;;
     "Simulation Service") echo "sim" ;;
+    "Strategy Studio Service") echo "strategy_studio" ;;
     "Backtest Service") echo "backtest" ;;
     "Strategy Watchdog") echo "strategy_watchdog" ;;
     "Service Watchdog") echo "service_watchdog" ;;
@@ -214,7 +219,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|backtest) return 0 ;;
+    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|backtest) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -346,6 +351,7 @@ get_service_module() {
     news) echo "src.news_service.main:create_app" ;;
     audit) echo "src.audit_service.main:create_app" ;;
     sim) echo "src.sim_service.application:create_app" ;;
+    strategy_studio) echo "src.strategy_studio_service.application:create_app" ;;
     backtest) echo "src.backtest_service.main:create_app" ;;
     *) return 1 ;;
   esac
@@ -364,6 +370,7 @@ get_service_default_port() {
     news) echo 8107 ;;
     audit) echo 8109 ;;
     sim) echo 8111 ;;
+    strategy_studio) echo 8112 ;;
     backtest) echo 8108 ;;
     *) return 1 ;;
   esac
@@ -382,6 +389,7 @@ get_service_display_name() {
     news) echo "News Service" ;;
     audit) echo "Audit Service" ;;
     sim) echo "Simulation Service" ;;
+    strategy_studio) echo "Strategy Studio Service" ;;
     backtest) echo "Backtest Service" ;;
     *) echo "$1" ;;
   esac
@@ -400,6 +408,7 @@ get_service_default_env() {
     news) echo "${project_root}/config/news_service.env" ;;
     audit) echo "${project_root}/config/audit_service.env" ;;
     sim) echo "${project_root}/config/sim_service.env" ;;
+    strategy_studio) echo "${project_root}/config/strategy_studio_service.env" ;;
     backtest) echo "${project_root}/config/backtest_service.env" ;;
     *) return 1 ;;
   esac
@@ -418,6 +427,7 @@ get_service_fallback_env() {
     news) echo "${project_root}/config/news_service.env.example" ;;
     audit) echo "${project_root}/config/audit_service.env.example" ;;
     sim) echo "${project_root}/config/sim_service.env.example" ;;
+    strategy_studio) echo "${project_root}/config/strategy_studio_service.env.example" ;;
     backtest) echo "${project_root}/config/backtest_service.env.example" ;;
     *) return 1 ;;
   esac
@@ -446,6 +456,7 @@ get_service_default_log() {
     news) log_path="${project_root}/logs/news_service/news_service.log" ;;
     audit) log_path="${project_root}/logs/audit_service/audit_service.log" ;;
     sim) log_path="${project_root}/logs/sim_service/sim_service.log" ;;
+    strategy_studio) log_path="${project_root}/logs/strategy_studio_service/strategy_studio_service.log" ;;
     backtest) log_path="${project_root}/logs/backtest_service/backtest_service.log" ;;
     *) return 1 ;;
   esac
@@ -1323,6 +1334,9 @@ run_service() {
       sim)
         "$PYTHON_BIN" ./scripts/env/generate_sim_env.py --overwrite >/dev/null 2>&1 || true
         ;;
+      strategy_studio)
+        "$PYTHON_BIN" ./scripts/env/generate_strategy_studio_service_env.py --overwrite >/dev/null 2>&1 || true
+        ;;
       backtest)
         "$PYTHON_BIN" ./scripts/env/generate_backtest_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
@@ -1478,7 +1492,7 @@ start_services_in_background() {
 start_selected_services_in_background() {
   for key in "${SERVICE_ORDER[@]}"; do
     case "$key" in
-      api|account|orders|market_data|risk|strategy|audit|sim)
+      api|account|orders|market_data|risk|strategy|audit|sim|strategy_studio)
         if [ "$#" -gt 0 ]; then
           if ! run_service "$key" background "$@"; then
             warn "Failed to start $(get_service_display_name "$key"); continuing startup"
@@ -1503,6 +1517,7 @@ start_main_services_in_background() {
     strategy
     audit
     sim
+    strategy_studio
     orders
     risk
     api
@@ -1530,6 +1545,7 @@ build_service_watchdog_targets() {
   local strategy_port
   local audit_port
   local sim_port
+  local strategy_studio_port
   api_port="$(get_service_port "api")"
   account_port="$(get_service_port "account")"
   orders_port="$(get_service_port "orders")"
@@ -1538,6 +1554,7 @@ build_service_watchdog_targets() {
   strategy_port="$(get_service_port "strategy")"
   audit_port="$(get_service_port "audit")"
   sim_port="$(get_service_port "sim")"
+  strategy_studio_port="$(get_service_port "strategy_studio")"
 
   printf '%s' \
 "api|http://127.0.0.1:${api_port}/healthz|./scripts/run/backend.sh restart api;\
@@ -1547,7 +1564,8 @@ market_data|http://127.0.0.1:${market_data_port}/healthz|./scripts/run/backend.s
 risk|http://127.0.0.1:${risk_port}/healthz|./scripts/run/backend.sh restart risk;\
 strategy|http://127.0.0.1:${strategy_port}/healthz|./scripts/run/backend.sh restart strategy;\
 audit|http://127.0.0.1:${audit_port}/healthz|./scripts/run/backend.sh restart audit;\
-sim|http://127.0.0.1:${sim_port}/healthz|./scripts/run/backend.sh restart sim"
+sim|http://127.0.0.1:${sim_port}/healthz|./scripts/run/backend.sh restart sim;\
+strategy_studio|http://127.0.0.1:${strategy_studio_port}/healthz|./scripts/run/backend.sh restart strategy_studio"
 }
 
 start_strategy_watchdog() {
@@ -1979,6 +1997,9 @@ case "$command" in
   simulation_service)
     command="sim"
     ;;
+  strategy_studio_service|strategy-studio-service)
+    command="strategy_studio"
+    ;;
   backtest_service)
     command="backtest"
     ;;
@@ -2014,7 +2035,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|backtest)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|backtest)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2075,7 +2096,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|backtest)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|backtest)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
@@ -2104,6 +2125,9 @@ case "$command" in
     ;;
   audit-service)
     run_service "audit" foreground "$@"
+    ;;
+  strategy-studio-service|strategy-studio)
+    run_service "strategy_studio" foreground "$@"
     ;;
   sim|simulation|sim-service|simulation-service)
     run_service "sim" foreground "$@"

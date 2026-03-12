@@ -72,6 +72,65 @@ def _get_market_service(request: Request) -> MarketDataService | None:
     return service
 
 
+def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, Any]:
+    contract_support = False
+    option_chain_support = False
+    greeks_snapshot_support = False
+    missing: list[str] = []
+    notes: list[str] = []
+
+    contract_factory = getattr(service, "_contract_factory", None) if service is not None else None
+    if contract_factory is not None and callable(getattr(contract_factory, "build", None)):
+        contract_support = True
+    else:
+        missing.append("contract_factory")
+
+    ib_factory = getattr(service, "_ib_client_factory", None) if service is not None else None
+    ib_client = getattr(service, "_ib_client", None) if service is not None else None
+    candidate = ib_client
+    if candidate is None and callable(ib_factory):
+        try:
+            candidate = ib_factory()
+        except Exception:
+            candidate = None
+
+    if candidate is not None:
+        option_chain_support = any(
+            callable(getattr(candidate, name, None))
+            for name in ("request_option_chain", "get_option_chain", "request_option_parameters")
+        )
+        greeks_snapshot_support = any(
+            callable(getattr(candidate, name, None))
+            for name in ("request_option_snapshot", "request_option_greeks")
+        )
+    if not option_chain_support:
+        missing.append("option_chain_query")
+        notes.append(
+            "当前 IB 包装层尚未提供标准化的期权链查询接口；需要先在 market_data/ib 层补齐 secdef + chain + greeks 查询。"
+        )
+    if not greeks_snapshot_support:
+        missing.append("greeks_snapshot")
+        notes.append(
+            "当前系统没有统一的期权 Greeks 快照接口，gamma/risk-reward 步骤还不能在 market_data 服务中完整落地。"
+        )
+
+    readiness = "ready"
+    if not contract_support:
+        readiness = "blocked"
+    elif missing:
+        readiness = "partial"
+
+    return {
+        "available": contract_support,
+        "contract_support": contract_support,
+        "option_chain_support": option_chain_support,
+        "greeks_snapshot_support": greeks_snapshot_support,
+        "readiness": readiness,
+        "missing_capabilities": missing,
+        "notes": notes,
+    }
+
+
 def _resolve_ib_timeout(market_service: MarketDataService) -> float:
     settings = getattr(market_service, "settings", None)
     timeout = float(getattr(settings, "ib_historical_timeout_seconds", 0.0) or 0.0)
@@ -532,6 +591,78 @@ def _aggregate_fallback_records(
             }
         )
     return result
+
+
+@router.get("/options/capabilities", summary="Report options data readiness for Strategy Studio")
+async def get_options_capabilities(request: Request) -> dict[str, Any]:
+    service = _get_market_service(request)
+    payload = _detect_option_capabilities(service)
+    payload["service_ready"] = service is not None
+    return payload
+
+
+@router.get("/options/chain", summary="Fetch normalized option chain data from IB")
+async def get_option_chain(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="Underlying symbol"),
+    sec_type: str = Query("STK", description="Underlying security type"),
+    exchange: str | None = Query(None, description="Underlying or option exchange"),
+    currency: str | None = Query(None, description="Quote currency"),
+    target_dte_days: int = Query(7, ge=0, le=90, description="Preferred target DTE"),
+    min_dte_days: int = Query(3, ge=0, le=90, description="Minimum accepted DTE"),
+    max_dte_days: int = Query(14, ge=0, le=180, description="Maximum accepted DTE"),
+    strike_count: int = Query(3, ge=1, le=10, description="Strikes to include on each side of ATM"),
+    include_quotes: bool = Query(True, description="Whether to fetch quote and greeks snapshots"),
+    right: str | None = Query(None, description="Optional option side filter: C or P"),
+) -> dict[str, Any]:
+    service = _get_market_service(request)
+    if service is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Market data service unavailable")
+    try:
+        return await service.get_option_chain(
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            target_dte_days=target_dte_days,
+            min_dte_days=min_dte_days,
+            max_dte_days=max_dte_days,
+            strike_count=strike_count,
+            include_quotes=include_quotes,
+            right=right,
+        )
+    except MarketDataServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.get("/options/snapshot", summary="Fetch a single option contract snapshot from IB")
+async def get_option_snapshot(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="Underlying symbol"),
+    expiry: str = Query(..., min_length=6, description="Contract expiry, e.g. 20260320"),
+    strike: float = Query(..., gt=0, description="Contract strike"),
+    right: str = Query(..., min_length=1, description="Contract side: C or P"),
+    exchange: str | None = Query(None, description="Option exchange"),
+    currency: str | None = Query(None, description="Quote currency"),
+    multiplier: str | None = Query(None, description="Contract multiplier"),
+    trading_class: str | None = Query(None, description="IB trading class"),
+) -> dict[str, Any]:
+    service = _get_market_service(request)
+    if service is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Market data service unavailable")
+    try:
+        return await service.get_option_snapshot(
+            symbol=symbol,
+            expiry=expiry,
+            strike=strike,
+            right=right,
+            exchange=exchange,
+            currency=currency,
+            multiplier=multiplier,
+            trading_class=trading_class,
+        )
+    except MarketDataServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 async def _stream_historical_generator(

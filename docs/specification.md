@@ -30,6 +30,7 @@
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
+- Strategy Studio 服务提供 `scripts/env/generate_strategy_studio_service_env.py` 与 `config/strategy_studio_service.env.example`，用于生成独立工作台服务环境；关键变量包括 `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL`、`STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`、`STRATEGY_STUDIO_SIGNAL_CHANNEL` 与 `STRATEGY_STUDIO_WORKSPACE_PATH`。
 - Orders 服务提供 `scripts/env/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 `IB_*` 等变量，部署前应基于模板复制并调整。
 - Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
 - 风险引擎支持通过环境变量调整追踪止损与告警等级：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL`、`RISK_WARNING_EVENT_LEVEL`、`RISK_INFO_EVENT_LEVEL`。
@@ -37,6 +38,7 @@
 - Strategy 服务提供 `scripts/env/generate_strategy_env.py` 脚本与 `config/strategy_service.env.example` 模板，覆盖 `STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL`、`STRATEGY_CORS_ENABLED`、`STRATEGY_CORS_ALLOW_*`、`STRATEGY_REQUEST_ID_HEADER`、`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS`、`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 等字段，并依赖根目录 `.env` 中的共享 `IB_GATEWAY_*` 配置（如存在）供市场数据服务统一复用（详见《Strategy 服务环境生成说明》）。生成脚本使用共享助手合并 `.env.example`、服务模板与运行环境，pytest 中的 `load_strategy_example_defaults()` fixture 复用了同一套默认值，确保本地开发、测试与部署一致。【F:scripts/env/generate_strategy_env.py†L16-L164】【F:tests/strategy/conftest.py†L10-L104】
 - 主程序通过服务发现解析 `risk` 实例并应用默认超时，启动时会自动聚合 Risk 服务 OpenAPI 并在 WebSocket 网关注册 `risk.alert`、`risk.metric` 推送频道。
 - 主程序通过服务发现解析 `strategy` 实例并沿用默认超时，启动时自动聚合策略 OpenAPI 并注册 `strategy.status`、`strategy.metric` 推送频道。
+- 主程序支持通过 `STRATEGY_STUDIO_SERVICE_URL` 与 `STRATEGY_STUDIO_SERVICE_TIMEOUT` 代理 `strategy_studio_service`；当显式地址为空或为本机地址时，可回退到服务发现中的 `strategy-studio` / `strategy_studio` 实例。
 - 主程序通过服务发现解析 `optimizer` 实例并使用默认超时，启动时聚合 `/optimizer` OpenAPI，并在 WebSocket 网关注册 `optimizer.progress`、`optimizer.result` 频道以转发寻优进度与结果（详见《Optimizer 服务主程序聚合与推送对接说明》）。
 - Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/env/generate_account_env.py` 自动生成。
   - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
@@ -81,11 +83,26 @@
 - **Market Data 服务**：管理行情订阅、推送 DOM 深度/逐笔/实时价格至 Redis 通道，并提供历史 K 线查询接口（详见《Market Data 服务订阅与数据处理实现说明》《Market Data 服务本地索引与补数协作实现说明》《Market Data 服务 API 与历史查询实现说明》《Market Data 服务主程序聚合与推送对接说明》《Market Data 服务前端集成与回退策略说明》与《Market Data 服务 IB 配置与环境生成说明》）。
   - `GET /healthz` 的 `status` 字段用于服务间就绪探测，当前仅反映服务本地依赖（如 provider/indexer）是否完成初始化；上游 IB 连接状态以诊断字段返回，不得直接改变 `status` 的就绪语义，避免主程序/Risk/Strategy 客户端将暂时性的上游波动误判为服务整体不可用。
   - `POST /market/subscription/start` 需保持幂等；当相同 `symbol + owner/source + stream` 的订阅已存在时，应优先复用并返回当前订阅状态，不得因重复“开始订阅”请求无条件强制重启已有流。
+  - 新增期权相关接口：
+    - `GET /market/options/capabilities`
+    - `GET /market/options/chain`
+    - `GET /market/options/snapshot`
+  - `GET /market/options/capabilities` 返回 `contract_support / option_chain_support / greeks_snapshot_support / readiness / missing_capabilities[] / notes[]`。
+  - `GET /market/options/chain` 负责基于 IB 的 `secdef opt params + contract qualification + option snapshot` 生成标准化期权链响应；当 IB 会话不可用、快照为空或合约校验失败时，接口直接返回明确错误，由上层页面展示。
+  - `GET /market/options/snapshot` 负责返回单个期权合约的 quote / greeks 快照，用于联调与排错。
 - **Strategy 服务**：运行策略实例，订阅所需行情流、调用风控校验并触发订单执行，维护策略运行状态与接口。策略运行配置需支持：
   - 每日可配置一个或多个生效时间段（`TimeWindow`），默认提供全天 (`00:00:00-23:59:59`) 的时间窗口。
   - `skip_weekends` 默认开启，周末（星期六、星期日）自动视为非交易日；如需周末运行可显式关闭。
   - 运行时可序列化导出时间窗口列表，便于前端展示与远程配置同步。
   - 相关主程序聚合流程详见《Strategy 服务主程序聚合与推送对接说明》，环境变量与模板生成指引参见《Strategy 服务环境生成说明》。
+  - 新增 `strategy_studio_signal` 策略模板，用于消费 `strategy_studio.trade_signals`；相关频道通过 `STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL` 配置，Strategy Studio 输出必须继续经过该策略模板进入风控与订单链路。
+- **Strategy Studio 服务**：负责 AI 策略 setup 的前两段流程，即“选标的”和“生成 setup”，默认端口 `8112`，主程序通过 `/strategy-studio/*` 代理其接口。
+  - Strategy Studio 在 `stage run` 中优先走 `market_data + LLM`；若 `market_data`、历史行情或 LLM 调用失败，则直接返回错误，并继续持久化 `stageRuns / audit / llm log id` 供页面与审计查看。
+  - 输出必须是发往 `strategy_service` 的交易信号，不得直接调用 `orders_service`。
+  - 系统层面的抽象是通用 workflow nodes，而不是“帖子页面”；当前首个策略只是预置了一组节点组合：`screener -> technical -> options -> signal`。
+  - 期权相关能力必须优先由 `market_data` 提供，当前 readiness 接口为 `GET /market/options/capabilities`。
+  - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
+  - 当前服务最小接口集合包括：`GET /strategy-studio/workspace`、`PUT /strategy-studio/workspace`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
 - **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
 - 需要时可扩展其他服务（如通知中心、任务队列），但必须遵循 Redis 消息总线与统一日志规范。
 
@@ -106,6 +123,7 @@
 - 需要支持通知弹窗、日志查看弹窗等交互，保证风险事件、策略消息可及时提醒。
 - 所有实时数据经由 WebSocket 推送，前端需处理断线重连与节流；行情模块已实现 WebSocket→HTTP 轮询回退逻辑（详见《Market Data 服务前端集成与回退策略说明》）。
 - 风险面板和独立页面同样复用 `risk.alert`/`risk.metric` 推送并在断线时回退至 HTTP 轮询，界面会展示当前模式标签，详细设计参见《Risk 服务前端改造与回退策略说明》。
+- 前端新增 `Strategy Studio` 一级入口页 `/strategy-studio`，页面结构为“左侧策略列表 + 右侧详情标签页”，用于 workspace 配置、workflow node CRUD、每步 Prompt 模板选择与结果生成、节点输入输出查看、options readiness 检查、策略草稿生成、绑定上线与测试信号发布；真实执行页面仍保留在现有策略中心。
 
 ## 8. 认证与安全
 - 使用 JWT 机制完成认证，主程序提供登录接口并签发 Token。
@@ -208,6 +226,50 @@
 ### Orders（Phase 2 显式字段）
 - `GET /orders` 支持按 `decision_trace_id`、`sim_run_id`、`exec_plan_id` 过滤。
 - 以上字段在 orders 表中为独立列，不依赖 `raw_payload` 解析。
+
+## 9.2 Strategy Studio（当前实现补充）
+- 新增独立服务 `strategy_studio_service`，应用工厂入口为 `src.strategy_studio_service.application:create_app`，默认端口 `8112`。
+- 启动与部署方式需对齐 Audit Service：
+  - 本地脚本：`./scripts/run/backend.sh restart strategy_studio`
+  - Docker 启动脚本：`docker/start_strategy_studio_service.sh`
+  - Docker Compose 服务名：`strategy-studio-service`
+  - 容器名：`algo-trader-strategy-studio`
+- 服务必须复用现有公共模块：
+  - LLM：`src/llm`
+  - 审计：`src/common/audit.py`、`src/common/audit_middleware.py`
+  - 数据库：`src/database`
+  - Redis：`src/redis_client`
+- 工作台配置优先写入数据库 `config` 表中的 `strategy_studio.workspace`，文件 `data/strategy_studio/workspace.json` 仅作为 fallback。
+- Strategy Studio 持久化对象不是单一 workspace，而是 `workspaces[] + selectedWorkspaceId`；页面需要支持多策略切换、创建、删除与选择。
+- 当前首个 workflow 的阶段拆分为：
+  - `screener`：异常期权活跃度 + 近 1 月价格变化
+  - `technical`：1m/1h/1d/1w K 线与技术面 thesis
+  - `options`：近端期权链 / Greeks / gamma / risk-reward
+  - `signal`：发布到 `strategy_studio.trade_signals`
+- `screener` 与 `options` 阶段应优先调用 `market_data` 的真实期权接口；当 IB 原生缺少完全等价字段时，允许使用基于期权链 snapshot 的派生指标，但必须在结果或 notes 中显式说明该字段为代理值。
+- 阶段执行必须分为：
+  - `data collection / indicator calculation`
+  - `llm analysis`
+  - `stageRuns persistence + audit event`
+- 工作台配置中需持久化 `workflowNodes[]`，每个节点至少包含：
+  - `nodeId`
+  - `stageId`
+  - `title`
+  - `enabled`
+  - `promptTemplateId`
+  - `config`
+- 每个 workspace 还需持久化：
+  - `binding`
+  - `stageRuns`
+- `binding` 用于记录绑定到 `strategy_service` 的执行策略与是否已上线。
+- `stageRuns` 用于记录每一步最近一次 `dataContext`、输出、`logId`、`auditEventId`、错误信息和耗时。
+- 前端允许通过 CRUD 与排序组合这些节点，以支持不同策略 setup workflow 的复用。
+- 当前默认周期约束为：
+  - `primary_interval=1d`
+  - `execution_interval=1h`
+  - `holding_period_days=5`
+  - `target_dte_days=7`
+- 若 LLM 改动上述周期，输出中必须显式说明原因，且审计链路应记录该决策。
 
 ## 10. PnL Calendar 验收口径
 以下验收点用于 PnL Calendar 页面与 Trade Log 模块的交付验收，验收时需注明使用的环境、策略 ID、日期区间与用户/账户身份，确保可复现。

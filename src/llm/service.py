@@ -747,6 +747,92 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             enabled=True,
             updated_at=now,
         ),
+        LlmPromptTemplate(
+            id="strategy-studio-screener-default",
+            module="strategy_studio_screener",
+            name="Strategy Studio 选标",
+            description="基于结构化 market / option flow 数据输出候选标的",
+            template=(
+                "你是 Strategy Studio 的选标节点分析助手。请严格输出 JSON，不要输出额外解释。\n"
+                "工作台配置: {{workspace}}\n"
+                "候选股票池: {{watchlist_symbols}}\n"
+                "工作流步骤摘要: {{workflow_summary}}\n"
+                "当前节点配置: {{node_config}}\n"
+                "前序结果: {{previous_stage_results}}\n"
+                "本节点准备好的结构化数据: {{data_context}}\n"
+                "只能基于给定数据分析，不得杜撰缺失的期权流量字段；缺失时请保留 null 并在 summary 中说明。\n"
+                "请根据当前节点配置输出候选标的与筛选理由。\n"
+                "输出 JSON 结构: {\"candidates\":[{\"symbol\":\"\",\"score\":0,\"rationale\":\"\",\"timeframe\":\"1d\"}],\"summary\":\"\"}"
+            ),
+            output_schema_hint="Screener candidates JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-studio-technical-default",
+            module="strategy_studio_technical",
+            name="Strategy Studio 技术面",
+            description="基于结构化技术指标数据生成排序和 thesis",
+            template=(
+                "你是 Strategy Studio 的技术分析节点助手。请严格输出 JSON。\n"
+                "工作台配置: {{workspace}}\n"
+                "symbol: {{symbol}}\n"
+                "当前节点配置: {{node_config}}\n"
+                "前序结果: {{previous_stage_results}}\n"
+                "本节点准备好的结构化数据: {{data_context}}\n"
+                "主分析周期: {{analysis_interval}}\n"
+                "执行周期: {{execution_interval}}\n"
+                "持仓天数: {{holding_period_days}}\n"
+                "请基于给定技术指标输出技术评分、排序结果、thesis、关键价位与失效条件。\n"
+                "输出 JSON 结构: {\"ranked_candidates\":[{\"symbol\":\"\",\"score\":0,\"thesis\":\"\"}],\"analysis_interval\":\"\",\"execution_interval\":\"\",\"invalidations\":[\"\"],\"levels\":{\"entry\":0}}"
+            ),
+            output_schema_hint="Technical thesis JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-studio-options-default",
+            module="strategy_studio_options",
+            name="Strategy Studio 定价",
+            description="基于结构化期权与标的数据输出定价结果",
+            template=(
+                "你是 Strategy Studio 的定价节点助手。请严格输出 JSON。\n"
+                "工作台配置: {{workspace}}\n"
+                "symbol: {{symbol}}\n"
+                "当前节点配置: {{node_config}}\n"
+                "前序结果: {{previous_stage_results}}\n"
+                "本节点准备好的结构化数据: {{data_context}}\n"
+                "目标 DTE: {{target_dte_days}}\n"
+                "持仓天数: {{holding_period_days}}\n"
+                "分析周期: {{analysis_interval}}\n"
+                "执行周期: {{execution_interval}}\n"
+                "如果期权链或 Greeks 缺失，必须在 timeframe_alignment 或 rationale 中明确写出受阻原因，不得编造缺失数据。\n"
+                "请结合期权链、Gamma 与 risk/reward 输出定价结果，并检查周期一致性。\n"
+                "输出 JSON 结构: {\"opportunities\":[{\"symbol\":\"\",\"contract\":\"\",\"score\":0,\"entry_price\":0,\"take_profit\":0,\"stop_loss\":0,\"rationale\":\"\"}],\"selected\":{\"symbol\":\"\",\"entry_price\":0,\"take_profit\":0,\"stop_loss\":0,\"rationale\":\"\"},\"timeframe_alignment\":\"\"}"
+            ),
+            output_schema_hint="Pricing JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-studio-signal-default",
+            module="strategy_studio_signal",
+            name="Strategy Studio 交易信号",
+            description="根据结构化 setup 数据生成标准化交易信号",
+            template=(
+                "你是 Strategy Studio 的交易信号节点助手。请严格输出 JSON。\n"
+                "工作台配置: {{workspace}}\n"
+                "symbol: {{symbol}}\n"
+                "当前节点配置: {{node_config}}\n"
+                "前序结果: {{previous_stage_results}}\n"
+                "本节点准备好的结构化数据: {{data_context}}\n"
+                "请输出标准化交易信号，包括方向、买入价、止盈价、止损价、数量建议与理由。\n"
+                "输出 JSON 结构: {\"symbol\":\"\",\"action\":\"BUY\",\"entry_price\":0,\"take_profit\":0,\"stop_loss\":0,\"quantity\":1,\"reason\":\"\"}"
+            ),
+            output_schema_hint="Trade signal JSON",
+            enabled=True,
+            updated_at=now,
+        ),
     ]
 
 

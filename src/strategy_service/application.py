@@ -1586,10 +1586,16 @@ def create_app(
                     predictive_runner.handle_activation_event,
                 )
 
-        async def _dispatch_trade_signal(message: Mapping[str, object]) -> None:
+        async def _dispatch_trade_signal(
+            message: Mapping[str, object],
+            *,
+            strategy_type: str,
+            signal_source: str,
+        ) -> None:
             payload = dict(message)
             payload.setdefault("type", "news_signal")
             payload.setdefault("stream", "news_signal")
+            payload.setdefault("signal_source", signal_source)
 
             targets: list[str] = []
             explicit_names = [
@@ -1610,12 +1616,12 @@ def create_app(
 
             if not targets:
                 for strategy in resources.manager.iter_strategies():
-                    if getattr(strategy, "strategy_type", None) == "news_llm_trade":
+                    if getattr(strategy, "strategy_type", None) == strategy_type:
                         targets.append(strategy.name)
 
             if not targets:
                 LOGGER.warning(
-                    "Received news trade signal without target strategy: %s",
+                    "Received trade signal without target strategy: %s",
                     payload,
                 )
                 return
@@ -1628,12 +1634,18 @@ def create_app(
                 return_exceptions=True,
             )
 
-        async def _start_trade_signal_listener(channel: str) -> None:
+        async def _start_trade_signal_listener(
+            channel: str,
+            *,
+            strategy_type: str,
+            signal_source: str,
+            task_name: str,
+        ) -> None:
             try:
                 listener = await pubsub_channel.listen(channel)
             except Exception:  # pragma: no cover - defensive bridge
                 LOGGER.exception(
-                    "Failed to subscribe to news trade signal channel %s", channel
+                    "Failed to subscribe to trade signal channel %s", channel
                 )
                 return
             predictive_listeners.append(listener)
@@ -1643,12 +1655,16 @@ def create_app(
                     async for message in listener:
                         if not isinstance(message, Mapping):
                             continue
-                        await _dispatch_trade_signal(message)
+                        await _dispatch_trade_signal(
+                            message,
+                            strategy_type=strategy_type,
+                            signal_source=signal_source,
+                        )
                 except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
                     raise
                 except Exception:  # pragma: no cover - defensive bridge
                     LOGGER.exception(
-                        "News trade signal listener for channel %s failed", channel
+                        "Trade signal listener for channel %s failed", channel
                     )
                 finally:
                     close = getattr(listener, "aclose", None)
@@ -1663,7 +1679,7 @@ def create_app(
 
             task = asyncio.create_task(
                 _consume(),
-                name="news-trade-signal-listener",
+                name=task_name,
             )
             background_tasks.append(task)
 
@@ -1672,7 +1688,22 @@ def create_app(
                 getattr(settings, "news_trade_signal_channel", None)
             )
             if trade_signal_channel:
-                await _start_trade_signal_listener(trade_signal_channel)
+                await _start_trade_signal_listener(
+                    trade_signal_channel,
+                    strategy_type="news_llm_trade",
+                    signal_source="news_service",
+                    task_name="news-trade-signal-listener",
+                )
+            strategy_studio_signal_channel = _resolve_redis_channel(
+                getattr(settings, "strategy_studio_signal_channel", None)
+            )
+            if strategy_studio_signal_channel:
+                await _start_trade_signal_listener(
+                    strategy_studio_signal_channel,
+                    strategy_type="strategy_studio_signal",
+                    signal_source="strategy_studio",
+                    task_name="strategy-studio-signal-listener",
+                )
 
         async def _synchronize_strategies_with_schedule() -> None:
             interval_cfg = getattr(
