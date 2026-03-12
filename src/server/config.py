@@ -244,6 +244,8 @@ class AppSettings:
                     docs.append(
                         ServiceDocConfig(name="strategy-studio", openapi_url=openapi_url)
                     )
+        websocket_channels.add("strategy_studio.job")
+        channel_mappings.setdefault("strategy_studio.job", "strategy_studio.job")
 
         websocket_channels.add("services.status")
         channel_mappings.setdefault("services.status", "services.status")

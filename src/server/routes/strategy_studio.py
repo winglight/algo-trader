@@ -130,9 +130,12 @@ async def _proxy_request(request: Request, path: str) -> Response:
                 headers=headers or None,
             )
     except httpx.RequestError as exc:
+        detail = str(exc).strip()
+        if not detail:
+            detail = f"Strategy Studio service request failed via {base_url}{upstream_path}"
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Strategy Studio service request failed",
+            detail=detail,
         ) from exc
 
     content_type = response.headers.get("content-type")
