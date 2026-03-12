@@ -143,8 +143,10 @@ class AppSettings:
                     docs.append(ServiceDocConfig(name="account", openapi_url=openapi_url))
         websocket_channels.add("account.snapshots")
         websocket_channels.add("account.positions")
+        websocket_channels.add("account.position_pricing")
         channel_mappings.setdefault("account.snapshots", "account.snapshot")
         channel_mappings.setdefault("account.positions", "positions.update")
+        channel_mappings.setdefault("account.position_pricing", "positions.pricing")
 
         if self.orders_service_url:
             base_url = self.orders_service_url.rstrip("/")

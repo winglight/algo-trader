@@ -110,6 +110,7 @@ def _build_registration_metadata(settings: AccountServiceSettings) -> dict[str, 
         channels={
             "account": settings.redis_account_channel,
             "positions": settings.redis_positions_channel,
+            "position_pricing": settings.redis_position_prices_channel,
         },
     )
     config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)

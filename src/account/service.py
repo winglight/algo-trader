@@ -485,6 +485,9 @@ class AccountDataService:
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
         self._positions_channel = f"{prefix}{settings.redis_positions_channel}"
+        self._position_prices_channel = (
+            f"{prefix}{settings.redis_position_prices_channel}"
+        )
         ticker_prefix = (
             settings.market_data_channel_prefix
             if settings.market_data_channel_prefix is not None
@@ -1246,8 +1249,43 @@ class AccountDataService:
             "account": account.account,
             "updated_at": account.updated_at.isoformat(),
             "positions": [position.to_dict() for position in positions],
+            "count": len(positions),
         }
         await self._publish_with_timeout(self._positions_channel, positions_payload)
+
+    async def _publish_position_prices(
+        self,
+        account: AccountSnapshot,
+        positions: Sequence[PositionSnapshot],
+    ) -> None:
+        if self._pubsub is None:
+            return
+        prices: list[dict[str, Any]] = []
+        seen_symbols: set[str] = set()
+        for position in positions:
+            symbol = (
+                position.symbol.strip().upper()
+                if isinstance(position.symbol, str)
+                else ""
+            )
+            if not symbol or symbol in seen_symbols:
+                continue
+            seen_symbols.add(symbol)
+            prices.append(
+                {
+                    "symbol": symbol,
+                    "market_price": position.market_price,
+                    "mark_price": position.mark_price,
+                    "unrealized_pnl": position.unrealized_pnl,
+                }
+            )
+        payload = {
+            "account": account.account,
+            "updated_at": _now().isoformat(),
+            "prices": prices,
+            "count": len(prices),
+        }
+        await self._publish_with_timeout(self._position_prices_channel, payload)
 
     async def _publish_with_timeout(
         self, channel: str, payload: Mapping[str, Any]
@@ -1631,20 +1669,7 @@ class AccountDataService:
             account, positions = await self._cache.get()
             if account is None:
                 return
-
-            unrealized_total = 0.0
-            has_unrealized = False
-            for snapshot in positions:
-                if snapshot.unrealized_pnl is None:
-                    continue
-                unrealized_total += float(snapshot.unrealized_pnl)
-                has_unrealized = True
-
-            account.updated_at = _now()
-            if has_unrealized:
-                account.metrics["UnrealizedPnL"] = unrealized_total
-
-            await self._publish(account, positions)
+            await self._publish_position_prices(account, positions)
             self._last_ticker_publish_at = time.monotonic()
 
     def _extract_tick_price(

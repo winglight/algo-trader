@@ -2733,60 +2733,63 @@ class RiskService:
         guard_key = self._close_order_guard_key(symbol, position.account)
         guard = self._close_order_guards.get(guard_key)
         now = datetime.now(timezone.utc)
-        if (
-            guard is not None
-            and abs(current_position - guard.observed_position) <= epsilon
-            and guard.side == expected_side
-        ):
+        if guard is not None and guard.side == expected_side:
             guard_age_seconds = (now - guard.submitted_at).total_seconds()
             if guard_age_seconds <= self._exit_order_guard_stale_seconds:
-                reason = self._close_guard_block_reason(guard_age_seconds)
-                stats = self._stats_for_symbol(symbol)
-                stats.blocked_orders += 1
-                stats.intercepted_orders += 1
-                self._append_exit_log(
-                    symbol=symbol,
-                    event="exit.order.blocked",
-                    level="WARN",
-                    details={
-                        "rule_id": pending.event.rule_id,
-                        "reason": reason,
-                        "current_position": current_position,
-                        "expected_side": expected_side.value,
-                        "guard_age_seconds": guard_age_seconds,
-                        "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
-                    },
-                )
-                LOGGER.warning(
-                    "Skipping duplicate risk close for %s; position has not changed since last close submission",
+                inflight_quantity = max(float(guard.submitted_quantity or 0.0), 0.0)
+                effective_remaining = max(abs(current_position) - inflight_quantity, 0.0)
+                if effective_remaining <= epsilon:
+                    reason = self._close_guard_block_reason(guard_age_seconds)
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="exit.order.blocked",
+                        level="WARN",
+                        details={
+                            "rule_id": pending.event.rule_id,
+                            "reason": reason,
+                            "current_position": current_position,
+                            "expected_side": expected_side.value,
+                            "guard_age_seconds": guard_age_seconds,
+                            "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                            "inflight_quantity": inflight_quantity,
+                        },
+                    )
+                    LOGGER.warning(
+                        "Skipping duplicate risk close for %s; in-flight close quantity already covers current exposure",
+                        symbol,
+                        extra={
+                            "event": "risk.close.blocked",
+                            "rule_id": pending.event.rule_id,
+                            "symbol": symbol,
+                            "reason": reason,
+                            "current_position": current_position,
+                            "expected_side": expected_side.value,
+                            "guard_age_seconds": guard_age_seconds,
+                            "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                            "inflight_quantity": inflight_quantity,
+                        },
+                    )
+                    return False, reason, position.account
+                close_quantity = effective_remaining
+            self._clear_close_order_guard(symbol=symbol, account=position.account)
+            if guard_age_seconds > self._exit_order_guard_stale_seconds:
+                LOGGER.error(
+                    "Releasing stale close guard for %s after %ss; allowing a retry",
                     symbol,
+                    round(guard_age_seconds, 3),
                     extra={
-                        "event": "risk.close.blocked",
+                        "event": "risk.close.guard_released",
                         "rule_id": pending.event.rule_id,
                         "symbol": symbol,
-                        "reason": reason,
                         "current_position": current_position,
                         "expected_side": expected_side.value,
                         "guard_age_seconds": guard_age_seconds,
                         "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
                     },
                 )
-                return False, reason, position.account
-            self._clear_close_order_guard(symbol=symbol, account=position.account)
-            LOGGER.error(
-                "Releasing stale close guard for %s after %ss with unchanged position; allowing a retry",
-                symbol,
-                round(guard_age_seconds, 3),
-                extra={
-                    "event": "risk.close.guard_released",
-                    "rule_id": pending.event.rule_id,
-                    "symbol": symbol,
-                    "current_position": current_position,
-                    "expected_side": expected_side.value,
-                    "guard_age_seconds": guard_age_seconds,
-                    "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
-                },
-            )
         elif guard is not None:
             self._clear_close_order_guard(symbol=symbol, account=position.account)
 
@@ -2810,6 +2813,11 @@ class RiskService:
             observed_position=current_position,
             side=expected_side,
             submitted_at=now,
+            submitted_quantity=close_quantity + (
+                max(float(guard.submitted_quantity or 0.0), 0.0)
+                if guard is not None and guard.side == expected_side
+                else 0.0
+            ),
             account=position.account,
         )
         return True, None, position.account
@@ -4187,4 +4195,5 @@ class _CloseOrderGuard:
     observed_position: float
     side: OrderSide
     submitted_at: datetime
+    submitted_quantity: float = 0.0
     account: str | None = None
