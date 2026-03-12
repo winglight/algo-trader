@@ -1967,7 +1967,7 @@ class MarketDataServiceClient:
         cleaned = normalized.rstrip("/") + "/"
         return cleaned
 
-    async def _maybe_refresh_base_url(self) -> None:
+    async def _maybe_refresh_base_url(self, *, force: bool = False) -> None:
         resolver = self._base_url_resolver
         if resolver is None:
             return
@@ -1976,7 +1976,7 @@ class MarketDataServiceClient:
             if resolver is None:
                 return
             try:
-                resolved = await resolver()
+                resolved = await self._resolve_base_url(resolver, force=force)
             except Exception:
                 LOGGER.exception("Market data base URL resolver failed")
                 return
@@ -1985,6 +1985,33 @@ class MarketDataServiceClient:
                 changed = self.set_base_url(normalized)
                 if changed:
                     LOGGER.info("Market data client base URL updated to %s", normalized)
+
+    async def _resolve_base_url(
+        self,
+        resolver: Callable[[], Awaitable[str | None]],
+        *,
+        force: bool = False,
+    ) -> str | None:
+        if force:
+            owner = getattr(resolver, "__self__", None)
+            refresh = getattr(owner, "refresh", None) if owner is not None else None
+            if callable(refresh):
+                try:
+                    refreshed = await refresh(force=True)
+                except TypeError:
+                    refreshed = await refresh()
+                if isinstance(refreshed, str):
+                    return refreshed
+                if refreshed is not None:
+                    return str(refreshed)
+                current = getattr(owner, "current", None)
+                if callable(current):
+                    existing = current()
+                    if isinstance(existing, str):
+                        return existing
+                    if existing is not None:
+                        return str(existing)
+        return await resolver()
 
     def _normalize_snapshot_payload(
         self,
@@ -2608,7 +2635,7 @@ class MarketDataServiceClient:
                 return text
             return exc.__class__.__name__
 
-        await self._maybe_refresh_base_url()
+        await self._maybe_refresh_base_url(force=False)
         await self._wait_until_ready()
         client = await self._ensure_client()
         request_headers = self._build_request_headers()
@@ -2627,7 +2654,7 @@ class MarketDataServiceClient:
             text = str(exc)
             try:
                 await self.aclose()
-                await self._maybe_refresh_base_url()
+                await self._maybe_refresh_base_url(force=True)
             except Exception:
                 pass
             if "Event loop is closed" in text:
@@ -2768,7 +2795,7 @@ class MarketDataServiceClient:
         deadline = now + self._readiness_max_wait
         attempt = 0
         while True:
-            await self._maybe_refresh_base_url()
+            await self._maybe_refresh_base_url(force=True)
             if await self._probe_ready():
                 self._ready_until = time_module.monotonic() + self._readiness_cache_ttl
                 return
