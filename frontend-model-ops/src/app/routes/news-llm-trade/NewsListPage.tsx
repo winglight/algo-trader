@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import PageHeader from './PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
-import { fetchNews, triggerNewsSourceRefresh, type NewsArticle } from '@services/newsService';
+import {
+  fetchNews,
+  scoreNewsSentiment,
+  triggerNewsSourceRefresh,
+  type NewsArticle
+} from '@services/newsService';
 import { fetchNewsLlmConfig } from '@services/newsLlmTrade';
 
 const formatTimestamp = (value?: string | null): string => {
@@ -27,6 +32,7 @@ function NewsLlmTradeNewsListPage() {
   const [news, setNews] = useState<NewsArticle[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [scoring, setScoring] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [availableSymbols, setAvailableSymbols] = useState<string[]>([]);
 
@@ -39,13 +45,10 @@ function NewsLlmTradeNewsListPage() {
         .filter((entry) => entry.length > 0);
       const unique = Array.from(new Set(options));
       setAvailableSymbols(unique);
-      if (unique.length > 0 && !symbol.trim()) {
-        setSymbol(unique[0]);
-      }
     } catch (_error) {
       setAvailableSymbols([]);
     }
-  }, [symbol]);
+  }, []);
 
   const loadNews = useCallback(async (refreshSources = false) => {
     setLoading(true);
@@ -105,7 +108,29 @@ function NewsLlmTradeNewsListPage() {
             onClick: () => {
               void loadNews(true);
             },
-            disabled: loading
+            disabled: loading || scoring
+          },
+          {
+            label: scoring ? 'AI评分中…' : '提交AI评分',
+            variant: 'outline',
+            onClick: () => {
+              void (async () => {
+                setScoring(true);
+                setError(null);
+                try {
+                  await scoreNewsSentiment({
+                    symbol: symbol.trim() || undefined,
+                    limit: Math.max(page * pageSize, 20)
+                  });
+                  await loadNews(false);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : '提交新闻 AI 评分失败');
+                } finally {
+                  setScoring(false);
+                }
+              })();
+            },
+            disabled: loading || scoring
           }
         ]}
       />

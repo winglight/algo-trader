@@ -25,6 +25,12 @@ export interface NewsQueryResult {
   total: number;
 }
 
+export interface NewsSentimentScoreResult {
+  total: number;
+  scored: number;
+  skipped: number;
+}
+
 export interface NewsSourceTestPayload {
   source_id: string;
   params?: Record<string, unknown>;
@@ -151,4 +157,21 @@ export const triggerNewsSourceRefresh = async (options: {
     }
     await testNewsSource(payload);
   }
+};
+
+export const scoreNewsSentiment = async (options: {
+  symbol?: string;
+  limit?: number;
+} = {}): Promise<NewsSentimentScoreResult> => {
+  const payload: Record<string, unknown> = {
+    limit:
+      typeof options.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.max(1, Math.min(200, options.limit))
+        : 20
+  };
+  const symbol = typeof options.symbol === 'string' ? options.symbol.trim().toUpperCase() : '';
+  if (symbol) {
+    payload.symbol = symbol;
+  }
+  return newsClient.post<NewsSentimentScoreResult>('news/sentiment/score', payload);
 };
