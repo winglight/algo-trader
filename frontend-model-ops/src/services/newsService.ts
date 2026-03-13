@@ -33,6 +33,21 @@ export interface NewsSentimentScoreResult {
   skipped: number;
 }
 
+export interface NewsJobStatus {
+  jobId: string;
+  jobType: string;
+  status: string;
+  symbol?: string;
+  limit: number;
+  progress: number;
+  processed: number;
+  total: number;
+  message?: string | null;
+  result: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface NewsSourceTestPayload {
   source_id: string;
   params?: Record<string, unknown>;
@@ -104,6 +119,31 @@ const normalizeSymbols = (symbols: string[] | undefined): string[] => {
   return symbols
     .map((item) => item.trim().toUpperCase())
     .filter((item) => item.length > 0);
+};
+
+const mapNewsJob = (payload: Record<string, unknown>): NewsJobStatus | null => {
+  const jobId = typeof payload.job_id === 'string' ? payload.job_id : null;
+  const jobType = typeof payload.job_type === 'string' ? payload.job_type : null;
+  if (!jobId || !jobType) {
+    return null;
+  }
+  return {
+    jobId,
+    jobType,
+    status: typeof payload.status === 'string' ? payload.status : 'running',
+    symbol: typeof payload.symbol === 'string' ? payload.symbol : undefined,
+    limit: typeof payload.limit === 'number' ? payload.limit : 20,
+    progress: typeof payload.progress === 'number' ? payload.progress : 0,
+    processed: typeof payload.processed === 'number' ? payload.processed : 0,
+    total: typeof payload.total === 'number' ? payload.total : 0,
+    message: typeof payload.message === 'string' ? payload.message : null,
+    result:
+      payload.result && typeof payload.result === 'object'
+        ? ({ ...(payload.result as Record<string, unknown>) } as Record<string, unknown>)
+        : {},
+    createdAt: typeof payload.created_at === 'string' ? payload.created_at : new Date().toISOString(),
+    updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : new Date().toISOString()
+  };
 };
 
 export const fetchNews = async (filters: NewsQueryFilters): Promise<NewsQueryResult> => {
@@ -186,4 +226,23 @@ export const scoreNewsSentiment = async (options: {
     payload.symbol = symbol;
   }
   return newsClient.post<NewsSentimentScoreResult>('news/sentiment/score', payload);
+};
+
+export const listRecentNewsJobs = async (limit = 20): Promise<NewsJobStatus[]> => {
+  const response = await newsClient.get<{ items?: unknown }>('news/jobs', {
+    query: {
+      limit: Math.max(1, Math.min(50, limit))
+    }
+  });
+  const rawItems = Array.isArray(response.items) ? response.items : [];
+  const jobs: NewsJobStatus[] = [];
+  for (const item of rawItems) {
+    if (item && typeof item === 'object') {
+      const mapped = mapNewsJob(item as Record<string, unknown>);
+      if (mapped) {
+        jobs.push(mapped);
+      }
+    }
+  }
+  return jobs;
 };

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import csv
+import json
+from io import StringIO
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -163,6 +166,8 @@ async def test_prompt(
     request: NewsLlmPromptTestRequest,
     store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
+    llm_service: LlmService = LlmServiceDependency,
+    llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     repository=RepositoryDependency,
 ) -> NewsLlmPromptTestResult:
@@ -181,13 +186,14 @@ async def test_prompt(
             detail="Prompt template not found",
         )
 
-    symbol = None
-    for entry in config.symbols:
-        if entry.enabled and entry.symbol:
-            symbol = entry.symbol.upper()
-            break
+    symbol = (request.symbol or "").strip().upper() or None
+    if symbol is None:
+        for entry in config.symbols:
+            if entry.enabled and entry.symbol:
+                symbol = entry.symbol.upper()
+                break
 
-    news_items = repository.list_news(symbol=symbol, limit=10)
+    news_items = repository.list_news(symbol=symbol, limit=request.max_news_items)
     payload = await builder.build_payload(
         template=prompt,
         symbol=symbol,
@@ -196,10 +202,43 @@ async def test_prompt(
         position_data=config.position_data,
         sample=request.sample,
     )
-
-    message = "Prompt payload assembled."
-    response_snippet = payload.prompt[:500] if payload.prompt else None
-    return NewsLlmPromptTestResult(ok=True, message=message, response_snippet=response_snippet)
+    attachments = _build_preview_attachments(payload.context)
+    if not request.run_llm:
+        rendered = payload.prompt or ""
+        snippet = rendered[:2000] if rendered else None
+        return NewsLlmPromptTestResult(
+            ok=True,
+            message="Prompt payload assembled.",
+            response_snippet=snippet,
+            rendered_prompt=rendered,
+            payload_context=payload.context,
+            attachments=attachments,
+            llm_response=None,
+            llm_log_id=None,
+        )
+    if not llm_config_store.get_config().url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="LLM URL is not configured",
+        )
+    result = await llm_service.run(
+        module=NEWS_LLM_MODULE,
+        variables=payload.context,
+        template_id=prompt.id,
+    )
+    response_payload = result.json_payload if result.json_payload is not None else result.text
+    response_text = _stringify_payload(response_payload)
+    snippet = response_text[:2000] if response_text else None
+    return NewsLlmPromptTestResult(
+        ok=result.ok,
+        message="LLM test executed.",
+        response_snippet=snippet,
+        rendered_prompt=payload.prompt,
+        payload_context=payload.context,
+        attachments=attachments,
+        llm_response=response_payload,
+        llm_log_id=result.log_id,
+    )
 
 
 @router.get("/signals", response_model=NewsLlmTradeSignalsResponse)
@@ -438,6 +477,52 @@ def _to_news_prompt_template(template: LlmPromptTemplate) -> NewsLlmPromptTempla
         template=template.template,
         updated_at=template.updated_at,
     )
+
+
+def _build_preview_attachments(context: dict[str, object]) -> dict[str, str]:
+    attachments: dict[str, str] = {}
+    news = context.get("news")
+    if isinstance(news, list):
+        news_rows = [entry for entry in news if isinstance(entry, dict)]
+        if news_rows:
+            attachments["news.csv"] = _to_csv(
+                news_rows,
+                ["id", "title", "summary", "source", "symbols", "sentiment", "published_at"],
+            )
+    market_data = context.get("market_data")
+    if isinstance(market_data, dict):
+        attachments["market_data.csv"] = _to_csv([market_data], sorted(market_data.keys()))
+    position_data = context.get("position_data")
+    if position_data is not None:
+        attachments["positions.json"] = _stringify_payload(position_data)
+    return attachments
+
+
+def _to_csv(rows: list[dict[str, object]], fieldnames: list[str]) -> str:
+    output = StringIO()
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        record: dict[str, str] = {}
+        for field in fieldnames:
+            value = row.get(field)
+            if isinstance(value, list):
+                record[field] = ",".join(str(item) for item in value)
+            elif value is None:
+                record[field] = ""
+            else:
+                record[field] = str(value)
+        writer.writerow(record)
+    return output.getvalue()
+
+
+def _stringify_payload(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False, indent=2)
+    except TypeError:
+        return str(value)
 
 
 def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> None:

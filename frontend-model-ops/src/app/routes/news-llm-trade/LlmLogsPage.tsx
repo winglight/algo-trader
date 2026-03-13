@@ -2,7 +2,14 @@ import { type ChangeEvent, useCallback, useEffect, useMemo, useState } from 'rea
 import PageHeader from './PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
-import { fetchNewsLlmLogs, type NewsLlmLogEntry } from '@services/newsLlmTrade';
+import NewsLlmTradeNav from './NewsLlmTradeNav';
+import {
+  fetchNewsLlmLogs,
+  fetchNewsLlmSignals,
+  type NewsLlmLogEntry,
+  type NewsLlmSignalEntry
+} from '@services/newsLlmTrade';
+import { listRecentNewsJobs, type NewsJobStatus } from '@services/newsService';
 
 const formatTimestamp = (value?: string | null): string => {
   if (!value) {
@@ -52,6 +59,8 @@ function NewsLlmTradeLogsPage() {
   const [pageSize, setPageSize] = useState(20);
   const [logs, setLogs] = useState<NewsLlmLogEntry[]>([]);
   const [total, setTotal] = useState(0);
+  const [jobs, setJobs] = useState<NewsJobStatus[]>([]);
+  const [signals, setSignals] = useState<NewsLlmSignalEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,9 +84,26 @@ function NewsLlmTradeLogsPage() {
     }
   }, [status, start, end, page, pageSize]);
 
+  const loadRuntime = useCallback(async () => {
+    try {
+      const [jobItems, signalItems] = await Promise.all([
+        listRecentNewsJobs(20),
+        fetchNewsLlmSignals({ page: 1, pageSize: 20 })
+      ]);
+      setJobs(jobItems);
+      setSignals(signalItems.items);
+    } catch (_error) {
+      return;
+    }
+  }, []);
+
   useEffect(() => {
     void loadLogs();
   }, [loadLogs]);
+
+  useEffect(() => {
+    void loadRuntime();
+  }, [loadRuntime]);
 
   const totalPages = useMemo(() => {
     if (pageSize <= 0) {
@@ -126,12 +152,86 @@ function NewsLlmTradeLogsPage() {
           {
             label: loading ? '刷新中…' : '刷新日志',
             variant: 'outline',
-            onClick: loadLogs,
+            onClick: () => {
+              void loadLogs();
+              void loadRuntime();
+            },
             disabled: loading
           }
         ]}
       />
       <div className={styles.pageContent}>
+        <NewsLlmTradeNav />
+        <section className={styles.panel}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <h2 className={styles.sectionTitle}>任务与下游处理状态</h2>
+              <div className={styles.sectionHint}>统一查看定时任务、测试任务、信号执行状态。</div>
+            </div>
+          </div>
+          <div className={styles.tableWrapper}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>任务时间</th>
+                  <th>类型</th>
+                  <th>进度</th>
+                  <th>状态</th>
+                  <th>结果摘要</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobs.length === 0 ? (
+                  <tr>
+                    <td className={styles.emptyCell} colSpan={5}>
+                      暂无任务记录。
+                    </td>
+                  </tr>
+                ) : null}
+                {jobs.map((job) => (
+                  <tr key={job.jobId}>
+                    <td>{formatTimestamp(job.updatedAt)}</td>
+                    <td>{job.jobType}</td>
+                    <td>{`${Math.round((job.progress ?? 0) * 100)}% (${job.processed}/${job.total})`}</td>
+                    <td>{job.status}</td>
+                    <td>{job.message ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className={styles.tableWrapper}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>信号时间</th>
+                  <th>Symbol</th>
+                  <th>评分/置信度</th>
+                  <th>执行状态</th>
+                  <th>下游结果</th>
+                </tr>
+              </thead>
+              <tbody>
+                {signals.length === 0 ? (
+                  <tr>
+                    <td className={styles.emptyCell} colSpan={5}>
+                      暂无交易信号记录。
+                    </td>
+                  </tr>
+                ) : null}
+                {signals.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{formatTimestamp(entry.createdAt)}</td>
+                    <td>{entry.symbol}</td>
+                    <td>{`${entry.rating.toFixed(2)} / ${entry.confidence.toFixed(2)}`}</td>
+                    <td>{entry.executionStatus ?? entry.status}</td>
+                    <td>{entry.executionMessage ?? entry.orderId ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
         <section className={styles.panel}>
           <div className={styles.sectionHeader}>
             <div>
@@ -231,6 +331,7 @@ function NewsLlmTradeLogsPage() {
                     <td>
                       <div>{entry.promptId ?? '—'}</div>
                       {entry.symbol ? <div className={styles.inlineTag}>Symbol: {entry.symbol}</div> : null}
+                      {entry.requestId ? <div className={styles.inlineTag}>RequestId: {entry.requestId}</div> : null}
                     </td>
                     <td>
                       {entry.request ? <pre className={styles.codeBlock}>{entry.request}</pre> : null}
