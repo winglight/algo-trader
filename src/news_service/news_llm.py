@@ -125,6 +125,17 @@ class NewsLlmPromptTestResult(BaseModel):
     llm_log_id: str | None = Field(default=None, alias="llmLogId")
 
 
+class NewsLlmRuntimeSnapshot(BaseModel):
+    """Runtime market and position snapshots assembled by news service."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    symbol: str | None = None
+    market_data: dict[str, Any] | None = Field(default=None, alias="marketData")
+    position_data: dict[str, Any] | None = Field(default=None, alias="positionData")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
 @dataclass
 class NewsLlmPayload:
     """Container holding the rendered prompt and its context payload."""
@@ -344,5 +355,6 @@ __all__ = [
     "NewsLlmPromptTemplate",
     "NewsLlmPromptTestRequest",
     "NewsLlmPromptTestResult",
+    "NewsLlmRuntimeSnapshot",
     "NewsLlmSymbolConfig",
 ]

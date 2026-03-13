@@ -56,6 +56,11 @@ export interface NewsSourceTestPayload {
   sample_size?: number;
 }
 
+export interface NewsJobStartPayload {
+  symbol?: string;
+  limit?: number;
+}
+
 const toNumber = (value: unknown): number | null => {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value;
@@ -226,6 +231,53 @@ export const scoreNewsSentiment = async (options: {
     payload.symbol = symbol;
   }
   return newsClient.post<NewsSentimentScoreResult>('news/sentiment/score', payload);
+};
+
+export const startNewsRefreshJob = async (options: NewsJobStartPayload = {}): Promise<NewsJobStatus> => {
+  const payload: Record<string, unknown> = {
+    limit:
+      typeof options.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.max(1, Math.min(200, options.limit))
+        : 20
+  };
+  const symbol = typeof options.symbol === 'string' ? options.symbol.trim().toUpperCase() : '';
+  if (symbol) {
+    payload.symbol = symbol;
+  }
+  const response = await newsClient.post<Record<string, unknown>>('news/jobs/refresh', payload);
+  const mapped = mapNewsJob(response);
+  if (!mapped) {
+    throw new Error('刷新任务创建失败');
+  }
+  return mapped;
+};
+
+export const startNewsSentimentJob = async (options: NewsJobStartPayload = {}): Promise<NewsJobStatus> => {
+  const payload: Record<string, unknown> = {
+    limit:
+      typeof options.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.max(1, Math.min(200, options.limit))
+        : 20
+  };
+  const symbol = typeof options.symbol === 'string' ? options.symbol.trim().toUpperCase() : '';
+  if (symbol) {
+    payload.symbol = symbol;
+  }
+  const response = await newsClient.post<Record<string, unknown>>('news/jobs/sentiment', payload);
+  const mapped = mapNewsJob(response);
+  if (!mapped) {
+    throw new Error('AI 评估任务创建失败');
+  }
+  return mapped;
+};
+
+export const getNewsJob = async (jobId: string): Promise<NewsJobStatus> => {
+  const response = await newsClient.get<Record<string, unknown>>(`news/jobs/${jobId}`);
+  const mapped = mapNewsJob(response);
+  if (!mapped) {
+    throw new Error('任务状态读取失败');
+  }
+  return mapped;
 };
 
 export const listRecentNewsJobs = async (limit = 20): Promise<NewsJobStatus[]> => {

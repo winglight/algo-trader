@@ -33,8 +33,10 @@ export interface NewsLlmConfigResponse {
 }
 
 export interface NewsLlmRuntimeSnapshot {
+  symbol?: string | null;
   marketData: Record<string, unknown> | null;
   positionData: Record<string, unknown> | null;
+  updatedAt?: string | null;
 }
 
 export interface NewsLlmTestResult {
@@ -108,38 +110,12 @@ export const testNewsLlmPrompt = async (payload: {
 };
 
 export const fetchNewsLlmRuntimeSnapshot = async (symbol?: string): Promise<NewsLlmRuntimeSnapshot> => {
-  const normalized = typeof symbol === 'string' ? symbol.trim().toUpperCase() : '';
-  let marketData: Record<string, unknown> | null = null;
-  let positionData: Record<string, unknown> | null = null;
-  if (normalized) {
-    const ticker = await newsClient.get<Record<string, unknown>>('/market/ticker/latest', {
-      query: {
-        symbol: normalized
-      }
-    });
-    marketData = {
-      symbol: normalized,
-      timestamp: ticker.timestamp ?? null,
-      bid: ticker.bid ?? null,
-      ask: ticker.ask ?? null,
-      last: ticker.last ?? null,
-      close: ticker.close ?? null,
-      volume: ticker.volume ?? null,
-      raw: ticker
-    };
-  }
-  const positions = await newsClient.get<Record<string, unknown>>('/account/positions', {
+  const normalized = typeof symbol === 'string' ? symbol.trim().toUpperCase() : undefined;
+  return newsClient.get<NewsLlmRuntimeSnapshot>(`${NEWS_LLM_BASE}/runtime-snapshot`, {
     query: {
-      refresh: true
+      symbol: normalized
     }
   });
-  positionData = {
-    account: positions.account ?? null,
-    currency: positions.currency ?? null,
-    updatedAt: positions.updated_at ?? null,
-    positions: Array.isArray(positions.positions) ? positions.positions : []
-  };
-  return { marketData, positionData };
 };
 
 export const fetchNewsLlmLogs = async (params: {
