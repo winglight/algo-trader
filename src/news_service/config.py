@@ -39,7 +39,7 @@ class IngestionSettings:
 
     cache_path: str = "data/cache/news"
     batch_size: int = 50
-    sources: tuple[SourceSettings, ...] = (SourceSettings(source_id="mock-feed"),)
+    sources: tuple[SourceSettings, ...] = ()
     crawler_enabled: bool = True
     crawler_headless: bool = True
     request_timeout_seconds: float = 8.0
@@ -265,7 +265,7 @@ def _build_settings_from_mapping(
             source_id = "source"
         interval_seconds = _coerce_int(raw.get("interval_seconds"), default_interval)
         enabled = _coerce_bool(raw.get("enabled"), default_enabled)
-        source_type = str(raw.get("type") or "mock").strip().lower() or "mock"
+        source_type = str(raw.get("type") or "web_crawler").strip().lower() or "web_crawler"
 
         schedule = dict(_coerce_mapping(raw.get("schedule")))
         if "interval_seconds" not in schedule and "intervalSeconds" not in schedule:
@@ -328,7 +328,7 @@ def _build_settings_from_mapping(
                 SourceSettings(
                     source_id=name,
                     name=name,
-                    type="mock",
+                    type="web_crawler",
                     interval_seconds=default_interval,
                     enabled=default_enabled,
                     schedule={"interval_seconds": default_interval},

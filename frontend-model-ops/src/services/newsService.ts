@@ -33,6 +33,15 @@ export interface NewsSourceTestPayload {
   sample_size?: number;
 }
 
+const normalizeSymbols = (symbols: string[] | undefined): string[] => {
+  if (!Array.isArray(symbols)) {
+    return [];
+  }
+  return symbols
+    .map((item) => item.trim().toUpperCase())
+    .filter((item) => item.length > 0);
+};
+
 export const fetchNews = async (filters: NewsQueryFilters): Promise<NewsQueryResult> => {
   return newsClient.get<NewsQueryResult>('news', {
     query: {
@@ -56,4 +65,32 @@ export const testNewsSource = async (
   payload: NewsSourceTestPayload
 ): Promise<NewsSourceTestResponse> => {
   return newsClient.post<NewsSourceTestResponse>('news/sources/test', payload);
+};
+
+export const triggerNewsSourceRefresh = async (options: {
+  symbols?: string[];
+  limit?: number;
+} = {}): Promise<void> => {
+  const response = await fetchNewsSources();
+  const sourceIds = (response.sources ?? [])
+    .filter((source) => source.enabled !== false)
+    .map((source) => source.source_id)
+    .filter((sourceId) => typeof sourceId === 'string' && sourceId.trim().length > 0);
+  if (sourceIds.length === 0) {
+    throw new Error('未配置可用新闻源，请先在 Sources 面板启用来源');
+  }
+  const symbols = normalizeSymbols(options.symbols);
+  const limit = Math.max(1, Math.min(200, options.limit ?? 20));
+  for (const sourceId of sourceIds) {
+    const payload: NewsSourceTestPayload = {
+      source_id: sourceId,
+      ingest: true,
+      limit,
+      sample_size: 1
+    };
+    if (symbols.length > 0) {
+      payload.params = { symbols };
+    }
+    await testNewsSource(payload);
+  }
 };

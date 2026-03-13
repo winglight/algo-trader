@@ -77,13 +77,6 @@ class IbNewsSource(NewsSource):
                         for item in sample_items
                         if contract.symbol in item.symbols or not item.symbols
                     ]
-                    if not matched_items:
-                        matched_items = _build_default_items(
-                            source_id=self.settings.source_id,
-                            symbol=contract.symbol,
-                            provider=provider,
-                            max_items=max_items,
-                        )
                 remaining = max_items - len(records)
                 if remaining <= 0:
                     break
@@ -116,7 +109,7 @@ class IbNewsSource(NewsSource):
             ],
             "empty_reason": empty_reason if not records else None,
             "mode": "simulated" if sample_items else "diagnostic",
-            "note": "Configure params.mock_items with real IB fetch output when running without live integration",
+            "note": "No synthetic headlines are generated; configure real IB integration or pass mock_items for diagnostics",
         }
 
         return SourceFetchResult(
@@ -185,28 +178,6 @@ def _normalize_sample_items(value: object, *, source_id: str) -> tuple[RawNewsRe
         if index >= 300:
             break
     return tuple(normalized)
-
-
-def _build_default_items(
-    *,
-    source_id: str,
-    symbol: str,
-    provider: str,
-    max_items: int,
-) -> list[RawNewsRecord]:
-    now = utc_now()
-    return [
-        RawNewsRecord(
-            source=source_id,
-            title=f"{symbol} update from {provider}",
-            summary=f"Synthetic diagnostic headline for {symbol} via provider {provider}",
-            symbols=[symbol],
-            sentiment=0.0,
-            published_at=now,
-        )
-        for _ in range(min(1, max_items))
-    ]
-
 
 def _coerce_int(value: object, default: int | None) -> int | None:
     if value is None:

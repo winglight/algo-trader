@@ -1,13 +1,17 @@
 # Agent 运行说明
 
 - 后台运行环境：`conda activate py311`
-- 默认运行方式：本地docker容器运行（代码挂载在容器中，所以不需要重新build镜像）
+- 主程序默认运行方式：本地docker容器运行（代码挂载在容器中，所以不需要重新build镜像）
   - 运行环境是：后端和基础服务在docker容器，前端在命令行运行。
   - 后台重启/启动方法：`docker compose -f docker/docker-compose.yml restart`
   - 前端启动方法：`./scripts/run/frontend.sh dev`
-- 直接运行方式：本地命令行运行
+- 主程序直接运行方式：本地命令行运行
   - 后台启动方法：`./scripts/run/backend.sh restart`
   - 前端启动方法：`./scripts/run/frontend.sh dev`
+- AI/NEWS服务前后端运行方式：
+  - 运行环境是本地docker：`docker compose -f docker/docker-compose.ai-model-ops.yml restart`
+- 回测服务前后端运行方式：
+  - 运行环境是本地docker：`docker compose -f docker/docker-compose.compose.backtest.yml restart`
 - Redis 连接：请从 `.env` 的 `REDIS_URL` 提取 `host`、`port`、`password`，再执行：`redis-cli -h <host> -p <port> -a <password>`
 - 日志目录：`logs`
 - 环境变量文件：`.env`
