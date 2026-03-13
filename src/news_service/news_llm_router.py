@@ -194,12 +194,16 @@ async def test_prompt(
                 break
 
     news_items = repository.list_news(symbol=symbol, limit=request.max_news_items)
+    market_data_override = request.market_data if isinstance(request.market_data, dict) else config.market_data
+    position_data_override = (
+        request.position_data if isinstance(request.position_data, dict) else config.position_data
+    )
     payload = await builder.build_payload(
         template=prompt,
         symbol=symbol,
         news_items=news_items,
-        market_data_override=config.market_data,
-        position_data=config.position_data,
+        market_data_override=market_data_override,
+        position_data=position_data_override,
         sample=request.sample,
     )
     attachments = _build_preview_attachments(payload.context)

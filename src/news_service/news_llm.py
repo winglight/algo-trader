@@ -106,6 +106,8 @@ class NewsLlmPromptTestRequest(BaseModel):
     symbol: str | None = None
     max_news_items: int = Field(default=20, alias="maxNewsItems", ge=1, le=50)
     run_llm: bool = Field(default=True, alias="runLlm")
+    market_data: dict[str, Any] | None = Field(default=None, alias="marketData")
+    position_data: dict[str, Any] | None = Field(default=None, alias="positionData")
 
 
 class NewsLlmPromptTestResult(BaseModel):

@@ -32,6 +32,11 @@ export interface NewsLlmConfigResponse {
   updatedAt?: string | null;
 }
 
+export interface NewsLlmRuntimeSnapshot {
+  marketData: Record<string, unknown> | null;
+  positionData: Record<string, unknown> | null;
+}
+
 export interface NewsLlmTestResult {
   ok: boolean;
   message: string;
@@ -93,12 +98,48 @@ export const saveNewsLlmConfig = async (config: NewsLlmConfig): Promise<NewsLlmC
 
 export const testNewsLlmPrompt = async (payload: {
   promptId: string | null;
-  sample: string;
   symbol?: string;
   maxNewsItems?: number;
   runLlm?: boolean;
+  marketData?: Record<string, unknown> | null;
+  positionData?: Record<string, unknown> | null;
 }): Promise<NewsLlmTestResult> => {
   return newsClient.post<NewsLlmTestResult>(`${NEWS_LLM_BASE}/prompts/test`, payload);
+};
+
+export const fetchNewsLlmRuntimeSnapshot = async (symbol?: string): Promise<NewsLlmRuntimeSnapshot> => {
+  const normalized = typeof symbol === 'string' ? symbol.trim().toUpperCase() : '';
+  let marketData: Record<string, unknown> | null = null;
+  let positionData: Record<string, unknown> | null = null;
+  if (normalized) {
+    const ticker = await newsClient.get<Record<string, unknown>>('/market/ticker/latest', {
+      query: {
+        symbol: normalized
+      }
+    });
+    marketData = {
+      symbol: normalized,
+      timestamp: ticker.timestamp ?? null,
+      bid: ticker.bid ?? null,
+      ask: ticker.ask ?? null,
+      last: ticker.last ?? null,
+      close: ticker.close ?? null,
+      volume: ticker.volume ?? null,
+      raw: ticker
+    };
+  }
+  const positions = await newsClient.get<Record<string, unknown>>('/account/positions', {
+    query: {
+      refresh: true
+    }
+  });
+  positionData = {
+    account: positions.account ?? null,
+    currency: positions.currency ?? null,
+    updatedAt: positions.updated_at ?? null,
+    positions: Array.isArray(positions.positions) ? positions.positions : []
+  };
+  return { marketData, positionData };
 };
 
 export const fetchNewsLlmLogs = async (params: {
