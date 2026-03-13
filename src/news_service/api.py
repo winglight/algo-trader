@@ -28,6 +28,8 @@ from .schemas import (
     NewsOverviewResponse,
     NewsQuery,
     NewsQueryResponse,
+    NewsSentimentScoreRequest,
+    NewsSentimentScoreResponse,
     NewsSeedRequest,
     NewsSourceConfig,
     NewsSourceRuntimeStatus,
@@ -44,7 +46,7 @@ from .schemas import (
 )
 from .background.ingestor import RawNewsRecord
 from .sources import NewsSourceRegistry
-from src.llm import LlmPromptTemplateStore, LlmService
+from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmService
 
 _NEWS_SENTIMENT_MODULE = "news_sentiment"
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
@@ -95,6 +97,26 @@ def list_news(
     items = repository.list_news(symbol=query.symbol, limit=query.limit)
     payload = [NewsItem.model_validate(item.model_dump()) for item in items]
     return NewsQueryResponse(items=payload, total=len(payload))
+
+
+@router.post("/news/sentiment/score", response_model=NewsSentimentScoreResponse)
+async def score_news_sentiment(
+    request: NewsSentimentScoreRequest,
+    llm_service: LlmService = LlmServiceDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    repository=RepositoryDependency,
+) -> NewsSentimentScoreResponse:
+    _ensure_default_sentiment_template(llm_template_store)
+    symbol = request.symbol.strip().upper() if isinstance(request.symbol, str) and request.symbol.strip() else None
+    news_items = repository.list_news(symbol=symbol, limit=request.limit)
+    scored = await _score_news_items(
+        news_items=news_items,
+        llm_service=llm_service,
+        llm_template_store=llm_template_store,
+        repository=repository,
+    )
+    total = len(news_items)
+    return NewsSentimentScoreResponse(total=total, scored=scored, skipped=max(total - scored, 0))
 
 
 @router.post(
@@ -366,6 +388,7 @@ async def _evaluate_ingested_sentiments(
 ) -> None:
     if not ingested_records:
         return
+    _ensure_default_sentiment_template(llm_template_store)
     if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
         return
     updates: list[dict[str, Any]] = []
@@ -414,6 +437,79 @@ async def _evaluate_ingested_sentiments(
         )
     if updates:
         repository.add_news_items(updates)
+
+
+async def _score_news_items(
+    *,
+    news_items: Sequence[NewsItem],
+    llm_service: LlmService,
+    llm_template_store: LlmPromptTemplateStore,
+    repository,
+) -> int:
+    if not news_items:
+        return 0
+    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
+        return 0
+    updates: list[dict[str, Any]] = []
+    for item in news_items:
+        try:
+            result = await llm_service.run(
+                module=_NEWS_SENTIMENT_MODULE,
+                template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
+                variables={
+                    "title": item.title,
+                    "summary": item.summary,
+                    "source": item.source,
+                    "symbols": list(item.symbols),
+                    "published_at": item.published_at.isoformat(),
+                },
+            )
+        except Exception:
+            continue
+        if not result.ok:
+            continue
+        sentiment = _extract_sentiment_score(result.json_payload, result.text)
+        if sentiment is None:
+            continue
+        updates.append(
+            {
+                "id": item.id,
+                "source": item.source,
+                "title": item.title,
+                "summary": item.summary,
+                "symbols": list(item.symbols),
+                "sentiment": sentiment,
+                "published_at": item.published_at,
+            }
+        )
+    if not updates:
+        return 0
+    repository.add_news_items(updates)
+    return len(updates)
+
+
+def _ensure_default_sentiment_template(llm_template_store: LlmPromptTemplateStore) -> None:
+    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is not None:
+        return
+    now = datetime.now().astimezone().isoformat()
+    llm_template_store._templates = [
+        *llm_template_store.list_templates(),
+        LlmPromptTemplate(
+            id=_NEWS_SENTIMENT_TEMPLATE_ID,
+            module=_NEWS_SENTIMENT_MODULE,
+            name="News Sentiment Default",
+            template=(
+                "你是金融新闻情绪分析器。请仅返回 JSON，格式："
+                "{\"sentiment\":-1到1之间的小数,\"reason\":\"简短依据\"}。"
+                "标题：{{title}}。摘要：{{summary}}。来源：{{source}}。标的：{{symbols}}。"
+            ),
+            description=None,
+            output_schema_hint="news sentiment json",
+            enabled=True,
+            updated_at=now,
+        ),
+    ]
+    llm_template_store._persist_file()
 
 
 def _extract_sentiment_score(json_payload: Any, text: str | None) -> float | None:

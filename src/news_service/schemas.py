@@ -34,6 +34,21 @@ class NewsQueryResponse(BaseModel):
     total: int
 
 
+class NewsSentimentScoreRequest(BaseModel):
+    """Request payload used to score stored news sentiment with LLM."""
+
+    symbol: Optional[str] = Field(default=None, description="Optional symbol filter")
+    limit: int = Field(default=20, ge=1, le=200)
+
+
+class NewsSentimentScoreResponse(BaseModel):
+    """Response payload returned after scoring stored news sentiment."""
+
+    total: int
+    scored: int
+    skipped: int
+
+
 class TrainJobRequest(BaseModel):
     """Request body used to submit a sentiment model training job."""
 
@@ -405,6 +420,8 @@ __all__ = [
     "NewsQuery",
     "NewsItem",
     "NewsQueryResponse",
+    "NewsSentimentScoreRequest",
+    "NewsSentimentScoreResponse",
     "TrainJobRequest",
     "TrainJobResponse",
     "ModelMetadata",
