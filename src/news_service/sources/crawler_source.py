@@ -5,15 +5,16 @@ from __future__ import annotations
 import html
 import re
 from datetime import UTC
+from email.utils import parsedate_to_datetime
 from time import perf_counter
 from typing import Any, Mapping, Sequence
-from urllib.parse import urljoin
+from urllib.parse import quote_plus, urljoin
 
 import httpx
 
 from src.news_service.background.ingestor import RawNewsRecord
 
-from .base import NewsSource, SourceExecutionError, SourceFetchResult, SourceRequestTrace, normalize_mapping, utc_now
+from .base import NewsSource, SourceExecutionError, SourceFetchResult, SourceRequestTrace, normalize_mapping, normalize_symbols, utc_now
 
 _HREF_PATTERN = re.compile(r"href=['\"]([^'\"]+)['\"]", re.IGNORECASE)
 _TAG_PATTERN = re.compile(r"<[^>]+>")
@@ -21,6 +22,12 @@ _TITLE_PATTERN = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOT
 _H1_PATTERN = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
 _PARAGRAPH_PATTERN = re.compile(r"<p[^>]*>(.*?)</p>", re.IGNORECASE | re.DOTALL)
 _UPPER_TOKEN_PATTERN = re.compile(r"\b[A-Z]{2,6}\b")
+_RSS_ITEM_PATTERN = re.compile(r"<item\b[^>]*>(.*?)</item>", re.IGNORECASE | re.DOTALL)
+_RSS_TITLE_PATTERN = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_RSS_LINK_PATTERN = re.compile(r"<link\b[^>]*>(.*?)</link>", re.IGNORECASE | re.DOTALL)
+_RSS_DESCRIPTION_PATTERN = re.compile(r"<description\b[^>]*>(.*?)</description>", re.IGNORECASE | re.DOTALL)
+_RSS_PUBDATE_PATTERN = re.compile(r"<pubDate\b[^>]*>(.*?)</pubDate>", re.IGNORECASE | re.DOTALL)
+_CDATA_PATTERN = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.IGNORECASE | re.DOTALL)
 
 
 class CrawlerNewsSource(NewsSource):
@@ -33,11 +40,14 @@ class CrawlerNewsSource(NewsSource):
         limit: int = 20,
     ) -> SourceFetchResult:
         params = self.resolve_params(overrides)
+        configured_symbols = normalize_symbols(params.get("symbols") or params.get("symbol"))
         list_urls = _normalize_urls(params.get("list_urls") or params.get("listUrls"))
+        if not list_urls and configured_symbols:
+            list_urls = _build_google_news_urls(configured_symbols)
         if not list_urls:
             raise SourceExecutionError(
                 error_class="missing_list_urls",
-                message="Crawler source requires list_urls",
+                message="Crawler source requires list_urls or symbols",
             )
 
         mock_pages = normalize_mapping(params.get("mock_pages") or params.get("mockPages"))
@@ -46,8 +56,18 @@ class CrawlerNewsSource(NewsSource):
 
         traces: list[SourceRequestTrace] = []
         detail_urls: list[str] = []
+        records: list[RawNewsRecord] = []
+        rss_item_count = 0
+        symbol_mapping = normalize_mapping(params.get("symbols_mapping") or params.get("symbolsMapping"))
 
-        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout_seconds,
+            follow_redirects=True,
+            headers={
+                "User-Agent": "algo-trader-news-crawler/1.0",
+                "Accept": "application/rss+xml, application/xml, text/html;q=0.9, */*;q=0.8",
+            },
+        ) as client:
             for list_url in list_urls:
                 page, trace = await _fetch_page(
                     client,
@@ -58,6 +78,19 @@ class CrawlerNewsSource(NewsSource):
                 traces.append(trace)
                 if page is None:
                     continue
+                if len(records) < limit:
+                    rss_records = _extract_rss_records(
+                        page,
+                        source_id=self.settings.source_id,
+                        mapping=symbol_mapping,
+                        fallback_symbols=configured_symbols,
+                    )
+                    rss_item_count += len(rss_records)
+                    remaining = max(0, limit - len(records))
+                    if remaining > 0 and rss_records:
+                        records.extend(rss_records[:remaining])
+                if len(records) >= limit:
+                    continue
                 links = _extract_links(page, base_url=list_url)
                 detail_urls.extend(links)
 
@@ -66,7 +99,6 @@ class CrawlerNewsSource(NewsSource):
                 deduped_detail_urls = list(list_urls)
             deduped_detail_urls = deduped_detail_urls[:max_details]
 
-            records: list[RawNewsRecord] = []
             for detail_url in deduped_detail_urls:
                 if len(records) >= limit:
                     break
@@ -86,7 +118,8 @@ class CrawlerNewsSource(NewsSource):
                 symbols = _resolve_symbols(
                     title=title,
                     summary=summary,
-                    mapping=normalize_mapping(params.get("symbols_mapping") or params.get("symbolsMapping")),
+                    mapping=symbol_mapping,
+                    fallback_symbols=configured_symbols,
                 )
 
                 records.append(
@@ -103,6 +136,7 @@ class CrawlerNewsSource(NewsSource):
         diagnostics = {
             "list_urls": list_urls,
             "detail_urls": deduped_detail_urls,
+            "rss_item_count": rss_item_count,
             "list_selector": params.get("list_selector") or params.get("listSelector"),
             "detail_selector": params.get("detail_selector") or params.get("detailSelector"),
             "headless": _coerce_bool(params.get("headless"), True),
@@ -180,6 +214,7 @@ def _resolve_symbols(
     title: str,
     summary: str,
     mapping: Mapping[str, Any],
+    fallback_symbols: Sequence[str] | None = None,
 ) -> list[str]:
     combined = f"{title} {summary}"
     symbols: set[str] = set()
@@ -195,8 +230,87 @@ def _resolve_symbols(
                 symbols.add(symbol)
             if len(symbols) >= 3:
                 break
+    if not symbols and fallback_symbols:
+        for fallback in fallback_symbols:
+            token = str(fallback).strip().upper()
+            if token:
+                symbols.add(token)
 
     return sorted(symbols)
+
+
+def _extract_rss_records(
+    page: str,
+    *,
+    source_id: str,
+    mapping: Mapping[str, Any],
+    fallback_symbols: Sequence[str],
+) -> list[RawNewsRecord]:
+    records: list[RawNewsRecord] = []
+    for block in _RSS_ITEM_PATTERN.findall(page):
+        title = _clean_fragment(_extract_fragment(block, _RSS_TITLE_PATTERN))
+        if not title:
+            continue
+        summary = _clean_fragment(_extract_fragment(block, _RSS_DESCRIPTION_PATTERN)) or title
+        symbols = _resolve_symbols(
+            title=title,
+            summary=summary,
+            mapping=mapping,
+            fallback_symbols=fallback_symbols,
+        )
+        published_at = _parse_rss_pubdate(_extract_fragment(block, _RSS_PUBDATE_PATTERN))
+        link = _clean_fragment(_extract_fragment(block, _RSS_LINK_PATTERN))
+        records.append(
+            RawNewsRecord(
+                source=source_id,
+                title=title if not link else f"{title}",
+                summary=summary,
+                symbols=symbols,
+                sentiment=0.0,
+                published_at=published_at,
+            )
+        )
+    return records
+
+
+def _extract_fragment(text: str, pattern: re.Pattern[str]) -> str:
+    match = pattern.search(text)
+    if match is None:
+        return ""
+    return match.group(1)
+
+
+def _clean_fragment(value: str) -> str:
+    if not value:
+        return ""
+    unwrapped = _CDATA_PATTERN.sub(r"\1", value)
+    decoded = html.unescape(unwrapped)
+    cleaned = _TAG_PATTERN.sub(" ", decoded)
+    return " ".join(cleaned.split())
+
+
+def _parse_rss_pubdate(value: str) -> Any:
+    token = value.strip()
+    if not token:
+        return utc_now().replace(tzinfo=UTC)
+    try:
+        parsed = parsedate_to_datetime(token)
+    except (TypeError, ValueError):
+        return utc_now().replace(tzinfo=UTC)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _build_google_news_urls(symbols: Sequence[str]) -> list[str]:
+    urls: list[str] = []
+    for symbol in symbols:
+        token = str(symbol).strip().upper()
+        if not token:
+            continue
+        query = quote_plus(f"{token} stock")
+        urls.append(f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en")
+    return urls
 
 
 def _as_symbol_list(value: object) -> list[str]:

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import PageHeader from './PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
-import { fetchNews, type NewsArticle } from '@services/newsService';
+import { fetchNews, triggerNewsSourceRefresh, type NewsArticle } from '@services/newsService';
 
 const formatTimestamp = (value?: string | null): string => {
   if (!value) {
@@ -28,10 +28,16 @@ function NewsLlmTradeNewsListPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadNews = useCallback(async () => {
+  const loadNews = useCallback(async (refreshSources = false) => {
     setLoading(true);
     setError(null);
     try {
+      if (refreshSources) {
+        await triggerNewsSourceRefresh({
+          symbols: symbol.trim() ? [symbol.trim()] : undefined,
+          limit: Math.max(page * pageSize, 20)
+        });
+      }
       const result = await fetchNews({ symbol: symbol.trim(), limit: page * pageSize });
       setNews(result.items);
       setTotal(result.total);
@@ -43,7 +49,7 @@ function NewsLlmTradeNewsListPage() {
   }, [symbol, page, pageSize]);
 
   useEffect(() => {
-    void loadNews();
+    void loadNews(false);
   }, [loadNews]);
 
   const handleSymbolChange = (value: string) => {
@@ -73,7 +79,9 @@ function NewsLlmTradeNewsListPage() {
           {
             label: loading ? '刷新中…' : '刷新数据',
             variant: 'outline',
-            onClick: loadNews,
+            onClick: () => {
+              void loadNews(true);
+            },
             disabled: loading
           }
         ]}
