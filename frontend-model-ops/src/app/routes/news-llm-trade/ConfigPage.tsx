@@ -204,7 +204,7 @@ function NewsLlmTradeConfigPage() {
           ) : (
             <div className={styles.cardGrid}>
               {config.symbols.map((item, index) => (
-                <div key={`${item.symbol}-${index}`} className={styles.card}>
+                <div key={index} className={styles.card}>
                   <div className={styles.field}>
                     <label className={styles.label}>Symbol</label>
                     <input

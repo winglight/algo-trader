@@ -204,6 +204,73 @@ async def test_orders_client_does_not_retry_submit_after_transport_error() -> No
 
 
 @pytest.mark.asyncio
+async def test_orders_client_recovers_submitted_order_after_transport_error() -> None:
+    submit_attempts = 0
+    lookup_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal submit_attempts, lookup_attempts
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/orders" and request.method == "POST":
+            submit_attempts += 1
+            raise httpx.ReadTimeout("submit response timed out", request=request)
+        if request.url.path == "/orders" and request.method == "GET":
+            lookup_attempts += 1
+            if request.url.params.get("command_id") == "req-submit-1":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "id": 41,
+                                "symbol": "MNQ",
+                                "status": "Submitted",
+                                "side": "BUY",
+                                "quantity": 1,
+                                "order_type": "LMT",
+                            }
+                        ],
+                        "total": 1,
+                        "page": 1,
+                        "page_size": 1,
+                        "has_next": False,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"items": [], "total": 0, "page": 1, "page_size": 1, "has_next": False},
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = OrderServiceClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        retry_attempts=2,
+        retry_backoff=0.0,
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    result = await client.submit_order(
+        {
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "order_type": "LMT",
+            "limit_price": 24640,
+            "command_id": "req-submit-1",
+        }
+    )
+
+    assert result.id == 41
+    assert result.symbol == "MNQ"
+    assert submit_attempts == 1
+    assert lookup_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_server_market_data_client_waits_until_health_ready_before_request() -> None:
     health_attempts = 0
     request_attempts = 0
