@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Mapping
 
 import httpx
@@ -106,6 +106,61 @@ class MarketDataClient:
             "bid": _coerce_float(ticker.get("bid")),
             "ask": _coerce_float(ticker.get("ask")),
             "raw": dict(ticker),
+        }
+
+    async def fetch_recent_bars(
+        self,
+        symbol: str,
+        *,
+        timeframe: str = "5m",
+        duration_hours: int = 4,
+    ) -> dict[str, Any]:
+        base_url = await self._resolve_base_url()
+        if not base_url:
+            raise MarketDataClientUnavailable("Market data service URL is not configured")
+        end_at = datetime.utcnow()
+        start_at = end_at - timedelta(hours=max(1, int(duration_hours)))
+        params = {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "start": start_at.replace(microsecond=0).isoformat() + "Z",
+            "end": end_at.replace(microsecond=0).isoformat() + "Z",
+        }
+        async with httpx.AsyncClient(base_url=base_url, timeout=self._timeout) as client:
+            response = await client.get("/market/historical", params=params)
+        if response.status_code == 404:
+            return {}
+        if response.status_code >= 400:
+            raise MarketDataClientError(
+                f"Market data service error: {response.status_code} {response.text}"
+            )
+        payload = response.json()
+        if not isinstance(payload, Mapping):
+            return {}
+        raw_items = payload.get("items")
+        items: list[dict[str, Any]] = []
+        if isinstance(raw_items, list):
+            for entry in raw_items:
+                if not isinstance(entry, Mapping):
+                    continue
+                items.append(
+                    {
+                        "timestamp": entry.get("timestamp"),
+                        "open": _coerce_float(entry.get("open")),
+                        "high": _coerce_float(entry.get("high")),
+                        "low": _coerce_float(entry.get("low")),
+                        "close": _coerce_float(entry.get("close")),
+                        "volume": _coerce_float(entry.get("volume")),
+                    }
+                )
+        if not items:
+            return {}
+        return {
+            "symbol": payload.get("symbol") or symbol,
+            "timeframe": payload.get("timeframe") or timeframe,
+            "start": payload.get("start"),
+            "end": payload.get("end"),
+            "bars": items,
         }
 
 

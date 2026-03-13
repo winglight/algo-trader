@@ -85,6 +85,7 @@ class CrawlerNewsSource(NewsSource):
                         mapping=symbol_mapping,
                         fallback_symbols=configured_symbols,
                     )
+                    rss_records = _filter_records_by_symbols(rss_records, configured_symbols)
                     rss_item_count += len(rss_records)
                     remaining = max(0, limit - len(records))
                     if remaining > 0 and rss_records:
@@ -113,14 +114,19 @@ class CrawlerNewsSource(NewsSource):
                     continue
                 title = _extract_text(page, _TITLE_PATTERN) or _extract_text(page, _H1_PATTERN)
                 if not title:
-                    title = f"Crawler headline: {detail_url}"
+                    continue
                 summary = _extract_text(page, _PARAGRAPH_PATTERN) or title
+                if not _is_meaningful_text(summary):
+                    continue
                 symbols = _resolve_symbols(
                     title=title,
                     summary=summary,
                     mapping=symbol_mapping,
                     fallback_symbols=configured_symbols,
                 )
+                symbols = _filter_symbols(symbols, configured_symbols)
+                if configured_symbols and not symbols:
+                    continue
 
                 records.append(
                     RawNewsRecord(
@@ -237,6 +243,51 @@ def _resolve_symbols(
                 symbols.add(token)
 
     return sorted(symbols)
+
+
+def _filter_symbols(symbols: Sequence[str], allowed: Sequence[str]) -> list[str]:
+    normalized_allowed = {str(item).strip().upper() for item in allowed if str(item).strip()}
+    if not normalized_allowed:
+        return [str(item).strip().upper() for item in symbols if str(item).strip()]
+    return [
+        token
+        for token in (str(item).strip().upper() for item in symbols)
+        if token and token in normalized_allowed
+    ]
+
+
+def _filter_records_by_symbols(
+    records: Sequence[RawNewsRecord],
+    allowed: Sequence[str],
+) -> list[RawNewsRecord]:
+    normalized_allowed = {str(item).strip().upper() for item in allowed if str(item).strip()}
+    if not normalized_allowed:
+        return list(records)
+    filtered: list[RawNewsRecord] = []
+    for record in records:
+        symbols = _filter_symbols(record.symbols, tuple(normalized_allowed))
+        if not symbols:
+            continue
+        filtered.append(
+            RawNewsRecord(
+                source=record.source,
+                title=record.title,
+                summary=record.summary,
+                symbols=symbols,
+                sentiment=record.sentiment,
+                published_at=record.published_at,
+            )
+        )
+    return filtered
+
+
+def _is_meaningful_text(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if text.lower().startswith("crawler headline:"):
+        return False
+    return len(text) >= 20
 
 
 def _extract_rss_records(

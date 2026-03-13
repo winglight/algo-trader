@@ -8,6 +8,8 @@ from functools import lru_cache
 from typing import Mapping, MutableMapping, MutableSequence, Optional, Sequence
 from uuid import uuid4
 import re
+import json
+import logging
 
 from fastapi import Depends, Request
 
@@ -38,17 +40,27 @@ from .trade_signal_repository import NewsTradeSignalRepository
 _NEWS_SENTIMENT_MODULE = "news_sentiment"
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
+LOGGER = logging.getLogger(__name__)
 
 
 class InMemoryNewsRepository:
     """In-memory repository used for development and unit tests."""
 
-    def __init__(self, default_model_version: str) -> None:
+    def __init__(
+        self,
+        default_model_version: str,
+        *,
+        storage_path: Path | None = None,
+    ) -> None:
         self._news: MutableSequence[NewsItem] = []
         self._models: MutableMapping[str, ModelMetadata] = {}
         self._training_jobs: MutableMapping[str, Mapping[str, object]] = {}
         self._default_model_version: str = default_model_version
         self._active_model_version: str = default_model_version
+        self._storage_path = storage_path
+        if self._storage_path is not None:
+            self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+            self._load_news()
 
         self.register_model_version(
             default_model_version,
@@ -66,6 +78,7 @@ class InMemoryNewsRepository:
                 continue
             self._news.insert(0, item)
             existing_index = {entry.id: offset for offset, entry in enumerate(self._news)}
+        self._persist_news()
 
     def list_news(self, *, symbol: Optional[str], limit: int) -> Sequence[NewsItem]:
         if symbol:
@@ -135,11 +148,45 @@ class InMemoryNewsRepository:
         self._news.clear()
         self._training_jobs.clear()
         self._active_model_version = self._default_model_version
+        self._persist_news()
 
     def iter_training_jobs(self) -> Sequence[Mapping[str, object]]:
         """Return a snapshot of pending training jobs."""
 
         return tuple(self._training_jobs.values())
+
+    def _load_news(self) -> None:
+        if self._storage_path is None or not self._storage_path.exists():
+            return
+        try:
+            payload = json.loads(self._storage_path.read_text(encoding="utf-8"))
+        except Exception:
+            LOGGER.exception("Failed to load news repository cache: %s", self._storage_path)
+            return
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if not isinstance(items, list):
+            return
+        restored: list[NewsItem] = []
+        for entry in items:
+            if not isinstance(entry, Mapping):
+                continue
+            try:
+                restored.append(NewsItem.model_validate(entry))
+            except Exception:
+                continue
+        self._news = restored
+
+    def _persist_news(self) -> None:
+        if self._storage_path is None:
+            return
+        payload = {"items": [item.model_dump(mode="json") for item in self._news]}
+        try:
+            self._storage_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            LOGGER.exception("Failed to persist news repository cache: %s", self._storage_path)
 
 
 @dataclass(frozen=True)
@@ -197,7 +244,12 @@ def _symbol_root(value: str) -> str:
 def _create_container() -> _Container:
     settings = load_settings()
     backend = InMemorySignalBackend()
-    repository = InMemoryNewsRepository(settings.default_model_version)
+    cache_path = Path(settings.ingestion.cache_path)
+    cache_path.mkdir(parents=True, exist_ok=True)
+    repository = InMemoryNewsRepository(
+        settings.default_model_version,
+        storage_path=cache_path / "news_items.json",
+    )
     ingestor = NewsIngestor(repository, settings.ingestion)
     source_registry = NewsSourceRegistry(ingestor, settings.ingestion.sources)
     model_root = Path(settings.model_registry_path)
@@ -235,10 +287,10 @@ def _create_container() -> _Container:
                 module=NEWS_LLM_MODULE,
                 name="News LLM Trade Default",
                 template=(
-                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表生成交易信号。"
+                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表、5m K线（最近4小时）和当前持仓生成交易信号。"
                     "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
                     "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
-                    "新闻输入：{{news}}"
+                    "新闻输入：{{news}}。市场数据：{{market_data}}。持仓：{{position_data}}。"
                 ),
                 description=None,
                 output_schema_hint="news trade signals json",
@@ -251,7 +303,7 @@ def _create_container() -> _Container:
                 name="News Sentiment Default",
                 template=(
                     "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
-                    "输出结构：{\"items\":[{\"id\":\"\",\"sentiment\":-1到1之间小数,"
+                    "输出结构：{\"items\":[{\"sentiment\":-1到1之间小数,"
                     "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
                     "。symbol={{symbol}}。新闻列表={{items}}。"
                 ),
@@ -310,6 +362,13 @@ def _create_container() -> _Container:
 def reset_container_for_tests() -> None:
     """Reset the cached container to guarantee test isolation."""
 
+    try:
+        settings = load_settings()
+        cache_file = Path(settings.ingestion.cache_path) / "news_items.json"
+        if cache_file.exists():
+            cache_file.unlink()
+    except Exception:
+        pass
     _create_container.cache_clear()
 
 

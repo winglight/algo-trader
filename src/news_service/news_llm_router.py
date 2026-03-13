@@ -195,52 +195,55 @@ async def test_prompt(
                 symbol = entry.symbol.upper()
                 break
 
-    news_items = repository.list_news(symbol=symbol, limit=request.max_news_items)
-    market_data_override = request.market_data if isinstance(request.market_data, dict) else config.market_data
-    position_data_override = (
-        request.position_data if isinstance(request.position_data, dict) else config.position_data
-    )
-    payload = await builder.build_payload(
-        template=prompt,
-        symbol=symbol,
-        news_items=news_items,
-        market_data_override=market_data_override,
-        position_data=position_data_override,
-        sample=request.sample,
-    )
-    attachments = _build_preview_attachments(payload.context)
-    if not request.run_llm:
-        rendered = payload.prompt or ""
-        snippet = rendered[:2000] if rendered else None
-        return NewsLlmPromptTestResult(
-            ok=True,
-            message="Prompt payload assembled.",
-            response_snippet=snippet,
-            rendered_prompt=rendered,
-            payload_context=payload.context,
-            attachments=attachments,
-            llm_response=None,
-            llm_log_id=None,
-        )
-    if not llm_config_store.get_config().url:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="LLM URL is not configured",
-        )
     try:
+        news_items = repository.list_news(symbol=symbol, limit=request.max_news_items)
+        market_data_override = request.market_data if isinstance(request.market_data, dict) else config.market_data
+        position_data_override = (
+            request.position_data if isinstance(request.position_data, dict) else config.position_data
+        )
+        payload = await builder.build_payload(
+            template=prompt,
+            symbol=symbol,
+            news_items=news_items,
+            market_data_override=market_data_override,
+            position_data=position_data_override,
+            sample=request.sample,
+        )
+        attachments = _build_preview_attachments(payload.context)
+        if not request.run_llm:
+            rendered = payload.prompt or ""
+            snippet = rendered[:2000] if rendered else None
+            return NewsLlmPromptTestResult(
+                ok=True,
+                message="Prompt payload assembled.",
+                response_snippet=snippet,
+                rendered_prompt=rendered,
+                payload_context=payload.context,
+                attachments=attachments,
+                llm_response=None,
+                llm_log_id=None,
+            )
+        if not llm_config_store.get_config().url:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="LLM URL is not configured",
+            )
         result = await llm_service.run(
             module=NEWS_LLM_MODULE,
             variables=payload.context,
             template_id=prompt.id,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
+        LOGGER.exception("News LLM prompt test failed")
         return NewsLlmPromptTestResult(
             ok=False,
-            message=f"LLM test failed: {exc}",
+            message=f"Prompt test failed: {exc}",
             response_snippet=None,
-            rendered_prompt=payload.prompt,
-            payload_context=payload.context,
-            attachments=attachments,
+            rendered_prompt=None,
+            payload_context={},
+            attachments={},
             llm_response=None,
             llm_log_id=None,
         )
@@ -544,14 +547,35 @@ def _build_preview_attachments(context: dict[str, object]) -> dict[str, str]:
         if news_rows:
             attachments["news.csv"] = _to_csv(
                 news_rows,
-                ["id", "title", "summary", "source", "symbols", "sentiment", "published_at"],
+                ["title", "published_at", "symbol", "content"],
             )
     market_data = context.get("market_data")
     if isinstance(market_data, dict):
-        attachments["market_data.csv"] = _to_csv([market_data], sorted(market_data.keys()))
+        bars = market_data.get("bars")
+        if isinstance(bars, list):
+            bar_rows = [entry for entry in bars if isinstance(entry, dict)]
+            if bar_rows:
+                attachments["market_data.csv"] = _to_csv(
+                    bar_rows,
+                    ["timestamp", "open", "high", "low", "close", "volume"],
+                )
     position_data = context.get("position_data")
-    if position_data is not None:
-        attachments["positions.json"] = _stringify_payload(position_data)
+    if isinstance(position_data, dict):
+        positions = position_data.get("positions")
+        if isinstance(positions, list):
+            filtered = []
+            for entry in positions:
+                if not isinstance(entry, dict):
+                    continue
+                filtered.append(
+                    {
+                        "symbol": entry.get("symbol"),
+                        "position": entry.get("position"),
+                        "avg_cost": entry.get("avg_cost"),
+                        "market_price": entry.get("market_price"),
+                    }
+                )
+            attachments["positions.json"] = _stringify_payload({"positions": filtered})
     return attachments
 
 
@@ -622,10 +646,10 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
                 module=NEWS_LLM_MODULE,
                 name="News LLM Trade Default",
                 template=(
-                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表生成交易信号。"
+                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表、5m K线（最近4小时）和当前持仓生成交易信号。"
                     "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
                     "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
-                    "新闻输入：{{news}}"
+                    "新闻输入：{{news}}。市场数据：{{market_data}}。持仓：{{position_data}}。"
                 ),
                 description=None,
                 output_schema_hint="news trade signals json",
