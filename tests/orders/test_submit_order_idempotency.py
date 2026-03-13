@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import asyncio
+
+from src.common.orders import OrderSide
+from src.orders.config import OrdersServiceSettings
+from src.orders.models import OrderRecord, OrderStatus, OrderType
+from src.orders.service import OrderExecutionService, OrderSubmission
+
+
+class _Repository:
+    def __init__(self, existing: OrderRecord) -> None:
+        self.existing = existing
+        self.lookup_count = 0
+
+    async def get_by_command_id(self, command_id: str) -> OrderRecord | None:
+        self.lookup_count += 1
+        if command_id == self.existing.command_id:
+            return self.existing
+        return None
+
+
+def test_submit_order_returns_existing_record_for_duplicate_command_id() -> None:
+    existing = OrderRecord(
+        id=77,
+        command_id="req-duplicate-1",
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        status=OrderStatus.SUBMITTED,
+    )
+    repository = _Repository(existing)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: (_ for _ in ()).throw(AssertionError("broker should not be called")),
+    )
+
+    submission = OrderSubmission(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.LIMIT,
+        limit_price=24640,
+        sec_type="FUT",
+        command_id="req-duplicate-1",
+    )
+
+    result = asyncio.run(service.submit_order(submission))
+
+    assert result is existing
+    assert repository.lookup_count == 1
