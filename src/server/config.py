@@ -286,10 +286,12 @@ class AppSettings:
                     )
         websocket_channels.add("news_service.signals")
         websocket_channels.add("news_service.model.activated")
+        websocket_channels.add("news_service.jobs")
         channel_mappings.setdefault("news_service.signals", "news_service.signals")
         channel_mappings.setdefault(
             "news_service.model.activated", "news_service.model.activated"
         )
+        channel_mappings.setdefault("news_service.jobs", "news_service.jobs")
 
         if self.audit_service_url:
             base_url = self.audit_service_url.rstrip("/")

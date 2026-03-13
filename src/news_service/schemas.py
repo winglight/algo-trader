@@ -24,6 +24,8 @@ class NewsItem(BaseModel):
     summary: str
     symbols: list[str]
     sentiment: float
+    sentiment_tag: Optional[str] = None
+    sentiment_reason: Optional[str] = None
     published_at: datetime
 
 
@@ -47,6 +49,30 @@ class NewsSentimentScoreResponse(BaseModel):
     total: int
     scored: int
     skipped: int
+
+
+class NewsJobStartRequest(BaseModel):
+    symbol: Optional[str] = Field(default=None)
+    limit: int = Field(default=20, ge=1, le=200)
+
+
+class NewsJobStatusResponse(BaseModel):
+    job_id: str
+    job_type: str
+    status: str
+    symbol: Optional[str] = None
+    limit: int = 20
+    progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    processed: int = 0
+    total: int = 0
+    message: Optional[str] = None
+    result: Mapping[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+
+
+class NewsJobListResponse(BaseModel):
+    items: list[NewsJobStatusResponse] = Field(default_factory=list)
 
 
 class TrainJobRequest(BaseModel):
@@ -422,6 +448,9 @@ __all__ = [
     "NewsQueryResponse",
     "NewsSentimentScoreRequest",
     "NewsSentimentScoreResponse",
+    "NewsJobStartRequest",
+    "NewsJobStatusResponse",
+    "NewsJobListResponse",
     "TrainJobRequest",
     "TrainJobResponse",
     "ModelMetadata",

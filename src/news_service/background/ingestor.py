@@ -174,6 +174,8 @@ class NewsIngestor:
                 "summary": record.summary,
                 "symbols": list(record.symbols),
                 "sentiment": float(record.sentiment),
+                "sentiment_tag": None,
+                "sentiment_reason": None,
                 "published_at": record.published_at,
             }
         elif isinstance(record, Mapping):
@@ -215,6 +217,8 @@ class NewsIngestor:
             "summary": summary,
             "symbols": symbols,
             "sentiment": sentiment,
+            "sentiment_tag": data.get("sentiment_tag"),
+            "sentiment_reason": data.get("sentiment_reason"),
             "published_at": published_at,
         }
 

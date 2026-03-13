@@ -45,6 +45,9 @@ __all__ = [
     "NewsSourceTestRequestPayload",
     "NewsSourceTestSamplePayload",
     "NewsSourceTestResponsePayload",
+    "NewsJobStartRequestPayload",
+    "NewsJobStatusPayload",
+    "NewsJobListPayload",
 ]
 
 
@@ -76,6 +79,8 @@ class NewsArticle(BaseModel):
     summary: str | None = None
     symbols: Sequence[str] = Field(default_factory=list)
     sentiment: float = 0.0
+    sentiment_tag: str | None = Field(default=None, alias="sentiment_tag")
+    sentiment_reason: str | None = Field(default=None, alias="sentiment_reason")
     published_at: str = Field(alias="published_at")
 
 
@@ -86,6 +91,42 @@ class NewsQueryResponse(BaseModel):
 
     items: Sequence[NewsArticle] = Field(default_factory=list)
     total: int = 0
+
+
+class NewsJobStartRequestPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str | None = None
+    limit: int = Field(default=20, ge=1, le=200)
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"limit": self.limit}
+        if self.symbol:
+            payload["symbol"] = self.symbol
+        return payload
+
+
+class NewsJobStatusPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    job_id: str
+    job_type: str
+    status: str
+    symbol: str | None = None
+    limit: int = 20
+    progress: float = 0.0
+    processed: int = 0
+    total: int = 0
+    message: str | None = None
+    result: Mapping[str, Any] = Field(default_factory=dict)
+    created_at: str
+    updated_at: str
+
+
+class NewsJobListPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    items: Sequence[NewsJobStatusPayload] = Field(default_factory=list)
 
 
 class SentimentSignal(BaseModel):
@@ -642,6 +683,32 @@ class NewsServiceClient:
             "POST", "/news-service/news/sources/test", json=payload.to_payload()
         )
         return NewsSourceTestResponsePayload.model_validate(response)
+
+    async def start_refresh_job(
+        self, payload: NewsJobStartRequestPayload
+    ) -> NewsJobStatusPayload:
+        response = await self._request(
+            "POST", "/news-service/news/jobs/refresh", json=payload.to_payload()
+        )
+        return NewsJobStatusPayload.model_validate(response)
+
+    async def start_sentiment_job(
+        self, payload: NewsJobStartRequestPayload
+    ) -> NewsJobStatusPayload:
+        response = await self._request(
+            "POST", "/news-service/news/jobs/sentiment", json=payload.to_payload()
+        )
+        return NewsJobStatusPayload.model_validate(response)
+
+    async def list_jobs(self, *, limit: int = 20) -> NewsJobListPayload:
+        response = await self._request(
+            "GET", "/news-service/news/jobs", params={"limit": str(limit)}
+        )
+        return NewsJobListPayload.model_validate(response)
+
+    async def get_job(self, job_id: str) -> NewsJobStatusPayload:
+        response = await self._request("GET", f"/news-service/news/jobs/{job_id}")
+        return NewsJobStatusPayload.model_validate(response)
 
     async def get_news_llm_config(self) -> NewsLlmConfigResponse:
         response = await self._request("GET", "/news-service/news-llm/config")

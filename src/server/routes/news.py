@@ -12,6 +12,9 @@ from src.server.news import (
     NewsLlmPromptTestRequest,
     NewsLlmPromptTestResult,
     NewsLlmSignalsResponse,
+    NewsJobListPayload,
+    NewsJobStartRequestPayload,
+    NewsJobStatusPayload,
     NewsOverviewResponse,
     NewsQueryParams,
     NewsQueryResponse,
@@ -266,6 +269,90 @@ async def test_source(
     client = _get_client(request)
     try:
         return await client.test_source(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.post(
+    "/news/jobs/refresh",
+    response_model=NewsJobStatusPayload,
+    summary="Start asynchronous news refresh job",
+)
+async def start_refresh_job(
+    payload: NewsJobStartRequestPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsJobStatusPayload:
+    client = _get_client(request)
+    try:
+        return await client.start_refresh_job(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.post(
+    "/news/jobs/sentiment",
+    response_model=NewsJobStatusPayload,
+    summary="Start asynchronous news sentiment scoring job",
+)
+async def start_sentiment_job(
+    payload: NewsJobStartRequestPayload,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsJobStatusPayload:
+    client = _get_client(request)
+    try:
+        return await client.start_sentiment_job(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/news/jobs",
+    response_model=NewsJobListPayload,
+    summary="List recent asynchronous news jobs",
+)
+async def list_jobs(
+    request: Request,
+    limit: int = Query(20, ge=1, le=50),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsJobListPayload:
+    client = _get_client(request)
+    try:
+        return await client.list_jobs(limit=limit)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/news/jobs/{job_id}",
+    response_model=NewsJobStatusPayload,
+    summary="Get a specific asynchronous news job",
+)
+async def get_job(
+    job_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsJobStatusPayload:
+    client = _get_client(request)
+    try:
+        return await client.get_job(job_id)
     except NewsServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)

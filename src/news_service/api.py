@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Mapping, Sequence
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -28,6 +32,9 @@ from .schemas import (
     NewsOverviewResponse,
     NewsQuery,
     NewsQueryResponse,
+    NewsJobListResponse,
+    NewsJobStartRequest,
+    NewsJobStatusResponse,
     NewsSentimentScoreRequest,
     NewsSentimentScoreResponse,
     NewsSeedRequest,
@@ -47,16 +54,119 @@ from .schemas import (
 from .background.ingestor import RawNewsRecord
 from .sources import NewsSourceRegistry
 from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmService
+from src.redis_client.pubsub import PubSubChannel
 
 _NEWS_SENTIMENT_MODULE = "news_sentiment"
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NUMBER_PATTERN = re.compile(r"[-+]?\d*\.?\d+")
+_JOB_CHANNEL = "news_service.jobs"
 
 _SETTINGS = load_settings()
 router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
 router.include_router(inference_router)
 router.include_router(news_llm_router)
 router.include_router(llm_logs_router)
+
+
+@dataclass
+class _NewsJob:
+    job_id: str
+    job_type: str
+    status: str
+    symbol: str | None
+    limit: int
+    progress: float
+    processed: int
+    total: int
+    message: str | None
+    result: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+    def to_response(self) -> NewsJobStatusResponse:
+        return NewsJobStatusResponse(
+            job_id=self.job_id,
+            job_type=self.job_type,
+            status=self.status,
+            symbol=self.symbol,
+            limit=self.limit,
+            progress=self.progress,
+            processed=self.processed,
+            total=self.total,
+            message=self.message,
+            result=dict(self.result),
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+        )
+
+
+class _NewsJobStore:
+    def __init__(self) -> None:
+        self._jobs: dict[str, _NewsJob] = {}
+        self._recent: list[str] = []
+
+    def create(self, *, job_type: str, symbol: str | None, limit: int, message: str | None) -> _NewsJob:
+        now = datetime.now(UTC)
+        job = _NewsJob(
+            job_id=str(uuid4()),
+            job_type=job_type,
+            status="running",
+            symbol=symbol,
+            limit=limit,
+            progress=0.0,
+            processed=0,
+            total=0,
+            message=message,
+            result={},
+            created_at=now,
+            updated_at=now,
+        )
+        self._jobs[job.job_id] = job
+        self._recent = [job.job_id, *[entry for entry in self._recent if entry != job.job_id]][:80]
+        return job
+
+    def get(self, job_id: str) -> _NewsJob | None:
+        return self._jobs.get(job_id)
+
+    def list_recent(self, *, limit: int = 30) -> list[_NewsJob]:
+        items: list[_NewsJob] = []
+        for job_id in self._recent[: max(1, limit)]:
+            job = self._jobs.get(job_id)
+            if job is not None:
+                items.append(job)
+        return items
+
+    def update(
+        self,
+        job_id: str,
+        *,
+        status: str | None = None,
+        progress: float | None = None,
+        processed: int | None = None,
+        total: int | None = None,
+        message: str | None = None,
+        result: Mapping[str, Any] | None = None,
+    ) -> _NewsJob | None:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return None
+        if status is not None:
+            job.status = status
+        if progress is not None:
+            job.progress = max(0.0, min(1.0, float(progress)))
+        if processed is not None:
+            job.processed = max(0, int(processed))
+        if total is not None:
+            job.total = max(0, int(total))
+        if message is not None:
+            job.message = message
+        if result is not None:
+            job.result = dict(result)
+        job.updated_at = datetime.now(UTC)
+        return job
+
+
+_JOB_STORE = _NewsJobStore()
 
 
 @router.post("/news/demo/seed", status_code=status.HTTP_202_ACCEPTED)
@@ -117,6 +227,79 @@ async def score_news_sentiment(
     )
     total = len(news_items)
     return NewsSentimentScoreResponse(total=total, scored=scored, skipped=max(total - scored, 0))
+
+
+@router.post("/news/jobs/refresh", response_model=NewsJobStatusResponse)
+async def start_refresh_job(
+    request: NewsJobStartRequest,
+    http_request: Request,
+    source_registry: NewsSourceRegistry = SourceRegistryDependency,
+    repository=RepositoryDependency,
+) -> NewsJobStatusResponse:
+    symbol = request.symbol.strip().upper() if isinstance(request.symbol, str) and request.symbol.strip() else None
+    job = _JOB_STORE.create(
+        job_type="refresh",
+        symbol=symbol,
+        limit=request.limit,
+        message="刷新任务已创建",
+    )
+    asyncio.create_task(
+        _run_refresh_job(
+            job_id=job.job_id,
+            source_registry=source_registry,
+            repository=repository,
+            symbol=symbol,
+            limit=request.limit,
+            redis_manager=getattr(http_request.app.state, "redis_manager", None),
+            audit_reporter=getattr(http_request.app.state, "audit_reporter", None),
+        )
+    )
+    await _publish_job_event(getattr(http_request.app.state, "redis_manager", None), job)
+    return job.to_response()
+
+
+@router.post("/news/jobs/sentiment", response_model=NewsJobStatusResponse)
+async def start_sentiment_job(
+    request: NewsJobStartRequest,
+    http_request: Request,
+    llm_service: LlmService = LlmServiceDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    repository=RepositoryDependency,
+) -> NewsJobStatusResponse:
+    symbol = request.symbol.strip().upper() if isinstance(request.symbol, str) and request.symbol.strip() else None
+    job = _JOB_STORE.create(
+        job_type="sentiment",
+        symbol=symbol,
+        limit=request.limit,
+        message="AI 评分任务已创建",
+    )
+    asyncio.create_task(
+        _run_sentiment_job(
+            job_id=job.job_id,
+            repository=repository,
+            llm_service=llm_service,
+            llm_template_store=llm_template_store,
+            symbol=symbol,
+            limit=request.limit,
+            redis_manager=getattr(http_request.app.state, "redis_manager", None),
+        )
+    )
+    await _publish_job_event(getattr(http_request.app.state, "redis_manager", None), job)
+    return job.to_response()
+
+
+@router.get("/news/jobs/{job_id}", response_model=NewsJobStatusResponse)
+def get_news_job(job_id: str) -> NewsJobStatusResponse:
+    job = _JOB_STORE.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    return job.to_response()
+
+
+@router.get("/news/jobs", response_model=NewsJobListResponse)
+def list_news_jobs(limit: int = 20) -> NewsJobListResponse:
+    items = [job.to_response() for job in _JOB_STORE.list_recent(limit=limit)]
+    return NewsJobListResponse(items=items)
 
 
 @router.post(
@@ -389,52 +572,34 @@ async def _evaluate_ingested_sentiments(
     if not ingested_records:
         return
     _ensure_default_sentiment_template(llm_template_store)
-    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
-        return
-    updates: list[dict[str, Any]] = []
+    records = []
     for item in ingested_records[:20]:
         title = str(item.get("title") or "").strip()
-        summary = str(item.get("summary") or "").strip()
-        source = str(item.get("source") or "").strip()
-        published_at = item.get("published_at")
-        if isinstance(published_at, datetime):
-            published_token = published_at.isoformat()
-        elif published_at is None:
-            published_token = None
-        else:
-            published_token = str(published_at)
         if not title:
             continue
-        try:
-            result = await llm_service.run(
-                module=_NEWS_SENTIMENT_MODULE,
-                template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
-                variables={
+        published_at = item.get("published_at")
+        if isinstance(published_at, datetime):
+            published_value = published_at
+        else:
+            published_value = datetime.now(UTC)
+        records.append(
+            NewsItem.model_validate(
+                {
+                    "id": item.get("id"),
+                    "source": item.get("source") or "unknown",
                     "title": title,
-                    "summary": summary,
-                    "source": source,
+                    "summary": str(item.get("summary") or "").strip(),
                     "symbols": list(item.get("symbols") or []),
-                    "published_at": published_token,
-                },
+                    "sentiment": float(item.get("sentiment") or 0.0),
+                    "published_at": published_value,
+                }
             )
-        except Exception:
-            continue
-        if not result.ok:
-            continue
-        sentiment = _extract_sentiment_score(result.json_payload, result.text)
-        if sentiment is None:
-            continue
-        updates.append(
-            {
-                "id": item.get("id"),
-                "source": source,
-                "title": title,
-                "summary": summary,
-                "symbols": list(item.get("symbols") or []),
-                "sentiment": sentiment,
-                "published_at": published_at,
-            }
         )
+    updates = await _build_sentiment_updates(
+        news_items=records,
+        llm_service=llm_service,
+        llm_template_store=llm_template_store,
+    )
     if updates:
         repository.add_news_items(updates)
 
@@ -450,42 +615,98 @@ async def _score_news_items(
         return 0
     if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
         return 0
-    updates: list[dict[str, Any]] = []
+    updates = await _build_sentiment_updates(
+        news_items=list(news_items),
+        llm_service=llm_service,
+        llm_template_store=llm_template_store,
+    )
+    if not updates:
+        return 0
+    repository.add_news_items(updates)
+    return len(updates)
+
+
+async def _build_sentiment_updates(
+    *,
+    news_items: Sequence[NewsItem],
+    llm_service: LlmService,
+    llm_template_store: LlmPromptTemplateStore,
+) -> list[dict[str, Any]]:
+    if not news_items:
+        return []
+    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
+        return []
+    grouped: dict[str, list[NewsItem]] = {}
     for item in news_items:
+        key = item.symbols[0] if item.symbols else "ALL"
+        grouped.setdefault(key, []).append(item)
+
+    updates: list[dict[str, Any]] = []
+    for symbol, group in grouped.items():
+        batch = list(group[:20])
+        payload_items = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "summary": item.summary,
+                "source": item.source,
+                "symbols": list(item.symbols),
+                "published_at": item.published_at.isoformat(),
+            }
+            for item in batch
+        ]
         try:
             result = await llm_service.run(
                 module=_NEWS_SENTIMENT_MODULE,
                 template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
-                variables={
-                    "title": item.title,
-                    "summary": item.summary,
-                    "source": item.source,
-                    "symbols": list(item.symbols),
-                    "published_at": item.published_at.isoformat(),
-                },
+                variables={"symbol": symbol, "items": payload_items},
             )
         except Exception:
             continue
         if not result.ok:
             continue
-        sentiment = _extract_sentiment_score(result.json_payload, result.text)
-        if sentiment is None:
-            continue
-        updates.append(
-            {
-                "id": item.id,
-                "source": item.source,
-                "title": item.title,
-                "summary": item.summary,
-                "symbols": list(item.symbols),
-                "sentiment": sentiment,
-                "published_at": item.published_at,
-            }
-        )
-    if not updates:
-        return 0
-    repository.add_news_items(updates)
-    return len(updates)
+        batch_scores = _extract_batch_sentiment(result.json_payload, result.text)
+        by_id = {entry["id"]: entry for entry in batch_scores if isinstance(entry.get("id"), str)}
+        for item in batch:
+            matched = by_id.get(item.id)
+            if matched is None:
+                continue
+            sentiment = _to_float(matched.get("sentiment"))
+            if sentiment is None:
+                continue
+            tag = str(matched.get("tag") or "").strip() or _tag_from_sentiment(sentiment)
+            reason = str(matched.get("reason") or "").strip() or None
+            updates.append(
+                {
+                    "id": item.id,
+                    "source": item.source,
+                    "title": item.title,
+                    "summary": item.summary,
+                    "symbols": list(item.symbols),
+                    "sentiment": _clamp_sentiment(sentiment),
+                    "sentiment_tag": tag,
+                    "sentiment_reason": reason,
+                    "published_at": item.published_at,
+                }
+            )
+    return updates
+
+
+def _extract_batch_sentiment(json_payload: Any, text: str | None) -> list[dict[str, Any]]:
+    if isinstance(json_payload, Mapping):
+        items = json_payload.get("items")
+        if isinstance(items, Sequence):
+            return [dict(item) for item in items if isinstance(item, Mapping)]
+    if isinstance(text, str) and text.strip():
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, Mapping):
+                items = parsed.get("items")
+                if isinstance(items, Sequence):
+                    return [dict(item) for item in items if isinstance(item, Mapping)]
+        except Exception:
+            return []
+    return []
 
 
 def _ensure_default_sentiment_template(llm_template_store: LlmPromptTemplateStore) -> None:
@@ -499,9 +720,9 @@ def _ensure_default_sentiment_template(llm_template_store: LlmPromptTemplateStor
             module=_NEWS_SENTIMENT_MODULE,
             name="News Sentiment Default",
             template=(
-                "你是金融新闻情绪分析器。请仅返回 JSON，格式："
-                "{\"sentiment\":-1到1之间的小数,\"reason\":\"简短依据\"}。"
-                "标题：{{title}}。摘要：{{summary}}。来源：{{source}}。标的：{{symbols}}。"
+                "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
+                "输出结构：{\"items\":[{\"id\":\"\",\"sentiment\":-1到1之间小数,\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
+                "。symbol={{symbol}}。新闻列表={{items}}。"
             ),
             description=None,
             output_schema_hint="news sentiment json",
@@ -540,6 +761,129 @@ def _to_float(value: object) -> float | None:
 
 def _clamp_sentiment(value: float) -> float:
     return max(-1.0, min(1.0, float(value)))
+
+
+def _tag_from_sentiment(value: float) -> str:
+    score = _clamp_sentiment(value)
+    if score >= 0.6:
+        return "推荐买入"
+    if score >= 0.2:
+        return "看涨"
+    if score <= -0.6:
+        return "推荐卖出"
+    if score <= -0.2:
+        return "看跌"
+    return "中性"
+
+
+async def _run_refresh_job(
+    *,
+    job_id: str,
+    source_registry: NewsSourceRegistry,
+    repository,
+    symbol: str | None,
+    limit: int,
+    redis_manager: Any | None,
+    audit_reporter: Any | None,
+) -> None:
+    sources = [source for source in source_registry.list_sources() if source.enabled]
+    total = max(len(sources), 1)
+    _JOB_STORE.update(job_id, total=total, processed=0, progress=0.0, message="开始刷新新闻源")
+    job = _JOB_STORE.get(job_id)
+    if job is not None:
+        await _publish_job_event(redis_manager, job)
+    processed = 0
+    for source in sources:
+        await source_registry.test_source(
+            source_id=source.source_id,
+            overrides={"symbols": [symbol]} if symbol else None,
+            limit=limit,
+            ingest=True,
+            sample_size=1,
+            audit_reporter=audit_reporter,
+        )
+        processed += 1
+        updated = _JOB_STORE.update(
+            job_id,
+            processed=processed,
+            total=total,
+            progress=processed / total if total else 1.0,
+            message=f"已刷新来源 {source.source_id}",
+        )
+        if updated is not None:
+            await _publish_job_event(redis_manager, updated)
+    latest_count = len(repository.list_news(symbol=symbol, limit=limit))
+    completed = _JOB_STORE.update(
+        job_id,
+        status="completed",
+        processed=total,
+        total=total,
+        progress=1.0,
+        message="刷新完成",
+        result={"news_count": latest_count},
+    )
+    if completed is not None:
+        await _publish_job_event(redis_manager, completed)
+
+
+async def _run_sentiment_job(
+    *,
+    job_id: str,
+    repository,
+    llm_service: LlmService,
+    llm_template_store: LlmPromptTemplateStore,
+    symbol: str | None,
+    limit: int,
+    redis_manager: Any | None,
+) -> None:
+    _ensure_default_sentiment_template(llm_template_store)
+    news_items = repository.list_news(symbol=symbol, limit=limit)
+    total = len(news_items)
+    _JOB_STORE.update(job_id, total=total, processed=0, progress=0.0, message="开始AI评分")
+    job = _JOB_STORE.get(job_id)
+    if job is not None:
+        await _publish_job_event(redis_manager, job)
+    updates = await _build_sentiment_updates(
+        news_items=news_items,
+        llm_service=llm_service,
+        llm_template_store=llm_template_store,
+    )
+    if updates:
+        repository.add_news_items(updates)
+    completed = _JOB_STORE.update(
+        job_id,
+        status="completed",
+        processed=total,
+        total=total,
+        progress=1.0,
+        message="AI评分完成",
+        result={"scored": len(updates), "skipped": max(total - len(updates), 0)},
+    )
+    if completed is not None:
+        await _publish_job_event(redis_manager, completed)
+
+
+async def _publish_job_event(redis_manager: Any | None, job: _NewsJob) -> None:
+    if redis_manager is None:
+        return
+    payload = {
+        "job_id": job.job_id,
+        "job_type": job.job_type,
+        "status": job.status,
+        "symbol": job.symbol,
+        "limit": job.limit,
+        "progress": job.progress,
+        "processed": job.processed,
+        "total": job.total,
+        "message": job.message,
+        "result": dict(job.result),
+        "created_at": job.created_at.isoformat(),
+        "updated_at": job.updated_at.isoformat(),
+    }
+    try:
+        await PubSubChannel(redis_manager).publish(_JOB_CHANNEL, payload)
+    except Exception:
+        return
 
 
 __all__ = ["router"]
