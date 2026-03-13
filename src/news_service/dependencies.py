@@ -35,6 +35,10 @@ from .schemas import ModelMetadata, NewsItem
 from .sources import NewsSourceRegistry
 from .trade_signal_repository import NewsTradeSignalRepository
 
+_NEWS_SENTIMENT_MODULE = "news_sentiment"
+_NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
+_NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
+
 
 class InMemoryNewsRepository:
     """In-memory repository used for development and unit tests."""
@@ -53,13 +57,15 @@ class InMemoryNewsRepository:
         )
 
     def add_news_items(self, items: Sequence[Mapping[str, object]]) -> None:
-        existing_ids = {item.id for item in self._news}
+        existing_index = {item.id: index for index, item in enumerate(self._news)}
         for payload in items:
             item = NewsItem(**payload)
-            if item.id in existing_ids:
+            index = existing_index.get(item.id)
+            if index is not None:
+                self._news[index] = item
                 continue
             self._news.insert(0, item)
-            existing_ids.add(item.id)
+            existing_index = {entry.id: offset for offset, entry in enumerate(self._news)}
 
     def list_news(self, *, symbol: Optional[str], limit: int) -> Sequence[NewsItem]:
         if symbol:
@@ -222,6 +228,39 @@ def _create_container() -> _Container:
         )
         for entry in llm_config_store.get_config().prompts
     ]
+    news_prompts.extend(
+        [
+            LlmPromptTemplate(
+                id=_NEWS_TRADE_TEMPLATE_ID,
+                module=NEWS_LLM_MODULE,
+                name="News LLM Trade Default",
+                template=(
+                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表生成交易信号。"
+                    "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
+                    "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
+                    "新闻输入：{{news}}"
+                ),
+                description=None,
+                output_schema_hint="news trade signals json",
+                enabled=True,
+                updated_at=datetime.now(UTC).isoformat(),
+            ),
+            LlmPromptTemplate(
+                id=_NEWS_SENTIMENT_TEMPLATE_ID,
+                module=_NEWS_SENTIMENT_MODULE,
+                name="News Sentiment Default",
+                template=(
+                    "你是金融新闻情绪分析器。请仅返回 JSON，格式："
+                    "{\"sentiment\":-1到1之间的小数,\"reason\":\"简短依据\"}。"
+                    "标题：{{title}}。摘要：{{summary}}。来源：{{source}}。标的：{{symbols}}。"
+                ),
+                description=None,
+                output_schema_hint="news sentiment json",
+                enabled=True,
+                updated_at=datetime.now(UTC).isoformat(),
+            ),
+        ]
+    )
     market_data_client = None
     if settings.market_data.url:
         market_data_client = MarketDataClient(
@@ -235,10 +274,10 @@ def _create_container() -> _Container:
         defaults=[*default_prompt_templates(), *news_prompts],
     )
     existing_templates = llm_prompt_template_store.list_templates()
-    existing_news_ids = {
-        template.id for template in existing_templates if template.module == NEWS_LLM_MODULE
-    }
-    pending_news_prompts = [item for item in news_prompts if item.id not in existing_news_ids]
+    existing_prompt_keys = {(template.module, template.id) for template in existing_templates}
+    pending_news_prompts = [
+        item for item in news_prompts if (item.module, item.id) not in existing_prompt_keys
+    ]
     if pending_news_prompts:
         llm_prompt_template_store._templates = [*existing_templates, *pending_news_prompts]
         llm_prompt_template_store._persist_file()

@@ -169,6 +169,7 @@ class NewsIngestor:
     ) -> Mapping[str, object] | None:
         if isinstance(record, RawNewsRecord):
             data = {
+                "source": record.source,
                 "title": record.title,
                 "summary": record.summary,
                 "symbols": list(record.symbols),
@@ -206,9 +207,10 @@ class NewsIngestor:
 
         sentiment = float(data.get("sentiment", 0.0))
 
+        source_value = str(data.get("source") or source).strip() or source
         return {
             "id": data.get("id", f"{source}:{uuid4()}"),
-            "source": source,
+            "source": source_value,
             "title": title,
             "summary": summary,
             "symbols": symbols,

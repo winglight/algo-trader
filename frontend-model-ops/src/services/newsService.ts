@@ -33,6 +33,52 @@ export interface NewsSourceTestPayload {
   sample_size?: number;
 }
 
+const toNumber = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
+const toStringArray = (value: unknown): string[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
+};
+
+const mapNewsArticle = (payload: Record<string, unknown>): NewsArticle | null => {
+  const rawId = payload.id;
+  const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : null;
+  const title = typeof payload.title === 'string' ? payload.title : null;
+  const summary = typeof payload.summary === 'string' ? payload.summary : '';
+  const source = typeof payload.source === 'string' ? payload.source : '未知来源';
+  const sentiment = toNumber(payload.sentiment) ?? 0;
+  const publishedAtRaw = typeof payload.published_at === 'string'
+    ? payload.published_at
+    : typeof payload.publishedAt === 'string'
+      ? payload.publishedAt
+      : null;
+  if (!id || !title || !publishedAtRaw) {
+    return null;
+  }
+  return {
+    id,
+    source,
+    title,
+    summary,
+    symbols: toStringArray(payload.symbols),
+    sentiment,
+    publishedAt: publishedAtRaw
+  };
+};
+
 const normalizeSymbols = (symbols: string[] | undefined): string[] => {
   if (!Array.isArray(symbols)) {
     return [];
@@ -43,12 +89,24 @@ const normalizeSymbols = (symbols: string[] | undefined): string[] => {
 };
 
 export const fetchNews = async (filters: NewsQueryFilters): Promise<NewsQueryResult> => {
-  return newsClient.get<NewsQueryResult>('news', {
+  const response = await newsClient.get<{ items?: unknown; total?: unknown }>('news', {
     query: {
       symbol: filters.symbol || undefined,
       limit: filters.limit ?? undefined
     }
   });
+  const rawItems = Array.isArray(response.items) ? response.items : [];
+  const items: NewsArticle[] = [];
+  for (const entry of rawItems) {
+    if (entry && typeof entry === 'object') {
+      const mapped = mapNewsArticle(entry as Record<string, unknown>);
+      if (mapped) {
+        items.push(mapped);
+      }
+    }
+  }
+  const total = typeof response.total === 'number' ? response.total : items.length;
+  return { items, total };
 };
 
 export const fetchNewsSources = async (): Promise<NewsSourcesResponse> => {

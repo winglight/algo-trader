@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Mapping, Sequence
 
@@ -28,6 +28,7 @@ class SourceTestExecution:
     sample_records: Sequence[RawNewsRecord]
     diagnostics: Mapping[str, Any]
     runtime_status: Mapping[str, Any]
+    ingested_records: Sequence[Mapping[str, object]] = field(default_factory=tuple)
     error_class: str | None = None
     error_message: str | None = None
 
@@ -134,6 +135,7 @@ class NewsSourceRegistry:
                 ingested_count=0,
                 latency_ms=latency_ms,
                 sample_records=(),
+                ingested_records=(),
                 diagnostics={},
                 runtime_status=runtime,
                 error_class=exc.error_class,
@@ -143,9 +145,11 @@ class NewsSourceRegistry:
         latency_ms = round((perf_counter() - started_perf) * 1000.0, 3)
         fetched_count = len(result.records)
 
+        ingested_records: Sequence[Mapping[str, object]] = ()
         ingested_count = 0
         if ingest and result.records:
-            ingested_count = len(self._ingestor.ingest_batch(source_id, result.records))
+            ingested_records = tuple(self._ingestor.ingest_batch(source_id, result.records))
+            ingested_count = len(ingested_records)
 
         status = "success"
         if fetched_count == 0:
@@ -203,6 +207,7 @@ class NewsSourceRegistry:
             ingested_count=ingested_count,
             latency_ms=latency_ms,
             sample_records=samples,
+            ingested_records=ingested_records,
             diagnostics=dict(result.diagnostics),
             runtime_status=runtime,
             error_class=result.error_class,

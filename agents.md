@@ -10,8 +10,10 @@
   - 前端启动方法：`./scripts/run/frontend.sh dev`
 - AI/NEWS服务前后端运行方式：
   - 运行环境是本地docker：`docker compose -f docker/docker-compose.ai-model-ops.yml restart`
+  - 前端本地命令行启动方法：`./scripts/run/frontend_model_ops.sh dev`
 - 回测服务前后端运行方式：
   - 运行环境是本地docker：`docker compose -f docker/docker-compose.compose.backtest.yml restart`
+  - 前端本地命令行启动方法：`./scripts/run/frontend_backtest.sh dev`
 - Redis 连接：请从 `.env` 的 `REDIS_URL` 提取 `host`、`port`、`password`，再执行：`redis-cli -h <host> -p <port> -a <password>`
 - 日志目录：`logs`
 - 环境变量文件：`.env`

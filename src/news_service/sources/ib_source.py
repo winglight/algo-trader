@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from time import perf_counter
 from typing import Any, Mapping, Sequence
 
@@ -157,17 +158,15 @@ def _normalize_sample_items(value: object, *, source_id: str) -> tuple[RawNewsRe
         summary = str(raw.get("summary") or raw.get("content") or title).strip()
         symbols = normalize_symbols(raw.get("symbols") or raw.get("symbol"))
         sentiment = _coerce_float(raw.get("sentiment"), 0.0)
-        published_raw = raw.get("published_at")
-        if hasattr(published_raw, "tzinfo"):
-            published_at = published_raw
-        else:
-            published_at = utc_now()
-        if getattr(published_at, "tzinfo", None) is None:
-            published_at = published_at.replace(tzinfo=UTC)
+        published_at = _coerce_datetime(
+            raw.get("published_at") or raw.get("publishedAt") or raw.get("time")
+        )
+        provider = str(raw.get("provider") or raw.get("provider_code") or raw.get("providerCode") or "").strip()
+        source_value = f"IB-{provider}" if provider else source_id
 
         normalized.append(
             RawNewsRecord(
-                source=source_id,
+                source=source_value,
                 title=title,
                 summary=summary,
                 symbols=symbols,
@@ -178,6 +177,30 @@ def _normalize_sample_items(value: object, *, source_id: str) -> tuple[RawNewsRe
         if index >= 300:
             break
     return tuple(normalized)
+
+
+def _coerce_datetime(value: object) -> datetime:
+    if isinstance(value, datetime):
+        result = value
+    elif isinstance(value, (int, float)):
+        result = datetime.fromtimestamp(float(value), tz=UTC)
+    elif isinstance(value, str):
+        token = value.strip()
+        if not token:
+            result = utc_now()
+        else:
+            try:
+                result = datetime.fromisoformat(token)
+            except ValueError:
+                try:
+                    result = parsedate_to_datetime(token)
+                except (TypeError, ValueError):
+                    result = utc_now()
+    else:
+        result = utc_now()
+    if result.tzinfo is None:
+        return result.replace(tzinfo=UTC)
+    return result.astimezone(UTC)
 
 def _coerce_int(value: object, default: int | None) -> int | None:
     if value is None:
