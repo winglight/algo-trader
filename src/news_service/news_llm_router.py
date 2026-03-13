@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from pydantic import BaseModel, ConfigDict
 
 from .dependencies import (
     LlmProviderConfigStoreDependency,
@@ -39,6 +41,16 @@ from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmProviderConfig
 
 router = APIRouter(prefix="/news-llm", tags=["News LLM"])
 LOGGER = logging.getLogger(__name__)
+NEWS_SENTIMENT_MODULE = "news_sentiment"
+DEFAULT_NEWS_TRADE_PROMPT_ID = "news-llm-trade-default"
+DEFAULT_NEWS_SENTIMENT_PROMPT_ID = "news-sentiment-default"
+
+
+class NewsLlmPromptTemplatesPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    templates: list[NewsLlmPromptTemplate]
+    updated_at: str | None = None
 
 
 @router.get("/config", response_model=NewsLlmConfigResponse)
@@ -47,6 +59,7 @@ def get_llm_config(
     llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
 ) -> NewsLlmConfigResponse:
+    _ensure_default_templates(llm_template_store)
     config = store.get_config()
     return NewsLlmConfigResponse(
         config=_build_response_config(config, llm_config_store, llm_template_store),
@@ -61,6 +74,9 @@ async def update_llm_config(
     llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
 ) -> NewsLlmConfigResponse:
+    _ensure_default_templates(llm_template_store)
+    await _save_llm_provider_config(request.config, llm_config_store)
+    await _save_llm_prompt_templates(request.config, llm_template_store)
     sanitized = store.save_config(_sanitize_news_llm_config(request.config))
     return NewsLlmConfigResponse(
         config=_build_response_config(sanitized.config, llm_config_store, llm_template_store),
@@ -80,6 +96,7 @@ async def generate_signals(
     repository=RepositoryDependency,
     trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
 ) -> NewsLlmSignalResponse:
+    _ensure_default_templates(llm_template_store)
     config = store.get_config()
     prompt_id = request.prompt_id or config.active_prompt_id
     if not prompt_id:
@@ -149,6 +166,7 @@ async def test_prompt(
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     repository=RepositoryDependency,
 ) -> NewsLlmPromptTestResult:
+    _ensure_default_templates(llm_template_store)
     config = store.get_config()
     prompt_id = request.prompt_id or config.active_prompt_id
     if not prompt_id:
@@ -238,6 +256,74 @@ async def list_trade_signals(
     return NewsLlmTradeSignalsResponse(items=items, total=total)
 
 
+@router.get("/templates", response_model=NewsLlmPromptTemplatesPayload)
+def list_prompt_templates(
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+) -> NewsLlmPromptTemplatesPayload:
+    _ensure_default_templates(llm_template_store)
+    templates = [
+        _to_news_prompt_template(entry)
+        for entry in llm_template_store.list_templates()
+        if entry.module == NEWS_LLM_MODULE
+    ]
+    return NewsLlmPromptTemplatesPayload(templates=templates, updated_at=llm_template_store.updated_at)
+
+
+@router.put("/templates", response_model=NewsLlmPromptTemplatesPayload)
+async def replace_prompt_templates(
+    payload: NewsLlmPromptTemplatesPayload,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+) -> NewsLlmPromptTemplatesPayload:
+    _ensure_default_templates(llm_template_store)
+    other_templates = [
+        item for item in llm_template_store.list_templates() if item.module != NEWS_LLM_MODULE
+    ]
+    now = datetime.now(UTC).isoformat()
+    news_templates = [
+        LlmPromptTemplate(
+            id=item.id,
+            module=NEWS_LLM_MODULE,
+            name=item.name,
+            template=item.template,
+            description=None,
+            output_schema_hint=None,
+            enabled=True,
+            updated_at=item.updated_at or now,
+        )
+        for item in payload.templates
+    ]
+    saved, updated_at = await llm_template_store.save_templates([*other_templates, *news_templates])
+    templates = [
+        _to_news_prompt_template(entry)
+        for entry in saved
+        if entry.module == NEWS_LLM_MODULE
+    ]
+    return NewsLlmPromptTemplatesPayload(templates=templates, updated_at=updated_at)
+
+
+@router.delete("/templates/{template_id}", response_model=NewsLlmPromptTemplatesPayload)
+async def delete_prompt_template(
+    template_id: str,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+) -> NewsLlmPromptTemplatesPayload:
+    _ensure_default_templates(llm_template_store)
+    target = template_id.strip()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="template_id is required")
+    retained = [
+        item
+        for item in llm_template_store.list_templates()
+        if not (item.module == NEWS_LLM_MODULE and item.id == target)
+    ]
+    saved, updated_at = await llm_template_store.save_templates(retained)
+    templates = [
+        _to_news_prompt_template(entry)
+        for entry in saved
+        if entry.module == NEWS_LLM_MODULE
+    ]
+    return NewsLlmPromptTemplatesPayload(templates=templates, updated_at=updated_at)
+
+
 def _resolve_trade_signal_status(execution_status: str | None) -> str:
     if execution_status:
         return "executed"
@@ -260,6 +346,7 @@ def _build_response_config(
     llm_config_store: LlmProviderConfigStore,
     llm_template_store: LlmPromptTemplateStore,
 ) -> NewsLlmConfig:
+    _ensure_default_templates(llm_template_store)
     llm_config = llm_config_store.get_config()
     prompt_templates = [
         _to_news_prompt_template(template)
@@ -351,6 +438,53 @@ def _to_news_prompt_template(template: LlmPromptTemplate) -> NewsLlmPromptTempla
         template=template.template,
         updated_at=template.updated_at,
     )
+
+
+def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> None:
+    templates = llm_template_store.list_templates()
+    by_key = {(entry.module, entry.id): entry for entry in templates}
+    changed = False
+    now = datetime.now(UTC).isoformat()
+    if (NEWS_LLM_MODULE, DEFAULT_NEWS_TRADE_PROMPT_ID) not in by_key:
+        templates.append(
+            LlmPromptTemplate(
+                id=DEFAULT_NEWS_TRADE_PROMPT_ID,
+                module=NEWS_LLM_MODULE,
+                name="News LLM Trade Default",
+                template=(
+                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表生成交易信号。"
+                    "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
+                    "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
+                    "新闻输入：{{news}}"
+                ),
+                description=None,
+                output_schema_hint="news trade signals json",
+                enabled=True,
+                updated_at=now,
+            )
+        )
+        changed = True
+    if (NEWS_SENTIMENT_MODULE, DEFAULT_NEWS_SENTIMENT_PROMPT_ID) not in by_key:
+        templates.append(
+            LlmPromptTemplate(
+                id=DEFAULT_NEWS_SENTIMENT_PROMPT_ID,
+                module=NEWS_SENTIMENT_MODULE,
+                name="News Sentiment Default",
+                template=(
+                    "你是金融新闻情绪分析器。请仅返回 JSON，格式："
+                    "{\"sentiment\":-1到1之间的小数,\"reason\":\"简短依据\"}。"
+                    "标题：{{title}}。摘要：{{summary}}。来源：{{source}}。标的：{{symbols}}。"
+                ),
+                description=None,
+                output_schema_hint="news sentiment json",
+                enabled=True,
+                updated_at=now,
+            )
+        )
+        changed = True
+    if changed:
+        llm_template_store._templates = templates
+        llm_template_store._persist_file()
 
 
 __all__ = ["router"]

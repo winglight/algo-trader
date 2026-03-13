@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
+from typing import Any, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from .config import SourceSettings, load_settings
 from .dependencies import (
     IngestorDependency,
+    LlmPromptTemplateStoreDependency,
+    LlmServiceDependency,
     RepositoryDependency,
     SignalPublisherDependency,
     SourceRegistryDependency,
@@ -40,6 +44,11 @@ from .schemas import (
 )
 from .background.ingestor import RawNewsRecord
 from .sources import NewsSourceRegistry
+from src.llm import LlmPromptTemplateStore, LlmService
+
+_NEWS_SENTIMENT_MODULE = "news_sentiment"
+_NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
+_NUMBER_PATTERN = re.compile(r"[-+]?\d*\.?\d+")
 
 _SETTINGS = load_settings()
 router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
@@ -295,6 +304,9 @@ async def test_source(
     request: NewsSourceTestRequest,
     http_request: Request,
     source_registry: NewsSourceRegistry = SourceRegistryDependency,
+    llm_service: LlmService = LlmServiceDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    repository=RepositoryDependency,
 ) -> NewsSourceTestResponse:
     reporter = getattr(http_request.app.state, "audit_reporter", None)
     try:
@@ -311,6 +323,13 @@ async def test_source(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Source not found: {request.source_id}",
         ) from exc
+
+    await _evaluate_ingested_sentiments(
+        ingested_records=result.ingested_records,
+        llm_service=llm_service,
+        llm_template_store=llm_template_store,
+        repository=repository,
+    )
 
     return NewsSourceTestResponse(
         source_id=result.source_id,
@@ -336,6 +355,95 @@ async def test_source(
             for item in result.sample_records
         ],
     )
+
+
+async def _evaluate_ingested_sentiments(
+    *,
+    ingested_records: Sequence[Mapping[str, object]],
+    llm_service: LlmService,
+    llm_template_store: LlmPromptTemplateStore,
+    repository,
+) -> None:
+    if not ingested_records:
+        return
+    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
+        return
+    updates: list[dict[str, Any]] = []
+    for item in ingested_records[:20]:
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        source = str(item.get("source") or "").strip()
+        published_at = item.get("published_at")
+        if isinstance(published_at, datetime):
+            published_token = published_at.isoformat()
+        elif published_at is None:
+            published_token = None
+        else:
+            published_token = str(published_at)
+        if not title:
+            continue
+        try:
+            result = await llm_service.run(
+                module=_NEWS_SENTIMENT_MODULE,
+                template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
+                variables={
+                    "title": title,
+                    "summary": summary,
+                    "source": source,
+                    "symbols": list(item.get("symbols") or []),
+                    "published_at": published_token,
+                },
+            )
+        except Exception:
+            continue
+        if not result.ok:
+            continue
+        sentiment = _extract_sentiment_score(result.json_payload, result.text)
+        if sentiment is None:
+            continue
+        updates.append(
+            {
+                "id": item.get("id"),
+                "source": source,
+                "title": title,
+                "summary": summary,
+                "symbols": list(item.get("symbols") or []),
+                "sentiment": sentiment,
+                "published_at": published_at,
+            }
+        )
+    if updates:
+        repository.add_news_items(updates)
+
+
+def _extract_sentiment_score(json_payload: Any, text: str | None) -> float | None:
+    if isinstance(json_payload, Mapping):
+        sentiment = _to_float(json_payload.get("sentiment"))
+        if sentiment is not None:
+            return _clamp_sentiment(sentiment)
+        rating = _to_float(json_payload.get("rating"))
+        if rating is not None:
+            return _clamp_sentiment(rating)
+    if text:
+        match = _NUMBER_PATTERN.search(text)
+        if match:
+            parsed = _to_float(match.group(0))
+            if parsed is not None:
+                return _clamp_sentiment(parsed)
+    return None
+
+
+def _to_float(value: object) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp_sentiment(value: float) -> float:
+    return max(-1.0, min(1.0, float(value)))
 
 
 __all__ = ["router"]
