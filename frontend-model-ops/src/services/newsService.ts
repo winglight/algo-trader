@@ -12,6 +12,8 @@ export interface NewsArticle {
   summary: string;
   symbols: string[];
   sentiment: number;
+  sentimentTag?: string | null;
+  sentimentReason?: string | null;
   publishedAt: string;
 }
 
@@ -81,6 +83,16 @@ const mapNewsArticle = (payload: Record<string, unknown>): NewsArticle | null =>
     summary,
     symbols: toStringArray(payload.symbols),
     sentiment,
+    sentimentTag: typeof payload.sentiment_tag === 'string'
+      ? payload.sentiment_tag
+      : typeof payload.sentimentTag === 'string'
+        ? payload.sentimentTag
+        : null,
+    sentimentReason: typeof payload.sentiment_reason === 'string'
+      ? payload.sentiment_reason
+      : typeof payload.sentimentReason === 'string'
+        ? payload.sentimentReason
+        : null,
     publishedAt: publishedAtRaw
   };
 };

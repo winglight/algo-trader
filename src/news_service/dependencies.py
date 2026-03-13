@@ -250,9 +250,10 @@ def _create_container() -> _Container:
                 module=_NEWS_SENTIMENT_MODULE,
                 name="News Sentiment Default",
                 template=(
-                    "你是金融新闻情绪分析器。请仅返回 JSON，格式："
-                    "{\"sentiment\":-1到1之间的小数,\"reason\":\"简短依据\"}。"
-                    "标题：{{title}}。摘要：{{summary}}。来源：{{source}}。标的：{{symbols}}。"
+                    "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
+                    "输出结构：{\"items\":[{\"id\":\"\",\"sentiment\":-1到1之间小数,"
+                    "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
+                    "。symbol={{symbol}}。新闻列表={{items}}。"
                 ),
                 description=None,
                 output_schema_hint="news sentiment json",
