@@ -400,6 +400,7 @@ class OrderFillRecord(BaseModel):
 class OrderQuery:
     """Filter options when retrieving historical orders."""
 
+    command_id: str | None = None
     symbol: str | None = None
     statuses: Sequence[OrderStatus] | None = None
     strategy: str | None = None

@@ -217,13 +217,50 @@ class OrderServiceClient:
     async def submit_order(self, order: Mapping[str, Any]) -> OrderRecordPayload:
         """Submit a new order and return the persisted record."""
 
-        payload = await self._request("POST", "/orders", json=dict(order))
+        command_id = str(order.get("command_id") or "").strip() or None
+        submit_timeout = max(self._timeout, 20.0)
+        try:
+            payload = await self._request(
+                "POST",
+                "/orders",
+                json=dict(order),
+                timeout=submit_timeout,
+            )
+        except OrderServiceUnavailable:
+            if command_id:
+                recovered = await self._find_order_by_command_id(command_id)
+                if recovered is not None:
+                    return recovered
+            raise
         record = payload.get("order") if isinstance(payload, dict) else None
         if not isinstance(record, Mapping):
             raise OrderServiceResponseError(
                 502,
                 "Orders service returned an unexpected payload",
             )
+        return OrderRecordPayload.model_validate(record)
+
+    async def _find_order_by_command_id(self, command_id: str) -> OrderRecordPayload | None:
+        payload = await self._request(
+            "GET",
+            "/orders",
+            params={
+                "command_id": command_id,
+                "page": 1,
+                "page_size": 1,
+                "include_deleted": True,
+                "include_child_orders": True,
+            },
+            timeout=min(self._timeout, 2.0),
+        )
+        if not isinstance(payload, Mapping):
+            return None
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return None
+        record = items[0]
+        if not isinstance(record, Mapping):
+            return None
         return OrderRecordPayload.model_validate(record)
 
     async def cancel_order(

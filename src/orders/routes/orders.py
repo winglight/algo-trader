@@ -151,6 +151,7 @@ def _combine_status_filters(request: Request, initial: List[OrderStatus]) -> Lis
 @router.get("/orders", summary="List orders with optional filters")
 async def list_orders(
     request: Request,
+    command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
     decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
@@ -184,6 +185,7 @@ async def list_orders(
     repository = _get_repository(request)
     statuses = _combine_status_filters(request, list(status))
     query = OrderQuery(
+        command_id=command_id,
         symbol=symbol,
         statuses=statuses or None,
         strategy=strategy,

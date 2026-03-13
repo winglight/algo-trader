@@ -1933,10 +1933,10 @@ class IBAsyncClient:
                 else:
                     trade_listener = _handle_trade_status
 
-        timeout_seconds = 20.0
+        timeout_seconds = 2.0
         deadline = time.monotonic() + timeout_seconds
         try:
-            while trade is not None and not _is_trade_done(trade):
+            while trade is not None and not _has_trade_submission_ack(trade, order):
                 wait_async = getattr(ib, "waitOnUpdateAsync", None)
                 try:
                     if callable(wait_async):
@@ -2726,6 +2726,30 @@ def _is_trade_done(trade: Any) -> bool:
             return True
 
     return False
+
+
+def _has_trade_submission_ack(trade: Any, fallback_order: Any | None = None) -> bool:
+    if trade is None:
+        return True
+
+    order = getattr(trade, "order", None) or fallback_order
+    order_id = getattr(order, "orderId", None) if order is not None else None
+    try:
+        if order_id is not None and int(order_id) > 0:
+            return True
+    except Exception:
+        pass
+
+    perm_id = getattr(order, "permId", None) if order is not None else None
+    if perm_id not in (None, "", 0, "0"):
+        return True
+
+    status = getattr(trade, "orderStatus", None)
+    state = getattr(status, "status", None)
+    if isinstance(state, str) and state.strip():
+        return True
+
+    return _is_trade_done(trade)
 
 
 def _trade_to_update(

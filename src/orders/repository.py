@@ -586,6 +586,9 @@ class OrderRepository(BaseRepository):
             conditions.append("is_deleted = 0")
         if not query.include_child_orders and "parent_order_id" in available:
             conditions.append("(parent_order_id IS NULL OR parent_order_id = '')")
+        if query.command_id and "command_id" in available:
+            conditions.append("command_id = ?")
+            params.append(query.command_id)
         if query.symbol and "symbol" in available:
             conditions.append("symbol = ?")
             params.append(query.symbol)
