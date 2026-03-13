@@ -3,10 +3,8 @@ import clsx from 'clsx';
 import styles from './NewsLlmTrade.module.css';
 
 const navItems = [
-  { label: '配置中心', to: '/news-llm-trade/config' },
-  { label: '订阅新闻', to: '/news-llm-trade/news' },
-  { label: 'LLM 调用日志', to: '/news-llm-trade/logs' },
-  { label: '交易信号', to: '/news-llm-trade/signals' }
+  { label: '配置与测试', to: '/news-llm-trade/config' },
+  { label: '运行管理', to: '/news-llm-trade/logs' }
 ];
 
 function NewsLlmTradeNav() {

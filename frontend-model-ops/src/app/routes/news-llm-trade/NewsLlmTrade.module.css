@@ -117,20 +117,20 @@
 }
 
 .primaryButton {
-  border: none;
+  border: 1px solid rgba(37, 99, 235, 0.3);
   border-radius: var(--radius-md);
   padding: 0 var(--spacing-lg);
   height: 40px;
-  background: var(--color-primary);
-  color: #0b1120;
+  background: rgba(59, 130, 246, 0.1);
+  color: var(--color-text-primary);
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.2s ease, transform 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease;
 }
 
 .primaryButton:hover:not(:disabled) {
-  background: var(--color-primary-bright);
-  transform: translateY(-1px);
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(37, 99, 235, 0.45);
 }
 
 .primaryButton:disabled {

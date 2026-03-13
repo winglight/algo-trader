@@ -7,8 +7,10 @@ import {
   saveNewsLlmConfig,
   testNewsLlmPrompt,
   type NewsLlmConfig,
+  type NewsLlmTestResult,
   type NewsLlmPromptTemplate
 } from '@services/newsLlmTrade';
+import { fetchNews, type NewsArticle } from '@services/newsService';
 
 const EMPTY_CONFIG: NewsLlmConfig = {
   symbols: [],
@@ -34,6 +36,12 @@ const createPromptTemplate = (): NewsLlmPromptTemplate => {
   };
 };
 
+const SENTIMENT_TEMPLATE_CONTENT =
+  '你是金融新闻情绪分析器。请按 symbol 批量打分并返回 JSON：{"items":[{"id":"","sentiment":-1~1,"tag":"推荐买入|推荐卖出|看涨|看跌|中性","reason":"简短依据"}]}。数据源：新闻附件 news.csv。';
+
+const TRADE_TEMPLATE_CONTENT =
+  '你是新闻交易分析引擎。请读取新闻附件 news.csv、市场数据附件 market_data.csv、持仓附件 positions.json，生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
+
 const formatJson = (value: Record<string, unknown> | null): string => {
   if (!value) {
     return '';
@@ -45,31 +53,47 @@ const formatJson = (value: Record<string, unknown> | null): string => {
   }
 };
 
-const parseJsonInput = (value: string, label: string): Record<string, unknown> | null => {
-  if (!value.trim()) {
-    return null;
+const formatTimestamp = (value?: string | null): string => {
+  if (!value) {
+    return '—';
   }
-  try {
-    return JSON.parse(value) as Record<string, unknown>;
-  } catch (error) {
-    throw new Error(`${label} JSON 格式错误，请检查后再保存。`);
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return value;
   }
+  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  })}`;
 };
 
 function NewsLlmTradeConfigPage() {
   const [config, setConfig] = useState<NewsLlmConfig>(EMPTY_CONFIG);
-  const [marketDataInput, setMarketDataInput] = useState('');
-  const [positionDataInput, setPositionDataInput] = useState('');
+  const [marketDataView, setMarketDataView] = useState('');
+  const [positionDataView, setPositionDataView] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [testSample, setTestSample] = useState('以 NVDA 为例，输出今日新闻解读。');
+  const [testSymbol, setTestSymbol] = useState('');
   const [testStatus, setTestStatus] = useState<string | null>(null);
+  const [previewPrompt, setPreviewPrompt] = useState<string>('');
+  const [previewAttachments, setPreviewAttachments] = useState<Record<string, string>>({});
+  const [testResponse, setTestResponse] = useState<unknown>(null);
+  const [newsItems, setNewsItems] = useState<NewsArticle[]>([]);
+  const [newsTotal, setNewsTotal] = useState(0);
+  const [newsLoading, setNewsLoading] = useState(false);
+  const [selectedNewsId, setSelectedNewsId] = useState<string | null>(null);
 
   const activePrompt = useMemo(
     () => config.prompts.find((prompt) => prompt.id === config.activePromptId) ?? null,
     [config.prompts, config.activePromptId]
+  );
+  const selectedNews = useMemo(
+    () => newsItems.find((entry) => entry.id === selectedNewsId) ?? null,
+    [newsItems, selectedNewsId]
   );
 
   const refreshConfig = useCallback(async () => {
@@ -78,8 +102,8 @@ function NewsLlmTradeConfigPage() {
     try {
       const response = await fetchNewsLlmConfig();
       setConfig(response.config ?? EMPTY_CONFIG);
-      setMarketDataInput(formatJson(response.config?.marketData ?? null));
-      setPositionDataInput(formatJson(response.config?.positionData ?? null));
+      setMarketDataView(formatJson(response.config?.marketData ?? null));
+      setPositionDataView(formatJson(response.config?.positionData ?? null));
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取配置失败');
     } finally {
@@ -87,9 +111,35 @@ function NewsLlmTradeConfigPage() {
     }
   }, []);
 
+  const refreshNews = useCallback(async () => {
+    setNewsLoading(true);
+    try {
+      const result = await fetchNews({
+        symbol: testSymbol.trim() ? testSymbol.trim() : undefined,
+        limit: 20
+      });
+      setNewsItems(result.items);
+      setNewsTotal(result.total);
+      setSelectedNewsId((prev) => {
+        if (!prev) {
+          return result.items[0]?.id ?? null;
+        }
+        return result.items.some((entry) => entry.id === prev) ? prev : result.items[0]?.id ?? null;
+      });
+    } catch (_error) {
+      return;
+    } finally {
+      setNewsLoading(false);
+    }
+  }, [testSymbol]);
+
   useEffect(() => {
     void refreshConfig();
   }, [refreshConfig]);
+
+  useEffect(() => {
+    void refreshNews();
+  }, [refreshNews]);
 
   const updateSymbol = (index: number, updates: Partial<NewsLlmConfig['symbols'][number]>) => {
     setConfig((prev) => {
@@ -121,6 +171,12 @@ function NewsLlmTradeConfigPage() {
     });
   };
 
+  const applyTemplatePreset = (index: number, mode: 'sentiment' | 'trade') => {
+    updatePrompt(index, {
+      template: mode === 'sentiment' ? SENTIMENT_TEMPLATE_CONTENT : TRADE_TEMPLATE_CONTENT
+    });
+  };
+
   const addPrompt = () => {
     const nextPrompt = createPromptTemplate();
     setConfig((prev) => ({
@@ -144,16 +200,14 @@ function NewsLlmTradeConfigPage() {
     setError(null);
     setSuccess(null);
     try {
-      const marketData = parseJsonInput(marketDataInput, '市场数据');
-      const positionData = parseJsonInput(positionDataInput, '持仓数据');
       const payload: NewsLlmConfig = {
-        ...config,
-        marketData,
-        positionData
+        ...config
       };
       const response = await saveNewsLlmConfig(payload);
       setConfig(response.config ?? payload);
-      setSuccess('配置已保存。');
+      setMarketDataView(formatJson((response.config ?? payload).marketData ?? null));
+      setPositionDataView(formatJson((response.config ?? payload).positionData ?? null));
+      setSuccess('配置已保存并同步。');
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败');
     } finally {
@@ -161,24 +215,38 @@ function NewsLlmTradeConfigPage() {
     }
   };
 
-  const handleTest = async () => {
-    setTestStatus('正在调用 LLM 服务进行测试…');
+  const runPromptTest = async (runLlm: boolean) => {
+    setTestStatus(runLlm ? '正在调用 AI 执行测试…' : '正在生成真实模板预览…');
     try {
       const result = await testNewsLlmPrompt({
         promptId: config.activePromptId,
-        sample: testSample
+        sample: testSample,
+        symbol: testSymbol.trim() ? testSymbol.trim().toUpperCase() : undefined,
+        maxNewsItems: 20,
+        runLlm
       });
-      setTestStatus(result.ok ? `测试成功：${result.message}` : `测试失败：${result.message}`);
+      applyTestResult(result, runLlm);
     } catch (err) {
       setTestStatus(err instanceof Error ? err.message : '测试失败');
     }
+  };
+
+  const applyTestResult = (result: NewsLlmTestResult, runLlm: boolean) => {
+    setPreviewPrompt(result.renderedPrompt ?? result.responseSnippet ?? '');
+    setPreviewAttachments(result.attachments ?? {});
+    setTestResponse(result.llmResponse ?? null);
+    if (result.ok) {
+      setTestStatus(runLlm ? '测试完成：已发送真实请求并返回结果。' : '预览完成：占位符已替换为真实数据。');
+      return;
+    }
+    setTestStatus(`测试失败：${result.message}`);
   };
 
   return (
     <div className={layoutStyles.page}>
       <PageHeader
         title="News LLM Trade"
-        description="通过主程序接口维护订阅标的与 prompt 模板。"
+        description="配置与测试：模板、新闻明细和真实数据回放在同一页面完成。"
         actions={[
           {
             label: loading ? '刷新中…' : '刷新配置',
@@ -282,6 +350,20 @@ function NewsLlmTradeConfigPage() {
                   <div className={styles.buttonRow}>
                     <button
                       type="button"
+                      className={styles.secondaryButton}
+                      onClick={() => applyTemplatePreset(index, 'sentiment')}
+                    >
+                      批量情绪模板
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={() => applyTemplatePreset(index, 'trade')}
+                    >
+                      交易信号模板
+                    </button>
+                    <button
+                      type="button"
                       className={styles.primaryButton}
                       onClick={() => setConfig((prev) => ({ ...prev, activePromptId: prompt.id }))}
                     >
@@ -300,10 +382,6 @@ function NewsLlmTradeConfigPage() {
             </div>
           )}
           <div className={styles.field}>
-            <label className={styles.label}>当前模板预览</label>
-            <pre className={styles.codeBlock}>{activePrompt?.template ?? '未选择模板'}</pre>
-          </div>
-          <div className={styles.field}>
             <label className={styles.label}>测试输入</label>
             <textarea
               className={styles.textarea}
@@ -311,39 +389,151 @@ function NewsLlmTradeConfigPage() {
               onChange={(event) => setTestSample(event.target.value)}
             />
           </div>
+          <div className={styles.field}>
+            <label className={styles.label}>测试 Symbol</label>
+            <input
+              className={styles.input}
+              value={testSymbol}
+              onChange={(event) => setTestSymbol(event.target.value)}
+              placeholder="留空则使用启用列表中的第一个 symbol"
+            />
+          </div>
           <div className={styles.buttonRow}>
-            <button type="button" className={styles.secondaryButton} onClick={handleTest}>
-              发送测试
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                void runPromptTest(false);
+              }}
+            >
+              预览真实模板
+            </button>
+            <button
+              type="button"
+              className={styles.primaryButton}
+              onClick={() => {
+                void runPromptTest(true);
+              }}
+            >
+              发送到 AI 测试
             </button>
             {testStatus ? <span className={styles.sectionHint}>{testStatus}</span> : null}
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>当前模板预览（已替换占位符）</label>
+            <pre className={styles.codeBlock}>{previewPrompt || activePrompt?.template || '未选择模板'}</pre>
+          </div>
+          <div className={styles.formGrid}>
+            <div className={styles.field}>
+              <label className={styles.label}>新闻附件（CSV）</label>
+              <pre className={styles.codeBlock}>{previewAttachments['news.csv'] ?? '暂无'}</pre>
+            </div>
+            <div className={styles.field}>
+              <label className={styles.label}>市场数据附件（CSV）</label>
+              <pre className={styles.codeBlock}>{previewAttachments['market_data.csv'] ?? '暂无'}</pre>
+            </div>
+            <div className={styles.field}>
+              <label className={styles.label}>持仓附件（JSON）</label>
+              <pre className={styles.codeBlock}>{previewAttachments['positions.json'] ?? '暂无'}</pre>
+            </div>
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>AI 返回结果</label>
+            <pre className={styles.codeBlock}>
+              {testResponse ? JSON.stringify(testResponse, null, 2) : '点击“发送到 AI 测试”后展示返回结果'}
+            </pre>
           </div>
         </section>
 
         <section className={styles.panel}>
           <div className={styles.sectionHeader}>
             <div>
-              <h2 className={styles.sectionTitle}>市场数据与持仓数据</h2>
-              <div className={styles.sectionHint}>通过主程序接口读取与保存 JSON 配置。</div>
+              <h2 className={styles.sectionTitle}>新闻列表（可点击查看详情）</h2>
+              <div className={styles.sectionHint}>共 {newsTotal} 条，展示最近 20 条用于模板测试。</div>
+            </div>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                void refreshNews();
+              }}
+              disabled={newsLoading}
+            >
+              {newsLoading ? '刷新中…' : '刷新新闻'}
+            </button>
+          </div>
+          <div className={styles.tableWrapper}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>来源</th>
+                  <th>标题</th>
+                  <th>Symbol</th>
+                </tr>
+              </thead>
+              <tbody>
+                {newsItems.length === 0 && !newsLoading ? (
+                  <tr>
+                    <td className={styles.emptyCell} colSpan={4}>
+                      暂无新闻记录。
+                    </td>
+                  </tr>
+                ) : null}
+                {newsItems.map((item) => (
+                  <tr
+                    key={item.id}
+                    onClick={() => setSelectedNewsId(item.id)}
+                    style={{ cursor: 'pointer', opacity: selectedNewsId === item.id ? 1 : 0.92 }}
+                  >
+                    <td>{formatTimestamp(item.publishedAt)}</td>
+                    <td>{item.source ?? '—'}</td>
+                    <td>{item.title}</td>
+                    <td>{item.symbols.join(', ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>新闻详情</label>
+            <pre className={styles.codeBlock}>
+              {selectedNews
+                ? JSON.stringify(
+                    {
+                      id: selectedNews.id,
+                      title: selectedNews.title,
+                      summary: selectedNews.summary,
+                      source: selectedNews.source,
+                      symbols: selectedNews.symbols,
+                      sentiment: selectedNews.sentiment,
+                      sentimentTag: selectedNews.sentimentTag,
+                      sentimentReason: selectedNews.sentimentReason,
+                      publishedAt: selectedNews.publishedAt
+                    },
+                    null,
+                    2
+                  )
+                : '点击新闻行查看详情'}
+            </pre>
+          </div>
+        </section>
+
+        <section className={styles.panel}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <h2 className={styles.sectionTitle}>市场数据与持仓数据（接口快照）</h2>
+              <div className={styles.sectionHint}>该区域为主程序接口返回快照，不需要手工编辑。</div>
             </div>
           </div>
           <div className={styles.formGrid}>
             <div className={styles.field}>
-              <label className={styles.label}>市场数据 JSON</label>
-              <textarea
-                className={styles.textarea}
-                value={marketDataInput}
-                onChange={(event) => setMarketDataInput(event.target.value)}
-                placeholder='{ "symbols": ["AAPL", "NVDA"], "source": "news" }'
-              />
+              <label className={styles.label}>市场数据（只读）</label>
+              <pre className={styles.codeBlock}>{marketDataView || '暂无接口数据'}</pre>
             </div>
             <div className={styles.field}>
-              <label className={styles.label}>持仓数据 JSON</label>
-              <textarea
-                className={styles.textarea}
-                value={positionDataInput}
-                onChange={(event) => setPositionDataInput(event.target.value)}
-                placeholder='{ "positions": [{ "symbol": "AAPL", "qty": 10 }] }'
-              />
+              <label className={styles.label}>持仓数据（只读）</label>
+              <pre className={styles.codeBlock}>{positionDataView || '暂无接口数据'}</pre>
             </div>
           </div>
         </section>

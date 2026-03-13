@@ -36,6 +36,11 @@ export interface NewsLlmTestResult {
   ok: boolean;
   message: string;
   responseSnippet?: string | null;
+  renderedPrompt?: string | null;
+  payloadContext?: Record<string, unknown>;
+  attachments?: Record<string, string>;
+  llmResponse?: unknown;
+  llmLogId?: string | null;
 }
 
 export interface NewsLlmLogEntry {
@@ -46,6 +51,7 @@ export interface NewsLlmLogEntry {
   durationMs?: number | null;
   promptId?: string | null;
   symbol?: string | null;
+  requestId?: string | null;
   request?: string | null;
   response?: string | null;
   error?: string | null;
@@ -88,6 +94,9 @@ export const saveNewsLlmConfig = async (config: NewsLlmConfig): Promise<NewsLlmC
 export const testNewsLlmPrompt = async (payload: {
   promptId: string | null;
   sample: string;
+  symbol?: string;
+  maxNewsItems?: number;
+  runLlm?: boolean;
 }): Promise<NewsLlmTestResult> => {
   return newsClient.post<NewsLlmTestResult>(`${NEWS_LLM_BASE}/prompts/test`, payload);
 };

@@ -103,6 +103,9 @@ class NewsLlmPromptTestRequest(BaseModel):
 
     prompt_id: str | None = Field(default=None, alias="promptId")
     sample: str = ""
+    symbol: str | None = None
+    max_news_items: int = Field(default=20, alias="maxNewsItems", ge=1, le=50)
+    run_llm: bool = Field(default=True, alias="runLlm")
 
 
 class NewsLlmPromptTestResult(BaseModel):
@@ -113,6 +116,11 @@ class NewsLlmPromptTestResult(BaseModel):
     ok: bool
     message: str
     response_snippet: str | None = Field(default=None, alias="responseSnippet")
+    rendered_prompt: str | None = Field(default=None, alias="renderedPrompt")
+    payload_context: dict[str, Any] = Field(default_factory=dict, alias="payloadContext")
+    attachments: dict[str, str] = Field(default_factory=dict)
+    llm_response: Any = Field(default=None, alias="llmResponse")
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
 
 
 @dataclass
