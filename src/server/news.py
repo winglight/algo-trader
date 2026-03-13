@@ -500,6 +500,8 @@ class NewsLlmPromptTestRequest(BaseModel):
     symbol: str | None = None
     max_news_items: int = Field(default=20, alias="maxNewsItems")
     run_llm: bool = Field(default=True, alias="runLlm")
+    market_data: Mapping[str, Any] | None = Field(default=None, alias="marketData")
+    position_data: Mapping[str, Any] | None = Field(default=None, alias="positionData")
 
     def to_payload(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True, exclude_none=True)

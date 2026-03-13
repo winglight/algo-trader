@@ -4,13 +4,14 @@ import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
 import {
   fetchNewsLlmConfig,
+  fetchNewsLlmRuntimeSnapshot,
   saveNewsLlmConfig,
   testNewsLlmPrompt,
   type NewsLlmConfig,
   type NewsLlmTestResult,
   type NewsLlmPromptTemplate
 } from '@services/newsLlmTrade';
-import { fetchNews, type NewsArticle } from '@services/newsService';
+import { fetchNews, fetchNewsSources, testNewsSource, type NewsArticle } from '@services/newsService';
 
 const EMPTY_CONFIG: NewsLlmConfig = {
   symbols: [],
@@ -76,15 +77,18 @@ function NewsLlmTradeConfigPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [testSample, setTestSample] = useState('以 NVDA 为例，输出今日新闻解读。');
   const [testSymbol, setTestSymbol] = useState('');
   const [testStatus, setTestStatus] = useState<string | null>(null);
+  const [newsRefreshStatus, setNewsRefreshStatus] = useState<string | null>(null);
+  const [snapshotStatus, setSnapshotStatus] = useState<string | null>(null);
   const [previewPrompt, setPreviewPrompt] = useState<string>('');
   const [previewAttachments, setPreviewAttachments] = useState<Record<string, string>>({});
   const [testResponse, setTestResponse] = useState<unknown>(null);
   const [newsItems, setNewsItems] = useState<NewsArticle[]>([]);
   const [newsTotal, setNewsTotal] = useState(0);
   const [newsLoading, setNewsLoading] = useState(false);
+  const [newsRefreshing, setNewsRefreshing] = useState(false);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [selectedNewsId, setSelectedNewsId] = useState<string | null>(null);
 
   const activePrompt = useMemo(
@@ -95,6 +99,14 @@ function NewsLlmTradeConfigPage() {
     () => newsItems.find((entry) => entry.id === selectedNewsId) ?? null,
     [newsItems, selectedNewsId]
   );
+  const resolvedSymbol = useMemo(() => {
+    const entered = testSymbol.trim().toUpperCase();
+    if (entered) {
+      return entered;
+    }
+    const firstEnabled = config.symbols.find((entry) => entry.enabled && entry.symbol.trim());
+    return firstEnabled ? firstEnabled.symbol.trim().toUpperCase() : '';
+  }, [testSymbol, config.symbols]);
 
   const refreshConfig = useCallback(async () => {
     setLoading(true);
@@ -132,6 +144,71 @@ function NewsLlmTradeConfigPage() {
       setNewsLoading(false);
     }
   }, [testSymbol]);
+
+  const refreshRuntimeSnapshot = useCallback(
+    async (showStatus: boolean) => {
+      if (!resolvedSymbol) {
+        setSnapshotStatus('请先配置或输入有效 symbol。');
+        return { marketData: null, positionData: null } as const;
+      }
+      setSnapshotLoading(true);
+      if (showStatus) {
+        setSnapshotStatus('正在从主程序拉取市场与持仓数据…');
+      }
+      try {
+        const snapshot = await fetchNewsLlmRuntimeSnapshot(resolvedSymbol);
+        setConfig((prev) => ({
+          ...prev,
+          marketData: snapshot.marketData,
+          positionData: snapshot.positionData
+        }));
+        setMarketDataView(formatJson(snapshot.marketData));
+        setPositionDataView(formatJson(snapshot.positionData));
+        if (showStatus) {
+          setSnapshotStatus('已更新最新市场与持仓数据。');
+        }
+        return snapshot;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '更新市场与持仓数据失败';
+        setSnapshotStatus(message);
+        return { marketData: null, positionData: null } as const;
+      } finally {
+        setSnapshotLoading(false);
+      }
+    },
+    [resolvedSymbol]
+  );
+
+  const refreshNewsWithIngestion = useCallback(async () => {
+    setNewsRefreshing(true);
+    setNewsRefreshStatus('正在读取可用新闻源…');
+    try {
+      const sourceResponse = await fetchNewsSources();
+      const sources = (sourceResponse.sources ?? []).filter((entry) => entry.enabled !== false);
+      if (sources.length === 0) {
+        setNewsRefreshStatus('未找到可用新闻源，请先启用来源。');
+        return;
+      }
+      const symbols = resolvedSymbol ? [resolvedSymbol] : undefined;
+      for (let index = 0; index < sources.length; index += 1) {
+        const source = sources[index];
+        setNewsRefreshStatus(`抓取进度：${index + 1}/${sources.length} · ${source.source_id}`);
+        await testNewsSource({
+          source_id: source.source_id,
+          ingest: true,
+          limit: 20,
+          sample_size: 1,
+          params: symbols ? { symbols } : undefined
+        });
+      }
+      await refreshNews();
+      setNewsRefreshStatus('新闻刷新完成，已拉取最新数据。');
+    } catch (err) {
+      setNewsRefreshStatus(err instanceof Error ? err.message : '刷新新闻失败');
+    } finally {
+      setNewsRefreshing(false);
+    }
+  }, [resolvedSymbol, refreshNews]);
 
   useEffect(() => {
     void refreshConfig();
@@ -218,12 +295,14 @@ function NewsLlmTradeConfigPage() {
   const runPromptTest = async (runLlm: boolean) => {
     setTestStatus(runLlm ? '正在调用 AI 执行测试…' : '正在生成真实模板预览…');
     try {
+      const snapshot = await refreshRuntimeSnapshot(false);
       const result = await testNewsLlmPrompt({
         promptId: config.activePromptId,
-        sample: testSample,
-        symbol: testSymbol.trim() ? testSymbol.trim().toUpperCase() : undefined,
+        symbol: resolvedSymbol || undefined,
         maxNewsItems: 20,
-        runLlm
+        runLlm,
+        marketData: snapshot.marketData ?? config.marketData,
+        positionData: snapshot.positionData ?? config.positionData
       });
       applyTestResult(result, runLlm);
     } catch (err) {
@@ -263,9 +342,14 @@ function NewsLlmTradeConfigPage() {
               <h2 className={styles.sectionTitle}>订阅标的与抓取频率</h2>
               <div className={styles.sectionHint}>控制新闻订阅 symbol 与抓取间隔（秒）。</div>
             </div>
-            <button type="button" className={styles.secondaryButton} onClick={addSymbol}>
-              新增标的
-            </button>
+            <div className={styles.buttonRow}>
+              <button type="button" className={styles.secondaryButton} onClick={addSymbol}>
+                新增标的
+              </button>
+              <button type="button" className={styles.primaryButton} onClick={handleSave} disabled={saving}>
+                {saving ? '保存中…' : '保存配置'}
+              </button>
+            </div>
           </div>
           {config.symbols.length === 0 ? (
             <div className={styles.sectionHint}>暂无订阅标的，请点击“新增标的”添加。</div>
@@ -312,6 +396,8 @@ function NewsLlmTradeConfigPage() {
               ))}
             </div>
           )}
+          {success ? <div className={`${styles.statusMessage} ${styles.statusSuccess}`}>{success}</div> : null}
+          {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}
         </section>
 
         <section className={styles.panel}>
@@ -382,14 +468,6 @@ function NewsLlmTradeConfigPage() {
             </div>
           )}
           <div className={styles.field}>
-            <label className={styles.label}>测试输入</label>
-            <textarea
-              className={styles.textarea}
-              value={testSample}
-              onChange={(event) => setTestSample(event.target.value)}
-            />
-          </div>
-          <div className={styles.field}>
             <label className={styles.label}>测试 Symbol</label>
             <input
               className={styles.input}
@@ -405,6 +483,7 @@ function NewsLlmTradeConfigPage() {
               onClick={() => {
                 void runPromptTest(false);
               }}
+              disabled={!resolvedSymbol}
             >
               预览真实模板
             </button>
@@ -414,6 +493,7 @@ function NewsLlmTradeConfigPage() {
               onClick={() => {
                 void runPromptTest(true);
               }}
+              disabled={!resolvedSymbol}
             >
               发送到 AI 测试
             </button>
@@ -455,13 +535,14 @@ function NewsLlmTradeConfigPage() {
               type="button"
               className={styles.secondaryButton}
               onClick={() => {
-                void refreshNews();
+                void refreshNewsWithIngestion();
               }}
-              disabled={newsLoading}
+              disabled={newsLoading || newsRefreshing}
             >
-              {newsLoading ? '刷新中…' : '刷新新闻'}
+              {newsRefreshing ? '抓取中…' : newsLoading ? '刷新中…' : '刷新新闻'}
             </button>
           </div>
+          {newsRefreshStatus ? <div className={styles.sectionHint}>{newsRefreshStatus}</div> : null}
           <div className={styles.tableWrapper}>
             <table className={styles.table}>
               <thead>
@@ -525,7 +606,18 @@ function NewsLlmTradeConfigPage() {
               <h2 className={styles.sectionTitle}>市场数据与持仓数据（接口快照）</h2>
               <div className={styles.sectionHint}>该区域为主程序接口返回快照，不需要手工编辑。</div>
             </div>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                void refreshRuntimeSnapshot(true);
+              }}
+              disabled={snapshotLoading}
+            >
+              {snapshotLoading ? '更新中…' : '更新'}
+            </button>
           </div>
+          {snapshotStatus ? <div className={styles.sectionHint}>{snapshotStatus}</div> : null}
           <div className={styles.formGrid}>
             <div className={styles.field}>
               <label className={styles.label}>市场数据（只读）</label>
@@ -538,24 +630,6 @@ function NewsLlmTradeConfigPage() {
           </div>
         </section>
 
-        <section className={styles.panel}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <h2 className={styles.sectionTitle}>保存配置</h2>
-              <div className={styles.sectionHint}>保存后将通过主程序接口同步到新闻服务。</div>
-            </div>
-          </div>
-          <div className={styles.buttonRow}>
-            <button type="button" className={styles.primaryButton} onClick={handleSave} disabled={saving}>
-              {saving ? '保存中…' : '保存配置'}
-            </button>
-            <button type="button" className={styles.secondaryButton} onClick={refreshConfig} disabled={loading}>
-              重新加载
-            </button>
-          </div>
-          {success ? <div className={`${styles.statusMessage} ${styles.statusSuccess}`}>{success}</div> : null}
-          {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}
-        </section>
       </div>
     </div>
   );
