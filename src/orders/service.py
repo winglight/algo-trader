@@ -1009,6 +1009,21 @@ class OrderExecutionService:
         # Global risk gate check from Redis
         await self._enforce_global_risk_gate(submission)
 
+        command_id = _truncate_varchar(self._normalise_identifier(submission.command_id))
+        if command_id is not None:
+            submission.command_id = command_id
+            existing = await self._repository.get_by_command_id(command_id)
+            if existing is not None:
+                LOGGER.warning(
+                    "Deduplicated repeated order submission by command_id",
+                    extra={
+                        "orders.command_id": command_id,
+                        "orders.order_id": existing.id,
+                        "orders.symbol": existing.symbol,
+                    },
+                )
+                return existing
+
         try:
             quantity = float(submission.quantity)
         except (TypeError, ValueError) as exc:

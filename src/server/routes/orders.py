@@ -61,6 +61,8 @@ class OrderSubmissionRequest(BaseModel):
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
     metrics_owner_id: str | None = None
+    command_id: str | None = None
+    client_order_id: str | None = None
 
 
 class OrderResponse(BaseModel):
@@ -431,6 +433,9 @@ async def submit_order(
     client = _get_orders_client(request)
     try:
         normalized_payload = _normalise_submission_payload(payload.model_dump())
+        request_id = getattr(request.state, "request_id", None)
+        if request_id and not normalized_payload.get("command_id"):
+            normalized_payload["command_id"] = request_id
         record = await client.submit_order(normalized_payload)
     except OrderServiceUnavailable as exc:
         raise HTTPException(

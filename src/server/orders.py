@@ -408,11 +408,18 @@ class OrderServiceClient:
             request_kwargs["headers"] = request_headers
         if timeout is not None:
             request_kwargs["timeout"] = timeout
+        normalized_method = method.upper().strip()
+        if normalized_method in {"GET", "HEAD", "OPTIONS"}:
+            effective_retries = self._retry_attempts
+        else:
+            # Order submission/cancellation endpoints are not safe to replay
+            # automatically after a transport error.
+            effective_retries = 0
         try:
             response = await request_with_retry(
                 send_request=lambda: self._send_request(method, path, request_kwargs),
                 refresh_base_url=self._maybe_refresh_base_url,
-                retry_attempts=self._retry_attempts,
+                retry_attempts=effective_retries,
                 retry_backoff=self._retry_backoff,
                 retry_max_backoff=self._retry_max_backoff,
             )
