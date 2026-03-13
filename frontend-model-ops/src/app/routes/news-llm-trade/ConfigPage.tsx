@@ -45,10 +45,10 @@ const createPromptTemplate = (): NewsLlmPromptTemplate => {
 };
 
 const SENTIMENT_TEMPLATE_CONTENT =
-  '你是金融新闻情绪分析器。请按 symbol 批量打分并返回 JSON：{"items":[{"id":"","sentiment":-1~1,"tag":"推荐买入|推荐卖出|看涨|看跌|中性","reason":"简短依据"}]}。数据源：新闻附件 news.csv。';
+  '你是金融新闻情绪分析器。请按 symbol 批量打分并返回 JSON：{"items":[{"sentiment":-1~1,"tag":"推荐买入|推荐卖出|看涨|看跌|中性","reason":"简短依据"}]}。仅使用新闻附件 news.csv（字段：title,published_at,symbol,content）。';
 
 const TRADE_TEMPLATE_CONTENT =
-  '你是新闻交易分析引擎。请读取新闻附件 news.csv、市场数据附件 market_data.csv、持仓附件 positions.json，生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
+  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近4小时5m）、持仓附件 positions.json（symbol,position,avg_cost,market_price），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
 
 const formatJson = (value: Record<string, unknown> | null): string => {
   if (!value) {
@@ -136,7 +136,7 @@ function NewsLlmTradeConfigPage() {
     setNewsLoading(true);
     try {
       const result = await fetchNews({
-        symbol: testSymbol.trim() ? testSymbol.trim() : undefined,
+        symbol: resolvedSymbol || undefined,
         limit: 20
       });
       setNewsItems(result.items);
@@ -152,7 +152,7 @@ function NewsLlmTradeConfigPage() {
     } finally {
       setNewsLoading(false);
     }
-  }, [testSymbol]);
+  }, [resolvedSymbol]);
 
   const refreshRuntimeSnapshot = useCallback(
     async (showStatus: boolean) => {
@@ -631,25 +631,32 @@ function NewsLlmTradeConfigPage() {
           </div>
           <div className={styles.field}>
             <label className={styles.label}>新闻详情</label>
-            <pre className={styles.codeBlock}>
-              {selectedNews
-                ? JSON.stringify(
-                    {
-                      id: selectedNews.id,
-                      title: selectedNews.title,
-                      summary: selectedNews.summary,
-                      source: selectedNews.source,
-                      symbols: selectedNews.symbols,
-                      sentiment: selectedNews.sentiment,
-                      sentimentTag: selectedNews.sentimentTag,
-                      sentimentReason: selectedNews.sentimentReason,
-                      publishedAt: selectedNews.publishedAt
-                    },
-                    null,
-                    2
-                  )
-                : '点击新闻行查看详情'}
-            </pre>
+            {selectedNews ? (
+              <div className={styles.card}>
+                <div className={styles.field}>
+                  <label className={styles.label}>标题</label>
+                  <div>{selectedNews.title}</div>
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>时间</label>
+                  <div>{formatTimestamp(selectedNews.publishedAt)}</div>
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>Symbol</label>
+                  <div>{selectedNews.symbols.join(', ') || '—'}</div>
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>情绪标签</label>
+                  <div>{selectedNews.sentimentTag ?? '未评估'}</div>
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>详细内容</label>
+                  <pre className={styles.codeBlock}>{selectedNews.summary || '暂无内容'}</pre>
+                </div>
+              </div>
+            ) : (
+              <pre className={styles.codeBlock}>点击新闻行查看详情</pre>
+            )}
           </div>
         </section>
 

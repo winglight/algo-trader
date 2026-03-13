@@ -229,7 +229,9 @@ class NewsLlmPayloadBuilder:
                 context["market_data"] = market_block
 
         if data_blocks.position_data and position_data is not None:
-            context["position_data"] = dict(position_data)
+            position_block = self._build_position_block(position_data)
+            if position_block:
+                context["position_data"] = position_block
 
         market_mapping = template.market_data_mapping or {}
         if market_block and market_mapping:
@@ -253,26 +255,21 @@ class NewsLlmPayloadBuilder:
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         for item in news_items:
+            symbol_value = item.symbols[0] if item.symbols else ""
             items.append(
                 {
-                    "id": item.id,
                     "title": item.title,
-                    "summary": item.summary,
-                    "source": item.source,
-                    "symbols": list(item.symbols),
-                    "sentiment": item.sentiment,
+                    "content": item.summary,
+                    "symbol": symbol_value,
                     "published_at": item.published_at.isoformat(),
                 }
             )
         if not items and sample:
             items.append(
                 {
-                    "id": "sample",
                     "title": "Sample",
-                    "summary": sample,
-                    "source": "manual",
-                    "symbols": [],
-                    "sentiment": 0.0,
+                    "content": sample,
+                    "symbol": "",
                     "published_at": datetime.now(UTC).isoformat(),
                 }
             )
@@ -287,7 +284,36 @@ class NewsLlmPayloadBuilder:
             return dict(override)
         if not symbol or self._market_data_client is None:
             return None
-        return await self._market_data_client.fetch_latest_price(symbol)
+        bars = await self._market_data_client.fetch_recent_bars(
+            symbol,
+            timeframe="5m",
+            duration_hours=4,
+        )
+        return bars or None
+
+    @staticmethod
+    def _build_position_block(
+        position_data: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        raw_positions = position_data.get("positions")
+        if not isinstance(raw_positions, list):
+            return None
+        items: list[dict[str, Any]] = []
+        for entry in raw_positions:
+            if not isinstance(entry, Mapping):
+                continue
+            symbol_value = str(entry.get("symbol") or "").strip().upper()
+            if not symbol_value:
+                continue
+            items.append(
+                {
+                    "symbol": symbol_value,
+                    "position": entry.get("position"),
+                    "avg_cost": entry.get("avg_cost"),
+                    "market_price": entry.get("market_price"),
+                }
+            )
+        return {"positions": items}
 
 
 def _render_prompt(
