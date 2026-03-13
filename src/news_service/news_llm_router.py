@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import csv
 import json
+import httpx
 from io import StringIO
 from datetime import UTC, datetime
 
@@ -31,6 +32,7 @@ from .news_llm import (
     NewsLlmPromptTestRequest,
     NewsLlmPromptTestResult,
     NewsLlmPromptTemplate,
+    NewsLlmRuntimeSnapshot,
 )
 from .news_llm_workflow import generate_news_llm_signals
 from .schemas import (
@@ -225,11 +227,23 @@ async def test_prompt(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="LLM URL is not configured",
         )
-    result = await llm_service.run(
-        module=NEWS_LLM_MODULE,
-        variables=payload.context,
-        template_id=prompt.id,
-    )
+    try:
+        result = await llm_service.run(
+            module=NEWS_LLM_MODULE,
+            variables=payload.context,
+            template_id=prompt.id,
+        )
+    except Exception as exc:
+        return NewsLlmPromptTestResult(
+            ok=False,
+            message=f"LLM test failed: {exc}",
+            response_snippet=None,
+            rendered_prompt=payload.prompt,
+            payload_context=payload.context,
+            attachments=attachments,
+            llm_response=None,
+            llm_log_id=None,
+        )
     response_payload = result.json_payload if result.json_payload is not None else result.text
     response_text = _stringify_payload(response_payload)
     snippet = response_text[:2000] if response_text else None
@@ -242,6 +256,45 @@ async def test_prompt(
         attachments=attachments,
         llm_response=response_payload,
         llm_log_id=result.log_id,
+    )
+
+
+@router.get("/runtime-snapshot", response_model=NewsLlmRuntimeSnapshot)
+async def get_runtime_snapshot(
+    http_request: Request,
+    symbol: str | None = Query(default=None),
+    store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
+    builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
+) -> NewsLlmRuntimeSnapshot:
+    config = store.get_config()
+    resolved_symbol = (symbol or "").strip().upper() or None
+    if resolved_symbol is None:
+        for entry in config.symbols:
+            if entry.enabled and entry.symbol:
+                resolved_symbol = entry.symbol.strip().upper()
+                break
+    market_data = config.market_data
+    if resolved_symbol:
+        try:
+            payload = await builder.build_payload(
+                template=NewsLlmPromptTemplate(id="runtime", name="runtime", template="{{symbol}}"),
+                symbol=resolved_symbol,
+                news_items=[],
+                market_data_override=None,
+                position_data=None,
+                sample=None,
+            )
+            market_block = payload.context.get("market_data")
+            if isinstance(market_block, dict):
+                market_data = market_block
+        except Exception:
+            LOGGER.exception("Failed to build market data runtime snapshot")
+    position_data = await _fetch_account_positions(http_request=http_request, fallback=config.position_data)
+    return NewsLlmRuntimeSnapshot(
+        symbol=resolved_symbol,
+        market_data=market_data if isinstance(market_data, dict) else None,
+        position_data=position_data if isinstance(position_data, dict) else None,
+        updated_at=datetime.now(UTC).isoformat(),
     )
 
 
@@ -527,6 +580,34 @@ def _stringify_payload(value: object) -> str:
         return json.dumps(value, ensure_ascii=False, indent=2)
     except TypeError:
         return str(value)
+
+
+async def _fetch_account_positions(
+    *,
+    http_request: Request,
+    fallback: dict[str, object] | None,
+) -> dict[str, object] | None:
+    service_discovery = getattr(http_request.app.state, "service_discovery", None)
+    if service_discovery is None:
+        return fallback
+    try:
+        instance = await service_discovery.get_service("account")
+    except Exception:
+        return fallback
+    if instance is None or not instance.url:
+        return fallback
+    base_url = str(instance.url).rstrip("/")
+    try:
+        async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+            response = await client.get("/positions", params={"refresh": True})
+        if response.status_code >= 400:
+            return fallback
+        payload = response.json()
+        if isinstance(payload, dict):
+            return payload
+    except Exception:
+        return fallback
+    return fallback
 
 
 def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> None:

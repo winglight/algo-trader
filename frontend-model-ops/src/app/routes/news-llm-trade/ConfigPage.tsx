@@ -11,7 +11,14 @@ import {
   type NewsLlmTestResult,
   type NewsLlmPromptTemplate
 } from '@services/newsLlmTrade';
-import { fetchNews, fetchNewsSources, testNewsSource, type NewsArticle } from '@services/newsService';
+import {
+  fetchNews,
+  getNewsJob,
+  startNewsRefreshJob,
+  startNewsSentimentJob,
+  type NewsArticle,
+  type NewsJobStatus
+} from '@services/newsService';
 
 const EMPTY_CONFIG: NewsLlmConfig = {
   symbols: [],
@@ -80,6 +87,7 @@ function NewsLlmTradeConfigPage() {
   const [testSymbol, setTestSymbol] = useState('');
   const [testStatus, setTestStatus] = useState<string | null>(null);
   const [newsRefreshStatus, setNewsRefreshStatus] = useState<string | null>(null);
+  const [newsAiStatus, setNewsAiStatus] = useState<string | null>(null);
   const [snapshotStatus, setSnapshotStatus] = useState<string | null>(null);
   const [previewPrompt, setPreviewPrompt] = useState<string>('');
   const [previewAttachments, setPreviewAttachments] = useState<Record<string, string>>({});
@@ -88,6 +96,7 @@ function NewsLlmTradeConfigPage() {
   const [newsTotal, setNewsTotal] = useState(0);
   const [newsLoading, setNewsLoading] = useState(false);
   const [newsRefreshing, setNewsRefreshing] = useState(false);
+  const [newsAiRunning, setNewsAiRunning] = useState(false);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [selectedNewsId, setSelectedNewsId] = useState<string | null>(null);
 
@@ -181,32 +190,39 @@ function NewsLlmTradeConfigPage() {
 
   const refreshNewsWithIngestion = useCallback(async () => {
     setNewsRefreshing(true);
-    setNewsRefreshStatus('正在读取可用新闻源…');
+    setNewsRefreshStatus('正在提交新闻抓取任务…');
     try {
-      const sourceResponse = await fetchNewsSources();
-      const sources = (sourceResponse.sources ?? []).filter((entry) => entry.enabled !== false);
-      if (sources.length === 0) {
-        setNewsRefreshStatus('未找到可用新闻源，请先启用来源。');
-        return;
-      }
-      const symbols = resolvedSymbol ? [resolvedSymbol] : undefined;
-      for (let index = 0; index < sources.length; index += 1) {
-        const source = sources[index];
-        setNewsRefreshStatus(`抓取进度：${index + 1}/${sources.length} · ${source.source_id}`);
-        await testNewsSource({
-          source_id: source.source_id,
-          ingest: true,
-          limit: 20,
-          sample_size: 1,
-          params: symbols ? { symbols } : undefined
-        });
-      }
+      const job = await startNewsRefreshJob({
+        symbol: resolvedSymbol || undefined,
+        limit: 20
+      });
+      await waitForJobCompletion(job, setNewsRefreshStatus, '抓取');
       await refreshNews();
       setNewsRefreshStatus('新闻刷新完成，已拉取最新数据。');
     } catch (err) {
       setNewsRefreshStatus(err instanceof Error ? err.message : '刷新新闻失败');
     } finally {
       setNewsRefreshing(false);
+    }
+  }, [resolvedSymbol, refreshNews]);
+
+  const sendNewsToAi = useCallback(async () => {
+    setNewsAiRunning(true);
+    setNewsAiStatus('正在提交 AI 情绪评估任务…');
+    try {
+      const job = await startNewsSentimentJob({
+        symbol: resolvedSymbol || undefined,
+        limit: 50
+      });
+      const done = await waitForJobCompletion(job, setNewsAiStatus, 'AI评估');
+      await refreshNews();
+      const scored = Number(done.result.scored ?? done.processed ?? 0);
+      const total = Number(done.result.total ?? done.total ?? 0);
+      setNewsAiStatus(`AI 评估完成：已评估 ${scored}/${total} 条，已同步情绪标签。`);
+    } catch (err) {
+      setNewsAiStatus(err instanceof Error ? err.message : 'AI 评估失败');
+    } finally {
+      setNewsAiRunning(false);
     }
   }, [resolvedSymbol, refreshNews]);
 
@@ -319,6 +335,28 @@ function NewsLlmTradeConfigPage() {
       return;
     }
     setTestStatus(`测试失败：${result.message}`);
+  };
+
+  const waitForJobCompletion = async (
+    initial: NewsJobStatus,
+    setStatus: (value: string) => void,
+    label: string
+  ): Promise<NewsJobStatus> => {
+    let current = initial;
+    const started = Date.now();
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const progress = Math.round((current.progress ?? 0) * 100);
+      setStatus(`${label}进度：${progress}% · ${current.message ?? current.status}`);
+      if (current.status === 'completed' || current.status === 'failed') {
+        return current;
+      }
+      if (Date.now() - started > 120000) {
+        throw new Error(`${label}任务超时，请稍后刷新任务列表查看结果`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      current = await getNewsJob(current.jobId);
+    }
+    throw new Error(`${label}任务未完成，请稍后重试`);
   };
 
   return (
@@ -537,12 +575,23 @@ function NewsLlmTradeConfigPage() {
               onClick={() => {
                 void refreshNewsWithIngestion();
               }}
-              disabled={newsLoading || newsRefreshing}
+              disabled={newsLoading || newsRefreshing || newsAiRunning}
             >
               {newsRefreshing ? '抓取中…' : newsLoading ? '刷新中…' : '刷新新闻'}
             </button>
+            <button
+              type="button"
+              className={styles.primaryButton}
+              onClick={() => {
+                void sendNewsToAi();
+              }}
+              disabled={newsAiRunning || newsRefreshing}
+            >
+              {newsAiRunning ? 'AI评估中…' : '发送到AI'}
+            </button>
           </div>
           {newsRefreshStatus ? <div className={styles.sectionHint}>{newsRefreshStatus}</div> : null}
+          {newsAiStatus ? <div className={styles.sectionHint}>{newsAiStatus}</div> : null}
           <div className={styles.tableWrapper}>
             <table className={styles.table}>
               <thead>
@@ -551,12 +600,14 @@ function NewsLlmTradeConfigPage() {
                   <th>来源</th>
                   <th>标题</th>
                   <th>Symbol</th>
+                  <th>情绪评分</th>
+                  <th>情绪标签</th>
                 </tr>
               </thead>
               <tbody>
                 {newsItems.length === 0 && !newsLoading ? (
                   <tr>
-                    <td className={styles.emptyCell} colSpan={4}>
+                    <td className={styles.emptyCell} colSpan={6}>
                       暂无新闻记录。
                     </td>
                   </tr>
@@ -571,6 +622,8 @@ function NewsLlmTradeConfigPage() {
                     <td>{item.source ?? '—'}</td>
                     <td>{item.title}</td>
                     <td>{item.symbols.join(', ')}</td>
+                    <td>{item.sentiment.toFixed(3)}</td>
+                    <td>{item.sentimentTag ?? '未评估'}</td>
                   </tr>
                 ))}
               </tbody>

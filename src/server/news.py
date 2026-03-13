@@ -34,6 +34,7 @@ __all__ = [
     "NewsLlmConfigUpdateRequest",
     "NewsLlmPromptTestRequest",
     "NewsLlmPromptTestResult",
+    "NewsLlmRuntimeSnapshot",
     "NewsLlmLogEntry",
     "NewsLlmLogsResponse",
     "NewsLlmSignalEntry",
@@ -522,6 +523,17 @@ class NewsLlmPromptTestResult(BaseModel):
     llm_log_id: str | None = Field(default=None, alias="llmLogId")
 
 
+class NewsLlmRuntimeSnapshot(BaseModel):
+    """Runtime market and position snapshots for News LLM tests."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    symbol: str | None = None
+    market_data: Mapping[str, Any] | None = Field(default=None, alias="marketData")
+    position_data: Mapping[str, Any] | None = Field(default=None, alias="positionData")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
 class NewsLlmLogEntry(BaseModel):
     """News LLM request/response log entry payload."""
 
@@ -739,6 +751,17 @@ class NewsServiceClient:
             "POST", "/news-service/news-llm/prompts/test", json=payload.to_payload()
         )
         return NewsLlmPromptTestResult.model_validate(response)
+
+    async def get_news_llm_runtime_snapshot(
+        self, *, symbol: str | None = None
+    ) -> NewsLlmRuntimeSnapshot:
+        query: dict[str, Any] = {}
+        if symbol:
+            query["symbol"] = symbol
+        response = await self._request(
+            "GET", "/news-service/news-llm/runtime-snapshot", params=query or None
+        )
+        return NewsLlmRuntimeSnapshot.model_validate(response)
 
     async def list_news_llm_logs(
         self,

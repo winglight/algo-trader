@@ -11,6 +11,7 @@ from src.server.news import (
     NewsLlmLogsResponse,
     NewsLlmPromptTestRequest,
     NewsLlmPromptTestResult,
+    NewsLlmRuntimeSnapshot,
     NewsLlmSignalsResponse,
     NewsJobListPayload,
     NewsJobStartRequestPayload,
@@ -415,6 +416,27 @@ async def test_news_llm_prompt(
     client = _get_client(request)
     try:
         return await client.test_news_llm_prompt(payload)
+    except NewsServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except NewsServiceResponseError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get(
+    "/news-llm/runtime-snapshot",
+    response_model=NewsLlmRuntimeSnapshot,
+    summary="Fetch runtime market and position snapshots for news LLM",
+)
+async def get_news_llm_runtime_snapshot(
+    request: Request,
+    symbol: str | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> NewsLlmRuntimeSnapshot:
+    client = _get_client(request)
+    try:
+        return await client.get_news_llm_runtime_snapshot(symbol=symbol)
     except NewsServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
