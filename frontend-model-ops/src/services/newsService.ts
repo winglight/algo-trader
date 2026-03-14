@@ -97,13 +97,38 @@ const toStringArray = (value: unknown): string[] => {
   return value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
 };
 
+const decodeHtmlEntities = (value: string): string => {
+  if (!value) {
+    return '';
+  }
+  if (typeof window !== 'undefined' && typeof window.document !== 'undefined') {
+    const textarea = window.document.createElement('textarea');
+    textarea.innerHTML = value;
+    return textarea.value;
+  }
+  return value
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"');
+};
+
+const normalizeNewsText = (value: string): string => {
+  const decoded = decodeHtmlEntities(value);
+  return decoded
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
 const mapNewsArticle = (payload: Record<string, unknown>): NewsArticle | null => {
   const rawId = payload.id;
   const id = typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : null;
-  const title = typeof payload.title === 'string' ? payload.title : null;
-  const summary = typeof payload.summary === 'string' ? payload.summary : '';
+  const title = typeof payload.title === 'string' ? normalizeNewsText(payload.title) : null;
+  const summary = typeof payload.summary === 'string' ? normalizeNewsText(payload.summary) : '';
   const source = typeof payload.source === 'string' ? payload.source.trim() : '';
-  const content = typeof payload.content === 'string' ? payload.content.trim() : '';
+  const content = typeof payload.content === 'string' ? normalizeNewsText(payload.content) : '';
   const sentiment = toNumber(payload.sentiment) ?? 0;
   const publishedAtRaw = typeof payload.published_at === 'string'
     ? payload.published_at

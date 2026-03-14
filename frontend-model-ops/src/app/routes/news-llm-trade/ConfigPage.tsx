@@ -13,6 +13,7 @@ import {
 } from '@services/newsLlmTrade';
 import {
   fetchNews,
+  getNewsJob,
   subscribeToNewsEvents,
   startNewsRefreshJob,
   startNewsSentimentJob,
@@ -73,6 +74,25 @@ const formatTimestamp = (value?: string | null): string => {
     minute: '2-digit',
     second: '2-digit'
   })}`;
+};
+
+const normalizeDetail = (value: string): string =>
+  value
+    .replace(/\u00A0/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const isMeaningfulDetail = (detail: string, title: string): boolean => {
+  const normalizedDetail = normalizeDetail(detail).toLowerCase();
+  const normalizedTitle = normalizeDetail(title).toLowerCase();
+  if (!normalizedDetail || normalizedDetail.length < 40) {
+    return false;
+  }
+  if (normalizedDetail === normalizedTitle) {
+    return false;
+  }
+  return !normalizedDetail.startsWith(normalizedTitle);
 };
 
 function NewsLlmTradeConfigPage() {
@@ -362,6 +382,100 @@ function NewsLlmTradeConfigPage() {
   };
 
   useEffect(() => {
+    if (!activeRefreshJobId) {
+      return;
+    }
+    let cancelled = false;
+    const startedAt = Date.now();
+    const poll = async () => {
+      while (!cancelled) {
+        try {
+          const job = await getNewsJob(activeRefreshJobId);
+          if (cancelled) {
+            return;
+          }
+          const progress = Math.round((job.progress ?? 0) * 100);
+          const summary = `${progress}% · ${job.message || job.status || '处理中'}`;
+          setNewsRefreshStatus(`抓取进度：${summary}`);
+          if (job.status === 'completed') {
+            setActiveRefreshJobId(null);
+            setNewsRefreshing(false);
+            setNewsRefreshStatus('新闻刷新完成，已拉取最新数据。');
+            await refreshNews();
+            return;
+          }
+          if (job.status === 'failed') {
+            setActiveRefreshJobId(null);
+            setNewsRefreshing(false);
+            setNewsRefreshStatus(job.message || '刷新新闻失败');
+            return;
+          }
+        } catch (err) {
+          if (Date.now() - startedAt > 120000) {
+            setActiveRefreshJobId(null);
+            setNewsRefreshing(false);
+            setNewsRefreshStatus(err instanceof Error ? err.message : '刷新新闻超时');
+            return;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRefreshJobId, refreshNews]);
+
+  useEffect(() => {
+    if (!activeSentimentJobId) {
+      return;
+    }
+    let cancelled = false;
+    const startedAt = Date.now();
+    const poll = async () => {
+      while (!cancelled) {
+        try {
+          const job = await getNewsJob(activeSentimentJobId);
+          if (cancelled) {
+            return;
+          }
+          const progress = Math.round((job.progress ?? 0) * 100);
+          const summary = `${progress}% · ${job.message || job.status || '处理中'}`;
+          setNewsAiStatus(`AI评估进度：${summary}`);
+          if (job.status === 'completed') {
+            const scored = Number(job.result.scored ?? job.processed ?? 0);
+            const total = Number(job.result.total ?? job.total ?? 0);
+            setActiveSentimentJobId(null);
+            setNewsAiRunning(false);
+            setNewsAiStatus(`AI 评估完成：已评估 ${scored}/${total} 条，已同步情绪标签。`);
+            await refreshNews();
+            return;
+          }
+          if (job.status === 'failed') {
+            setActiveSentimentJobId(null);
+            setNewsAiRunning(false);
+            setNewsAiStatus(job.message || 'AI 评估失败');
+            return;
+          }
+        } catch (err) {
+          if (Date.now() - startedAt > 120000) {
+            setActiveSentimentJobId(null);
+            setNewsAiRunning(false);
+            setNewsAiStatus(err instanceof Error ? err.message : 'AI 评估超时');
+            return;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSentimentJobId, refreshNews]);
+
+  useEffect(() => {
     const subscription = subscribeToNewsEvents({
       topics: ['news_service.jobs'],
       onEvent: (event) => {
@@ -407,14 +521,10 @@ function NewsLlmTradeConfigPage() {
       },
       onClose: () => {
         if (activeRefreshJobId) {
-          setActiveRefreshJobId(null);
-          setNewsRefreshing(false);
-          setNewsRefreshStatus('任务推送连接已断开，请稍后手动刷新新闻列表。');
+          setNewsRefreshStatus('任务推送连接已断开，已切换轮询状态继续等待结果。');
         }
         if (activeSentimentJobId) {
-          setActiveSentimentJobId(null);
-          setNewsAiRunning(false);
-          setNewsAiStatus('任务推送连接已断开，请稍后手动刷新新闻列表。');
+          setNewsAiStatus('任务推送连接已断开，已切换轮询状态继续等待结果。');
         }
       }
     });
@@ -685,8 +795,8 @@ function NewsLlmTradeConfigPage() {
                   </tr>
                 ) : null}
                 {sortedNewsItems.map((item) => {
-                  const detail = (item.content || item.summary || '').trim();
-                  const hasDetail = detail.length > 0 && detail !== item.title.trim();
+                  const detail = normalizeDetail(item.content || item.summary || '');
+                  const hasDetail = isMeaningfulDetail(detail, item.title);
                   const isSelected = selectedNewsId === item.id;
                   return (
                     <Fragment key={item.id}>
@@ -696,7 +806,7 @@ function NewsLlmTradeConfigPage() {
                       >
                         <td>{formatTimestamp(item.publishedAt)}</td>
                         {hasVisibleSource ? <td>{item.source ?? '—'}</td> : null}
-                        <td>{item.title}</td>
+                        <td className={styles.titleCell}>{item.title}</td>
                         <td>{item.symbols.join(', ')}</td>
                         <td>{item.sentiment.toFixed(3)}</td>
                         <td>{item.sentimentTag ?? '未评估'}</td>

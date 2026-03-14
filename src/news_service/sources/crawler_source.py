@@ -21,6 +21,7 @@ _TAG_PATTERN = re.compile(r"<[^>]+>")
 _TITLE_PATTERN = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _H1_PATTERN = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
 _PARAGRAPH_PATTERN = re.compile(r"<p[^>]*>(.*?)</p>", re.IGNORECASE | re.DOTALL)
+_CONTENT_ENCODED_PATTERN = re.compile(r"<content:encoded\b[^>]*>(.*?)</content:encoded>", re.IGNORECASE | re.DOTALL)
 _UPPER_TOKEN_PATTERN = re.compile(r"\b[A-Z]{2,6}\b")
 _RSS_ITEM_PATTERN = re.compile(r"<item\b[^>]*>(.*?)</item>", re.IGNORECASE | re.DOTALL)
 _RSS_TITLE_PATTERN = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -132,6 +133,7 @@ class CrawlerNewsSource(NewsSource):
                 summary = _extract_text(page, _PARAGRAPH_PATTERN) or title
                 if not _is_meaningful_text(summary):
                     continue
+                detail_text = _extract_detail_text(page)
                 symbols = _resolve_symbols(
                     title=title,
                     summary=summary,
@@ -147,7 +149,7 @@ class CrawlerNewsSource(NewsSource):
                         source=_source_from_title(title),
                         title=title,
                         summary=summary,
-                        content=summary if summary != title else None,
+                        content=detail_text if _is_better_detail(detail_text, title) else None,
                         symbols=symbols,
                         sentiment=0.0,
                         published_at=utc_now().replace(tzinfo=UTC),
@@ -325,6 +327,7 @@ def _extract_rss_entries(
         if not title:
             continue
         summary = _clean_fragment(_extract_fragment(block, _RSS_DESCRIPTION_PATTERN)) or title
+        content_encoded = _clean_fragment(_extract_fragment(block, _CONTENT_ENCODED_PATTERN))
         source = _clean_fragment(_extract_fragment(block, _RSS_SOURCE_PATTERN))
         if not source:
             source = _source_from_title(title) or ""
@@ -342,7 +345,7 @@ def _extract_rss_entries(
                     source=source or None,
                     title=title if not link else f"{title}",
                     summary=summary,
-                    content=summary if summary != title else None,
+                    content=content_encoded if _is_better_detail(content_encoded, title) else None,
                     symbols=symbols,
                     sentiment=0.0,
                     published_at=published_at,
@@ -390,17 +393,16 @@ async def _enrich_rss_details(
 
 
 def _extract_detail_text(page: str) -> str:
-    paragraphs = [
-        _extract_text(fragment, _PARAGRAPH_PATTERN)
-        for fragment in (page,)
-    ]
-    if not paragraphs or not paragraphs[0]:
-        return ""
-    return paragraphs[0]
+    paragraphs = [_clean_fragment(fragment) for fragment in _PARAGRAPH_PATTERN.findall(page)]
+    candidates = [segment for segment in paragraphs if len(segment) >= 30]
+    if candidates:
+        return " ".join(candidates[:3]).strip()
+    encoded = _clean_fragment(_extract_fragment(page, _CONTENT_ENCODED_PATTERN))
+    return encoded.strip()
 
 
 def _is_better_detail(detail: str, title: str) -> bool:
-    text = detail.strip()
+    text = _clean_fragment(detail).strip()
     if len(text) < 60:
         return False
     normalized_text = " ".join(text.split()).lower()
