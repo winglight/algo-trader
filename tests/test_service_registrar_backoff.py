@@ -16,6 +16,20 @@ class _DummyManager:
     pass
 
 
+@pytest.mark.parametrize(
+    ("raw_name", "expected_name"),
+    (
+        ("market_data", "market-data"),
+        ("market-data", "market-data"),
+        ("risk-service", "risk"),
+        ("risk_service", "risk"),
+    ),
+)
+def test_registration_name_is_normalized_to_canonical(raw_name: str, expected_name: str) -> None:
+    config = ServiceRegistrationConfig(name=raw_name)
+    assert config.name == expected_name
+
+
 @pytest.mark.asyncio
 async def test_heartbeat_loop_uses_exponential_retry_backoff(
     caplog: pytest.LogCaptureFixture,

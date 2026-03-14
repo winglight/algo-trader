@@ -19,6 +19,27 @@ except Exception:  # pragma: no cover - executed when redis isn't installed
 
 LOGGER = logging.getLogger(__name__)
 
+_CANONICAL_SERVICE_NAME_MAP = {
+    "account": "account",
+    "account-service": "account",
+    "ai-model-ops": "ai-model-ops",
+    "ai-model-ops-service": "ai-model-ops",
+    "audit": "audit",
+    "audit-service": "audit",
+    "market-data": "market-data",
+    "market-data-service": "market-data",
+    "news-service": "news-service",
+    "orders": "orders",
+    "orders-service": "orders",
+    "risk": "risk",
+    "risk-service": "risk",
+    "simulation": "simulation",
+    "simulation-service": "simulation",
+    "sim-service": "simulation",
+    "strategy": "strategy",
+    "strategy-service": "strategy",
+}
+
 __all__ = [
     "ServiceRegistrationConfig",
     "ServiceRegistrationError",
@@ -63,6 +84,12 @@ class ServiceRegistrationConfig:
 
     heartbeat_interval: float = 30.0
     """Interval in seconds between heartbeat updates. ``0`` disables heartbeats."""
+
+    def __post_init__(self) -> None:
+        normalized_name = _normalize_service_registry_name(self.name)
+        if not normalized_name:
+            raise ValueError("Service registration name cannot be empty")
+        self.name = normalized_name
 
     def resolved_url(self) -> str:
         """Return the URL advertised for the service."""
@@ -112,6 +139,14 @@ class ServiceRegistrationConfig:
         if self.remote_ip:
             payload["remote_ip"] = self.remote_ip
         return payload
+
+
+def _normalize_service_registry_name(name: str) -> str:
+    text = str(name or "").strip().lower()
+    if not text:
+        return ""
+    canonical_candidate = text.replace("_", "-")
+    return _CANONICAL_SERVICE_NAME_MAP.get(canonical_candidate, canonical_candidate)
 
 
 def _build_remote_url(

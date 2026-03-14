@@ -4438,10 +4438,17 @@ class MarketDataServiceClient:
         try:
             payload = response.json()
         except ValueError:
-            return False
+            return response.status_code < 500
         if not isinstance(payload, Mapping):
+            return response.status_code < 500
+        status = str(payload.get("status") or "").strip().lower()
+        if not status:
+            return response.status_code < 500
+        if status in {"ok", "ready", "healthy", "up", "degraded", "online"}:
+            return True
+        if status in {"down", "error", "unavailable", "failed", "critical"}:
             return False
-        return str(payload.get("status") or "").strip().lower() == "ok"
+        return response.status_code < 500
 
     @staticmethod
     def _clean_request_metadata(
