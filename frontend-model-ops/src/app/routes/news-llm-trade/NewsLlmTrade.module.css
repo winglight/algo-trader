@@ -204,7 +204,7 @@
 
 .table {
   width: 100%;
-  table-layout: fixed;
+  table-layout: auto;
   border-collapse: collapse;
   font-size: 0.9rem;
 }
@@ -229,6 +229,7 @@
 .titleCell {
   white-space: normal;
   line-height: 1.45;
+  min-width: 320px;
 }
 
 .sortButton {
@@ -270,6 +271,10 @@
   .formGrid {
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   }
+
+  .columnTag {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {
@@ -286,6 +291,12 @@
     width: 100%;
     justify-content: center;
   }
+
+  .columnSentiment,
+  .columnTag,
+  .columnSource {
+    display: none;
+  }
 }
 
 @media (max-width: 640px) {
@@ -295,7 +306,6 @@
   }
 
   .table {
-    table-layout: auto;
     font-size: 0.85rem;
   }
 

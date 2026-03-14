@@ -43,7 +43,8 @@ class CrawlerNewsSource(NewsSource):
     ) -> SourceFetchResult:
         params = self.resolve_params(overrides)
         configured_symbols = normalize_symbols(params.get("symbols") or params.get("symbol"))
-        list_urls = _normalize_urls(params.get("list_urls") or params.get("listUrls"))
+        explicit_list_urls = _normalize_urls(params.get("list_urls") or params.get("listUrls"))
+        list_urls = list(explicit_list_urls)
         if not list_urls and configured_symbols:
             list_urls = _build_google_news_urls(configured_symbols)
         if not list_urls:
@@ -59,6 +60,7 @@ class CrawlerNewsSource(NewsSource):
         traces: list[SourceRequestTrace] = []
         detail_urls: list[str] = []
         records: list[RawNewsRecord] = []
+        rss_candidates: list[tuple[RawNewsRecord, str]] = []
         rss_item_count = 0
         symbol_mapping = normalize_mapping(params.get("symbols_mapping") or params.get("symbolsMapping"))
 
@@ -80,35 +82,51 @@ class CrawlerNewsSource(NewsSource):
                 traces.append(trace)
                 if page is None:
                     continue
-                if len(records) < limit:
-                    url_hints = _infer_symbols_from_list_url(list_url, configured_symbols)
-                    rss_entries = _extract_rss_entries(
-                        page,
-                        mapping=symbol_mapping,
-                        fallback_symbols=url_hints or configured_symbols,
-                    )
-                    rss_records = [entry[0] for entry in rss_entries]
-                    rss_records = _filter_records_by_symbols(rss_records, configured_symbols)
-                    rss_item_count += len(rss_records)
-                    remaining = max(0, limit - len(records))
-                    if remaining > 0 and rss_records:
-                        selected_records = rss_records[:remaining]
-                        link_mapping = {
-                            entry[0].title: entry[1]
-                            for entry in rss_entries
-                            if entry[0].title and entry[1]
-                        }
-                        enriched_records = await _enrich_rss_details(
-                            client,
-                            selected_records,
-                            link_mapping=link_mapping,
-                            mock_pages=mock_pages,
+                url_hints = _infer_symbols_from_list_url(list_url, configured_symbols)
+                rss_entries = _extract_rss_entries(
+                    page,
+                    mapping=symbol_mapping,
+                    fallback_symbols=url_hints or configured_symbols,
+                )
+                rss_item_count += len(rss_entries)
+                for record, link in rss_entries:
+                    filtered_symbols = _filter_symbols(record.symbols, configured_symbols)
+                    if configured_symbols and not filtered_symbols:
+                        continue
+                    rss_candidates.append(
+                        (
+                            RawNewsRecord(
+                                source=record.source,
+                                title=record.title,
+                                summary=record.summary,
+                                content=record.content,
+                                symbols=filtered_symbols,
+                                sentiment=record.sentiment,
+                                published_at=record.published_at,
+                            ),
+                            link,
                         )
-                        records.extend(enriched_records)
+                    )
                 if len(records) >= limit:
                     continue
                 links = _extract_links(page, base_url=list_url)
                 detail_urls.extend(links)
+
+            selected_rss_entries = _select_recent_rss_entries(rss_candidates, limit=limit)
+            if selected_rss_entries:
+                selected_records = [entry[0] for entry in selected_rss_entries]
+                link_mapping = {
+                    entry[0].title: entry[1]
+                    for entry in selected_rss_entries
+                    if entry[0].title and entry[1]
+                }
+                enriched_records = await _enrich_rss_details(
+                    client,
+                    selected_records,
+                    link_mapping=link_mapping,
+                    mock_pages=mock_pages,
+                )
+                records.extend(enriched_records)
 
             deduped_detail_urls = _dedupe_urls(detail_urls)
             if not deduped_detail_urls:
@@ -345,7 +363,11 @@ def _extract_rss_entries(
                     source=source or None,
                     title=title if not link else f"{title}",
                     summary=summary,
-                    content=content_encoded if _is_better_detail(content_encoded, title) else None,
+                    content=(
+                        content_encoded
+                        if _is_better_detail(content_encoded, title)
+                        else summary if _is_better_detail(summary, title) else None
+                    ),
                     symbols=symbols,
                     sentiment=0.0,
                     published_at=published_at,
@@ -354,6 +376,25 @@ def _extract_rss_entries(
             )
         )
     return records
+
+
+def _select_recent_rss_entries(
+    entries: Sequence[tuple[RawNewsRecord, str]],
+    *,
+    limit: int,
+) -> list[tuple[RawNewsRecord, str]]:
+    ranked = sorted(entries, key=lambda entry: entry[0].published_at, reverse=True)
+    seen: set[str] = set()
+    selected: list[tuple[RawNewsRecord, str]] = []
+    for record, link in ranked:
+        fingerprint = f"{record.title.strip().lower()}|{record.published_at.isoformat()}"
+        if fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        selected.append((record, link))
+        if len(selected) >= limit:
+            break
+    return selected
 
 
 async def _enrich_rss_details(
@@ -367,7 +408,8 @@ async def _enrich_rss_details(
     for record in records:
         link = str(link_mapping.get(record.title) or "").strip()
         content = str(record.content or "").strip()
-        if link:
+        has_content = _is_better_detail(content, record.title)
+        if link and not has_content:
             page, _ = await _fetch_page(
                 client,
                 link,
