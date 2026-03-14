@@ -26,6 +26,11 @@ export default defineConfig({
       '/news-service': {
         target: 'http://127.0.0.1:8107',
         changeOrigin: true
+      },
+      '/ws/events': {
+        target: 'ws://127.0.0.1:8000',
+        ws: true,
+        changeOrigin: true
       }
     }
   },

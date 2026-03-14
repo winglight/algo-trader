@@ -48,6 +48,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--spacing-md);
 }
 
@@ -194,7 +195,7 @@
 }
 
 .tableWrapper {
-  overflow: hidden;
+  overflow: auto;
   border-radius: var(--radius-xl);
   border: 1px solid var(--color-border-subtle);
   background: var(--color-surface);
@@ -203,6 +204,7 @@
 
 .table {
   width: 100%;
+  min-width: 760px;
   border-collapse: collapse;
   font-size: 0.9rem;
 }
@@ -223,8 +225,78 @@
   font-size: 0.75rem;
 }
 
+.sortButton {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  font-weight: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.sortButton:hover {
+  color: var(--color-text-primary);
+}
+
 .table tr:hover td {
   background: var(--color-surface-hover);
+}
+
+.detailRow td {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.inlineDetailContent {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 1200px) {
+  .panel {
+    padding: var(--spacing-lg);
+  }
+
+  .formGrid {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .sectionHeader {
+    align-items: flex-start;
+  }
+
+  .buttonRow {
+    width: 100%;
+  }
+
+  .primaryButton,
+  .secondaryButton {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 640px) {
+  .panel {
+    padding: var(--spacing-md);
+    border-radius: var(--radius-lg);
+  }
+
+  .table {
+    min-width: 640px;
+    font-size: 0.85rem;
+  }
+
+  .table th,
+  .table td {
+    padding: var(--spacing-sm);
+  }
 }
 
 .emptyCell {

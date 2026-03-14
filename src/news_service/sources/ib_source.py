@@ -156,19 +156,21 @@ def _normalize_sample_items(value: object, *, source_id: str) -> tuple[RawNewsRe
         if not title:
             continue
         summary = str(raw.get("summary") or raw.get("content") or title).strip()
+        content = str(raw.get("content") or raw.get("detail") or raw.get("body") or "").strip()
         symbols = normalize_symbols(raw.get("symbols") or raw.get("symbol"))
         sentiment = _coerce_float(raw.get("sentiment"), 0.0)
         published_at = _coerce_datetime(
             raw.get("published_at") or raw.get("publishedAt") or raw.get("time")
         )
         provider = str(raw.get("provider") or raw.get("provider_code") or raw.get("providerCode") or "").strip()
-        source_value = f"IB-{provider}" if provider else source_id
+        source_value = f"IB-{provider}" if provider else _source_from_title(title)
 
         normalized.append(
             RawNewsRecord(
                 source=source_value,
                 title=title,
                 summary=summary,
+                content=content or (summary if summary != title else None),
                 symbols=symbols,
                 sentiment=sentiment,
                 published_at=published_at,
@@ -235,6 +237,19 @@ def _is_truthy(value: object, *, default: bool = False) -> bool:
     if not token:
         return default
     return token in {"1", "true", "yes", "on"}
+
+
+def _source_from_title(title: str) -> str | None:
+    token = str(title or "").strip()
+    if not token:
+        return None
+    for separator in (" - ", " — ", " | "):
+        if separator not in token:
+            continue
+        candidate = token.rsplit(separator, 1)[-1].strip()
+        if candidate:
+            return candidate
+    return None
 
 
 __all__ = ["IbNewsSource"]

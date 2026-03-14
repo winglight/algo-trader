@@ -19,9 +19,10 @@ class NewsItem(BaseModel):
     """Representation of a stored news article."""
 
     id: str
-    source: str
+    source: Optional[str] = None
     title: str
     summary: str
+    content: Optional[str] = None
     symbols: list[str]
     sentiment: float
     sentiment_tag: Optional[str] = None
@@ -299,9 +300,10 @@ class NewsSourceTestRequest(BaseModel):
 class NewsSourceTestSample(BaseModel):
     """Sample headline extracted from one source test run."""
 
-    source: str
+    source: Optional[str] = None
     title: str
     summary: str
+    content: Optional[str] = None
     symbols: list[str] = Field(default_factory=list)
     sentiment: float
     published_at: datetime

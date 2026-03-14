@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import PageHeader from './PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
@@ -13,11 +13,10 @@ import {
 } from '@services/newsLlmTrade';
 import {
   fetchNews,
-  getNewsJob,
+  subscribeToNewsEvents,
   startNewsRefreshJob,
   startNewsSentimentJob,
-  type NewsArticle,
-  type NewsJobStatus
+  type NewsArticle
 } from '@services/newsService';
 
 const EMPTY_CONFIG: NewsLlmConfig = {
@@ -97,17 +96,48 @@ function NewsLlmTradeConfigPage() {
   const [newsLoading, setNewsLoading] = useState(false);
   const [newsRefreshing, setNewsRefreshing] = useState(false);
   const [newsAiRunning, setNewsAiRunning] = useState(false);
+  const [activeRefreshJobId, setActiveRefreshJobId] = useState<string | null>(null);
+  const [activeSentimentJobId, setActiveSentimentJobId] = useState<string | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [selectedNewsId, setSelectedNewsId] = useState<string | null>(null);
+  const [newsSortBy, setNewsSortBy] = useState<'time' | 'sentiment'>('time');
+  const [newsSortOrder, setNewsSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const activePrompt = useMemo(
     () => config.prompts.find((prompt) => prompt.id === config.activePromptId) ?? null,
     [config.prompts, config.activePromptId]
   );
-  const selectedNews = useMemo(
-    () => newsItems.find((entry) => entry.id === selectedNewsId) ?? null,
-    [newsItems, selectedNewsId]
+  const sortedNewsItems = useMemo(() => {
+    const items = [...newsItems];
+    items.sort((left, right) => {
+      if (newsSortBy === 'sentiment') {
+        const delta = left.sentiment - right.sentiment;
+        return newsSortOrder === 'asc' ? delta : -delta;
+      }
+      const leftTime = Date.parse(left.publishedAt);
+      const rightTime = Date.parse(right.publishedAt);
+      const safeLeft = Number.isNaN(leftTime) ? 0 : leftTime;
+      const safeRight = Number.isNaN(rightTime) ? 0 : rightTime;
+      return newsSortOrder === 'asc' ? safeLeft - safeRight : safeRight - safeLeft;
+    });
+    return items;
+  }, [newsItems, newsSortBy, newsSortOrder]);
+
+  const hasVisibleSource = useMemo(
+    () => sortedNewsItems.some((item) => Boolean(item.source && item.source.trim())),
+    [sortedNewsItems]
   );
+
+  const toggleSort = useCallback((key: 'time' | 'sentiment') => {
+    setNewsSortBy((currentKey) => {
+      if (currentKey === key) {
+        setNewsSortOrder((currentOrder) => (currentOrder === 'desc' ? 'asc' : 'desc'));
+        return currentKey;
+      }
+      setNewsSortOrder(key === 'time' ? 'desc' : 'desc');
+      return key;
+    });
+  }, []);
   const resolvedSymbol = useMemo(() => {
     const entered = testSymbol.trim().toUpperCase();
     if (entered) {
@@ -196,15 +226,13 @@ function NewsLlmTradeConfigPage() {
         symbol: resolvedSymbol || undefined,
         limit: 20
       });
-      await waitForJobCompletion(job, setNewsRefreshStatus, '抓取');
-      await refreshNews();
-      setNewsRefreshStatus('新闻刷新完成，已拉取最新数据。');
+      setActiveRefreshJobId(job.jobId);
+      setNewsRefreshStatus('抓取进度：0% · 刷新任务已提交');
     } catch (err) {
       setNewsRefreshStatus(err instanceof Error ? err.message : '刷新新闻失败');
-    } finally {
       setNewsRefreshing(false);
     }
-  }, [resolvedSymbol, refreshNews]);
+  }, [resolvedSymbol]);
 
   const sendNewsToAi = useCallback(async () => {
     setNewsAiRunning(true);
@@ -214,17 +242,13 @@ function NewsLlmTradeConfigPage() {
         symbol: resolvedSymbol || undefined,
         limit: 50
       });
-      const done = await waitForJobCompletion(job, setNewsAiStatus, 'AI评估');
-      await refreshNews();
-      const scored = Number(done.result.scored ?? done.processed ?? 0);
-      const total = Number(done.result.total ?? done.total ?? 0);
-      setNewsAiStatus(`AI 评估完成：已评估 ${scored}/${total} 条，已同步情绪标签。`);
+      setActiveSentimentJobId(job.jobId);
+      setNewsAiStatus('AI评估进度：0% · 任务已提交');
     } catch (err) {
       setNewsAiStatus(err instanceof Error ? err.message : 'AI 评估失败');
-    } finally {
       setNewsAiRunning(false);
     }
-  }, [resolvedSymbol, refreshNews]);
+  }, [resolvedSymbol]);
 
   useEffect(() => {
     void refreshConfig();
@@ -337,27 +361,67 @@ function NewsLlmTradeConfigPage() {
     setTestStatus(`测试失败：${result.message}`);
   };
 
-  const waitForJobCompletion = async (
-    initial: NewsJobStatus,
-    setStatus: (value: string) => void,
-    label: string
-  ): Promise<NewsJobStatus> => {
-    let current = initial;
-    const started = Date.now();
-    for (let attempt = 0; attempt < 120; attempt += 1) {
-      const progress = Math.round((current.progress ?? 0) * 100);
-      setStatus(`${label}进度：${progress}% · ${current.message ?? current.status}`);
-      if (current.status === 'completed' || current.status === 'failed') {
-        return current;
+  useEffect(() => {
+    const subscription = subscribeToNewsEvents({
+      topics: ['news_service.jobs'],
+      onEvent: (event) => {
+        if (event.channel !== 'news_service.jobs') {
+          return;
+        }
+        const payload = event.payload as Record<string, unknown>;
+        const jobId = typeof payload.job_id === 'string' ? payload.job_id : '';
+        const status = typeof payload.status === 'string' ? payload.status : '';
+        const message = typeof payload.message === 'string' ? payload.message : '';
+        const progress = typeof payload.progress === 'number' ? payload.progress : 0;
+        const summary = `${Math.round(progress * 100)}% · ${message || status || '处理中'}`;
+
+        if (activeRefreshJobId && jobId === activeRefreshJobId) {
+          setNewsRefreshStatus(`抓取进度：${summary}`);
+          if (status === 'completed') {
+            setActiveRefreshJobId(null);
+            setNewsRefreshing(false);
+            setNewsRefreshStatus('新闻刷新完成，已拉取最新数据。');
+            void refreshNews();
+          } else if (status === 'failed') {
+            setActiveRefreshJobId(null);
+            setNewsRefreshing(false);
+            setNewsRefreshStatus(message || '刷新新闻失败');
+          }
+        }
+
+        if (activeSentimentJobId && jobId === activeSentimentJobId) {
+          setNewsAiStatus(`AI评估进度：${summary}`);
+          if (status === 'completed') {
+            const scored = Number(payload.scored ?? payload.processed ?? 0);
+            const total = Number(payload.total ?? 0);
+            setActiveSentimentJobId(null);
+            setNewsAiRunning(false);
+            setNewsAiStatus(`AI 评估完成：已评估 ${scored}/${total} 条，已同步情绪标签。`);
+            void refreshNews();
+          } else if (status === 'failed') {
+            setActiveSentimentJobId(null);
+            setNewsAiRunning(false);
+            setNewsAiStatus(message || 'AI 评估失败');
+          }
+        }
+      },
+      onClose: () => {
+        if (activeRefreshJobId) {
+          setActiveRefreshJobId(null);
+          setNewsRefreshing(false);
+          setNewsRefreshStatus('任务推送连接已断开，请稍后手动刷新新闻列表。');
+        }
+        if (activeSentimentJobId) {
+          setActiveSentimentJobId(null);
+          setNewsAiRunning(false);
+          setNewsAiStatus('任务推送连接已断开，请稍后手动刷新新闻列表。');
+        }
       }
-      if (Date.now() - started > 120000) {
-        throw new Error(`${label}任务超时，请稍后刷新任务列表查看结果`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      current = await getNewsJob(current.jobId);
-    }
-    throw new Error(`${label}任务未完成，请稍后重试`);
-  };
+    });
+    return () => {
+      subscription.dispose();
+    };
+  }, [activeRefreshJobId, activeSentimentJobId, refreshNews]);
 
   return (
     <div className={layoutStyles.page}>
@@ -596,67 +660,59 @@ function NewsLlmTradeConfigPage() {
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>时间</th>
-                  <th>来源</th>
+                  <th>
+                    <button type="button" className={styles.sortButton} onClick={() => toggleSort('time')}>
+                      时间 {newsSortBy === 'time' ? (newsSortOrder === 'desc' ? '↓' : '↑') : ''}
+                    </button>
+                  </th>
+                  {hasVisibleSource ? <th>来源</th> : null}
                   <th>标题</th>
                   <th>Symbol</th>
-                  <th>情绪评分</th>
+                  <th>
+                    <button type="button" className={styles.sortButton} onClick={() => toggleSort('sentiment')}>
+                      情绪评分 {newsSortBy === 'sentiment' ? (newsSortOrder === 'desc' ? '↓' : '↑') : ''}
+                    </button>
+                  </th>
                   <th>情绪标签</th>
                 </tr>
               </thead>
               <tbody>
                 {newsItems.length === 0 && !newsLoading ? (
                   <tr>
-                    <td className={styles.emptyCell} colSpan={6}>
+                    <td className={styles.emptyCell} colSpan={hasVisibleSource ? 6 : 5}>
                       暂无新闻记录。
                     </td>
                   </tr>
                 ) : null}
-                {newsItems.map((item) => (
-                  <tr
-                    key={item.id}
-                    onClick={() => setSelectedNewsId(item.id)}
-                    style={{ cursor: 'pointer', opacity: selectedNewsId === item.id ? 1 : 0.92 }}
-                  >
-                    <td>{formatTimestamp(item.publishedAt)}</td>
-                    <td>{item.source ?? '—'}</td>
-                    <td>{item.title}</td>
-                    <td>{item.symbols.join(', ')}</td>
-                    <td>{item.sentiment.toFixed(3)}</td>
-                    <td>{item.sentimentTag ?? '未评估'}</td>
-                  </tr>
-                ))}
+                {sortedNewsItems.map((item) => {
+                  const detail = (item.content || item.summary || '').trim();
+                  const hasDetail = detail.length > 0 && detail !== item.title.trim();
+                  const isSelected = selectedNewsId === item.id;
+                  return (
+                    <Fragment key={item.id}>
+                      <tr
+                        onClick={() => setSelectedNewsId(item.id)}
+                        style={{ cursor: 'pointer', opacity: isSelected ? 1 : 0.92 }}
+                      >
+                        <td>{formatTimestamp(item.publishedAt)}</td>
+                        {hasVisibleSource ? <td>{item.source ?? '—'}</td> : null}
+                        <td>{item.title}</td>
+                        <td>{item.symbols.join(', ')}</td>
+                        <td>{item.sentiment.toFixed(3)}</td>
+                        <td>{item.sentimentTag ?? '未评估'}</td>
+                      </tr>
+                      {isSelected && hasDetail ? (
+                        <tr className={styles.detailRow}>
+                          <td colSpan={hasVisibleSource ? 6 : 5}>
+                            <pre className={styles.inlineDetailContent}>{detail}</pre>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
-          </div>
-          <div className={styles.field}>
-            <label className={styles.label}>新闻详情</label>
-            {selectedNews ? (
-              <div className={styles.card}>
-                <div className={styles.field}>
-                  <label className={styles.label}>标题</label>
-                  <div>{selectedNews.title}</div>
-                </div>
-                <div className={styles.field}>
-                  <label className={styles.label}>时间</label>
-                  <div>{formatTimestamp(selectedNews.publishedAt)}</div>
-                </div>
-                <div className={styles.field}>
-                  <label className={styles.label}>Symbol</label>
-                  <div>{selectedNews.symbols.join(', ') || '—'}</div>
-                </div>
-                <div className={styles.field}>
-                  <label className={styles.label}>情绪标签</label>
-                  <div>{selectedNews.sentimentTag ?? '未评估'}</div>
-                </div>
-                <div className={styles.field}>
-                  <label className={styles.label}>详细内容</label>
-                  <pre className={styles.codeBlock}>{selectedNews.summary || '暂无内容'}</pre>
-                </div>
-              </div>
-            ) : (
-              <pre className={styles.codeBlock}>点击新闻行查看详情</pre>
-            )}
           </div>
         </section>
 

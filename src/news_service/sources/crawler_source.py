@@ -8,7 +8,7 @@ from datetime import UTC
 from email.utils import parsedate_to_datetime
 from time import perf_counter
 from typing import Any, Mapping, Sequence
-from urllib.parse import quote_plus, urljoin
+from urllib.parse import parse_qs, quote_plus, urljoin, urlparse
 
 import httpx
 
@@ -27,6 +27,7 @@ _RSS_TITLE_PATTERN = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | 
 _RSS_LINK_PATTERN = re.compile(r"<link\b[^>]*>(.*?)</link>", re.IGNORECASE | re.DOTALL)
 _RSS_DESCRIPTION_PATTERN = re.compile(r"<description\b[^>]*>(.*?)</description>", re.IGNORECASE | re.DOTALL)
 _RSS_PUBDATE_PATTERN = re.compile(r"<pubDate\b[^>]*>(.*?)</pubDate>", re.IGNORECASE | re.DOTALL)
+_RSS_SOURCE_PATTERN = re.compile(r"<source\b[^>]*>(.*?)</source>", re.IGNORECASE | re.DOTALL)
 _CDATA_PATTERN = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.IGNORECASE | re.DOTALL)
 
 
@@ -79,17 +80,30 @@ class CrawlerNewsSource(NewsSource):
                 if page is None:
                     continue
                 if len(records) < limit:
-                    rss_records = _extract_rss_records(
+                    url_hints = _infer_symbols_from_list_url(list_url, configured_symbols)
+                    rss_entries = _extract_rss_entries(
                         page,
-                        source_id=self.settings.source_id,
                         mapping=symbol_mapping,
-                        fallback_symbols=configured_symbols,
+                        fallback_symbols=url_hints or configured_symbols,
                     )
+                    rss_records = [entry[0] for entry in rss_entries]
                     rss_records = _filter_records_by_symbols(rss_records, configured_symbols)
                     rss_item_count += len(rss_records)
                     remaining = max(0, limit - len(records))
                     if remaining > 0 and rss_records:
-                        records.extend(rss_records[:remaining])
+                        selected_records = rss_records[:remaining]
+                        link_mapping = {
+                            entry[0].title: entry[1]
+                            for entry in rss_entries
+                            if entry[0].title and entry[1]
+                        }
+                        enriched_records = await _enrich_rss_details(
+                            client,
+                            selected_records,
+                            link_mapping=link_mapping,
+                            mock_pages=mock_pages,
+                        )
+                        records.extend(enriched_records)
                 if len(records) >= limit:
                     continue
                 links = _extract_links(page, base_url=list_url)
@@ -130,9 +144,10 @@ class CrawlerNewsSource(NewsSource):
 
                 records.append(
                     RawNewsRecord(
-                        source=self.settings.source_id,
+                        source=_source_from_title(title),
                         title=title,
                         summary=summary,
+                        content=summary if summary != title else None,
                         symbols=symbols,
                         sentiment=0.0,
                         published_at=utc_now().replace(tzinfo=UTC),
@@ -241,6 +256,13 @@ def _resolve_symbols(
             token = str(fallback).strip().upper()
             if token:
                 symbols.add(token)
+    elif fallback_symbols:
+        fallback_allowed = _filter_symbols(tuple(symbols), fallback_symbols)
+        if not fallback_allowed:
+            for fallback in fallback_symbols:
+                token = str(fallback).strip().upper()
+                if token:
+                    symbols.add(token)
 
     return sorted(symbols)
 
@@ -273,6 +295,7 @@ def _filter_records_by_symbols(
                 source=record.source,
                 title=record.title,
                 summary=record.summary,
+                content=record.content,
                 symbols=symbols,
                 sentiment=record.sentiment,
                 published_at=record.published_at,
@@ -290,19 +313,21 @@ def _is_meaningful_text(value: str) -> bool:
     return len(text) >= 20
 
 
-def _extract_rss_records(
+def _extract_rss_entries(
     page: str,
     *,
-    source_id: str,
     mapping: Mapping[str, Any],
     fallback_symbols: Sequence[str],
-) -> list[RawNewsRecord]:
-    records: list[RawNewsRecord] = []
+) -> list[tuple[RawNewsRecord, str]]:
+    records: list[tuple[RawNewsRecord, str]] = []
     for block in _RSS_ITEM_PATTERN.findall(page):
         title = _clean_fragment(_extract_fragment(block, _RSS_TITLE_PATTERN))
         if not title:
             continue
         summary = _clean_fragment(_extract_fragment(block, _RSS_DESCRIPTION_PATTERN)) or title
+        source = _clean_fragment(_extract_fragment(block, _RSS_SOURCE_PATTERN))
+        if not source:
+            source = _source_from_title(title) or ""
         symbols = _resolve_symbols(
             title=title,
             summary=summary,
@@ -312,16 +337,92 @@ def _extract_rss_records(
         published_at = _parse_rss_pubdate(_extract_fragment(block, _RSS_PUBDATE_PATTERN))
         link = _clean_fragment(_extract_fragment(block, _RSS_LINK_PATTERN))
         records.append(
-            RawNewsRecord(
-                source=source_id,
-                title=title if not link else f"{title}",
-                summary=summary,
-                symbols=symbols,
-                sentiment=0.0,
-                published_at=published_at,
+            (
+                RawNewsRecord(
+                    source=source or None,
+                    title=title if not link else f"{title}",
+                    summary=summary,
+                    content=summary if summary != title else None,
+                    symbols=symbols,
+                    sentiment=0.0,
+                    published_at=published_at,
+                ),
+                link,
             )
         )
     return records
+
+
+async def _enrich_rss_details(
+    client: httpx.AsyncClient,
+    records: Sequence[RawNewsRecord],
+    *,
+    link_mapping: Mapping[str, str],
+    mock_pages: Mapping[str, Any],
+) -> list[RawNewsRecord]:
+    enriched: list[RawNewsRecord] = []
+    for record in records:
+        link = str(link_mapping.get(record.title) or "").strip()
+        content = str(record.content or "").strip()
+        if link:
+            page, _ = await _fetch_page(
+                client,
+                link,
+                mock_pages=mock_pages,
+                symbol=None,
+            )
+            if page:
+                detail = _extract_detail_text(page)
+                if _is_better_detail(detail, record.title):
+                    content = detail
+        enriched.append(
+            RawNewsRecord(
+                source=record.source,
+                title=record.title,
+                summary=record.summary,
+                content=content or None,
+                symbols=record.symbols,
+                sentiment=record.sentiment,
+                published_at=record.published_at,
+            )
+        )
+    return enriched
+
+
+def _extract_detail_text(page: str) -> str:
+    paragraphs = [
+        _extract_text(fragment, _PARAGRAPH_PATTERN)
+        for fragment in (page,)
+    ]
+    if not paragraphs or not paragraphs[0]:
+        return ""
+    return paragraphs[0]
+
+
+def _is_better_detail(detail: str, title: str) -> bool:
+    text = detail.strip()
+    if len(text) < 60:
+        return False
+    normalized_text = " ".join(text.split()).lower()
+    normalized_title = " ".join(title.split()).lower()
+    return normalized_text != normalized_title
+
+
+def _infer_symbols_from_list_url(url: str, allowed_symbols: Sequence[str]) -> list[str]:
+    if not allowed_symbols:
+        return []
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    raw_query = " ".join(query.get("q", []))
+    tokenized = raw_query.upper()
+    matched: list[str] = []
+    for symbol in allowed_symbols:
+        candidate = str(symbol).strip().upper()
+        if not candidate:
+            continue
+        if candidate in tokenized:
+            matched.append(candidate)
+    return matched
 
 
 def _extract_fragment(text: str, pattern: re.Pattern[str]) -> str:
@@ -338,6 +439,19 @@ def _clean_fragment(value: str) -> str:
     decoded = html.unescape(unwrapped)
     cleaned = _TAG_PATTERN.sub(" ", decoded)
     return " ".join(cleaned.split())
+
+
+def _source_from_title(title: str) -> str | None:
+    token = str(title or "").strip()
+    if not token:
+        return None
+    for separator in (" - ", " — ", " | "):
+        if separator not in token:
+            continue
+        candidate = token.rsplit(separator, 1)[-1].strip()
+        if candidate:
+            return candidate
+    return None
 
 
 def _parse_rss_pubdate(value: str) -> Any:

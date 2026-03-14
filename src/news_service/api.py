@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 
 from .config import SourceSettings, load_settings
 from .dependencies import (
@@ -169,6 +169,67 @@ class _NewsJobStore:
 _JOB_STORE = _NewsJobStore()
 
 
+class _NewsEventsWebSocketHub:
+    def __init__(self) -> None:
+        self._connections: dict[str, WebSocket] = {}
+        self._subscriptions: dict[str, set[str]] = {}
+        self._lock = asyncio.Lock()
+
+    async def connect(self, client_id: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        async with self._lock:
+            self._connections[client_id] = websocket
+            self._subscriptions.setdefault(client_id, set())
+
+    async def disconnect(self, client_id: str) -> None:
+        async with self._lock:
+            self._connections.pop(client_id, None)
+            self._subscriptions.pop(client_id, None)
+
+    async def subscribe(self, client_id: str, topics: Sequence[str]) -> list[str]:
+        normalized = [str(topic).strip() for topic in topics if str(topic).strip()]
+        async with self._lock:
+            current = self._subscriptions.setdefault(client_id, set())
+            for topic in normalized:
+                current.add(topic)
+            return sorted(current)
+
+    async def list_topics(self, client_id: str) -> list[str]:
+        async with self._lock:
+            return sorted(self._subscriptions.get(client_id, set()))
+
+    async def broadcast(self, topic: str, payload: Mapping[str, Any]) -> None:
+        topic_name = str(topic).strip()
+        if not topic_name:
+            return
+        message = {
+            "type": "event",
+            "event": topic_name,
+            "payload": dict(payload),
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        async with self._lock:
+            targets = [
+                (client_id, websocket)
+                for client_id, websocket in self._connections.items()
+                if topic_name in self._subscriptions.get(client_id, set())
+            ]
+        stale_clients: list[str] = []
+        for client_id, websocket in targets:
+            try:
+                await websocket.send_json(message)
+            except Exception:
+                stale_clients.append(client_id)
+        if stale_clients:
+            async with self._lock:
+                for client_id in stale_clients:
+                    self._connections.pop(client_id, None)
+                    self._subscriptions.pop(client_id, None)
+
+
+_WS_HUB = _NewsEventsWebSocketHub()
+
+
 @router.post("/news/demo/seed", status_code=status.HTTP_202_ACCEPTED)
 def seed_demo_news(
     request: NewsSeedRequest,
@@ -187,6 +248,7 @@ def seed_demo_news(
                 source=item.source,
                 title=item.title,
                 summary=item.summary,
+                content=item.summary,
                 symbols=item.symbols,
                 sentiment=item.sentiment,
                 published_at=item.published_at,
@@ -300,6 +362,50 @@ def get_news_job(job_id: str) -> NewsJobStatusResponse:
 def list_news_jobs(limit: int = 20) -> NewsJobListResponse:
     items = [job.to_response() for job in _JOB_STORE.list_recent(limit=limit)]
     return NewsJobListResponse(items=items)
+
+
+@router.websocket("/ws/events")
+async def news_events_websocket(websocket: WebSocket) -> None:
+    client_id = websocket.query_params.get("client_id") or str(uuid4())
+    await _WS_HUB.connect(client_id, websocket)
+    await websocket.send_json(
+        {
+            "type": "welcome",
+            "client_id": client_id,
+            "topics": await _WS_HUB.list_topics(client_id),
+        }
+    )
+    try:
+        while True:
+            payload = await websocket.receive_json()
+            if not isinstance(payload, Mapping):
+                await websocket.send_json({"type": "error", "message": "Payload must be an object"})
+                continue
+            action = str(payload.get("action") or "").strip().lower()
+            if action == "subscribe":
+                raw_topics = payload.get("topics") or payload.get("topic")
+                if isinstance(raw_topics, str):
+                    topics = [raw_topics]
+                elif isinstance(raw_topics, Sequence):
+                    topics = [str(item) for item in raw_topics]
+                else:
+                    topics = []
+                subscribed = await _WS_HUB.subscribe(client_id, topics)
+                await websocket.send_json(
+                    {"type": "ack", "action": "subscribe", "topics": subscribed}
+                )
+                continue
+            if action == "subscriptions":
+                await websocket.send_json(
+                    {
+                        "type": "subscriptions",
+                        "topics": await _WS_HUB.list_topics(client_id),
+                    }
+                )
+                continue
+            await websocket.send_json({"type": "error", "message": "Unsupported action"})
+    except WebSocketDisconnect:
+        await _WS_HUB.disconnect(client_id)
 
 
 @router.post(
@@ -553,6 +659,7 @@ async def test_source(
                 source=item.source,
                 title=item.title,
                 summary=item.summary,
+                content=item.content,
                 symbols=list(item.symbols),
                 sentiment=item.sentiment,
                 published_at=item.published_at,
@@ -586,9 +693,10 @@ async def _evaluate_ingested_sentiments(
             NewsItem.model_validate(
                 {
                     "id": item.get("id"),
-                    "source": item.get("source") or "unknown",
+                    "source": item.get("source") or None,
                     "title": title,
                     "summary": str(item.get("summary") or "").strip(),
+                    "content": str(item.get("content") or "").strip() or None,
                     "symbols": list(item.get("symbols") or []),
                     "sentiment": float(item.get("sentiment") or 0.0),
                     "published_at": published_value,
@@ -644,17 +752,18 @@ async def _build_sentiment_updates(
     updates: list[dict[str, Any]] = []
     for symbol, group in grouped.items():
         batch = list(group[:20])
-        payload_items = [
-            {
+        payload_items = []
+        for item in batch:
+            payload: dict[str, Any] = {
                 "id": item.id,
                 "title": item.title,
                 "summary": item.summary,
-                "source": item.source,
                 "symbols": list(item.symbols),
                 "published_at": item.published_at.isoformat(),
             }
-            for item in batch
-        ]
+            if item.source:
+                payload["source"] = item.source
+            payload_items.append(payload)
         try:
             result = await llm_service.run(
                 module=_NEWS_SENTIMENT_MODULE,
@@ -682,6 +791,7 @@ async def _build_sentiment_updates(
                     "source": item.source,
                     "title": item.title,
                     "summary": item.summary,
+                    "content": item.content,
                     "symbols": list(item.symbols),
                     "sentiment": _clamp_sentiment(sentiment),
                     "sentiment_tag": tag,
@@ -880,6 +990,9 @@ async def _publish_job_event(redis_manager: Any | None, job: _NewsJob) -> None:
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat(),
     }
+    await _WS_HUB.broadcast(_JOB_CHANNEL, payload)
+    if redis_manager is None:
+        return
     try:
         await PubSubChannel(redis_manager).publish(_JOB_CHANNEL, payload)
     except Exception:
