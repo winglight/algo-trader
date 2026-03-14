@@ -14,9 +14,10 @@ from src.news_service.config import IngestionSettings, SourceSettings
 class RawNewsRecord:
     """Representation of a fetched news record before normalisation."""
 
-    source: str
+    source: str | None
     title: str
     summary: str
+    content: str | None
     symbols: Sequence[str]
     sentiment: float
     published_at: datetime
@@ -172,6 +173,7 @@ class NewsIngestor:
                 "source": record.source,
                 "title": record.title,
                 "summary": record.summary,
+                "content": record.content,
                 "symbols": list(record.symbols),
                 "sentiment": float(record.sentiment),
                 "sentiment_tag": None,
@@ -187,6 +189,11 @@ class NewsIngestor:
         summary = str(data.get("summary", data.get("content", ""))).strip()
         if not title:
             return None
+        if not summary:
+            summary = title
+        content = str(data.get("content") or data.get("detail") or "").strip()
+        if not content or content == title:
+            content = ""
 
         symbols_raw = data.get("symbols", [])
         if isinstance(symbols_raw, str):
@@ -209,12 +216,13 @@ class NewsIngestor:
 
         sentiment = float(data.get("sentiment", 0.0))
 
-        source_value = str(data.get("source") or source).strip() or source
+        source_value = _resolve_source_value(data, source)
         return {
             "id": data.get("id", f"{source}:{uuid4()}"),
             "source": source_value,
             "title": title,
             "summary": summary,
+            "content": content or None,
             "symbols": symbols,
             "sentiment": sentiment,
             "sentiment_tag": data.get("sentiment_tag"),
@@ -242,6 +250,63 @@ def _coerce_float(value: object, default: float) -> float:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
+
+
+def _resolve_source_value(data: Mapping[str, object], fallback_source: str) -> str | None:
+    candidates = [
+        data.get("provider_name"),
+        data.get("provider"),
+        data.get("provider_code"),
+        data.get("providerCode"),
+        data.get("publisher"),
+        data.get("source_name"),
+        data.get("sourceName"),
+        data.get("source"),
+    ]
+    for raw in candidates:
+        normalized = _normalize_source_text(raw)
+        if normalized:
+            return normalized
+    title = str(data.get("title") or "").strip()
+    from_title = _source_from_title(title)
+    if from_title:
+        return from_title
+    normalized_fallback = _normalize_source_text(fallback_source)
+    return normalized_fallback
+
+
+def _normalize_source_text(value: object) -> str | None:
+    token = str(value or "").strip()
+    if not token:
+        return None
+    lowered = token.lower()
+    meaningless = {
+        "unknown",
+        "crawler-main",
+        "crawler",
+        "news",
+        "news-source",
+        "ib",
+        "ib-main",
+        "ib-primary",
+    }
+    if lowered in meaningless:
+        return None
+    return token
+
+
+def _source_from_title(title: str) -> str | None:
+    token = str(title or "").strip()
+    if not token:
+        return None
+    for separator in (" - ", " — ", " | "):
+        if separator not in token:
+            continue
+        candidate = token.rsplit(separator, 1)[-1].strip()
+        normalized = _normalize_source_text(candidate)
+        if normalized:
+            return normalized
+    return None
 
 
 __all__ = ["NewsIngestor", "RawNewsRecord", "NewsRepository"]

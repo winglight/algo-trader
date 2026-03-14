@@ -259,7 +259,7 @@ class NewsLlmPayloadBuilder:
             items.append(
                 {
                     "title": item.title,
-                    "content": item.summary,
+                    "content": item.content or item.summary,
                     "symbol": symbol_value,
                     "published_at": item.published_at.isoformat(),
                 }

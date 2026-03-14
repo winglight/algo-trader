@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Mapping, MutableMapping, MutableSequence, Optional, Sequence
 from uuid import uuid4
@@ -51,6 +51,7 @@ class InMemoryNewsRepository:
         default_model_version: str,
         *,
         storage_path: Path | None = None,
+        retention_days: int = 7,
     ) -> None:
         self._news: MutableSequence[NewsItem] = []
         self._models: MutableMapping[str, ModelMetadata] = {}
@@ -58,6 +59,7 @@ class InMemoryNewsRepository:
         self._default_model_version: str = default_model_version
         self._active_model_version: str = default_model_version
         self._storage_path = storage_path
+        self._retention_days = max(1, int(retention_days))
         if self._storage_path is not None:
             self._storage_path.parent.mkdir(parents=True, exist_ok=True)
             self._load_news()
@@ -70,17 +72,35 @@ class InMemoryNewsRepository:
 
     def add_news_items(self, items: Sequence[Mapping[str, object]]) -> None:
         existing_index = {item.id: index for index, item in enumerate(self._news)}
+        existing_fingerprint = {
+            _news_item_fingerprint(item): index
+            for index, item in enumerate(self._news)
+        }
         for payload in items:
             item = NewsItem(**payload)
             index = existing_index.get(item.id)
             if index is not None:
                 self._news[index] = item
+                existing_fingerprint[_news_item_fingerprint(item)] = index
+                continue
+            fingerprint = _news_item_fingerprint(item)
+            dedupe_index = existing_fingerprint.get(fingerprint)
+            if dedupe_index is not None:
+                self._news[dedupe_index] = item
+                existing_index[item.id] = dedupe_index
+                existing_fingerprint[fingerprint] = dedupe_index
                 continue
             self._news.insert(0, item)
             existing_index = {entry.id: offset for offset, entry in enumerate(self._news)}
+            existing_fingerprint = {
+                _news_item_fingerprint(entry): offset
+                for offset, entry in enumerate(self._news)
+            }
+        self._prune_stale_news()
         self._persist_news()
 
     def list_news(self, *, symbol: Optional[str], limit: int) -> Sequence[NewsItem]:
+        self._prune_stale_news()
         if symbol:
             requested = symbol.strip().upper()
             filtered = [
@@ -90,6 +110,7 @@ class InMemoryNewsRepository:
             ]
         else:
             filtered = list(self._news)
+        filtered.sort(key=lambda item: item.published_at, reverse=True)
         return filtered[:limit]
 
     def iter_news(self) -> Sequence[NewsItem]:
@@ -175,6 +196,7 @@ class InMemoryNewsRepository:
             except Exception:
                 continue
         self._news = restored
+        self._prune_stale_news()
 
     def _persist_news(self) -> None:
         if self._storage_path is None:
@@ -187,6 +209,20 @@ class InMemoryNewsRepository:
             )
         except Exception:
             LOGGER.exception("Failed to persist news repository cache: %s", self._storage_path)
+
+    def _prune_stale_news(self) -> None:
+        cutoff = datetime.now(UTC) - timedelta(days=self._retention_days)
+        retained: list[NewsItem] = []
+        for item in self._news:
+            published = item.published_at
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=UTC)
+            else:
+                published = published.astimezone(UTC)
+            if published >= cutoff:
+                retained.append(item)
+        if len(retained) != len(self._news):
+            self._news = retained
 
 
 @dataclass(frozen=True)
@@ -240,6 +276,14 @@ def _symbol_root(value: str) -> str:
     return match.group(0)
 
 
+def _news_item_fingerprint(item: NewsItem) -> str:
+    symbols = ",".join(sorted(sym.strip().upper() for sym in item.symbols if sym.strip()))
+    source = str(item.source or "").strip().lower()
+    title = item.title.strip().lower()
+    published_at = item.published_at.astimezone(UTC).isoformat()
+    return f"{source}|{title}|{published_at}|{symbols}"
+
+
 @lru_cache()
 def _create_container() -> _Container:
     settings = load_settings()
@@ -249,6 +293,7 @@ def _create_container() -> _Container:
     repository = InMemoryNewsRepository(
         settings.default_model_version,
         storage_path=cache_path / "news_items.json",
+        retention_days=settings.ingestion.retention_days,
     )
     ingestor = NewsIngestor(repository, settings.ingestion)
     source_registry = NewsSourceRegistry(ingestor, settings.ingestion.sources)

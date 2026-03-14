@@ -37,8 +37,9 @@ class SourceSettings:
 class IngestionSettings:
     """Settings used by the news ingestor background worker."""
 
-    cache_path: str = "data/cache/news"
+    cache_path: str = "data/news"
     batch_size: int = 50
+    retention_days: int = 7
     sources: tuple[SourceSettings, ...] = ()
     crawler_enabled: bool = True
     crawler_headless: bool = True
@@ -297,6 +298,7 @@ def _build_settings_from_mapping(
     env_sources = _env("NEWS_SERVICE_SOURCES")
     env_cache_path = _env("NEWS_SERVICE_CACHE_PATH")
     env_batch_size = env_map.get("NEWS_SERVICE_BATCH_SIZE")
+    env_retention_days = env_map.get("NEWS_SERVICE_RETENTION_DAYS")
     env_source_interval = env_map.get("NEWS_SERVICE_SOURCE_INTERVAL_SECONDS")
     env_source_enabled = env_map.get("NEWS_SERVICE_SOURCE_ENABLED")
     env_source_crawler_enabled = env_map.get("NEWS_SOURCE_CRAWLER_ENABLED")
@@ -345,8 +347,15 @@ def _build_settings_from_mapping(
             )
 
     ingestion_settings = IngestionSettings(
-        cache_path=env_cache_path or str(ingestion_section.get("cache_path", "data/cache/news")),
+        cache_path=env_cache_path or str(ingestion_section.get("cache_path", "data/news")),
         batch_size=_coerce_int(env_batch_size, _coerce_int(ingestion_section.get("batch_size"), 50)),
+        retention_days=max(
+            1,
+            _coerce_int(
+                env_retention_days,
+                _coerce_int(ingestion_section.get("retention_days"), 7),
+            ),
+        ),
         sources=tuple(sources) if sources else IngestionSettings().sources,
         crawler_enabled=_coerce_bool(
             env_source_crawler_enabled,

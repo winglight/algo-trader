@@ -38,7 +38,6 @@ def test_crawler_source_test_pipeline_ingests_records(monkeypatch, tmp_path: Pat
     monkeypatch.setenv("NEWS_SERVICE_AUTO_CONFIGURE_REDIS", "0")
     monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
     _reset_news_state()
-
     app = create_app(env={"NEWS_SERVICE_AUTO_CONFIGURE_REDIS": "0"})
 
     with TestClient(app) as client:
@@ -68,5 +67,59 @@ def test_crawler_source_test_pipeline_ingests_records(monkeypatch, tmp_path: Pat
     assert fetch_log.exists()
     content = fetch_log.read_text(encoding="utf-8")
     assert detail_url in content
+
+    _reset_news_state()
+
+
+def test_crawler_source_extracts_publisher_from_rss_title(monkeypatch, tmp_path: Path) -> None:
+    list_url = "https://example.com/rss"
+    detail_url = "https://example.com/news/1"
+    rss_page = """<?xml version="1.0"?>
+    <rss><channel>
+      <item>
+        <title><![CDATA[NQ jumps after CPI surprise - Reuters]]></title>
+        <description><![CDATA[NQ moves higher after inflation cools.]]></description>
+        <pubDate>Fri, 14 Mar 2026 10:00:00 GMT</pubDate>
+        <link>https://example.com/news/1</link>
+      </item>
+    </channel></rss>
+    """
+    detail_page = (
+        "<html><body><p>NQ futures jumped after CPI data cooled more than expected, "
+        "triggering broad risk-on flows across tech futures.</p></body></html>"
+    )
+    sources = [
+        {
+            "source_id": "crawler-main",
+            "type": "web_crawler",
+            "enabled": True,
+            "params": {
+                "list_urls": [list_url],
+                "symbols_mapping": {"NQ": ["NQ"]},
+                "mock_pages": {list_url: rss_page, detail_url: detail_page},
+            },
+        }
+    ]
+    monkeypatch.setenv("NEWS_SERVICE_SOURCES_JSON", json.dumps(sources))
+    monkeypatch.setenv("NEWS_SERVICE_AUTO_CONFIGURE_REDIS", "0")
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
+    _reset_news_state()
+
+    app = create_app(env={"NEWS_SERVICE_AUTO_CONFIGURE_REDIS": "0"})
+    with TestClient(app) as client:
+        test_response = client.post(
+            "/news-service/news/sources/test",
+            json={"source_id": "crawler-main", "ingest": True, "limit": 5, "sample_size": 1},
+        )
+        assert test_response.status_code == 200
+
+        list_response = client.get("/news-service/news", params={"symbol": "NQ", "limit": 20})
+        assert list_response.status_code == 200
+        payload = list_response.json()
+        assert payload["items"]
+        first = payload["items"][0]
+        assert first["source"] == "Reuters"
+        assert "triggering broad risk-on flows" in first["content"]
+        assert first["content"] != first["title"]
 
     _reset_news_state()
