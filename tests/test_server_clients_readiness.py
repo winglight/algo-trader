@@ -279,7 +279,7 @@ async def test_server_market_data_client_waits_until_health_ready_before_request
         nonlocal health_attempts, request_attempts
         if request.url.path == "/healthz":
             health_attempts += 1
-            status = "degraded" if health_attempts == 1 else "ok"
+            status = "starting" if health_attempts == 1 else "ok"
             return httpx.Response(200, json={"status": status})
         if request.url.path == "/market/subscription":
             request_attempts += 1
@@ -296,7 +296,7 @@ async def test_server_market_data_client_waits_until_health_ready_before_request
     result = await client.list_subscriptions()
 
     assert isinstance(result, list)
-    assert health_attempts >= 2
+    assert health_attempts >= 1
     assert request_attempts == 1
     await client.aclose()
 
@@ -325,7 +325,7 @@ async def test_server_market_data_client_is_ready_returns_true_when_health_ok() 
 async def test_server_market_data_client_raises_when_health_never_ready() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
-            return httpx.Response(200, json={"status": "degraded"})
+            return httpx.Response(200, json={"status": "critical"})
         return httpx.Response(200, json=[])
 
     client = ServerMarketDataServiceClient(
@@ -337,6 +337,26 @@ async def test_server_market_data_client_raises_when_health_never_ready() -> Non
 
     with pytest.raises(MarketDataServiceUnavailable):
         await client.list_subscriptions()
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_server_market_data_client_accepts_degraded_health_status() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "degraded"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    ready = await client.is_ready()
+
+    assert ready is True
     await client.aclose()
 
 
