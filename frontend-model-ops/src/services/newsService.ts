@@ -264,28 +264,11 @@ const ensureEventType = (payload: Record<string, unknown>): NewsEventType => {
   }
 };
 
-const normalizeWsHost = (hostname: string): string => {
-  const token = hostname.trim().toLowerCase();
-  return token === 'localhost' ? '127.0.0.1' : hostname;
-};
-
-const buildEventsSocketUrls = (path: string): string[] => {
+const resolveEventsSocketUrl = (path: string): string => {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const alternatePath = normalizedPath.startsWith('/news-service/')
-    ? normalizedPath.replace('/news-service/', '/')
-    : `/news-service${normalizedPath}`;
-  const candidates: string[] = [];
-  const pushUnique = (value: string): void => {
-    const token = value.trim();
-    if (!token || candidates.includes(token)) {
-      return;
-    }
-    candidates.push(token);
-  };
-
   const configuredEvents = import.meta.env.VITE_WS_EVENTS_URL;
   if (typeof configuredEvents === 'string' && configuredEvents.trim()) {
-    pushUnique(configuredEvents);
+    return configuredEvents.trim();
   }
 
   const configuredNewsBase = import.meta.env.VITE_NEWS_API_BASE_URL;
@@ -293,26 +276,20 @@ const buildEventsSocketUrls = (path: string): string[] => {
     try {
       const url = new URL(configuredNewsBase.trim());
       const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      const host = normalizeWsHost(url.hostname);
       const port = url.port || '8107';
-      pushUnique(`${protocol}//${host}:${port}${normalizedPath}`);
-      pushUnique(`${protocol}//${host}:${port}${alternatePath}`);
+      return `${protocol}//${url.hostname}:${port}${normalizedPath}`;
     } catch {
-      pushUnique(`ws://127.0.0.1:8107${normalizedPath}`);
-      pushUnique(`ws://127.0.0.1:8107${alternatePath}`);
+      return `ws://127.0.0.1:8107${normalizedPath}`;
     }
   }
 
   if (typeof window !== 'undefined' && window.location) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = normalizeWsHost(window.location.hostname || '127.0.0.1');
-    pushUnique(`${protocol}//${host}:8107${normalizedPath}`);
-    pushUnique(`${protocol}//${host}:8107${alternatePath}`);
+    const host = window.location.hostname || '127.0.0.1';
+    return `${protocol}//${host}:8107${normalizedPath}`;
   }
 
-  pushUnique(`ws://127.0.0.1:8107${normalizedPath}`);
-  pushUnique(`ws://127.0.0.1:8107${alternatePath}`);
-  return candidates;
+  return `ws://127.0.0.1:8107${normalizedPath}`;
 };
 
 export const subscribeToNewsEvents = (
@@ -320,106 +297,70 @@ export const subscribeToNewsEvents = (
 ): WebSocketSubscription => {
   const path = options.path ?? '/news-service/ws/events';
   const topics = normalizeTopics(options.topics);
-  const urls = buildEventsSocketUrls(path);
-  let socket: WebSocket | null = null;
-  let currentIndex = 0;
-  let disposed = false;
+  const socket = new WebSocket(resolveEventsSocketUrl(path));
 
-  const connect = (): void => {
-    if (disposed || currentIndex >= urls.length) {
+  socket.addEventListener('open', (event) => {
+    options.onOpen?.(event);
+    socket.send(
+      JSON.stringify({
+        action: 'subscribe',
+        topics
+      })
+    );
+  });
+
+  socket.addEventListener('message', (event) => {
+    if (typeof event.data !== 'string') {
       return;
     }
-    const currentUrl = urls[currentIndex];
-    const ws = new WebSocket(currentUrl);
-    socket = ws;
-    let opened = false;
-
-    ws.addEventListener('open', (event) => {
-      if (socket !== ws || disposed) {
-        return;
-      }
-      opened = true;
-      options.onOpen?.(event);
-      ws.send(
-        JSON.stringify({
-          action: 'subscribe',
-          topics
-        })
-      );
+    let envelope: RawEventEnvelope;
+    try {
+      envelope = JSON.parse(event.data) as RawEventEnvelope;
+    } catch {
+      return;
+    }
+    const messageType = typeof envelope.type === 'string' ? envelope.type : '';
+    if (messageType !== 'event') {
+      return;
+    }
+    const channel = typeof envelope.event === 'string'
+      ? envelope.event
+      : typeof envelope.channel === 'string'
+        ? envelope.channel
+        : '';
+    if (!channel) {
+      return;
+    }
+    const payload = toRecord(envelope.payload) ?? toRecord(envelope.data) ?? {};
+    options.onEvent?.({
+      channel,
+      type: ensureEventType(payload),
+      receivedAt: new Date().toISOString(),
+      payload
     });
+  });
 
-    ws.addEventListener('message', (event) => {
-      if (socket !== ws || disposed) {
-        return;
-      }
-      if (typeof event.data !== 'string') {
-        return;
-      }
-      let envelope: RawEventEnvelope;
-      try {
-        envelope = JSON.parse(event.data) as RawEventEnvelope;
-      } catch {
-        return;
-      }
-      const messageType = typeof envelope.type === 'string' ? envelope.type : '';
-      if (messageType !== 'event') {
-        return;
-      }
-      const channel = typeof envelope.event === 'string'
-        ? envelope.event
-        : typeof envelope.channel === 'string'
-          ? envelope.channel
-          : '';
-      if (!channel) {
-        return;
-      }
-      const payload = toRecord(envelope.payload) ?? toRecord(envelope.data) ?? {};
-      options.onEvent?.({
-        channel,
-        type: ensureEventType(payload),
-        receivedAt: new Date().toISOString(),
-        payload
-      });
-    });
+  socket.addEventListener('error', (event) => {
+    options.onError?.(event);
+  });
 
-    ws.addEventListener('error', (event) => {
-      if (socket !== ws || disposed) {
-        return;
-      }
-      options.onError?.(event);
-    });
-
-    ws.addEventListener('close', (event) => {
-      if (socket !== ws) {
-        return;
-      }
-      if (!disposed && !opened) {
-        currentIndex += 1;
-        if (currentIndex < urls.length) {
-          connect();
-          return;
-        }
-      }
-      options.onClose?.(event);
-    });
-  };
-
-  connect();
+  socket.addEventListener('close', (event) => {
+    options.onClose?.(event);
+  });
 
   return {
     send(message: unknown): boolean {
-      if (!socket || socket.readyState !== WebSocket.OPEN) {
+      if (socket.readyState !== WebSocket.OPEN) {
         return false;
       }
       socket.send(typeof message === 'string' ? message : JSON.stringify(message));
       return true;
     },
     isOpen(): boolean {
-      return Boolean(socket && socket.readyState === WebSocket.OPEN);
+      return socket.readyState === WebSocket.OPEN;
     },
     dispose(): void {
-      disposed = true;
-      socket?.close();
+      socket.close();
     }
   };
 };
