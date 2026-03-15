@@ -2,6 +2,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xl);
+  width: 100%;
+  min-width: 0;
 }
 
 .navBar {
@@ -73,6 +75,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
+  min-width: 0;
 }
 
 .label {
@@ -85,6 +88,8 @@
 .input,
 .select,
 .textarea {
+  width: 100%;
+  box-sizing: border-box;
   min-height: 40px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-subtle);
@@ -229,7 +234,7 @@
 .titleCell {
   white-space: normal;
   line-height: 1.45;
-  min-width: 320px;
+  min-width: 220px;
 }
 
 .sortButton {
@@ -424,6 +429,8 @@
   border-radius: var(--radius-md);
   padding: var(--spacing-sm);
   max-height: 140px;
+  width: 100%;
+  box-sizing: border-box;
   overflow: auto;
   border: 1px solid var(--color-border-subtle);
 }

@@ -332,10 +332,12 @@ def _create_container() -> _Container:
                 module=NEWS_LLM_MODULE,
                 name="News LLM Trade Default",
                 template=(
-                    "你是新闻交易分析引擎。请基于 {{symbol}} 的新闻列表、5m K线（最近4小时）和当前持仓生成交易信号。"
+                    "你是新闻交易分析引擎。请基于附件生成交易信号："
+                    "news.csv（title,published_at,symbol,content）、"
+                    "market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、"
+                    "positions.json（symbol,position,avg_cost,market_price）。"
                     "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
                     "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
-                    "新闻输入：{{news}}。市场数据：{{market_data}}。持仓：{{position_data}}。"
                 ),
                 description=None,
                 output_schema_hint="news trade signals json",

@@ -38,7 +38,8 @@ const createPromptTemplate = (): NewsLlmPromptTemplate => {
   return {
     id: `prompt-${Date.now()}-${suffix}`,
     name: '新模板',
-    template: '请根据新闻内容输出交易信号，格式为 JSON：{symbol, action, confidence}。',
+    template:
+      '你是新闻交易分析引擎。请基于附件 news.csv、market_data.csv、positions.json 输出交易信号 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。',
     updatedAt: new Date().toISOString()
   };
 };
@@ -47,7 +48,7 @@ const SENTIMENT_TEMPLATE_CONTENT =
   '你是金融新闻情绪分析器。请按 symbol 批量打分并返回 JSON：{"items":[{"sentiment":-1~1,"tag":"推荐买入|推荐卖出|看涨|看跌|中性","reason":"简短依据"}]}。仅使用新闻附件 news.csv（字段：title,published_at,symbol,content）。';
 
 const TRADE_TEMPLATE_CONTENT =
-  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近4小时5m）、持仓附件 positions.json（symbol,position,avg_cost,market_price），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
+  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时5m）、持仓附件 positions.json（symbol,position,avg_cost,market_price），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
 
 const formatJson = (value: Record<string, unknown> | null): string => {
   if (!value) {
@@ -85,7 +86,7 @@ const normalizeDetail = (value: string): string =>
 const isMeaningfulDetail = (detail: string, title: string): boolean => {
   const normalizedDetail = normalizeDetail(detail).toLowerCase();
   const normalizedTitle = normalizeDetail(title).toLowerCase();
-  if (!normalizedDetail || normalizedDetail.length < 40) {
+  if (!normalizedDetail || normalizedDetail.length < 12) {
     return false;
   }
   const compactDetail = normalizedDetail.replace(/[\s\-—|,:;.!?"'`]+/g, '');
@@ -725,7 +726,7 @@ function NewsLlmTradeConfigPage() {
                   </tr>
                 ) : null}
                 {sortedNewsItems.map((item) => {
-                  const detail = normalizeDetail(item.content || '');
+                  const detail = normalizeDetail(item.content || item.summary || '');
                   const hasDetail = isMeaningfulDetail(detail, item.title);
                   const isSelected = selectedNewsId === item.id;
                   return (

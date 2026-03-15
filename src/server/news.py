@@ -78,6 +78,7 @@ class NewsArticle(BaseModel):
     source: str | None = None
     title: str
     summary: str | None = None
+    content: str | None = None
     symbols: Sequence[str] = Field(default_factory=list)
     sentiment: float = 0.0
     sentiment_tag: str | None = Field(default=None, alias="sentiment_tag")

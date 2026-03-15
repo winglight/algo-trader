@@ -104,7 +104,6 @@ def test_crawler_source_extracts_publisher_from_rss_title(monkeypatch, tmp_path:
     monkeypatch.setenv("NEWS_SERVICE_AUTO_CONFIGURE_REDIS", "0")
     monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
     _reset_news_state()
-
     app = create_app(env={"NEWS_SERVICE_AUTO_CONFIGURE_REDIS": "0"})
     with TestClient(app) as client:
         test_response = client.post(
@@ -121,5 +120,54 @@ def test_crawler_source_extracts_publisher_from_rss_title(monkeypatch, tmp_path:
         assert first["source"] == "Reuters"
         assert "triggering broad risk-on flows" in first["content"]
         assert first["content"] != first["title"]
+
+    _reset_news_state()
+
+
+def test_crawler_source_does_not_relabel_unmatched_symbols(monkeypatch, tmp_path: Path) -> None:
+    list_url = "https://example.com/rss"
+    rss_page = """<?xml version="1.0"?>
+    <rss><channel>
+      <item>
+        <title><![CDATA[NVDA jumps after earnings - Reuters]]></title>
+        <description><![CDATA[NVDA rallied after guidance update.]]></description>
+        <pubDate>Fri, 14 Mar 2026 10:00:00 GMT</pubDate>
+        <link>https://example.com/news/1</link>
+      </item>
+    </channel></rss>
+    """
+    sources = [
+        {
+            "source_id": "crawler-main",
+            "type": "web_crawler",
+            "enabled": True,
+            "params": {
+                "list_urls": [list_url],
+                "symbols_mapping": {"NVDA": ["NVDA"]},
+                "mock_pages": {list_url: rss_page},
+            },
+        }
+    ]
+    monkeypatch.setenv("NEWS_SERVICE_SOURCES_JSON", json.dumps(sources))
+    monkeypatch.setenv("NEWS_SERVICE_AUTO_CONFIGURE_REDIS", "0")
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
+    _reset_news_state()
+
+    app = create_app(env={"NEWS_SERVICE_AUTO_CONFIGURE_REDIS": "0"})
+    with TestClient(app) as client:
+        test_response = client.post(
+            "/news-service/news/sources/test",
+            json={
+                "source_id": "crawler-main",
+                "ingest": True,
+                "limit": 5,
+                "sample_size": 1,
+                "params": {"symbols": ["NQ"]},
+            },
+        )
+        assert test_response.status_code == 200
+        payload = test_response.json()
+        assert payload["fetched_count"] == 0
+        assert payload["ingested_count"] == 0
 
     _reset_news_state()
