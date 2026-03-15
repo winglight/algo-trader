@@ -262,6 +262,33 @@ function NewsLlmTradeLogsPage() {
                     </div>
                   ))}
                 </div>
+                <div className={styles.payloadStack}>
+                  <section className={styles.payloadSection}>
+                    <div className={styles.payloadLabel}>发送给策略服务的信号载荷</div>
+                    <pre className={styles.codeBlock}>
+                      {stringifyPayload(
+                        run.requestPayload && typeof run.requestPayload === 'object'
+                          ? (run.requestPayload as { strategy_dispatch_payloads?: unknown }).strategy_dispatch_payloads ?? []
+                          : []
+                      )}
+                    </pre>
+                  </section>
+                  <section className={styles.payloadSection}>
+                    <div className={styles.payloadLabel}>策略服务处理结果</div>
+                    <pre className={styles.codeBlock}>
+                      {stringifyPayload(
+                        run.signals.map((signal) => ({
+                          signalId: signal.signalId,
+                          symbol: signal.symbol,
+                          action: signal.action,
+                          executionStatus: signal.executionStatus ?? null,
+                          executionOrderId: signal.executionOrderId ?? null,
+                          executionReason: signal.executionReason ?? null
+                        }))
+                      )}
+                    </pre>
+                  </section>
+                </div>
                 <div className={styles.buttonRow}>
                   <button type="button" className={styles.secondaryButton} onClick={() => { void runAction(() => retryNewsLlmRun(run.runId), '已重新请求 AI 解析。'); }}>
                     重新请求AI解析

@@ -34,6 +34,7 @@ class NewsLlmWorkflowResult:
     llm_log_id: str | None
     llm_response: Mapping[str, Any]
     llm_text: str | None
+    strategy_dispatch_payloads: list[dict[str, Any]]
 
 
 async def generate_news_llm_signals(
@@ -74,7 +75,7 @@ async def generate_news_llm_signals(
         prompt_id=prompt_id,
         repository=trade_signal_repository,
     )
-    await _publish_trade_signals(
+    strategy_dispatch_payloads = await _publish_trade_signals(
         signals,
         redis_manager=redis_manager,
         channel=redis_channel,
@@ -87,6 +88,7 @@ async def generate_news_llm_signals(
         llm_log_id=result.log_id,
         llm_response=response_payload,
         llm_text=result.text,
+        strategy_dispatch_payloads=strategy_dispatch_payloads,
     )
 
 
@@ -115,8 +117,8 @@ async def publish_news_trade_signals(
     channel: str | None,
     prompt_id: str | None,
     symbol: str | None,
-) -> None:
-    await _publish_trade_signals(
+) -> list[dict[str, Any]]:
+    return await _publish_trade_signals(
         signals,
         redis_manager=redis_manager,
         channel=channel,
@@ -140,6 +142,10 @@ def _parse_llm_signals(
     candidates = _extract_signal_candidates(payload)
     if candidates is None:
         candidates = _extract_signals_from_text(payload)
+    if isinstance(candidates, Mapping):
+        nested_candidates = _extract_signal_candidates(candidates)
+        if nested_candidates is not None and nested_candidates is not candidates:
+            candidates = nested_candidates
     normalized = _coerce_to_list(candidates)
     results: list[NewsLlmSignalEntry] = []
     invalid_count = 0
@@ -176,6 +182,20 @@ def _extract_signal_candidates(payload: Mapping[str, Any]) -> Any | None:
     for key in ("signals", "signal", "data", "result"):
         if key in payload:
             return payload.get(key)
+    if "json" in payload:
+        nested = payload.get("json")
+        if isinstance(nested, Mapping):
+            nested_candidates = _extract_signal_candidates(nested)
+            if nested_candidates is not None:
+                return nested_candidates
+        if isinstance(nested, list):
+            return nested
+        if isinstance(nested, str):
+            parsed_nested = _parse_json_snippet(nested)
+            if isinstance(parsed_nested, Mapping):
+                nested_candidates = _extract_signal_candidates(parsed_nested)
+                if nested_candidates is not None:
+                    return nested_candidates
     if "choices" in payload:
         return _extract_signals_from_text(payload)
     if "payload" in payload:
@@ -190,7 +210,14 @@ def _extract_signals_from_text(payload: Mapping[str, Any]) -> Any | None:
     for text in text_candidates:
         parsed = _parse_json_snippet(text)
         if parsed is not None:
+            if isinstance(parsed, Mapping):
+                nested_candidates = _extract_signal_candidates(parsed)
+                if nested_candidates is not None:
+                    return nested_candidates
             return parsed
+        recovered = _recover_signal_candidates_from_text(text)
+        if recovered is not None:
+            return recovered
     return None
 
 
@@ -244,6 +271,63 @@ def _parse_json_snippet(text: str) -> Any | None:
             return parsed
         except json.JSONDecodeError:
             continue
+    return None
+
+
+def _recover_signal_candidates_from_text(text: str) -> Any | None:
+    for field_name in ("signals", "signal"):
+        key_token = f'"{field_name}"'
+        key_index = text.find(key_token)
+        if key_index < 0:
+            continue
+        colon_index = text.find(":", key_index + len(key_token))
+        if colon_index < 0:
+            continue
+        value_index = colon_index + 1
+        while value_index < len(text) and text[value_index].isspace():
+            value_index += 1
+        if value_index >= len(text):
+            continue
+        opening = text[value_index]
+        if opening not in {"{", "["}:
+            continue
+        fragment = _extract_balanced_json_fragment(text, value_index)
+        if fragment is None:
+            continue
+        parsed_value = _parse_json_snippet(fragment)
+        if parsed_value is not None:
+            return parsed_value
+    return None
+
+
+def _extract_balanced_json_fragment(text: str, start_index: int) -> str | None:
+    opening = text[start_index]
+    closing = "}" if opening == "{" else "]"
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start_index, len(text)):
+        character = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+                continue
+            if character == "\\":
+                escaped = True
+                continue
+            if character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+            continue
+        if character == opening:
+            depth += 1
+            continue
+        if character == closing:
+            depth -= 1
+            if depth == 0:
+                return text[start_index : index + 1]
     return None
 
 
@@ -354,12 +438,11 @@ async def _publish_trade_signals(
     channel: str | None,
     prompt_id: str | None,
     symbol: str | None,
-) -> None:
+) -> list[dict[str, Any]]:
+    payloads: list[dict[str, Any]] = []
     if not signals:
-        return
-    if redis_manager is None or not channel:
-        return
-    publisher = PubSubChannel(redis_manager)
+        return payloads
+    publisher = PubSubChannel(redis_manager) if redis_manager is not None and channel else None
     for signal in signals:
         payload = {
             "type": "news_trade_signal",
@@ -374,10 +457,14 @@ async def _publish_trade_signals(
             "strategy": signal.strategy,
             "requested_symbol": symbol,
         }
+        payloads.append(payload)
+        if publisher is None or not channel:
+            continue
         try:
             await publisher.publish(channel, payload)
         except Exception:
             LOGGER.warning("Failed to publish news trade signal to Redis", exc_info=True)
+    return payloads
 
 
 __all__ = [

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +42,8 @@ class NewsBusinessConfig(BaseModel):
 
     subscriptions: list[NewsSubscriptionConfig] = Field(default_factory=list)
     sources: list[NewsSourceDefinition] = Field(default_factory=list)
+    schedule_start_time_utc: str = Field(default="13:00", alias="scheduleStartTimeUtc")
+    schedule_end_time_utc: str = Field(default="23:00", alias="scheduleEndTimeUtc")
     active_prompt_id: str | None = Field(default=None, alias="activePromptId")
     market_data: dict[str, Any] | None = Field(default=None, alias="marketData")
     position_data: dict[str, Any] | None = Field(default=None, alias="positionData")
@@ -342,8 +344,8 @@ def normalize_cron(cron: str | None, *, interval_minutes: int) -> str:
         return normalized
     minutes = max(1, int(interval_minutes))
     if 60 % minutes == 0:
-        return f"*/{minutes} * * * *"
-    return "*/30 * * * *"
+        return f"*/{minutes} * * * 1-5"
+    return "*/30 * * * 1-5"
 
 
 def next_cron_time(expression: str, after: datetime) -> datetime:
@@ -369,6 +371,61 @@ def next_cron_time(expression: str, after: datetime) -> datetime:
             return cursor
         cursor += timedelta(minutes=1)
     raise ValueError(f"Unable to resolve next cron time for expression: {expression}")
+
+
+def is_weekend_utc(moment: datetime) -> bool:
+    return moment.astimezone(UTC).weekday() >= 5
+
+
+def next_non_weekend_cron_time(expression: str, after: datetime) -> datetime:
+    cursor = after
+    for _ in range(32):
+        candidate = next_cron_time(expression, cursor)
+        if not is_weekend_utc(candidate):
+            return candidate
+        cursor = candidate.replace(hour=23, minute=59, second=59, microsecond=0)
+    raise ValueError(f"Unable to resolve non-weekend cron time for expression: {expression}")
+
+
+def is_within_utc_schedule_window(
+    moment: datetime,
+    *,
+    start_time_utc: str | None,
+    end_time_utc: str | None,
+) -> bool:
+    start_minutes = _parse_utc_clock_to_minutes(start_time_utc, default_minutes=13 * 60)
+    end_minutes = _parse_utc_clock_to_minutes(end_time_utc, default_minutes=23 * 60)
+    current = moment.astimezone(UTC)
+    current_minutes = current.hour * 60 + current.minute
+    if start_minutes == end_minutes:
+        return True
+    if start_minutes < end_minutes:
+        return start_minutes <= current_minutes < end_minutes
+    return current_minutes >= start_minutes or current_minutes < end_minutes
+
+
+def _parse_utc_clock_to_minutes(raw_value: str | None, *, default_minutes: int) -> int:
+    text = str(raw_value or "").strip()
+    if not text:
+        return default_minutes
+    parts = text.split(":")
+    if len(parts) != 2:
+        return default_minutes
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        return default_minutes
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return default_minutes
+    return hour * 60 + minute
+
+
+def _normalize_utc_clock(raw_value: str | None, *, fallback: str) -> str:
+    minutes = _parse_utc_clock_to_minutes(raw_value, default_minutes=_parse_utc_clock_to_minutes(fallback, default_minutes=0))
+    hour = minutes // 60
+    minute = minutes % 60
+    return f"{hour:02d}:{minute:02d}"
 
 
 def _compile_cron_part(part: str, minimum: int, maximum: int):
@@ -410,14 +467,18 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
         subscriptions.append(
             NewsSubscriptionConfig(
                 symbol=symbol,
-                aliases=_merge_symbol_aliases(
-                    symbol,
-                    [
-                        item
-                        for item in entry.aliases
-                        if str(item).strip().upper() != symbol
-                    ],
-                )[1:],
+                aliases=[
+                    alias
+                    for alias in _merge_symbol_aliases(
+                        symbol,
+                        [
+                            item
+                            for item in entry.aliases
+                            if str(item).strip().upper() != symbol
+                        ],
+                    )
+                    if alias != symbol
+                ],
                 enabled=bool(entry.enabled),
                 interval_minutes=interval_minutes,
                 cron=normalize_cron(entry.cron, interval_minutes=interval_minutes),
@@ -453,6 +514,14 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
     return NewsBusinessConfig(
         subscriptions=subscriptions,
         sources=sources or _default_news_sources(),
+        schedule_start_time_utc=_normalize_utc_clock(
+            config.schedule_start_time_utc,
+            fallback="13:00",
+        ),
+        schedule_end_time_utc=_normalize_utc_clock(
+            config.schedule_end_time_utc,
+            fallback="23:00",
+        ),
         active_prompt_id=str(config.active_prompt_id or "").strip() or None,
         market_data=dict(config.market_data) if isinstance(config.market_data, Mapping) else None,
         position_data=dict(config.position_data) if isinstance(config.position_data, Mapping) else None,
@@ -469,7 +538,10 @@ __all__ = [
     "NewsSubscriptionConfig",
     "build_sources_from_business_config",
     "build_subscription_news_urls",
+    "is_weekend_utc",
+    "is_within_utc_schedule_window",
     "next_cron_time",
+    "next_non_weekend_cron_time",
     "normalize_cron",
     "resolve_news_business_config_path",
 ]
