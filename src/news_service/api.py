@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
@@ -69,6 +69,10 @@ from src.redis_client.pubsub import PubSubChannel
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NUMBER_PATTERN = re.compile(r"[-+]?\d*\.?\d+")
 _JOB_CHANNEL = "news_service.jobs"
+_REFRESH_SOURCE_TIMEOUT_SECONDS = 30
+_REFRESH_SOURCE_FETCH_OVERFETCH_MULTIPLIER = 5
+_REFRESH_SOURCE_FETCH_OVERFETCH_CAP = 100
+_REFRESH_SOURCE_MAX_PASSES = 8
 
 _SETTINGS = load_settings()
 router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
@@ -176,6 +180,23 @@ class _NewsJobStore:
 
 
 _JOB_STORE = _NewsJobStore()
+
+
+def _estimate_refresh_eta_seconds(
+    *,
+    sources: Sequence[SourceSettings],
+    next_index: int,
+    current_elapsed_seconds: float = 0.0,
+) -> int:
+    remaining_ms = max(current_elapsed_seconds, 0.0) * 1000.0
+    for source in sources[next_index + 1:]:
+        runtime = source.runtime_status if isinstance(source.runtime_status, Mapping) else {}
+        avg_latency_ms = runtime.get("avg_latency_ms") or runtime.get("avgLatencyMs") or 15000
+        try:
+            remaining_ms += max(float(avg_latency_ms), 1000.0)
+        except (TypeError, ValueError):
+            remaining_ms += 15000.0
+    return max(0, int(round(remaining_ms / 1000.0)))
 
 
 class _NewsEventsWebSocketHub:
@@ -1007,12 +1028,27 @@ async def _run_refresh_job(
                 await _publish_job_event(redis_manager, failed)
             return
         total = max(len(sources), 1)
-        _JOB_STORE.update(job_id, total=total, processed=0, progress=0.0, message="开始刷新新闻源")
+        _JOB_STORE.update(
+            job_id,
+            total=total,
+            processed=0,
+            progress=0.0,
+            message="开始刷新新闻源",
+            result={
+                "stage": "starting",
+                "source_results": [],
+                "eta_seconds": _estimate_refresh_eta_seconds(sources=sources, next_index=-1),
+            },
+        )
         job = _JOB_STORE.get(job_id)
         if job is not None:
             await _publish_job_event(redis_manager, job)
         processed = 0
-        for source in sources:
+        source_results: list[dict[str, Any]] = []
+        total_fetched = 0
+        total_ingested = 0
+        error_count = 0
+        for source_index, source in enumerate(sources):
             source_limit = limit
             if isinstance(source.params, Mapping):
                 raw_limit = source.params.get("limit_per_symbol") or source.params.get("limitPerSymbol")
@@ -1020,33 +1056,217 @@ async def _run_refresh_job(
                     source_limit = max(1, min(int(raw_limit), 200))
                 except (TypeError, ValueError):
                     source_limit = limit
-            await source_registry.test_source(
-                source_id=source.source_id,
-                overrides={"symbols": [symbol]} if symbol else None,
-                limit=source_limit,
-                ingest=True,
-                sample_size=1,
-                audit_reporter=audit_reporter,
+            source_symbols = (
+                source.params.get("symbols")
+                if isinstance(source.params, Mapping)
+                else []
+            )
+            current_symbol = None
+            if isinstance(source_symbols, Sequence) and not isinstance(source_symbols, (str, bytes, bytearray)):
+                for item in source_symbols:
+                    token = str(item).strip().upper()
+                    if token:
+                        current_symbol = token
+                        break
+            source_started_at = datetime.now(UTC)
+            source_total_fetched = 0
+            source_total_ingested = 0
+            source_passes = 0
+            source_cursor_before: datetime | None = None
+            source_last_execution = None
+            source_error_class: str | None = None
+            source_error_message: str | None = None
+            source_message = "Source test completed"
+            source_diagnostics: dict[str, Any] = {}
+            before_source = _JOB_STORE.update(
+                job_id,
+                processed=processed,
+                total=total,
+                progress=processed / total if total else 1.0,
+                message=f"正在抓取 {source.source_name}",
+                result={
+                    "stage": "fetching_source",
+                    "current_source_id": source.source_id,
+                    "current_source_name": source.source_name,
+                    "current_symbol": current_symbol,
+                    "current_limit": source_limit,
+                    "current_fetch_limit": _resolve_refresh_fetch_limit(requested_new_items=source_limit),
+                    "source_results": list(source_results),
+                    "completed_sources": processed,
+                    "total_sources": total,
+                    "total_fetched": total_fetched,
+                    "total_ingested": total_ingested,
+                    "error_count": error_count,
+                    "current_source_ingested_count": source_total_ingested,
+                    "current_source_passes": source_passes,
+                    "eta_seconds": _estimate_refresh_eta_seconds(
+                        sources=sources,
+                        next_index=source_index,
+                    ),
+                },
+            )
+            if before_source is not None:
+                await _publish_job_event(redis_manager, before_source)
+
+            while source_total_ingested < source_limit and source_passes < _REFRESH_SOURCE_MAX_PASSES:
+                source_passes += 1
+                remaining_new_items = max(source_limit - source_total_ingested, 1)
+                fetch_limit = _resolve_refresh_fetch_limit(requested_new_items=remaining_new_items)
+                overrides: dict[str, Any] = {}
+                if symbol:
+                    overrides["symbols"] = [symbol]
+                if source.type == "ib" and source_cursor_before is not None:
+                    overrides["published_before"] = source_cursor_before.isoformat()
+                in_progress = _JOB_STORE.update(
+                    job_id,
+                    processed=processed,
+                    total=total,
+                    progress=processed / total if total else 1.0,
+                    message=f"正在抓取 {source.source_name}（第 {source_passes} 轮）",
+                    result={
+                        "stage": "fetching_source",
+                        "current_source_id": source.source_id,
+                        "current_source_name": source.source_name,
+                        "current_symbol": current_symbol,
+                        "current_limit": source_limit,
+                        "current_fetch_limit": fetch_limit,
+                        "current_source_ingested_count": source_total_ingested,
+                        "current_source_passes": source_passes,
+                        "source_results": list(source_results),
+                        "completed_sources": processed,
+                        "total_sources": total,
+                        "total_fetched": total_fetched,
+                        "total_ingested": total_ingested,
+                        "error_count": error_count,
+                        "eta_seconds": _estimate_refresh_eta_seconds(
+                            sources=sources,
+                            next_index=source_index,
+                        ),
+                    },
+                )
+                if in_progress is not None:
+                    await _publish_job_event(redis_manager, in_progress)
+                try:
+                    source_execution = await asyncio.wait_for(
+                        source_registry.test_source(
+                            source_id=source.source_id,
+                            overrides=overrides or None,
+                            limit=fetch_limit,
+                            ingest=True,
+                            sample_size=1,
+                            audit_reporter=audit_reporter,
+                        ),
+                        timeout=_REFRESH_SOURCE_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    source_execution = _build_timed_out_source_execution(source=source)
+
+                source_last_execution = source_execution
+                source_total_fetched += source_execution.fetched_count
+                source_total_ingested += source_execution.ingested_count
+                source_message = source_execution.message or source_message
+                source_error_class = source_execution.error_class
+                source_error_message = source_execution.error_message
+                source_diagnostics = dict(source_execution.diagnostics or {})
+                next_cursor = _resolve_oldest_published_at(source_execution)
+                if source_execution.status == "error":
+                    break
+                if source_execution.fetched_count <= 0:
+                    break
+                if source.type != "ib":
+                    break
+                if next_cursor is None:
+                    break
+                if source_cursor_before is not None and next_cursor >= source_cursor_before:
+                    break
+                source_cursor_before = next_cursor - timedelta(seconds=1)
+                if source_execution.ingested_count <= 0 and source_execution.fetched_count < fetch_limit:
+                    break
+
+            source_execution = source_last_execution or _build_exhausted_source_execution(source=source)
+            source_elapsed_seconds = max(
+                (datetime.now(UTC) - source_started_at).total_seconds(),
+                0.0,
             )
             processed += 1
+            total_fetched += source_total_fetched
+            total_ingested += source_total_ingested
+            if source_execution.status == "error":
+                error_count += 1
+            source_results.append(
+                {
+                    "source_id": source.source_id,
+                    "source_name": source.source_name,
+                    "symbol": current_symbol,
+                    "status": source_execution.status,
+                    "message": source_message,
+                    "passes": source_passes,
+                    "limit": source_limit,
+                    "fetched_count": source_total_fetched,
+                    "ingested_count": source_total_ingested,
+                    "latency_ms": source_execution.latency_ms,
+                    "error_class": source_error_class,
+                    "error_message": source_error_message,
+                    "diagnostics": source_diagnostics,
+                    "published_before": source_cursor_before.isoformat() if isinstance(source_cursor_before, datetime) else None,
+                }
+            )
             updated = _JOB_STORE.update(
                 job_id,
                 processed=processed,
                 total=total,
                 progress=processed / total if total else 1.0,
-                message=f"已刷新来源 {source.source_id}",
+                message=f"已刷新来源 {source.source_name}",
+                result={
+                    "stage": "source_completed",
+                    "current_source_id": source.source_id,
+                    "current_source_name": source.source_name,
+                    "current_symbol": current_symbol,
+                    "current_fetched_count": source_total_fetched,
+                    "current_ingested_count": source_total_ingested,
+                    "current_source_passes": source_passes,
+                    "completed_sources": processed,
+                    "total_sources": total,
+                    "total_fetched": total_fetched,
+                    "total_ingested": total_ingested,
+                    "error_count": error_count,
+                    "source_results": list(source_results),
+                    "eta_seconds": _estimate_refresh_eta_seconds(
+                        sources=sources,
+                        next_index=source_index,
+                        current_elapsed_seconds=source_elapsed_seconds,
+                    ),
+                },
             )
             if updated is not None:
                 await _publish_job_event(redis_manager, updated)
         latest_count = len(repository.list_news(symbol=symbol, limit=max(limit * max(len(sources), 1), limit)))
+        failed_source_names = [
+            str(entry.get("source_name") or entry.get("source_id") or "").strip()
+            for entry in source_results
+            if str(entry.get("status") or "").strip().lower() == "error"
+        ]
+        completion_message = "刷新完成"
+        if failed_source_names:
+            completion_message = f"刷新完成，失败来源：{', '.join(name for name in failed_source_names if name)}"
         completed = _JOB_STORE.update(
             job_id,
             status="completed",
             processed=total,
             total=total,
             progress=1.0,
-            message="刷新完成",
-            result={"news_count": latest_count},
+            message=completion_message,
+            result={
+                "stage": "completed",
+                "news_count": latest_count,
+                "completed_sources": total,
+                "total_sources": total,
+                "total_fetched": total_fetched,
+                "total_ingested": total_ingested,
+                "error_count": error_count,
+                "source_results": list(source_results),
+                "eta_seconds": 0,
+            },
         )
         if completed is not None:
             await _publish_job_event(redis_manager, completed)
@@ -1060,6 +1280,79 @@ async def _run_refresh_job(
         if failed is not None:
             await _publish_job_event(redis_manager, failed)
         raise
+
+
+def _build_timed_out_source_execution(*, source: SourceSettings):
+    from .sources.registry import SourceTestExecution
+
+    return SourceTestExecution(
+        source_id=source.source_id,
+        source_type=source.type,
+        status="error",
+        message=f"Source timed out after {_REFRESH_SOURCE_TIMEOUT_SECONDS} seconds",
+        fetched_count=0,
+        ingested_count=0,
+        latency_ms=float(_REFRESH_SOURCE_TIMEOUT_SECONDS * 1000),
+        sample_records=(),
+        diagnostics={},
+        runtime_status=dict(source.runtime_status if isinstance(source.runtime_status, Mapping) else {}),
+        ingested_records=(),
+        error_class="timeout",
+        error_message=f"Source timed out after {_REFRESH_SOURCE_TIMEOUT_SECONDS} seconds",
+    )
+
+
+def _build_exhausted_source_execution(*, source: SourceSettings):
+    from .sources.registry import SourceTestExecution
+
+    return SourceTestExecution(
+        source_id=source.source_id,
+        source_type=source.type,
+        status="empty",
+        message="No more recent records returned from source",
+        fetched_count=0,
+        ingested_count=0,
+        latency_ms=0.0,
+        sample_records=(),
+        diagnostics={},
+        runtime_status=dict(source.runtime_status if isinstance(source.runtime_status, Mapping) else {}),
+        ingested_records=(),
+        error_class=None,
+        error_message=None,
+    )
+
+
+def _resolve_oldest_published_at(source_execution) -> datetime | None:
+    candidates: list[datetime] = []
+    for item in getattr(source_execution, "ingested_records", ()) or ():
+        published_at = _coerce_news_timestamp(item.get("published_at") if isinstance(item, Mapping) else None)
+        if published_at is not None:
+            candidates.append(published_at)
+    for item in getattr(source_execution, "sample_records", ()) or ():
+        published_at = _coerce_news_timestamp(getattr(item, "published_at", None))
+        if published_at is not None:
+            candidates.append(published_at)
+    if not candidates:
+        return None
+    return min(candidates)
+
+
+def _coerce_news_timestamp(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    token = str(value or "").strip()
+    if not token:
+        return None
+    try:
+        parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _resolve_refresh_fetch_limit(*, requested_new_items: int) -> int:
+    target = max(1, int(requested_new_items))
+    return min(max(target * _REFRESH_SOURCE_FETCH_OVERFETCH_MULTIPLIER, target), _REFRESH_SOURCE_FETCH_OVERFETCH_CAP)
 
 
 async def _run_sentiment_job(

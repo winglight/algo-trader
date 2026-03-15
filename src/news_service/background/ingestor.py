@@ -145,10 +145,11 @@ class NewsIngestor:
                 continue
             normalised.append(payload)
 
-        if normalised:
-            self._repository.add_news_items(normalised)
+        if not normalised:
+            return []
 
-        return normalised
+        inserted = self._repository.add_news_items(normalised)
+        return list(inserted)
 
     def _refresh_source_index(self) -> None:
         self._source_by_id = {source.source_id: source for source in self._source_settings}
@@ -239,7 +240,7 @@ class NewsIngestor:
 class NewsRepository:
     """Protocol-like minimal interface for repositories used by the ingestor."""
 
-    def add_news_items(self, items: Sequence[Mapping[str, object]]) -> None:  # pragma: no cover - interface definition only.
+    def add_news_items(self, items: Sequence[Mapping[str, object]]) -> Sequence[Mapping[str, object]]:  # pragma: no cover - interface definition only.
         raise NotImplementedError
 
 

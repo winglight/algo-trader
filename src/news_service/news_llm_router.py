@@ -8,6 +8,7 @@ import json
 import httpx
 from io import StringIO
 from datetime import UTC, datetime
+from typing import Mapping
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -421,7 +422,7 @@ async def list_trade_signals(
 
 @router.get("/runs", response_model=NewsLlmRunsResponse)
 async def list_runs(
-    limit: int = Query(default=30, ge=1, le=100),
+    limit: int = Query(default=30, ge=1, le=200),
     run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
     news_config_store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
     trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,

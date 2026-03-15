@@ -6,6 +6,7 @@ import asyncio
 import html
 import re
 from datetime import UTC
+from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from time import perf_counter
 from typing import Any, Mapping, Sequence
@@ -37,6 +38,15 @@ _BLOCKED_PAGE_MARKERS = (
     "DataDome CAPTCHA",
     "captcha-delivery.com",
 )
+_DETAIL_ERROR_MARKERS = (
+    "requested url / was not found on this server",
+    "404 not found",
+    "page not found",
+    "access denied",
+    "enable javascript",
+    "please enable js",
+)
+_RECENT_NEWS_HOURS = 24
 
 
 class CrawlerNewsSource(NewsSource):
@@ -425,9 +435,12 @@ def _select_recent_rss_entries(
     limit: int,
 ) -> list[tuple[RawNewsRecord, str]]:
     ranked = sorted(entries, key=lambda entry: entry[0].published_at, reverse=True)
+    cutoff = datetime.now(UTC) - timedelta(hours=_RECENT_NEWS_HOURS)
     seen: set[str] = set()
     selected: list[tuple[RawNewsRecord, str]] = []
     for record, link in ranked:
+        if record.published_at.astimezone(UTC) < cutoff:
+            continue
         fingerprint = f"{record.title.strip().lower()}|{record.published_at.isoformat()}"
         if fingerprint in seen:
             continue
@@ -489,12 +502,30 @@ async def _enrich_rss_details(
 
 
 def _extract_detail_text(page: str) -> str:
-    paragraphs = [_clean_fragment(fragment) for fragment in _PARAGRAPH_PATTERN.findall(page)]
-    candidates = [segment for segment in paragraphs if len(segment) >= 30]
+    article_match = re.search(r"<article\b[^>]*>(.*?)</article>", page, re.IGNORECASE | re.DOTALL)
+    if article_match is not None:
+        article_text = _extract_detail_text_from_fragment(article_match.group(1))
+        if article_text:
+            return article_text
+    main_match = re.search(r"<main\b[^>]*>(.*?)</main>", page, re.IGNORECASE | re.DOTALL)
+    if main_match is not None:
+        main_text = _extract_detail_text_from_fragment(main_match.group(1))
+        if main_text:
+            return main_text
+    return _extract_detail_text_from_fragment(page)
+
+
+def _extract_detail_text_from_fragment(fragment: str) -> str:
+    paragraphs = [_clean_fragment(item) for item in _PARAGRAPH_PATTERN.findall(fragment)]
+    candidates = [
+        segment
+        for segment in paragraphs
+        if len(segment) >= 30 and not _looks_like_error_detail(segment)
+    ]
     if candidates:
         return " ".join(candidates[:3]).strip()
-    encoded = _clean_fragment(_extract_fragment(page, _CONTENT_ENCODED_PATTERN))
-    return encoded.strip()
+    encoded = _clean_fragment(_extract_fragment(fragment, _CONTENT_ENCODED_PATTERN))
+    return "" if _looks_like_error_detail(encoded) else encoded.strip()
 
 
 async def _fetch_rendered_article_detail(url: str, *, title: str) -> str:
@@ -517,9 +548,11 @@ def _fetch_rendered_article_detail_sync(url: str, title: str) -> str:
             )
             page = context.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(4000)
+            _wait_for_article_page(page)
             html_page = page.content()
             detail = _extract_detail_text(html_page)
+            if not _is_better_detail(detail, title):
+                detail = _extract_detail_from_dom(page)
             if _is_better_detail(detail, title):
                 browser.close()
                 return detail
@@ -527,9 +560,11 @@ def _fetch_rendered_article_detail_sync(url: str, title: str) -> str:
             external_link = _extract_external_article_link(html_page, base_url=page.url)
             if external_link:
                 page.goto(external_link, wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(4000)
+                _wait_for_article_page(page)
                 html_page = page.content()
                 detail = _extract_detail_text(html_page)
+                if not _is_better_detail(detail, title):
+                    detail = _extract_detail_from_dom(page)
                 if _is_better_detail(detail, title):
                     browser.close()
                     return detail
@@ -542,15 +577,24 @@ def _fetch_rendered_article_detail_sync(url: str, title: str) -> str:
                 parsed = urlparse(token)
                 if parsed.scheme not in {"http", "https"}:
                     continue
-                if parsed.netloc.lower().endswith("news.google.com"):
+                host = parsed.netloc.lower()
+                if (
+                    host.endswith("news.google.com")
+                    or host.endswith("google.com")
+                    or host.endswith("googleusercontent.com")
+                ):
+                    continue
+                if parsed.path in {"", "/"}:
                     continue
                 try:
                     page.goto(token, wait_until="domcontentloaded", timeout=30000)
-                    page.wait_for_timeout(4000)
+                    _wait_for_article_page(page)
                 except Exception:
                     continue
                 html_page = page.content()
                 detail = _extract_detail_text(html_page)
+                if not _is_better_detail(detail, title):
+                    detail = _extract_detail_from_dom(page)
                 if _is_better_detail(detail, title):
                     browser.close()
                     return detail
@@ -580,7 +624,7 @@ def _fetch_page_in_browser_sync(url: str) -> str | None:
             )
             page = context.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(4000)
+            _wait_for_article_page(page)
             content = page.content()
             browser.close()
             return content
@@ -603,12 +647,33 @@ def _page_is_blocked(page: str | None) -> bool:
 
 
 def _extract_external_article_link(page: str, *, base_url: str) -> str | None:
+    meta_refresh = re.search(
+        r"<meta[^>]+http-equiv=['\"]refresh['\"][^>]+content=['\"][^;]+;\s*url=([^'\"]+)['\"]",
+        page,
+        re.IGNORECASE,
+    )
+    if meta_refresh is not None:
+        candidate = html.unescape(meta_refresh.group(1).strip())
+        if candidate:
+            resolved = urljoin(base_url, candidate)
+            parsed = urlparse(resolved)
+            if parsed.scheme in {"http", "https"} and parsed.netloc and not parsed.netloc.lower().endswith(("google.com", "news.google.com", "googleusercontent.com")):
+                return resolved
+    canonical = re.search(r"<link[^>]+rel=['\"]canonical['\"][^>]+href=['\"]([^'\"]+)['\"]", page, re.IGNORECASE)
+    if canonical is not None:
+        candidate = html.unescape(canonical.group(1).strip())
+        if candidate:
+            parsed = urlparse(candidate)
+            if parsed.scheme in {"http", "https"} and parsed.netloc and not parsed.netloc.lower().endswith(("google.com", "news.google.com", "googleusercontent.com")):
+                return candidate
     for link in _extract_links(page, base_url=base_url):
         parsed = urlparse(link)
         if parsed.scheme not in {"http", "https"}:
             continue
         host = parsed.netloc.lower()
-        if not host or host.endswith("news.google.com"):
+        if not host or host.endswith("news.google.com") or host.endswith("google.com") or host.endswith("googleusercontent.com"):
+            continue
+        if parsed.path in {"", "/"}:
             continue
         return link
     return None
@@ -618,9 +683,55 @@ def _is_better_detail(detail: str, title: str) -> bool:
     text = _clean_fragment(detail).strip()
     if len(text) < 60:
         return False
+    if _looks_like_error_detail(text):
+        return False
     normalized_text = " ".join(text.split()).lower()
     normalized_title = " ".join(title.split()).lower()
     return normalized_text != normalized_title
+
+
+def _looks_like_error_detail(detail: str) -> bool:
+    token = _clean_fragment(detail).strip().lower()
+    if not token:
+        return True
+    return any(marker in token for marker in _DETAIL_ERROR_MARKERS)
+
+
+def _extract_detail_from_dom(page) -> str:
+    try:
+        blocks = page.locator("article p, main p, [role='main'] p").evaluate_all(
+            "(nodes) => nodes.map((node) => (node.textContent || '').trim()).filter((text) => text.length >= 40)"
+        )
+    except Exception:
+        blocks = []
+    cleaned = [
+        _clean_fragment(str(item))
+        for item in blocks
+        if _clean_fragment(str(item)) and not _looks_like_error_detail(str(item))
+    ]
+    if cleaned:
+        return " ".join(cleaned[:5]).strip()
+    return ""
+
+
+def _wait_for_article_page(page) -> None:
+    for _ in range(8):
+        try:
+            paragraph_count = page.locator("article p, main p, [role='main'] p").count()
+        except Exception:
+            paragraph_count = 0
+        if paragraph_count > 0:
+            return
+        current_url = str(getattr(page, "url", "") or "")
+        if current_url and "news.google.com" not in current_url.lower():
+            page.wait_for_timeout(1000)
+            try:
+                paragraph_count = page.locator("article p, main p, [role='main'] p").count()
+            except Exception:
+                paragraph_count = 0
+            if paragraph_count > 0:
+                return
+        page.wait_for_timeout(1000)
 
 
 def _infer_symbols_from_list_url(url: str, allowed_symbols: Sequence[str]) -> list[str]:

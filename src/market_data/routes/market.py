@@ -29,7 +29,9 @@ router = APIRouter(prefix="/market", tags=["market-data"])
 LOGGER = logging.getLogger(__name__)
 
 _IB_NEWS_TIMEOUT_SECONDS = 20.0
-_IB_NEWS_PROVIDER_BATCH_SIZE = 4
+_IB_NEWS_ARTICLE_TIMEOUT_SECONDS = 5.0
+_IB_NEWS_ARTICLE_CONCURRENCY = 8
+_IB_NEWS_RECENT_HOURS = 24.0
 _IB_NEWS_PROXY_SYMBOLS: dict[str, tuple[str, ...]] = {
     "NQ": ("QQQ",),
     "MNQ": ("QQQ",),
@@ -41,6 +43,16 @@ _IB_NEWS_PROXY_SYMBOLS: dict[str, tuple[str, ...]] = {
     "MYM": ("DIA",),
 }
 _HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
+_IB_NEWS_PROVIDER_PRIORITY: tuple[str, ...] = (
+    "DJ-N",
+    "BRFG",
+    "DJNL",
+    "DJ-RTA",
+    "DJ-RTE",
+    "DJ-RTG",
+    "DJ-RTPRO",
+    "BRFUPDN",
+)
 
 
 def _get_query_service(request: Request) -> MarketDataQueryService:
@@ -111,6 +123,21 @@ def _parse_ib_news_timestamp(value: object) -> str | None:
     return token
 
 
+def _is_recent_ib_news(published_at: str | None) -> bool:
+    if not published_at:
+        return False
+    try:
+        parsed = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    else:
+        parsed = parsed.astimezone(UTC)
+    cutoff = datetime.now(UTC) - timedelta(hours=_IB_NEWS_RECENT_HOURS)
+    return parsed >= cutoff
+
+
 def _normalize_headline(value: object) -> str:
     token = str(value or "").strip()
     if not token:
@@ -119,14 +146,19 @@ def _normalize_headline(value: object) -> str:
     return cleaned or token
 
 
-def _ib_provider_batches(providers: Sequence[str]) -> list[list[str]]:
+def _order_ib_news_providers(providers: Sequence[str]) -> list[str]:
     tokens = [str(item).strip().upper() for item in providers if str(item).strip()]
-    if not tokens:
-        return []
-    return [
-        tokens[index:index + _IB_NEWS_PROVIDER_BATCH_SIZE]
-        for index in range(0, len(tokens), _IB_NEWS_PROVIDER_BATCH_SIZE)
-    ]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for code in _IB_NEWS_PROVIDER_PRIORITY:
+        if code in tokens and code not in seen:
+            ordered.append(code)
+            seen.add(code)
+    for code in tokens:
+        if code not in seen:
+            ordered.append(code)
+            seen.add(code)
+    return ordered
 
 
 def _build_news_contract_params(symbol: str) -> list[ContractParams]:
@@ -219,6 +251,7 @@ async def _fetch_ib_news_items(
     symbol: str,
     providers: Sequence[str],
     limit: int,
+    published_before: datetime | None = None,
 ) -> dict[str, Any]:
     client = await market_service._ensure_ib_client()
     ib = await client.ensure_connected()
@@ -236,7 +269,7 @@ async def _fetch_ib_news_items(
         for code in (str(item).strip().upper() for item in providers)
         if code and code in available_codes
     ]
-    provider_codes = requested_codes or available_codes
+    provider_codes = _order_ib_news_providers(requested_codes or available_codes)
     contracts = await _resolve_ib_news_contracts(market_service, symbol=symbol)
 
     items: list[dict[str, Any]] = []
@@ -247,15 +280,21 @@ async def _fetch_ib_news_items(
         con_id = int(contract.get("con_id") or 0)
         if con_id <= 0:
             continue
-        for batch in _ib_provider_batches(provider_codes):
+        for provider_code in provider_codes:
             if len(items) >= limit:
                 break
-            provider_list = "+".join(batch)
+            provider_list = provider_code
             started = time.monotonic()
             status_value = "ok"
             try:
                 headlines = await asyncio.wait_for(
-                    ib.reqHistoricalNewsAsync(con_id, provider_list, "", "", max(limit, 10)),
+                    ib.reqHistoricalNewsAsync(
+                        con_id,
+                        provider_list,
+                        "",
+                        _format_ib_news_end_time(published_before),
+                        max(limit, 10),
+                    ),
                     timeout=_IB_NEWS_TIMEOUT_SECONDS,
                 )
                 headlines = headlines or []
@@ -276,60 +315,43 @@ async def _fetch_ib_news_items(
                     "symbol": symbol,
                     "contract_symbol": contract.get("symbol"),
                     "con_id": con_id,
-                    "providers": list(batch),
+                    "providers": [provider_code],
                     "latency_ms": round((time.monotonic() - started) * 1000.0, 3),
                     "status": status_value if headlines else ("empty" if status_value == "ok" else status_value),
                     "item_count": len(headlines),
                 }
             )
-            for headline in headlines:
-                provider_code = str(getattr(headline, "providerCode", "") or "").strip().upper()
-                article_id = str(getattr(headline, "articleId", "") or "").strip()
-                dedupe_key = f"{provider_code}|{article_id}"
+            remaining = max(limit - len(items), 0)
+            if not headlines or remaining <= 0:
+                continue
+            article_payloads = await _fetch_ib_news_articles(
+                ib,
+                symbol=symbol,
+                contract=contract,
+                headlines=headlines[:remaining],
+                concurrency=_IB_NEWS_ARTICLE_CONCURRENCY,
+            )
+            for payload in article_payloads:
+                if not _is_recent_ib_news(str(payload.get("published_at") or "")):
+                    continue
+                dedupe_key = f"{payload['provider']}|{payload['article_id']}"
                 if dedupe_key in seen:
                     continue
                 seen.add(dedupe_key)
-                article_text = ""
-                try:
-                    article = await asyncio.wait_for(
-                        ib.reqNewsArticleAsync(provider_code, article_id),
-                        timeout=_IB_NEWS_TIMEOUT_SECONDS,
-                    )
-                    article_text = _clean_news_html(
-                        getattr(article, "articleText", "")
-                        or getattr(article, "text", "")
-                        or ""
-                    )
-                except Exception as exc:
-                    LOGGER.info(
-                        "IB news article fetch failed",
-                        extra={
-                            "symbol": symbol,
-                            "provider": provider_code,
-                            "article_id": article_id,
-                            "error": str(exc),
-                        },
-                    )
-                items.append(
-                    {
-                        "provider": provider_code,
-                        "article_id": article_id,
-                        "contract_symbol": contract.get("symbol"),
-                        "contract_type": contract.get("sec_type"),
-                        "con_id": con_id,
-                        "title": _normalize_headline(getattr(headline, "headline", "")),
-                        "published_at": _parse_ib_news_timestamp(getattr(headline, "time", None)),
-                        "content": article_text or None,
-                        "symbols": [symbol],
-                        "source": f"IB-{provider_code}" if provider_code else "IB",
-                    }
-                )
+                items.append(payload)
                 if len(items) >= limit:
                     break
         if len(items) >= limit:
             break
 
     items.sort(key=lambda entry: str(entry.get("published_at") or ""), reverse=True)
+    provider_results = _summarize_ib_provider_results(traces)
+    empty_reason = None
+    if not items:
+        if any(int(entry.get("headline_count") or 0) > 0 for entry in provider_results):
+            empty_reason = "providers_returned_only_stale_or_bodyless_news"
+        else:
+            empty_reason = "no_recent_provider_results"
     return {
         "symbol": symbol,
         "providers": available_codes,
@@ -337,7 +359,105 @@ async def _fetch_ib_news_items(
         "contracts": contracts,
         "items": items[:limit],
         "traces": traces,
+        "provider_results": provider_results,
+        "recent_cutoff": (datetime.now(UTC) - timedelta(hours=_IB_NEWS_RECENT_HOURS)).isoformat(),
+        "empty_reason": empty_reason,
+        "published_before": published_before.astimezone(UTC).isoformat() if isinstance(published_before, datetime) else None,
     }
+
+
+def _format_ib_news_end_time(value: datetime | None) -> str:
+    if not isinstance(value, datetime):
+        return ""
+    normalized = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    return normalized.strftime("%Y%m%d %H:%M:%S UTC")
+
+
+def _summarize_ib_provider_results(traces: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    summary: dict[tuple[str, int], dict[str, Any]] = {}
+    for trace in traces:
+        providers = trace.get("providers")
+        provider = str(providers[0] if isinstance(providers, Sequence) and providers else trace.get("provider") or "").strip().upper()
+        con_id = int(trace.get("con_id") or 0)
+        key = (provider, con_id)
+        entry = summary.setdefault(
+            key,
+            {
+                "provider": provider or None,
+                "con_id": con_id or None,
+                "contract_symbol": trace.get("contract_symbol"),
+                "headline_count": 0,
+                "statuses": [],
+                "latency_ms": 0.0,
+            },
+        )
+        entry["headline_count"] = max(int(entry["headline_count"]), int(trace.get("item_count") or 0))
+        entry["latency_ms"] = max(float(entry["latency_ms"]), float(trace.get("latency_ms") or 0.0))
+        status_value = str(trace.get("status") or "").strip()
+        if status_value and status_value not in entry["statuses"]:
+            entry["statuses"].append(status_value)
+    return list(summary.values())
+
+
+def _parse_published_before(value: datetime | None) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+async def _fetch_ib_news_articles(
+    ib,
+    *,
+    symbol: str,
+    contract: Mapping[str, Any],
+    headlines: Sequence[Any],
+    concurrency: int,
+) -> list[dict[str, Any]]:
+    semaphore = asyncio.Semaphore(max(1, concurrency))
+
+    async def _fetch_one(headline: Any) -> dict[str, Any]:
+        provider_code = str(getattr(headline, "providerCode", "") or "").strip().upper()
+        article_id = str(getattr(headline, "articleId", "") or "").strip()
+        article_text = ""
+        if provider_code and article_id:
+            try:
+                async with semaphore:
+                    article = await asyncio.wait_for(
+                        ib.reqNewsArticleAsync(provider_code, article_id),
+                        timeout=_IB_NEWS_ARTICLE_TIMEOUT_SECONDS,
+                    )
+                article_text = _clean_news_html(
+                    getattr(article, "articleText", "")
+                    or getattr(article, "text", "")
+                    or ""
+                )
+            except Exception as exc:
+                LOGGER.info(
+                    "IB news article fetch failed",
+                    extra={
+                        "symbol": symbol,
+                        "provider": provider_code,
+                        "article_id": article_id,
+                        "error": str(exc),
+                    },
+                )
+        return {
+            "provider": provider_code,
+            "article_id": article_id,
+            "contract_symbol": contract.get("symbol"),
+            "contract_type": contract.get("sec_type"),
+            "con_id": int(contract.get("con_id") or 0),
+            "title": _normalize_headline(getattr(headline, "headline", "")),
+            "published_at": _parse_ib_news_timestamp(getattr(headline, "time", None)),
+            "content": article_text or None,
+            "symbols": [symbol],
+            "source": f"IB-{provider_code}" if provider_code else "IB",
+        }
+
+    results = await asyncio.gather(*[_fetch_one(headline) for headline in headlines], return_exceptions=False)
+    return [item for item in results if str(item.get("title") or "").strip()]
 
 
 def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, Any]:
@@ -1344,6 +1464,10 @@ async def get_ib_news(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Trading symbol"),
     limit: int = Query(20, ge=1, le=100, description="Maximum headline count"),
+    published_before: datetime | None = Query(
+        None,
+        description="Optional exclusive upper bound for published_at in UTC",
+    ),
     providers: str | None = Query(
         None,
         description="Optional comma-separated IB provider codes; defaults to all discovered providers",
@@ -1365,5 +1489,6 @@ async def get_ib_news(
         symbol=symbol.strip().upper(),
         providers=provider_codes,
         limit=max(1, min(limit, 100)),
+        published_before=_parse_published_before(published_before),
     )
     return payload

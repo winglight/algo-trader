@@ -2,6 +2,7 @@ import { newsClient, strategyClient } from './api/client';
 
 export interface NewsLlmSymbolConfig {
   symbol: string;
+  aliases: string[];
   intervalSeconds: number;
   enabled: boolean;
 }
@@ -185,6 +186,11 @@ export const fetchNewsLlmConfig = async (): Promise<NewsLlmConfigResponse> => {
       symbols: Array.isArray(newsConfigResponse.config?.subscriptions)
         ? newsConfigResponse.config?.subscriptions.map((entry) => ({
             symbol: String((entry as Record<string, unknown>).symbol ?? ''),
+            aliases: Array.isArray((entry as Record<string, unknown>).aliases)
+              ? ((entry as Record<string, unknown>).aliases as unknown[])
+                  .map((item) => String(item).trim().toUpperCase())
+                  .filter((item) => item.length > 0)
+              : [],
             intervalSeconds: Number((entry as Record<string, unknown>).intervalMinutes ?? 30) * 60,
             enabled: Boolean((entry as Record<string, unknown>).enabled ?? true)
           }))
@@ -240,6 +246,9 @@ export const saveNewsLlmConfig = async (config: NewsLlmConfig): Promise<NewsLlmC
       config: {
         subscriptions: config.symbols.map((entry) => ({
           symbol: entry.symbol.trim().toUpperCase(),
+          aliases: entry.aliases
+            .map((item) => item.trim().toUpperCase())
+            .filter((item) => item.length > 0 && item !== entry.symbol.trim().toUpperCase()),
           intervalMinutes: Math.max(1, Math.round((entry.intervalSeconds || 1800) / 60)),
           enabled: entry.enabled
         })),

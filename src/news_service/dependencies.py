@@ -81,12 +81,13 @@ class InMemoryNewsRepository:
             metrics={"accuracy": 0.0},
         )
 
-    def add_news_items(self, items: Sequence[Mapping[str, object]]) -> None:
+    def add_news_items(self, items: Sequence[Mapping[str, object]]) -> list[Mapping[str, object]]:
         existing_index = {item.id: index for index, item in enumerate(self._news)}
         existing_fingerprint = {
             _news_item_fingerprint(item): index
             for index, item in enumerate(self._news)
         }
+        inserted: list[NewsItem] = []
         for payload in items:
             item = NewsItem(**payload)
             index = existing_index.get(item.id)
@@ -102,6 +103,7 @@ class InMemoryNewsRepository:
                 existing_fingerprint[fingerprint] = dedupe_index
                 continue
             self._news.insert(0, item)
+            inserted.append(item)
             existing_index = {entry.id: offset for offset, entry in enumerate(self._news)}
             existing_fingerprint = {
                 _news_item_fingerprint(entry): offset
@@ -109,6 +111,7 @@ class InMemoryNewsRepository:
             }
         self._prune_stale_news()
         self._persist_news()
+        return [item.model_dump(mode="json") for item in inserted]
 
     def list_news(
         self,
@@ -345,6 +348,7 @@ _FUTURES_SYMBOL_ALIASES: dict[str, set[str]] = {
     "NQ": {
         "NQ",
         "MNQ",
+        "NDQ",
         "NASDAQ",
         "NASDAQ 100",
         "NASDAQ-100",
@@ -503,11 +507,34 @@ def _create_container() -> _Container:
         defaults=[*default_prompt_templates(), *news_prompts],
     )
     existing_templates = llm_prompt_template_store.list_templates()
+    normalized_existing_templates: list[LlmPromptTemplate] = []
+    templates_changed = False
+    for template in existing_templates:
+        normalized_template = template
+        if (
+            template.module == NEWS_LLM_MODULE
+            and template.id == _NEWS_TRADE_TEMPLATE_ID
+            and (template.group or "default").strip().lower() != NEWS_LLM_TRADE_GROUP
+        ):
+            normalized_template = LlmPromptTemplate(
+                id=template.id,
+                module=template.module,
+                group=NEWS_LLM_TRADE_GROUP,
+                name=template.name,
+                template=template.template,
+                description=template.description,
+                output_schema_hint=template.output_schema_hint,
+                enabled=template.enabled,
+                updated_at=template.updated_at,
+            )
+            templates_changed = True
+        normalized_existing_templates.append(normalized_template)
+    existing_templates = normalized_existing_templates
     existing_prompt_keys = {(template.module, template.id) for template in existing_templates}
     pending_news_prompts = [
         item for item in news_prompts if (item.module, item.id) not in existing_prompt_keys
     ]
-    if pending_news_prompts:
+    if pending_news_prompts or templates_changed:
         llm_prompt_template_store._templates = [*existing_templates, *pending_news_prompts]
         llm_prompt_template_store._persist_file()
     llm_log_store = LlmLogStore(resolve_llm_log_path())

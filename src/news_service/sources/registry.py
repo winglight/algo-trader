@@ -254,9 +254,15 @@ class NewsSourceRegistry:
         )
 
         samples = tuple(result.records[: max(1, min(sample_size, 20))])
+        diagnostics = dict(result.diagnostics)
+        empty_reason = str(diagnostics.get("empty_reason") or "").strip()
         message = (
             result.error_message
-            or ("No records returned" if status == "empty" else "Source test completed")
+            or (
+                _build_empty_source_message(empty_reason, diagnostics)
+                if status == "empty"
+                else "Source test completed"
+            )
         )
 
         return SourceTestExecution(
@@ -269,7 +275,7 @@ class NewsSourceRegistry:
             latency_ms=latency_ms,
             sample_records=samples,
             ingested_records=ingested_records,
-            diagnostics=dict(result.diagnostics),
+            diagnostics=diagnostics,
             runtime_status=runtime,
             error_class=result.error_class,
             error_message=result.error_message,
@@ -377,6 +383,15 @@ def _normalize_sources(sources: Sequence[SourceSettings]) -> tuple[SourceSetting
             )
         )
     return tuple(normalized)
+
+
+def _build_empty_source_message(empty_reason: str, diagnostics: Mapping[str, Any]) -> str:
+    if empty_reason == "no_recent_provider_results":
+        cutoff = str(diagnostics.get("recent_cutoff") or "").strip()
+        return f"IB providers returned no recent headlines since {cutoff}" if cutoff else "IB providers returned no recent headlines"
+    if empty_reason == "providers_returned_only_stale_or_bodyless_news":
+        return "IB providers returned only stale or detail-less headlines"
+    return "No records returned"
 
 
 def _build_source(

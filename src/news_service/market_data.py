@@ -204,6 +204,7 @@ class MarketDataClient:
         *,
         providers: list[str] | None = None,
         limit: int = 20,
+        published_before: str | None = None,
     ) -> dict[str, Any]:
         base_url = await self._resolve_base_url()
         if not base_url:
@@ -215,6 +216,8 @@ class MarketDataClient:
         provider_tokens = [str(item).strip().upper() for item in (providers or []) if str(item).strip()]
         if provider_tokens:
             params["providers"] = ",".join(provider_tokens)
+        if isinstance(published_before, str) and published_before.strip():
+            params["published_before"] = published_before.strip()
         async with httpx.AsyncClient(base_url=base_url, timeout=max(self._timeout, 120.0)) as client:
             response = await client.get("/market/news/historical", params=params)
         if response.status_code >= 400:
