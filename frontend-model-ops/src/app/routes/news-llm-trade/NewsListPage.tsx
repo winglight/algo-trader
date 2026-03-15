@@ -7,7 +7,8 @@ import {
   scoreNewsSentiment,
   startNewsRefreshJob,
   subscribeToNewsEvents,
-  type NewsArticle
+  type NewsArticle,
+  type NewsJobStatus
 } from '@services/newsService';
 import { fetchNewsLlmConfig, saveNewsLlmConfig, type NewsLlmConfig } from '@services/newsLlmTrade';
 
@@ -26,6 +27,102 @@ const formatTimestamp = (value?: string | null): string => {
   })}`;
 };
 
+const formatDurationEstimate = (value: unknown): string | null => {
+  const seconds = typeof value === 'number' ? Math.max(0, Math.round(value)) : Number.NaN;
+  if (!Number.isFinite(seconds)) {
+    return null;
+  }
+  if (seconds < 60) {
+    return `约 ${seconds} 秒`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds > 0 ? `约 ${minutes} 分 ${remainingSeconds} 秒` : `约 ${minutes} 分钟`;
+};
+
+const formatRefreshProgress = (payload: Record<string, unknown>): string => {
+  const progress = typeof payload.progress === 'number' ? payload.progress : 0;
+  const result = payload.result && typeof payload.result === 'object' ? (payload.result as Record<string, unknown>) : {};
+  const currentSymbol = typeof result.current_symbol === 'string' ? result.current_symbol : typeof payload.symbol === 'string' ? payload.symbol : '';
+  const currentSource = typeof result.current_source_name === 'string' ? result.current_source_name : '';
+  const totalFetched = typeof result.total_fetched === 'number' ? result.total_fetched : null;
+  const totalIngested = typeof result.total_ingested === 'number' ? result.total_ingested : null;
+  const etaLabel = formatDurationEstimate(result.eta_seconds);
+  const segments = [`${Math.round(progress * 100)}%`];
+  if (currentSymbol || currentSource) {
+    segments.push([currentSymbol, currentSource].filter(Boolean).join(' / '));
+  }
+  if (totalFetched !== null || totalIngested !== null) {
+    segments.push(`累计抓取 ${totalFetched ?? 0} / 入库 ${totalIngested ?? 0}`);
+  }
+  if (etaLabel) {
+    segments.push(etaLabel);
+  }
+  const message = typeof payload.message === 'string' ? payload.message : '';
+  if (message) {
+    segments.push(message);
+  }
+  return segments.join(' · ');
+};
+
+const getRefreshMetrics = (job: NewsJobStatus | null) => {
+  const result = job?.result ?? {};
+  return {
+    symbol: typeof result.current_symbol === 'string' ? result.current_symbol : job?.symbol ?? '—',
+    source: typeof result.current_source_name === 'string' ? result.current_source_name : '—',
+    currentFetched:
+      typeof result.current_fetched_count === 'number' ? result.current_fetched_count : 0,
+    totalFetched: typeof result.total_fetched === 'number' ? result.total_fetched : 0,
+    totalIngested: typeof result.total_ingested === 'number' ? result.total_ingested : 0,
+    completedSources:
+      typeof result.completed_sources === 'number' ? result.completed_sources : 0,
+    totalSources: typeof result.total_sources === 'number' ? result.total_sources : 0,
+    eta: formatDurationEstimate(result.eta_seconds) ?? '—'
+  };
+};
+
+const getFailedSourceDetails = (job: NewsJobStatus | null) => {
+  const result = job?.result ?? {};
+  const sourceResults = Array.isArray(result.source_results) ? result.source_results : [];
+  return sourceResults
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+    .filter((entry) => {
+      const status = String(entry.status ?? '').toLowerCase();
+      return status === 'error' || status === 'empty';
+    })
+    .map((entry) => {
+      const status = String(entry.status ?? '').toLowerCase();
+      const errorClass = String(entry.error_class ?? '').trim();
+      const rawMessage = String(entry.error_message ?? entry.message ?? '').trim();
+      const emptyReason = String(
+        (entry.diagnostics as Record<string, unknown> | undefined)?.empty_reason ?? ''
+      ).trim();
+      const errorMessage = rawMessage || (emptyReason === 'no_recent_provider_results'
+        ? '最近窗口内没有可用新闻'
+        : emptyReason === 'providers_returned_only_stale_or_bodyless_news'
+          ? '上游只返回了陈旧或无正文的新闻'
+          : '未返回详细错误信息');
+      let suggestion = '查看该源的抓取日志并重新测试来源配置。';
+      if (status === 'empty' && emptyReason === 'no_recent_provider_results') {
+        suggestion = '该来源当前没有最近新闻，可等待下一次有新稿件时再刷新，或检查 symbol/来源是否合理。';
+      } else if (status === 'empty' && emptyReason === 'providers_returned_only_stale_or_bodyless_news') {
+        suggestion = '该来源当前只有陈旧或无正文新闻。建议保留该源用于标题级监控，并结合其他来源补正文。';
+      } else if (errorClass.toLowerCase() === 'blocked_by_antibot') {
+        suggestion = '上游站点触发反爬。建议禁用该自定义源，或改用可稳定访问的新闻源。';
+      } else if (errorClass.toLowerCase() === 'connecterror' || errorClass.toLowerCase() === 'marketdataclientunavailable') {
+        suggestion = '检查 market_data 服务与 IB 网关连通性，再重新刷新。';
+      } else if (errorClass.toLowerCase() === 'timeout') {
+        suggestion = '上游响应超时。建议先单独测试该来源，确认 provider 或 URL 是否可用。';
+      }
+      return {
+        sourceName: String(entry.source_name ?? entry.source_id ?? '未知来源'),
+        errorClass: errorClass || (status === 'empty' ? 'empty' : 'unknown_error'),
+        errorMessage: errorMessage || '未返回详细错误信息',
+        suggestion
+      };
+    });
+};
+
 function NewsLlmTradeNewsListPage() {
   const [symbol, setSymbol] = useState('');
   const [source, setSource] = useState('');
@@ -39,9 +136,11 @@ function NewsLlmTradeNewsListPage() {
   const [loading, setLoading] = useState(false);
   const [scoring, setScoring] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
   const [availableSymbols, setAvailableSymbols] = useState<string[]>([]);
   const [config, setConfig] = useState<NewsLlmConfig | null>(null);
   const [activeRefreshJobId, setActiveRefreshJobId] = useState<string | null>(null);
+  const [activeRefreshJob, setActiveRefreshJob] = useState<NewsJobStatus | null>(null);
   const enabledSourceCount = useMemo(
     () => (config?.sources ?? []).filter((entry) => entry.enabled).length,
     [config]
@@ -117,13 +216,34 @@ function NewsLlmTradeNewsListPage() {
         if (!activeRefreshJobId || jobId !== activeRefreshJobId) {
           return;
         }
+        const jobSnapshot: NewsJobStatus = {
+          jobId,
+          jobType: typeof payload.job_type === 'string' ? payload.job_type : 'refresh',
+          status,
+          symbol: typeof payload.symbol === 'string' ? payload.symbol : undefined,
+          limit: typeof payload.limit === 'number' ? payload.limit : 20,
+          progress: typeof payload.progress === 'number' ? payload.progress : 0,
+          processed: typeof payload.processed === 'number' ? payload.processed : 0,
+          total: typeof payload.total === 'number' ? payload.total : 0,
+          message,
+          result:
+            payload.result && typeof payload.result === 'object'
+              ? (payload.result as Record<string, unknown>)
+              : {},
+          createdAt: typeof payload.created_at === 'string' ? payload.created_at : new Date().toISOString(),
+          updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : new Date().toISOString()
+        };
+        setActiveRefreshJob(jobSnapshot);
+        setRefreshStatus(`刷新进度：${formatRefreshProgress(payload)}`);
         if (status === 'completed') {
           setActiveRefreshJobId(null);
+          setRefreshStatus(`刷新完成：${formatRefreshProgress(payload)}`);
           void loadNews();
         } else if (status === 'failed') {
           setActiveRefreshJobId(null);
           setLoading(false);
           setError(message || '刷新新闻失败');
+          setRefreshStatus(message || '刷新新闻失败');
         }
       }
     });
@@ -169,6 +289,8 @@ function NewsLlmTradeNewsListPage() {
         limit: perSourceLimit
       });
       setActiveRefreshJobId(job.jobId);
+      setActiveRefreshJob(job);
+      setRefreshStatus('刷新进度：0% · 已提交任务');
     } catch (err) {
       setLoading(false);
       setError(err instanceof Error ? err.message : '刷新新闻失败');
@@ -178,6 +300,9 @@ function NewsLlmTradeNewsListPage() {
   useEffect(() => {
     setPageInput(String(page));
   }, [page]);
+
+  const refreshMetrics = useMemo(() => getRefreshMetrics(activeRefreshJob), [activeRefreshJob]);
+  const failedSources = useMemo(() => getFailedSourceDetails(activeRefreshJob), [activeRefreshJob]);
 
   return (
     <div className={layoutStyles.page}>
@@ -298,6 +423,49 @@ function NewsLlmTradeNewsListPage() {
               </select>
             </div>
           </div>
+          {refreshStatus ? (
+            <div className={styles.progressPanel}>
+              <div className={styles.progressTitle}>刷新进度</div>
+              <div className={styles.progressSummary}>{refreshStatus}</div>
+              <div className={styles.progressGrid}>
+                <div className={styles.progressMetric}>
+                  <span className={styles.progressMetricLabel}>Symbol</span>
+                  <strong>{refreshMetrics.symbol}</strong>
+                </div>
+                <div className={styles.progressMetric}>
+                  <span className={styles.progressMetricLabel}>来源</span>
+                  <strong>{refreshMetrics.source}</strong>
+                </div>
+                <div className={styles.progressMetric}>
+                  <span className={styles.progressMetricLabel}>当前来源条数</span>
+                  <strong>{refreshMetrics.currentFetched}</strong>
+                </div>
+                <div className={styles.progressMetric}>
+                  <span className={styles.progressMetricLabel}>累计抓取 / 入库</span>
+                  <strong>{refreshMetrics.totalFetched} / {refreshMetrics.totalIngested}</strong>
+                </div>
+                <div className={styles.progressMetric}>
+                  <span className={styles.progressMetricLabel}>来源进度</span>
+                  <strong>{refreshMetrics.completedSources} / {refreshMetrics.totalSources}</strong>
+                </div>
+                <div className={styles.progressMetric}>
+                  <span className={styles.progressMetricLabel}>剩余时间</span>
+                  <strong>{refreshMetrics.eta}</strong>
+                </div>
+              </div>
+              {failedSources.length > 0 ? (
+                <div className={styles.failureList}>
+                  {failedSources.map((entry) => (
+                    <div key={`${entry.sourceName}-${entry.errorClass}`} className={styles.failureItem}>
+                      <div className={styles.failureTitle}>{entry.sourceName}</div>
+                      <div className={styles.failureText}>{entry.errorClass}: {entry.errorMessage}</div>
+                      <div className={styles.failureHint}>建议：{entry.suggestion}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}
         </section>
 

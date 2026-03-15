@@ -13,6 +13,7 @@ from .news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
 from src.llm import LlmLogStore
 
 router = APIRouter(prefix="/llm", tags=["News LLM"])
+_NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
 
 
 @router.get("/logs", response_model=NewsLlmLogsResponse)
@@ -26,11 +27,8 @@ def list_llm_logs(
 ) -> NewsLlmLogsResponse:
     if start and end and end < start:
         start, end = end, start
-    entries = store.fetch_recent(
-        limit=500,
-        module=NEWS_LLM_MODULE,
-        group=NEWS_LLM_TRADE_GROUP,
-    )
+    entries = store.fetch_recent(limit=500, module=NEWS_LLM_MODULE)
+    entries = _filter_trade_entries(entries)
     filtered = _filter_entries(entries, status=status, start=start, end=end)
     total = len(filtered)
     page_value = max(page, 1)
@@ -83,6 +81,18 @@ def _filter_entries(entries, *, status: str | None, start: datetime | None, end:
         if normalized_end and entry.timestamp > normalized_end:
             continue
         filtered.append(entry)
+    return filtered
+
+
+def _filter_trade_entries(entries):
+    filtered = []
+    for entry in entries:
+        normalized_group = (entry.template_group or "").strip().lower()
+        if normalized_group == NEWS_LLM_TRADE_GROUP:
+            filtered.append(entry)
+            continue
+        if entry.template_id == _NEWS_TRADE_TEMPLATE_ID and normalized_group in {"", "default"}:
+            filtered.append(entry)
     return filtered
 
 

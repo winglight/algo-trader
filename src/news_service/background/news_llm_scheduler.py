@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Iterable
 
 from src.redis_client.manager import RedisClientManager
@@ -19,6 +20,7 @@ from ..dependencies import (
 from ..news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
 from ..news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
 from ..news_config import NewsBusinessConfig
+from ..news_config import next_cron_time
 from src.llm import LlmPromptTemplate
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
 from ..trade_signal_repository import NewsTradeSignalRepository
@@ -104,9 +106,18 @@ class NewsLlmScheduler:
                 await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
                 continue
 
+            wait_seconds = _seconds_until_next_run(symbol_config.cron)
+            if wait_seconds > 0:
+                await _sleep_with_stop(self._stop_event, wait_seconds)
+                if self._stop_event.is_set():
+                    return
+                config = config_store.get_config()
+                symbol_config = _find_symbol_config(config, symbol)
+                if symbol_config is None or not symbol_config.enabled:
+                    continue
+
             if not llm_config_store.get_config().url:
                 LOGGER.warning("LLM URL is not configured; skipping news LLM run for %s", symbol)
-                await _sleep_with_stop(self._stop_event, symbol_config.interval_minutes * 60)
                 continue
 
             prompt_id = config.active_prompt_id
@@ -141,7 +152,6 @@ class NewsLlmScheduler:
                         prompt = to_news_prompt_template(prompt_template)
             if prompt is None:
                 LOGGER.warning("Prompt template is not configured; skipping news LLM run for %s", symbol)
-                await _sleep_with_stop(self._stop_event, symbol_config.interval_minutes * 60)
                 continue
 
             try:
@@ -185,8 +195,6 @@ class NewsLlmScheduler:
             except Exception:
                 LOGGER.exception("Failed to run news LLM workflow for %s", symbol)
 
-            await _sleep_with_stop(self._stop_event, symbol_config.interval_minutes * 60)
-
 
 def _get_enabled_symbols() -> list[str]:
     config_store = get_news_business_config_store()
@@ -199,6 +207,16 @@ def _find_symbol_config(config: NewsBusinessConfig, symbol: str):
         if entry.symbol and entry.symbol.upper() == symbol:
             return entry
     return None
+
+
+def _seconds_until_next_run(cron_expression: str | None) -> int:
+    now = datetime.now(UTC)
+    try:
+        next_run = next_cron_time(cron_expression or "", now)
+    except Exception:
+        return 60
+    delta_seconds = int((next_run - now).total_seconds())
+    return max(delta_seconds, 0)
 
 
 async def _sleep_with_stop(stop_event: asyncio.Event, seconds: int) -> None:

@@ -19,6 +19,7 @@ class NewsSubscriptionConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     symbol: str
+    aliases: list[str] = Field(default_factory=list)
     enabled: bool = True
     interval_minutes: int = Field(default=30, ge=1, alias="intervalMinutes")
     cron: str | None = None
@@ -103,12 +104,30 @@ class NewsBusinessConfigStore:
             return
         config_payload = payload.get("config", payload)
         try:
-            self._config = _sanitize_business_config(NewsBusinessConfig.model_validate(config_payload))
+            sanitized = _sanitize_business_config(NewsBusinessConfig.model_validate(config_payload))
         except Exception:
             return
+        self._config = sanitized
         updated_at = payload.get("updatedAt")
         if isinstance(updated_at, str) and updated_at.strip():
             self._updated_at = updated_at.strip()
+        normalized_payload = sanitized.model_dump(by_alias=True)
+        if config_payload != normalized_payload:
+            persisted_updated_at = self._updated_at or datetime.now(UTC).isoformat()
+            self._updated_at = persisted_updated_at
+            with self._lock:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                self._path.write_text(
+                    json.dumps(
+                        {
+                            "config": normalized_payload,
+                            "updatedAt": persisted_updated_at,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
 
 
 def resolve_news_business_config_path(path_value: str | None = None) -> Path:
@@ -127,6 +146,7 @@ def build_sources_from_business_config(config: NewsBusinessConfig) -> tuple[Sour
     configured_sources = config.sources or _default_news_sources()
     for symbol_entry in active_symbols:
         symbol = symbol_entry.symbol.strip().upper()
+        symbol_aliases = _merge_symbol_aliases(symbol, symbol_entry.aliases)
         cron = normalize_cron(symbol_entry.cron, interval_minutes=symbol_entry.interval_minutes)
         interval_minutes = max(1, int(symbol_entry.interval_minutes))
         for source_entry in configured_sources:
@@ -135,6 +155,7 @@ def build_sources_from_business_config(config: NewsBusinessConfig) -> tuple[Sour
             expanded = _build_source_settings_for_symbol(
                 source_entry,
                 symbol=symbol,
+                symbol_aliases=symbol_aliases,
                 cron=cron,
                 interval_minutes=interval_minutes,
             )
@@ -186,6 +207,7 @@ def _build_source_settings_for_symbol(
     source: NewsSourceDefinition,
     *,
     symbol: str,
+    symbol_aliases: Sequence[str],
     cron: str,
     interval_minutes: int,
 ) -> SourceSettings | None:
@@ -204,6 +226,7 @@ def _build_source_settings_for_symbol(
     }
     if source_type == "ib":
         common_params["providers"] = [item.strip().upper() for item in source.providers if item.strip()]
+        common_params["symbol_aliases"] = list(symbol_aliases)
         return SourceSettings(
             source_id=runtime_source_id,
             type="ib",
@@ -219,7 +242,6 @@ def _build_source_settings_for_symbol(
         if not template:
             return None
         list_urls = _render_source_urls(template, symbol)
-        symbol_aliases = _build_symbol_aliases(symbol)
         return SourceSettings(
             source_id=runtime_source_id,
             type="web_crawler",
@@ -268,6 +290,7 @@ def _build_symbol_aliases(symbol: str) -> list[str]:
         return [
             "NQ",
             "MNQ",
+            "NDQ",
             "NASDAQ",
             "NASDAQ 100",
             "NASDAQ-100",
@@ -299,6 +322,18 @@ def _build_symbol_aliases(symbol: str) -> list[str]:
             "ISHARES RUSSELL 2000 ETF",
         ]
     return [token]
+
+
+def _merge_symbol_aliases(symbol: str, aliases: Sequence[str] | None = None) -> list[str]:
+    merged = _build_symbol_aliases(symbol)
+    seen = {entry.strip().upper() for entry in merged if entry.strip()}
+    for raw in aliases or ():
+        token = str(raw).strip().upper()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        merged.append(token)
+    return merged
 
 
 def normalize_cron(cron: str | None, *, interval_minutes: int) -> str:
@@ -375,6 +410,14 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
         subscriptions.append(
             NewsSubscriptionConfig(
                 symbol=symbol,
+                aliases=_merge_symbol_aliases(
+                    symbol,
+                    [
+                        item
+                        for item in entry.aliases
+                        if str(item).strip().upper() != symbol
+                    ],
+                )[1:],
                 enabled=bool(entry.enabled),
                 interval_minutes=interval_minutes,
                 cron=normalize_cron(entry.cron, interval_minutes=interval_minutes),

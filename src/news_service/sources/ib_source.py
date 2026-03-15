@@ -59,6 +59,7 @@ class IbNewsSource(NewsSource):
             )
 
         providers = _normalize_provider_tokens(params.get("providers"))
+        published_before = _normalize_published_before(params.get("published_before") or params.get("publishedBefore"))
         client = self._market_data_client or _build_market_data_client()
         records: list[RawNewsRecord] = []
         traces: list[SourceRequestTrace] = []
@@ -66,13 +67,22 @@ class IbNewsSource(NewsSource):
             "providers_requested": list(providers),
             "providers_discovered": [],
             "contracts": [],
+            "published_before": published_before,
         }
 
         for symbol in symbols:
-            payload = await client.fetch_ib_news(symbol, providers=list(providers), limit=limit)
+            payload = await client.fetch_ib_news(
+                symbol,
+                providers=list(providers),
+                limit=limit,
+                published_before=published_before,
+            )
             diagnostics["providers_discovered"] = payload.get("providers") or []
             diagnostics["selected_providers"] = payload.get("selected_providers") or []
             diagnostics["contracts"] = payload.get("contracts") or []
+            diagnostics["provider_results"] = payload.get("provider_results") or []
+            diagnostics["recent_cutoff"] = payload.get("recent_cutoff")
+            diagnostics["empty_reason"] = payload.get("empty_reason")
             for raw_trace in payload.get("traces") or []:
                 trace = _coerce_trace(raw_trace)
                 traces.append(
@@ -122,6 +132,11 @@ def _normalize_provider_tokens(value: object) -> tuple[str, ...]:
     else:
         parts = []
     return tuple(part for part in parts if part)
+
+
+def _normalize_published_before(value: object) -> str | None:
+    token = str(value or "").strip()
+    return token or None
 
 
 def _coerce_trace(value: object) -> _TraceRecord:
