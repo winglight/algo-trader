@@ -7,12 +7,15 @@ import json
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any, Mapping
+import html
+import re
+from typing import Any, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from src.common.market_data import aggregate_records, ensure_utc_datetime
+from src.ib.contract_builder import ContractParams
 from src.ib.exceptions import IBError
 from src.market_data.config import _coerce_supported_bar_timeframe
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
@@ -24,6 +27,20 @@ from src.market_data.service import (
 
 router = APIRouter(prefix="/market", tags=["market-data"])
 LOGGER = logging.getLogger(__name__)
+
+_IB_NEWS_TIMEOUT_SECONDS = 20.0
+_IB_NEWS_PROVIDER_BATCH_SIZE = 4
+_IB_NEWS_PROXY_SYMBOLS: dict[str, tuple[str, ...]] = {
+    "NQ": ("QQQ",),
+    "MNQ": ("QQQ",),
+    "ES": ("SPY",),
+    "MES": ("SPY",),
+    "RTY": ("IWM",),
+    "M2K": ("IWM",),
+    "YM": ("DIA",),
+    "MYM": ("DIA",),
+}
+_HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
 
 
 def _get_query_service(request: Request) -> MarketDataQueryService:
@@ -70,6 +87,257 @@ _IB_HISTORICAL_TIMEOUT_SECONDS = 45.0
 def _get_market_service(request: Request) -> MarketDataService | None:
     service = getattr(request.app.state, "market_data_service", None)
     return service
+
+
+def _clean_news_html(value: str) -> str:
+    text = html.unescape(str(value or ""))
+    text = _HTML_TAG_PATTERN.sub(" ", text)
+    return " ".join(text.split()).strip()
+
+
+def _parse_ib_news_timestamp(value: object) -> str | None:
+    if isinstance(value, datetime):
+        timestamp = value if value.tzinfo else value.replace(tzinfo=UTC)
+        return timestamp.astimezone(UTC).isoformat()
+    token = str(value or "").strip()
+    if not token:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y%m%d  %H:%M:%S"):
+        try:
+            parsed = datetime.strptime(token, fmt).replace(tzinfo=UTC)
+            return parsed.isoformat()
+        except ValueError:
+            continue
+    return token
+
+
+def _normalize_headline(value: object) -> str:
+    token = str(value or "").strip()
+    if not token:
+        return ""
+    cleaned = re.sub(r"^\{[^}]+\}", "", token).strip()
+    return cleaned or token
+
+
+def _ib_provider_batches(providers: Sequence[str]) -> list[list[str]]:
+    tokens = [str(item).strip().upper() for item in providers if str(item).strip()]
+    if not tokens:
+        return []
+    return [
+        tokens[index:index + _IB_NEWS_PROVIDER_BATCH_SIZE]
+        for index in range(0, len(tokens), _IB_NEWS_PROVIDER_BATCH_SIZE)
+    ]
+
+
+def _build_news_contract_params(symbol: str) -> list[ContractParams]:
+    token = str(symbol or "").strip().upper()
+    if not token:
+        return []
+    params: list[ContractParams] = []
+    for proxy_symbol in _IB_NEWS_PROXY_SYMBOLS.get(token, ()):
+        params.append(
+            ContractParams(
+                symbol=proxy_symbol,
+                sec_type="STK",
+                exchange="SMART",
+                currency="USD",
+            )
+        )
+    params.append(
+        ContractParams(
+            symbol=token,
+            sec_type="STK",
+            exchange="SMART",
+            currency="USD",
+        )
+    )
+    params.append(
+        ContractParams(
+            symbol=token,
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+        )
+    )
+    unique: list[ContractParams] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for entry in params:
+        key = (
+            str(entry.symbol).strip().upper(),
+            str(entry.sec_type).strip().upper(),
+            str(entry.exchange).strip().upper(),
+            str(entry.currency).strip().upper(),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(entry)
+    return unique
+
+
+async def _resolve_ib_news_contracts(
+    market_service: MarketDataService,
+    *,
+    symbol: str,
+) -> list[dict[str, Any]]:
+    client = await market_service._ensure_ib_client()
+    resolved: list[dict[str, Any]] = []
+    for params in _build_news_contract_params(symbol):
+        try:
+            contract = market_service._contract_factory.build(params).contract
+            qualified = await asyncio.wait_for(
+                client.qualify_contract(contract),
+                timeout=_IB_NEWS_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            LOGGER.info(
+                "Failed to qualify IB news contract",
+                extra={
+                    "symbol": symbol,
+                    "candidate_symbol": params.symbol,
+                    "sec_type": params.sec_type,
+                    "exchange": params.exchange,
+                    "error": str(exc),
+                },
+            )
+            continue
+        resolved.append(
+            {
+                "symbol": str(params.symbol).strip().upper(),
+                "sec_type": str(params.sec_type).strip().upper(),
+                "exchange": str(params.exchange).strip().upper(),
+                "con_id": getattr(qualified, "conId", None),
+                "local_symbol": getattr(qualified, "localSymbol", None),
+            }
+        )
+    return resolved
+
+
+async def _fetch_ib_news_items(
+    market_service: MarketDataService,
+    *,
+    symbol: str,
+    providers: Sequence[str],
+    limit: int,
+) -> dict[str, Any]:
+    client = await market_service._ensure_ib_client()
+    ib = await client.ensure_connected()
+    available_providers = await asyncio.wait_for(
+        ib.reqNewsProvidersAsync(),
+        timeout=_IB_NEWS_TIMEOUT_SECONDS,
+    )
+    available_codes = [
+        str(getattr(item, "code", "") or "").strip().upper()
+        for item in available_providers
+        if str(getattr(item, "code", "") or "").strip()
+    ]
+    requested_codes = [
+        code
+        for code in (str(item).strip().upper() for item in providers)
+        if code and code in available_codes
+    ]
+    provider_codes = requested_codes or available_codes
+    contracts = await _resolve_ib_news_contracts(market_service, symbol=symbol)
+
+    items: list[dict[str, Any]] = []
+    traces: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for contract in contracts:
+        con_id = int(contract.get("con_id") or 0)
+        if con_id <= 0:
+            continue
+        for batch in _ib_provider_batches(provider_codes):
+            if len(items) >= limit:
+                break
+            provider_list = "+".join(batch)
+            started = time.monotonic()
+            status_value = "ok"
+            try:
+                headlines = await asyncio.wait_for(
+                    ib.reqHistoricalNewsAsync(con_id, provider_list, "", "", max(limit, 10)),
+                    timeout=_IB_NEWS_TIMEOUT_SECONDS,
+                )
+                headlines = headlines or []
+            except Exception as exc:
+                headlines = []
+                status_value = exc.__class__.__name__
+                LOGGER.info(
+                    "IB historical news batch failed",
+                    extra={
+                        "symbol": symbol,
+                        "providers": provider_list,
+                        "con_id": con_id,
+                        "error": str(exc),
+                    },
+                )
+            traces.append(
+                {
+                    "symbol": symbol,
+                    "contract_symbol": contract.get("symbol"),
+                    "con_id": con_id,
+                    "providers": list(batch),
+                    "latency_ms": round((time.monotonic() - started) * 1000.0, 3),
+                    "status": status_value if headlines else ("empty" if status_value == "ok" else status_value),
+                    "item_count": len(headlines),
+                }
+            )
+            for headline in headlines:
+                provider_code = str(getattr(headline, "providerCode", "") or "").strip().upper()
+                article_id = str(getattr(headline, "articleId", "") or "").strip()
+                dedupe_key = f"{provider_code}|{article_id}"
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                article_text = ""
+                try:
+                    article = await asyncio.wait_for(
+                        ib.reqNewsArticleAsync(provider_code, article_id),
+                        timeout=_IB_NEWS_TIMEOUT_SECONDS,
+                    )
+                    article_text = _clean_news_html(
+                        getattr(article, "articleText", "")
+                        or getattr(article, "text", "")
+                        or ""
+                    )
+                except Exception as exc:
+                    LOGGER.info(
+                        "IB news article fetch failed",
+                        extra={
+                            "symbol": symbol,
+                            "provider": provider_code,
+                            "article_id": article_id,
+                            "error": str(exc),
+                        },
+                    )
+                items.append(
+                    {
+                        "provider": provider_code,
+                        "article_id": article_id,
+                        "contract_symbol": contract.get("symbol"),
+                        "contract_type": contract.get("sec_type"),
+                        "con_id": con_id,
+                        "title": _normalize_headline(getattr(headline, "headline", "")),
+                        "published_at": _parse_ib_news_timestamp(getattr(headline, "time", None)),
+                        "content": article_text or None,
+                        "symbols": [symbol],
+                        "source": f"IB-{provider_code}" if provider_code else "IB",
+                    }
+                )
+                if len(items) >= limit:
+                    break
+        if len(items) >= limit:
+            break
+
+    items.sort(key=lambda entry: str(entry.get("published_at") or ""), reverse=True)
+    return {
+        "symbol": symbol,
+        "providers": available_codes,
+        "selected_providers": provider_codes,
+        "contracts": contracts,
+        "items": items[:limit],
+        "traces": traces,
+    }
 
 
 def _detect_option_capabilities(service: MarketDataService | None) -> dict[str, Any]:
@@ -1044,3 +1312,58 @@ async def get_availability(
         )
 
     return availability
+
+
+@router.get("/news/providers", summary="List IB news providers")
+async def list_ib_news_providers(request: Request) -> dict[str, object]:
+    market_service = _get_market_service(request)
+    if market_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service unavailable",
+        )
+    client = await market_service._ensure_ib_client()
+    ib = await client.ensure_connected()
+    providers = await asyncio.wait_for(
+        ib.reqNewsProvidersAsync(),
+        timeout=_IB_NEWS_TIMEOUT_SECONDS,
+    )
+    items = [
+        {
+            "code": str(getattr(item, "code", "") or "").strip().upper(),
+            "name": str(getattr(item, "name", "") or "").strip() or None,
+        }
+        for item in providers
+        if str(getattr(item, "code", "") or "").strip()
+    ]
+    return {"items": items}
+
+
+@router.get("/news/historical", summary="Fetch historical IB news for a symbol")
+async def get_ib_news(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="Trading symbol"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum headline count"),
+    providers: str | None = Query(
+        None,
+        description="Optional comma-separated IB provider codes; defaults to all discovered providers",
+    ),
+) -> dict[str, object]:
+    market_service = _get_market_service(request)
+    if market_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service unavailable",
+        )
+    provider_codes = [
+        token.strip().upper()
+        for token in str(providers or "").split(",")
+        if token.strip()
+    ]
+    payload = await _fetch_ib_news_items(
+        market_service,
+        symbol=symbol.strip().upper(),
+        providers=provider_codes,
+        limit=max(1, min(limit, 100)),
+    )
+    return payload

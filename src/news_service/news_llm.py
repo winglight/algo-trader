@@ -16,7 +16,9 @@ from .schemas import NewsItem
 
 LOGGER = logging.getLogger(__name__)
 
-NEWS_LLM_MODULE = "news_llm_trade"
+NEWS_LLM_MODULE = "news"
+NEWS_LLM_TRADE_GROUP = "trade"
+NEWS_LLM_SENTIMENT_GROUP = "sentiment"
 
 
 class NewsLlmSymbolConfig(BaseModel):
@@ -56,6 +58,7 @@ class NewsLlmPromptTemplate(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     id: str
+    group: str = Field(default=NEWS_LLM_TRADE_GROUP)
     name: str
     template: str
     updated_at: str | None = Field(default=None, alias="updatedAt")
@@ -233,6 +236,14 @@ class NewsLlmPayloadBuilder:
             if position_block:
                 context["position_data"] = position_block
 
+        files = self._build_attachment_files(
+            news_block=news_block if data_blocks.news else None,
+            market_block=market_block if data_blocks.market_data else None,
+            position_block=context.get("position_data") if data_blocks.position_data else None,
+        )
+        if files:
+            context["files"] = files
+
         market_mapping = template.market_data_mapping or {}
         if market_block and market_mapping:
             for variable, source in market_mapping.items():
@@ -308,12 +319,63 @@ class NewsLlmPayloadBuilder:
             items.append(
                 {
                     "symbol": symbol_value,
+                    "local_symbol": entry.get("local_symbol") or entry.get("localSymbol"),
                     "position": entry.get("position"),
                     "avg_cost": entry.get("avg_cost"),
-                    "market_price": entry.get("market_price"),
                 }
             )
         return {"positions": items}
+
+    @staticmethod
+    def _build_attachment_files(
+        *,
+        news_block: Sequence[Mapping[str, Any]] | None,
+        market_block: Mapping[str, Any] | None,
+        position_block: Mapping[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        files: list[dict[str, Any]] = []
+        if news_block:
+            files.append(
+                {
+                    "name": "news.csv",
+                    "format": "csv",
+                    "content": _to_csv(
+                        news_block,
+                        ["title", "published_at", "symbol", "content"],
+                    ),
+                }
+            )
+        if isinstance(market_block, Mapping):
+            bars = market_block.get("bars")
+            if isinstance(bars, Sequence):
+                rows = [entry for entry in bars if isinstance(entry, Mapping)]
+                if rows:
+                    files.append(
+                        {
+                            "name": "market_data.csv",
+                            "format": "csv",
+                            "content": _to_csv(
+                                rows,
+                                ["timestamp", "open", "high", "low", "close", "volume"],
+                            ),
+                        }
+                    )
+        if isinstance(position_block, Mapping):
+            positions = position_block.get("positions")
+            if isinstance(positions, Sequence):
+                rows = [entry for entry in positions if isinstance(entry, Mapping)]
+                if rows:
+                    files.append(
+                        {
+                            "name": "positions.csv",
+                            "format": "csv",
+                            "content": _to_csv(
+                                rows,
+                                ["symbol", "local_symbol", "position", "avg_cost"],
+                            ),
+                        }
+                    )
+        return files
 
 
 def _render_prompt(
@@ -327,16 +389,30 @@ def _render_prompt(
         if placeholder in rendered:
             rendered = rendered.replace(placeholder, _format_prompt_value(value))
 
+    attached_file_names = {
+        str(item.get("name") or "").strip()
+        for item in context.get("files", [])
+        if isinstance(item, Mapping)
+    }
+
     appended: list[str] = []
-    if data_blocks.news and "{{news}}" not in template:
+    if data_blocks.news and "{{news}}" not in template and "news.csv" not in attached_file_names:
         news_value = context.get("news")
         if news_value is not None:
             appended.append(f"新闻列表: {_format_prompt_value(news_value)}")
-    if data_blocks.market_data and "{{market_data}}" not in template:
+    if (
+        data_blocks.market_data
+        and "{{market_data}}" not in template
+        and "market_data.csv" not in attached_file_names
+    ):
         market_value = context.get("market_data")
         if market_value is not None:
             appended.append(f"市场数据: {_format_prompt_value(market_value)}")
-    if data_blocks.position_data and "{{position_data}}" not in template:
+    if (
+        data_blocks.position_data
+        and "{{position_data}}" not in template
+        and "positions.csv" not in attached_file_names
+    ):
         position_value = context.get("position_data")
         if position_value is not None:
             appended.append(f"持仓数据: {_format_prompt_value(position_value)}")
@@ -356,6 +432,23 @@ def _format_prompt_value(value: Any) -> str:
     return str(value)
 
 
+def _to_csv(rows: Sequence[Mapping[str, Any]], fieldnames: Sequence[str]) -> str:
+    output = ["{}".format(",".join(fieldnames))]
+    for row in rows:
+        values: list[str] = []
+        for field in fieldnames:
+            value = row.get(field)
+            if value is None:
+                values.append("")
+                continue
+            text = str(value).replace('"', '""')
+            if any(token in text for token in [",", "\n", "\r", '"']):
+                text = f'"{text}"'
+            values.append(text)
+        output.append(",".join(values))
+    return "\n".join(output) + "\n"
+
+
 def _get_nested_value(source: Mapping[str, Any], path: str) -> Any:
     if not path:
         return None
@@ -370,6 +463,8 @@ def _get_nested_value(source: Mapping[str, Any], path: str) -> Any:
 
 __all__ = [
     "NEWS_LLM_MODULE",
+    "NEWS_LLM_TRADE_GROUP",
+    "NEWS_LLM_SENTIMENT_GROUP",
     "NewsLlmConfig",
     "NewsLlmConfigResponse",
     "NewsLlmConfigStore",

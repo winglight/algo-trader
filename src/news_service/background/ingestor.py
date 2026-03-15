@@ -168,6 +168,7 @@ class NewsIngestor:
         source: str,
         record: Mapping[str, object] | RawNewsRecord,
     ) -> Mapping[str, object] | None:
+        source_settings = self._source_by_id.get(source)
         if isinstance(record, RawNewsRecord):
             data = {
                 "source": record.source,
@@ -216,7 +217,11 @@ class NewsIngestor:
 
         sentiment = float(data.get("sentiment", 0.0))
 
-        source_value = _resolve_source_value(data, source)
+        source_value = _resolve_source_value(
+            data,
+            fallback_source=source,
+            configured_source_name=source_settings.source_name if source_settings is not None else None,
+        )
         return {
             "id": data.get("id", f"{source}:{uuid4()}"),
             "source": source_value,
@@ -252,7 +257,11 @@ def _coerce_float(value: object, default: float) -> float:
         return default
 
 
-def _resolve_source_value(data: Mapping[str, object], fallback_source: str) -> str | None:
+def _resolve_source_value(
+    data: Mapping[str, object],
+    fallback_source: str,
+    configured_source_name: str | None = None,
+) -> str | None:
     candidates = [
         data.get("provider_name"),
         data.get("provider"),
@@ -266,13 +275,25 @@ def _resolve_source_value(data: Mapping[str, object], fallback_source: str) -> s
     for raw in candidates:
         normalized = _normalize_source_text(raw)
         if normalized:
-            return normalized
+            return _combine_source_names(configured_source_name, normalized)
     title = str(data.get("title") or "").strip()
     from_title = _source_from_title(title)
     if from_title:
-        return from_title
+        return _combine_source_names(configured_source_name, from_title)
     normalized_fallback = _normalize_source_text(fallback_source)
-    return normalized_fallback
+    return _combine_source_names(configured_source_name, normalized_fallback)
+
+
+def _combine_source_names(primary: str | None, secondary: str | None) -> str | None:
+    normalized_primary = _normalize_source_text(primary)
+    normalized_secondary = _normalize_source_text(secondary)
+    if normalized_primary and normalized_secondary:
+        if normalized_primary.lower() == normalized_secondary.lower():
+            return normalized_primary
+        if normalized_secondary.lower().startswith(f"{normalized_primary.lower()}-"):
+            return normalized_secondary
+        return f"{normalized_primary}-{normalized_secondary}"
+    return normalized_primary or normalized_secondary
 
 
 def _normalize_source_text(value: object) -> str | None:

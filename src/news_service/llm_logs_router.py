@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 
 from .dependencies import LlmLogStoreDependency
 from .schemas import NewsLlmLogEntryResponse, NewsLlmLogsResponse
-from .news_llm import NEWS_LLM_MODULE
+from .news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
 from src.llm import LlmLogStore
 
 router = APIRouter(prefix="/llm", tags=["News LLM"])
@@ -29,6 +29,7 @@ def list_llm_logs(
     entries = store.fetch_recent(
         limit=500,
         module=NEWS_LLM_MODULE,
+        group=NEWS_LLM_TRADE_GROUP,
     )
     filtered = _filter_entries(entries, status=status, start=start, end=end)
     total = len(filtered)

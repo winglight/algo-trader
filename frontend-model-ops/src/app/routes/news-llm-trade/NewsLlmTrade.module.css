@@ -44,6 +44,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-lg);
+  min-width: 0;
 }
 
 .sectionHeader {
@@ -67,7 +68,7 @@
 
 .formGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: var(--spacing-lg);
 }
 
@@ -87,6 +88,7 @@
 
 .input,
 .select,
+.multiSelect,
 .textarea {
   width: 100%;
   box-sizing: border-box;
@@ -108,8 +110,14 @@
   font-size: 0.85rem;
 }
 
+.multiSelect {
+  min-height: 120px;
+  padding: var(--spacing-sm);
+}
+
 .input:focus,
 .select:focus,
+.multiSelect:focus,
 .textarea:focus {
   outline: none;
   border-color: var(--color-primary);
@@ -185,7 +193,7 @@
 
 .cardGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: var(--spacing-lg);
 }
 
@@ -197,6 +205,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
+  min-width: 0;
 }
 
 .tableWrapper {
@@ -205,11 +214,13 @@
   border: 1px solid var(--color-border-subtle);
   background: var(--color-surface);
   box-shadow: var(--shadow-lg);
+  min-width: 0;
 }
 
 .table {
   width: 100%;
-  table-layout: auto;
+  min-width: 0;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.9rem;
 }
@@ -221,6 +232,46 @@
   text-align: left;
   vertical-align: top;
   word-break: break-word;
+}
+
+.logTimeColumn {
+  width: 152px;
+}
+
+.logStatusColumn {
+  width: 110px;
+}
+
+.logModelColumn {
+  width: 132px;
+}
+
+.logDurationColumn {
+  width: 96px;
+}
+
+.logPromptColumn {
+  width: 200px;
+}
+
+.logPayloadColumn {
+  width: auto;
+}
+
+.compactTimeColumn {
+  width: 148px;
+}
+
+.compactTypeColumn {
+  width: 112px;
+}
+
+.compactStatusColumn {
+  width: 120px;
+}
+
+.compactMetricColumn {
+  width: 140px;
 }
 
 .table th {
@@ -268,13 +319,128 @@
   color: var(--color-text-secondary);
 }
 
+.payloadStack {
+  display: grid;
+  gap: var(--spacing-sm);
+}
+
+.payloadSection {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.payloadLabel {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+
+.payloadMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.payloadChip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-hover);
+}
+
+.logCardList {
+  display: grid;
+  gap: var(--spacing-md);
+}
+
+.logCard {
+  display: grid;
+  gap: var(--spacing-md);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  padding: var(--spacing-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+}
+
+.logCardHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--spacing-md);
+}
+
+.logCardTitleBlock {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.logCardTitle {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  word-break: break-word;
+}
+
+.logCardMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+}
+
+.signalCardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: var(--spacing-md);
+}
+
+.signalCard {
+  display: grid;
+  gap: var(--spacing-sm);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-md);
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+.signalCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.signalMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+
+.signalReason {
+  color: var(--color-text-primary);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
 @media (max-width: 1200px) {
   .panel {
     padding: var(--spacing-lg);
   }
 
   .formGrid {
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   }
 
   .columnTag {
@@ -302,6 +468,16 @@
   .columnSource {
     display: none;
   }
+
+  .logModelColumn,
+  .logDurationColumn,
+  .compactMetricColumn {
+    display: none;
+  }
+
+  .logCardHeader {
+    flex-direction: column;
+  }
 }
 
 @media (max-width: 640px) {
@@ -317,6 +493,14 @@
   .table th,
   .table td {
     padding: var(--spacing-sm);
+  }
+
+  .logPromptColumn {
+    width: 144px;
+  }
+
+  .compactTypeColumn {
+    width: 96px;
   }
 }
 
@@ -358,6 +542,16 @@
 .paginationControls {
   display: flex;
   gap: var(--spacing-sm);
+  align-items: center;
+}
+
+.pageInput {
+  width: 72px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  padding: 6px 10px;
 }
 
 .pageButton {
@@ -433,4 +627,6 @@
   box-sizing: border-box;
   overflow: auto;
   border: 1px solid var(--color-border-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

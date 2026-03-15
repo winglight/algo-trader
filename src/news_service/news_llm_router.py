@@ -8,6 +8,7 @@ import json
 import httpx
 from io import StringIO
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
@@ -16,6 +17,8 @@ from .dependencies import (
     LlmProviderConfigStoreDependency,
     LlmPromptTemplateStoreDependency,
     LlmServiceDependency,
+    NewsBusinessConfigStoreDependency,
+    NewsLlmRunStoreDependency,
     NewsLlmConfigStoreDependency,
     NewsLlmPayloadBuilderDependency,
     RepositoryDependency,
@@ -23,6 +26,8 @@ from .dependencies import (
 )
 from .news_llm import (
     NEWS_LLM_MODULE,
+    NEWS_LLM_SENTIMENT_GROUP,
+    NEWS_LLM_TRADE_GROUP,
     NewsLlmConfig,
     NewsLlmConfigResponse,
     NewsLlmConfigStore,
@@ -34,8 +39,17 @@ from .news_llm import (
     NewsLlmPromptTemplate,
     NewsLlmRuntimeSnapshot,
 )
-from .news_llm_workflow import generate_news_llm_signals
+from .news_llm_runs import NewsLlmRunStore
+from .news_config import NewsBusinessConfigStore, next_cron_time
+from .news_llm_workflow import (
+    generate_news_llm_signals,
+    parse_news_llm_signals_from_result,
+    persist_news_trade_signals,
+    publish_news_trade_signals,
+)
 from .schemas import (
+    NewsLlmRunResponse,
+    NewsLlmRunsResponse,
     NewsLlmSignalRequest,
     NewsLlmSignalResponse,
     NewsLlmTradeSignalEntry,
@@ -46,7 +60,6 @@ from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmProviderConfig
 
 router = APIRouter(prefix="/news-llm", tags=["News LLM"])
 LOGGER = logging.getLogger(__name__)
-NEWS_SENTIMENT_MODULE = "news_sentiment"
 DEFAULT_NEWS_TRADE_PROMPT_ID = "news-llm-trade-default"
 DEFAULT_NEWS_SENTIMENT_PROMPT_ID = "news-sentiment-default"
 
@@ -93,16 +106,17 @@ async def update_llm_config(
 async def generate_signals(
     request: NewsLlmSignalRequest,
     http_request: Request,
-    store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
+    news_config_store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
     llm_service: LlmService = LlmServiceDependency,
     llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     repository=RepositoryDependency,
     trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+    run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
 ) -> NewsLlmSignalResponse:
     _ensure_default_templates(llm_template_store)
-    config = store.get_config()
+    config = news_config_store.get_config()
     prompt_id = request.prompt_id or config.active_prompt_id
     if not prompt_id:
         raise HTTPException(
@@ -140,7 +154,7 @@ async def generate_signals(
     redis_manager = getattr(http_request.app.state, "redis_manager", None)
     settings = getattr(http_request.app.state, "settings", None)
     channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
-    signals, message = await generate_news_llm_signals(
+    workflow = await generate_news_llm_signals(
         config=config,
         prompt=prompt,
         prompt_id=prompt_id,
@@ -154,27 +168,45 @@ async def generate_signals(
         max_news_items=request.max_news_items,
         sample=request.sample,
     )
+    _record_trade_run(
+        run_store,
+        trigger="api_generate",
+        symbol=symbol,
+        prompt_id=prompt_id,
+        llm_log_id=workflow.llm_log_id,
+        request_payload={
+            "symbol": symbol,
+            "max_news_items": request.max_news_items,
+            "sample": request.sample,
+        },
+        response_payload=workflow.llm_response,
+        signals=workflow.signals,
+        message=workflow.message,
+    )
     return NewsLlmSignalResponse(
-        ok=bool(signals),
-        message=message,
+        ok=bool(workflow.signals),
+        message=workflow.message,
         prompt_id=prompt_id,
         symbol=symbol,
-        signals=signals,
+        signals=workflow.signals,
     )
 
 
 @router.post("/prompts/test", response_model=NewsLlmPromptTestResult)
 async def test_prompt(
+    http_request: Request,
     request: NewsLlmPromptTestRequest,
-    store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
+    news_config_store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
     llm_service: LlmService = LlmServiceDependency,
     llm_config_store: LlmProviderConfigStore = LlmProviderConfigStoreDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     repository=RepositoryDependency,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+    run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
 ) -> NewsLlmPromptTestResult:
     _ensure_default_templates(llm_template_store)
-    config = store.get_config()
+    config = news_config_store.get_config()
     prompt_id = request.prompt_id or config.active_prompt_id
     if not prompt_id:
         raise HTTPException(
@@ -247,12 +279,44 @@ async def test_prompt(
             llm_response=None,
             llm_log_id=None,
         )
-    response_payload = result.json_payload if result.json_payload is not None else result.text
+    response_payload, signals, invalid_count = parse_news_llm_signals_from_result(result, symbol or "")
+    redis_manager = getattr(http_request.app.state, "redis_manager", None)
+    settings = getattr(http_request.app.state, "settings", None)
+    channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
+    if result.ok and signals:
+        await persist_news_trade_signals(
+            signals,
+            prompt_id=prompt.id,
+            repository=trade_signal_repository,
+        )
+        await publish_news_trade_signals(
+            signals,
+            redis_manager=redis_manager,
+            channel=channel,
+            prompt_id=prompt.id,
+            symbol=symbol,
+        )
+    _record_trade_run(
+        run_store,
+        trigger="manual_test",
+        symbol=symbol,
+        prompt_id=prompt.id,
+        llm_log_id=result.log_id,
+        request_payload={
+            "symbol": symbol,
+            "max_news_items": request.max_news_items,
+            "sample": request.sample,
+        },
+        response_payload=response_payload,
+        signals=signals,
+        message="LLM test executed successfully." if result.ok else (result.error or "LLM test failed."),
+        invalid_count=invalid_count,
+    )
     response_text = _stringify_payload(response_payload)
     snippet = response_text[:2000] if response_text else None
     return NewsLlmPromptTestResult(
         ok=result.ok,
-        message="LLM test executed.",
+        message="LLM test executed successfully." if result.ok else (result.error or "LLM test failed."),
         response_snippet=snippet,
         rendered_prompt=payload.prompt,
         payload_context=payload.context,
@@ -266,10 +330,10 @@ async def test_prompt(
 async def get_runtime_snapshot(
     http_request: Request,
     symbol: str | None = Query(default=None),
-    store: NewsLlmConfigStore = NewsLlmConfigStoreDependency,
+    news_config_store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
 ) -> NewsLlmRuntimeSnapshot:
-    config = store.get_config()
+    config = news_config_store.get_config()
     resolved_symbol = (symbol or "").strip().upper() or None
     if resolved_symbol is None:
         for entry in config.symbols:
@@ -355,6 +419,173 @@ async def list_trade_signals(
     return NewsLlmTradeSignalsResponse(items=items, total=total)
 
 
+@router.get("/runs", response_model=NewsLlmRunsResponse)
+async def list_runs(
+    limit: int = Query(default=30, ge=1, le=100),
+    run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
+    news_config_store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+) -> NewsLlmRunsResponse:
+    runs = run_store.list_recent(limit=limit)
+    items = await _build_run_responses(runs, trade_signal_repository)
+    config = news_config_store.get_config()
+    now = datetime.now(UTC)
+    next_runs: dict[str, str] = {}
+    for subscription in config.subscriptions:
+        if not subscription.enabled:
+            continue
+        try:
+            next_runs[subscription.symbol.upper()] = next_cron_time(subscription.cron or "", now).isoformat()
+        except Exception:
+            continue
+    return NewsLlmRunsResponse(
+        items=items,
+        total=len(items),
+        subscribed_symbols=[entry.symbol.upper() for entry in config.subscriptions if entry.enabled],
+        next_runs=next_runs,
+    )
+
+
+@router.post("/runs/{run_id}/retry-llm", response_model=NewsLlmRunResponse)
+async def retry_run_llm(
+    run_id: str,
+    http_request: Request,
+    news_config_store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
+    builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
+    llm_service: LlmService = LlmServiceDependency,
+    llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    repository=RepositoryDependency,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+    run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
+) -> NewsLlmRunResponse:
+    existing = run_store.get_run(run_id)
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    symbol = str(existing.get("symbol") or "").strip().upper() or None
+    config = news_config_store.get_config()
+    prompt_id = str(existing.get("prompt_id") or "").strip() or config.active_prompt_id
+    if not prompt_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Prompt template is not configured")
+    prompt = _resolve_prompt_template(llm_template_store, prompt_id)
+    if prompt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt template not found")
+    news_items = repository.list_news(symbol=symbol, limit=20)
+    payload = await builder.build_payload(
+        template=prompt,
+        symbol=symbol,
+        news_items=news_items,
+        market_data_override=config.market_data,
+        position_data=config.position_data,
+        sample=None,
+    )
+    result = await llm_service.run(module=NEWS_LLM_MODULE, variables=payload.context, template_id=prompt.id)
+    response_payload, signals, invalid_count = parse_news_llm_signals_from_result(result, symbol or "")
+    redis_manager = getattr(http_request.app.state, "redis_manager", None)
+    settings = getattr(http_request.app.state, "settings", None)
+    channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
+    if result.ok and signals:
+        await persist_news_trade_signals(signals, prompt_id=prompt.id, repository=trade_signal_repository)
+        await publish_news_trade_signals(
+            signals,
+            redis_manager=redis_manager,
+            channel=channel,
+            prompt_id=prompt.id,
+            symbol=symbol,
+        )
+    run = _record_trade_run(
+        run_store,
+        trigger="retry_llm",
+        symbol=symbol,
+        prompt_id=prompt.id,
+        llm_log_id=result.log_id,
+        request_payload={"symbol": symbol, "source_run_id": run_id},
+        response_payload=response_payload,
+        signals=signals,
+        message="Retry completed." if result.ok else (result.error or "Retry failed."),
+        invalid_count=invalid_count,
+        parent_run_id=run_id,
+    )
+    items = await _build_run_responses([run], trade_signal_repository)
+    return items[0]
+
+
+@router.post("/runs/{run_id}/regenerate-signals", response_model=NewsLlmRunResponse)
+async def regenerate_run_signals(
+    run_id: str,
+    run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+) -> NewsLlmRunResponse:
+    existing = run_store.get_run(run_id)
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    symbol = str(existing.get("symbol") or "").strip().upper()
+    response_payload = existing.get("response_payload")
+    parsed_payload = type("Result", (), {"json_payload": response_payload, "text": None})()
+    _, signals, invalid_count = parse_news_llm_signals_from_result(parsed_payload, symbol)
+    prompt_id = str(existing.get("prompt_id") or "").strip() or None
+    if signals:
+        await persist_news_trade_signals(signals, prompt_id=prompt_id, repository=trade_signal_repository)
+    run = _record_trade_run(
+        run_store,
+        trigger="regenerate_signals",
+        symbol=symbol or None,
+        prompt_id=prompt_id,
+        llm_log_id=str(existing.get("llm_log_id") or "").strip() or None,
+        request_payload={"source_run_id": run_id},
+        response_payload=response_payload,
+        signals=signals,
+        message="Signals regenerated from stored AI response.",
+        invalid_count=invalid_count,
+        parent_run_id=run_id,
+    )
+    items = await _build_run_responses([run], trade_signal_repository)
+    return items[0]
+
+
+@router.post("/runs/{run_id}/resend-strategy", response_model=NewsLlmRunResponse)
+async def resend_run_to_strategy(
+    run_id: str,
+    http_request: Request,
+    run_store: NewsLlmRunStore = NewsLlmRunStoreDependency,
+    trade_signal_repository: NewsTradeSignalRepository | None = TradeSignalRepositoryDependency,
+) -> NewsLlmRunResponse:
+    existing = run_store.get_run(run_id)
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    raw_signals = existing.get("signals")
+    if not isinstance(raw_signals, list):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Run does not contain signals")
+    signals: list[NewsLlmTradeSignalEntry] = []
+    for item in raw_signals:
+        if not isinstance(item, Mapping):
+            continue
+        signals.append(NewsLlmTradeSignalEntry.model_validate(item))
+    redis_manager = getattr(http_request.app.state, "redis_manager", None)
+    settings = getattr(http_request.app.state, "settings", None)
+    channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
+    await publish_news_trade_signals(
+        signals,
+        redis_manager=redis_manager,
+        channel=channel,
+        prompt_id=str(existing.get("prompt_id") or "").strip() or None,
+        symbol=str(existing.get("symbol") or "").strip() or None,
+    )
+    run = _record_trade_run(
+        run_store,
+        trigger="resend_strategy",
+        symbol=str(existing.get("symbol") or "").strip() or None,
+        prompt_id=str(existing.get("prompt_id") or "").strip() or None,
+        llm_log_id=str(existing.get("llm_log_id") or "").strip() or None,
+        request_payload={"source_run_id": run_id},
+        response_payload=existing.get("response_payload"),
+        signals=signals,
+        message="Signals republished to strategy channel.",
+        parent_run_id=run_id,
+    )
+    items = await _build_run_responses([run], trade_signal_repository)
+    return items[0]
+
+
 @router.get("/templates", response_model=NewsLlmPromptTemplatesPayload)
 def list_prompt_templates(
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
@@ -363,7 +594,7 @@ def list_prompt_templates(
     templates = [
         _to_news_prompt_template(entry)
         for entry in llm_template_store.list_templates()
-        if entry.module == NEWS_LLM_MODULE
+        if _is_news_trade_template(entry)
     ]
     return NewsLlmPromptTemplatesPayload(templates=templates, updated_at=llm_template_store.updated_at)
 
@@ -375,13 +606,14 @@ async def replace_prompt_templates(
 ) -> NewsLlmPromptTemplatesPayload:
     _ensure_default_templates(llm_template_store)
     other_templates = [
-        item for item in llm_template_store.list_templates() if item.module != NEWS_LLM_MODULE
+        item for item in llm_template_store.list_templates() if not _is_news_trade_template(item)
     ]
     now = datetime.now(UTC).isoformat()
     news_templates = [
         LlmPromptTemplate(
             id=item.id,
             module=NEWS_LLM_MODULE,
+            group=item.group or NEWS_LLM_TRADE_GROUP,
             name=item.name,
             template=item.template,
             description=None,
@@ -395,7 +627,7 @@ async def replace_prompt_templates(
     templates = [
         _to_news_prompt_template(entry)
         for entry in saved
-        if entry.module == NEWS_LLM_MODULE
+        if _is_news_trade_template(entry)
     ]
     return NewsLlmPromptTemplatesPayload(templates=templates, updated_at=updated_at)
 
@@ -412,13 +644,13 @@ async def delete_prompt_template(
     retained = [
         item
         for item in llm_template_store.list_templates()
-        if not (item.module == NEWS_LLM_MODULE and item.id == target)
+        if not (_is_news_trade_template(item) and item.id == target)
     ]
     saved, updated_at = await llm_template_store.save_templates(retained)
     templates = [
         _to_news_prompt_template(entry)
         for entry in saved
-        if entry.module == NEWS_LLM_MODULE
+        if _is_news_trade_template(entry)
     ]
     return NewsLlmPromptTemplatesPayload(templates=templates, updated_at=updated_at)
 
@@ -450,7 +682,7 @@ def _build_response_config(
     prompt_templates = [
         _to_news_prompt_template(template)
         for template in llm_template_store.list_templates()
-        if template.module == NEWS_LLM_MODULE
+        if _is_news_trade_template(template)
     ]
     if not prompt_templates and config.prompts:
         prompt_templates = list(config.prompts)
@@ -493,12 +725,13 @@ async def _save_llm_prompt_templates(
     llm_template_store: LlmPromptTemplateStore,
 ) -> None:
     other_templates = [
-        item for item in llm_template_store.list_templates() if item.module != NEWS_LLM_MODULE
+        item for item in llm_template_store.list_templates() if not _is_news_trade_template(item)
     ]
     news_templates = [
         LlmPromptTemplate(
             id=entry.id,
             module=NEWS_LLM_MODULE,
+            group=entry.group or NEWS_LLM_TRADE_GROUP,
             name=entry.name,
             template=entry.template,
             description=None,
@@ -533,9 +766,17 @@ def _resolve_prompt_template(
 def _to_news_prompt_template(template: LlmPromptTemplate) -> NewsLlmPromptTemplate:
     return NewsLlmPromptTemplate(
         id=template.id,
+        group=template.group or NEWS_LLM_TRADE_GROUP,
         name=template.name,
         template=template.template,
         updated_at=template.updated_at,
+    )
+
+
+def _is_news_trade_template(template: LlmPromptTemplate) -> bool:
+    return (
+        template.module == NEWS_LLM_MODULE
+        and (template.group or "default").strip().lower() == NEWS_LLM_TRADE_GROUP
     )
 
 
@@ -570,12 +811,15 @@ def _build_preview_attachments(context: dict[str, object]) -> dict[str, str]:
                 filtered.append(
                     {
                         "symbol": entry.get("symbol"),
+                        "local_symbol": entry.get("local_symbol") or entry.get("localSymbol"),
                         "position": entry.get("position"),
                         "avg_cost": entry.get("avg_cost"),
-                        "market_price": entry.get("market_price"),
                     }
                 )
-            attachments["positions.json"] = _stringify_payload({"positions": filtered})
+            attachments["positions.csv"] = _to_csv(
+                filtered,
+                ["symbol", "local_symbol", "position", "avg_cost"],
+            )
     return attachments
 
 
@@ -606,32 +850,153 @@ def _stringify_payload(value: object) -> str:
         return str(value)
 
 
+def _record_trade_run(
+    store: NewsLlmRunStore,
+    *,
+    trigger: str,
+    symbol: str | None,
+    prompt_id: str | None,
+    llm_log_id: str | None,
+    request_payload: Mapping[str, object],
+    response_payload: object,
+    signals: list[NewsLlmTradeSignalEntry] | list[object],
+    message: str,
+    invalid_count: int = 0,
+    parent_run_id: str | None = None,
+) -> dict[str, object]:
+    run_id = str(uuid4())
+    normalized_signals = [
+        signal.model_dump(mode="json", by_alias=True) if hasattr(signal, "model_dump") else dict(signal)
+        for signal in signals
+    ]
+    return store.save_run(
+        {
+            "run_id": run_id,
+            "parent_run_id": parent_run_id,
+            "trigger": trigger,
+            "status": "success",
+            "symbol": symbol,
+            "prompt_id": prompt_id,
+            "llm_log_id": llm_log_id,
+            "request_payload": dict(request_payload),
+            "response_payload": response_payload,
+            "signals": normalized_signals,
+            "signal_ids": [item.get("signalId") or item.get("signal_id") for item in normalized_signals if isinstance(item, dict)],
+            "message": message,
+            "invalid_count": invalid_count,
+        }
+    )
+
+
+async def _build_run_responses(
+    runs: list[dict[str, Any]],
+    repository: NewsTradeSignalRepository | None,
+) -> list[NewsLlmRunResponse]:
+    signal_ids = [
+        str(signal_id).strip()
+        for run in runs
+        for signal_id in (run.get("signal_ids") or [])
+        if str(signal_id).strip()
+    ]
+    signal_map: dict[str, Any] = {}
+    if repository is not None and signal_ids:
+        for record in await repository.list_signals_by_ids(signal_ids):
+            signal_map[record.signal_id] = record
+    items: list[NewsLlmRunResponse] = []
+    for run in runs:
+        normalized_signals = []
+        raw_signals = run.get("signals")
+        for entry in raw_signals if isinstance(raw_signals, list) else []:
+            if not isinstance(entry, Mapping):
+                continue
+            signal_id = str(entry.get("signalId") or entry.get("signal_id") or "").strip()
+            execution = signal_map.get(signal_id)
+            normalized_signals.append(
+                {
+                    "signalId": signal_id,
+                    "symbol": entry.get("symbol"),
+                    "action": entry.get("action"),
+                    "confidence": entry.get("confidence"),
+                    "strategy": entry.get("strategy"),
+                    "executionStatus": getattr(execution, "execution_status", None),
+                    "executionOrderId": getattr(execution, "execution_order_id", None),
+                    "executionReason": getattr(execution, "execution_reason", None),
+                }
+            )
+        items.append(
+            NewsLlmRunResponse.model_validate(
+                {
+                    "runId": run.get("run_id"),
+                    "parentRunId": run.get("parent_run_id"),
+                    "trigger": run.get("trigger"),
+                    "status": run.get("status"),
+                    "symbol": run.get("symbol"),
+                    "promptId": run.get("prompt_id"),
+                    "llmLogId": run.get("llm_log_id"),
+                    "signalIds": run.get("signal_ids") or [],
+                    "message": run.get("message"),
+                    "invalidCount": run.get("invalid_count") or 0,
+                    "requestPayload": run.get("request_payload") or {},
+                    "responsePayload": run.get("response_payload"),
+                    "signals": normalized_signals,
+                    "createdAt": run.get("created_at"),
+                    "updatedAt": run.get("updated_at"),
+                }
+            )
+        )
+    return items
+
+
 async def _fetch_account_positions(
     *,
     http_request: Request,
     fallback: dict[str, object] | None,
 ) -> dict[str, object] | None:
+    def _normalize_positions(payload: object) -> dict[str, object] | None:
+        if not isinstance(payload, dict):
+            return None
+        raw_positions = payload.get("positions")
+        if not isinstance(raw_positions, list):
+            return None
+        positions: list[dict[str, object]] = []
+        for entry in raw_positions:
+            if not isinstance(entry, Mapping):
+                continue
+            symbol = str(entry.get("symbol") or "").strip().upper()
+            if not symbol:
+                continue
+            positions.append(
+                {
+                    "symbol": symbol,
+                    "local_symbol": entry.get("local_symbol") or entry.get("localSymbol"),
+                    "position": entry.get("position"),
+                    "avg_cost": entry.get("avg_cost"),
+                }
+            )
+        return {"positions": positions}
+
     service_discovery = getattr(http_request.app.state, "service_discovery", None)
     if service_discovery is None:
-        return fallback
+        return _normalize_positions(fallback)
     try:
         instance = await service_discovery.get_service("account")
     except Exception:
-        return fallback
+        return _normalize_positions(fallback)
     if instance is None or not instance.url:
-        return fallback
+        return _normalize_positions(fallback)
     base_url = str(instance.url).rstrip("/")
     try:
         async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
             response = await client.get("/positions", params={"refresh": True})
         if response.status_code >= 400:
-            return fallback
+            return _normalize_positions(fallback)
         payload = response.json()
-        if isinstance(payload, dict):
-            return payload
+        normalized = _normalize_positions(payload)
+        if normalized is not None:
+            return normalized
     except Exception:
-        return fallback
-    return fallback
+        return _normalize_positions(fallback)
+    return _normalize_positions(fallback)
 
 
 def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> None:
@@ -643,7 +1008,7 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
         "你是新闻交易分析引擎。请基于附件生成交易信号："
         "news.csv（title,published_at,symbol,content）、"
         "market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、"
-        "positions.json（symbol,position,avg_cost,market_price）。"
+        "positions.csv（symbol,local_symbol,position,avg_cost）。"
         "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
         "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
     )
@@ -652,6 +1017,7 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
             LlmPromptTemplate(
                 id=DEFAULT_NEWS_TRADE_PROMPT_ID,
                 module=NEWS_LLM_MODULE,
+                group=NEWS_LLM_TRADE_GROUP,
                 name="News LLM Trade Default",
                 template=default_trade_template,
                 description=None,
@@ -663,11 +1029,19 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
         changed = True
     else:
         existing = by_key[(NEWS_LLM_MODULE, DEFAULT_NEWS_TRADE_PROMPT_ID)]
-        if existing.template != default_trade_template:
+        if existing.template != default_trade_template or existing.group != NEWS_LLM_TRADE_GROUP:
             templates = [
                 (
-                    existing.model_copy(
-                        update={"template": default_trade_template, "updated_at": now}
+                    LlmPromptTemplate(
+                        id=existing.id,
+                        module=existing.module,
+                        group=NEWS_LLM_TRADE_GROUP,
+                        name=existing.name,
+                        template=default_trade_template,
+                        description=existing.description,
+                        output_schema_hint=existing.output_schema_hint,
+                        enabled=existing.enabled,
+                        updated_at=now,
                     )
                     if item.module == NEWS_LLM_MODULE and item.id == DEFAULT_NEWS_TRADE_PROMPT_ID
                     else item
@@ -675,11 +1049,12 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
                 for item in templates
             ]
             changed = True
-    if (NEWS_SENTIMENT_MODULE, DEFAULT_NEWS_SENTIMENT_PROMPT_ID) not in by_key:
+    if (NEWS_LLM_MODULE, DEFAULT_NEWS_SENTIMENT_PROMPT_ID) not in by_key:
         templates.append(
             LlmPromptTemplate(
                 id=DEFAULT_NEWS_SENTIMENT_PROMPT_ID,
-                module=NEWS_SENTIMENT_MODULE,
+                module=NEWS_LLM_MODULE,
+                group=NEWS_LLM_SENTIMENT_GROUP,
                 name="News Sentiment Default",
                 template=(
                     "你是金融新闻情绪分析器。请仅返回 JSON，格式："
@@ -693,6 +1068,28 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
             )
         )
         changed = True
+    else:
+        existing = by_key[(NEWS_LLM_MODULE, DEFAULT_NEWS_SENTIMENT_PROMPT_ID)]
+        if existing.group != NEWS_LLM_SENTIMENT_GROUP:
+            templates = [
+                (
+                    LlmPromptTemplate(
+                        id=existing.id,
+                        module=existing.module,
+                        group=NEWS_LLM_SENTIMENT_GROUP,
+                        name=existing.name,
+                        template=existing.template,
+                        description=existing.description,
+                        output_schema_hint=existing.output_schema_hint,
+                        enabled=existing.enabled,
+                        updated_at=now,
+                    )
+                    if item.module == NEWS_LLM_MODULE and item.id == DEFAULT_NEWS_SENTIMENT_PROMPT_ID
+                    else item
+                )
+                for item in templates
+            ]
+            changed = True
     if changed:
         llm_template_store._templates = templates
         llm_template_store._persist_file()

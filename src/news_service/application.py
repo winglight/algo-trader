@@ -37,8 +37,10 @@ from src.redis_client.settings import RedisSettings
 from src.common.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 
 from .api import router
+from .background.news_fetch_scheduler import NewsFetchScheduler
 from .background.news_llm_scheduler import NewsLlmScheduler
 from .config import NewsServiceSettings, load_settings
+from .dependencies import _create_container
 from .market_data import MarketDataClient
 from .news_llm import NewsLlmPayloadBuilder
 from .trade_signal_repository import NewsTradeSignalRepository
@@ -342,6 +344,7 @@ def create_app(
         market_data_resolver = None
         market_data_client = None
         scheduler: NewsLlmScheduler | None = None
+        fetch_scheduler: NewsFetchScheduler | None = None
         try:
             if manager is not None:
                 try:
@@ -397,6 +400,11 @@ def create_app(
                 application.state.news_llm_payload_builder = NewsLlmPayloadBuilder(
                     market_data_client
                 )
+                try:
+                    container = _create_container()
+                    container.source_registry.set_market_data_client(market_data_client)
+                except Exception:
+                    LOGGER.exception("Failed to inject market_data client into source registry")
             else:
                 application.state.market_data_client = None
                 application.state.news_llm_payload_builder = NewsLlmPayloadBuilder(None)
@@ -414,11 +422,18 @@ def create_app(
                 await scheduler.start()
                 application.state.news_llm_scheduler = scheduler
 
+            fetch_scheduler = NewsFetchScheduler()
+            await fetch_scheduler.start()
+            application.state.news_fetch_scheduler = fetch_scheduler
+
             try:
                 yield
             except asyncio.CancelledError:
                 LOGGER.info("News service lifespan cancelled; shutting down")
         finally:
+            if fetch_scheduler is not None:
+                await fetch_scheduler.stop()
+                application.state.news_fetch_scheduler = None  # type: ignore[attr-defined]
             if scheduler is not None:
                 await scheduler.stop()
                 application.state.news_llm_scheduler = None  # type: ignore[attr-defined]

@@ -418,6 +418,7 @@ class DomGuardrailsConfigUpdatePayload(BaseModel):
 class LlmPromptTemplatePayload(BaseModel):
     id: str
     module: str
+    group: str = "default"
     name: str
     template: str
     description: str | None = None
@@ -512,6 +513,7 @@ def _serialize_llm_log(entry: LlmLogEntry) -> dict[str, Any]:
         "id": entry.id,
         "timestamp": entry.timestamp.isoformat(),
         "module": entry.module,
+        "template_group": entry.template_group,
         "template_id": entry.template_id,
         "status": entry.status,
         "duration_ms": entry.duration_ms,
@@ -716,6 +718,7 @@ async def update_llm_templates(
         template = LlmPromptTemplate(
             id=item.id.strip(),
             module=item.module.strip().lower(),
+            group=(item.group or "default").strip().lower() or "default",
             name=item.name.strip(),
             template=item.template,
             description=item.description,
@@ -739,6 +742,7 @@ async def list_llm_logs(
         None, description="Optional local date filter in YYYY-MM-DD format"
     ),
     module: str | None = Query(None, description="Optional module filter"),
+    group: str | None = Query(None, description="Optional template group filter"),
     template_id: str | None = Query(None, description="Optional template id filter"),
 ) -> dict[str, Any]:
     store = _get_llm_log_store(request, required=True)
@@ -747,6 +751,7 @@ async def list_llm_logs(
         limit=limit,
         day=selected_day,
         module=module,
+        group=group,
         template_id=template_id,
     )
     return {

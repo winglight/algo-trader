@@ -12,7 +12,12 @@ class NewsQuery(BaseModel):
     """Query parameters accepted by the news listing endpoint."""
 
     symbol: Optional[str] = Field(default=None, description="Optional trading symbol filter")
-    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of items to return")
+    source: Optional[str] = Field(default=None, description="Optional news source filter")
+    page: int = Field(default=1, ge=1, description="1-based page index")
+    page_size: int = Field(default=20, ge=1, le=100, alias="pageSize", description="Page size")
+    sort_by: str = Field(default="published_at", alias="sortBy", description="Sort field")
+    sort_order: str = Field(default="desc", alias="sortOrder", description="Sort direction")
+    limit: int = Field(default=200, ge=1, le=200, description="Maximum number of filtered items to scan")
 
 
 class NewsItem(BaseModel):
@@ -74,6 +79,42 @@ class NewsJobStatusResponse(BaseModel):
 
 class NewsJobListResponse(BaseModel):
     items: list[NewsJobStatusResponse] = Field(default_factory=list)
+
+
+class NewsLlmRunSignalResponse(BaseModel):
+    signal_id: str = Field(alias="signalId")
+    symbol: str
+    action: str
+    confidence: float | None = None
+    strategy: str | None = None
+    execution_status: str | None = Field(default=None, alias="executionStatus")
+    execution_order_id: int | None = Field(default=None, alias="executionOrderId")
+    execution_reason: str | None = Field(default=None, alias="executionReason")
+
+
+class NewsLlmRunResponse(BaseModel):
+    run_id: str = Field(alias="runId")
+    parent_run_id: str | None = Field(default=None, alias="parentRunId")
+    trigger: str
+    status: str
+    symbol: str | None = None
+    prompt_id: str | None = Field(default=None, alias="promptId")
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
+    signal_ids: list[str] = Field(default_factory=list, alias="signalIds")
+    message: str | None = None
+    invalid_count: int = Field(default=0, alias="invalidCount")
+    request_payload: Mapping[str, Any] = Field(default_factory=dict, alias="requestPayload")
+    response_payload: Any = Field(default=None, alias="responsePayload")
+    signals: list[NewsLlmRunSignalResponse] = Field(default_factory=list)
+    created_at: str | None = Field(default=None, alias="createdAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class NewsLlmRunsResponse(BaseModel):
+    items: list[NewsLlmRunResponse] = Field(default_factory=list)
+    total: int = 0
+    subscribed_symbols: list[str] = Field(default_factory=list, alias="subscribedSymbols")
+    next_runs: Mapping[str, str] = Field(default_factory=dict, alias="nextRuns")
 
 
 class TrainJobRequest(BaseModel):

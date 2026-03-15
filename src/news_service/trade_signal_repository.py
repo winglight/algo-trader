@@ -141,6 +141,30 @@ class NewsTradeSignalRepository(BaseRepository):
         except (TypeError, ValueError):
             return 0
 
+    async def list_signals_by_ids(
+        self,
+        signal_ids: Sequence[str],
+    ) -> Sequence[NewsTradeSignalRecord]:
+        normalized = [str(item).strip() for item in signal_ids if str(item).strip()]
+        if not normalized:
+            return []
+        placeholders = ", ".join("?" for _ in normalized)
+        query = (
+            "SELECT s.signal_id, s.symbol, s.action, s.quantity, s.stop_loss, "
+            "s.take_profit, s.confidence, s.prompt_template_id, s.news_ref, s.created_at, "
+            "e.status AS execution_status, e.order_id AS execution_order_id, e.reason AS execution_reason "
+            "FROM news_trade_signal s "
+            "LEFT JOIN news_trade_execution e ON e.id = ("
+            "SELECT e2.id FROM news_trade_execution e2 "
+            "WHERE e2.signal_id = s.signal_id "
+            "ORDER BY e2.created_at DESC, e2.id DESC LIMIT 1"
+            ") "
+            f"WHERE s.signal_id IN ({placeholders}) "
+            "ORDER BY s.created_at DESC"
+        )
+        rows = await self.fetch_all(query, normalized)
+        return [_row_to_record(row) for row in rows]
+
 
 def _build_signal_filters(
     *,

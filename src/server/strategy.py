@@ -678,6 +678,7 @@ class StrategyServiceClient:
         limit: int = 20,
         day: str | None = None,
         module: str | None = None,
+        group: str | None = None,
         template_id: str | None = None,
     ) -> Mapping[str, Any]:
         params: dict[str, Any] = {"limit": int(limit)}
@@ -685,6 +686,8 @@ class StrategyServiceClient:
             params["day"] = day
         if module:
             params["module"] = module
+        if group:
+            params["group"] = group
         if template_id:
             params["template_id"] = template_id
         payload = await self._request(
