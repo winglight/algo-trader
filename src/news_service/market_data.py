@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Awaitable, Callable, Mapping
 
 import httpx
+
+from src.common.market_hours import is_market_open
 
 LOGGER = logging.getLogger(__name__)
 
@@ -118,13 +120,22 @@ class MarketDataClient:
         base_url = await self._resolve_base_url()
         if not base_url:
             raise MarketDataClientUnavailable("Market data service URL is not configured")
-        end_at = datetime.utcnow()
-        start_at = end_at - timedelta(hours=max(1, int(duration_hours)))
+        timeframe_seconds = _timeframe_to_seconds(timeframe)
+        window_hours = max(1, int(duration_hours))
+        bars_needed = max(1, int((window_hours * 3600) / timeframe_seconds))
+        end_at = _resolve_recent_open_end(
+            datetime.now(UTC),
+            symbol=symbol,
+            step_seconds=max(60, timeframe_seconds),
+        )
+        if end_at is None:
+            return {}
+        start_at = end_at - timedelta(hours=window_hours)
         params = {
             "symbol": symbol,
             "timeframe": timeframe,
-            "start": start_at.replace(microsecond=0).isoformat() + "Z",
-            "end": end_at.replace(microsecond=0).isoformat() + "Z",
+            "start": _to_utc_z(start_at),
+            "end": _to_utc_z(end_at),
         }
         async with httpx.AsyncClient(base_url=base_url, timeout=self._timeout) as client:
             response = await client.get("/market/historical", params=params)
@@ -155,12 +166,13 @@ class MarketDataClient:
                 )
         if not items:
             return {}
+        selected_items = items[-bars_needed:]
         return {
             "symbol": payload.get("symbol") or symbol,
             "timeframe": payload.get("timeframe") or timeframe,
-            "start": payload.get("start"),
-            "end": payload.get("end"),
-            "bars": items,
+            "start": selected_items[0].get("timestamp") if selected_items else payload.get("start"),
+            "end": selected_items[-1].get("timestamp") if selected_items else payload.get("end"),
+            "bars": selected_items,
         }
 
 
@@ -204,6 +216,51 @@ def _coerce_datetime(value: object) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+def _to_utc_z(value: datetime) -> str:
+    utc_value = value.astimezone(UTC)
+    return utc_value.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _resolve_recent_open_end(
+    now_utc: datetime,
+    *,
+    symbol: str,
+    step_seconds: int,
+    max_lookback_hours: int = 240,
+) -> datetime | None:
+    if step_seconds <= 0:
+        step_seconds = 300
+    if is_market_open(now_utc, symbol=symbol):
+        return now_utc
+    step = timedelta(seconds=step_seconds)
+    max_checks = max(1, int((max_lookback_hours * 3600) / step_seconds))
+    cursor = now_utc
+    for _ in range(max_checks):
+        cursor -= step
+        if is_market_open(cursor, symbol=symbol):
+            return cursor
+    return None
+
+
+def _timeframe_to_seconds(timeframe: str) -> int:
+    token = str(timeframe or "").strip().lower()
+    if token.endswith("m"):
+        try:
+            minutes = int(token[:-1] or "0")
+        except ValueError:
+            minutes = 0
+        if minutes > 0:
+            return minutes * 60
+    if token.endswith("h"):
+        try:
+            hours = int(token[:-1] or "0")
+        except ValueError:
+            hours = 0
+        if hours > 0:
+            return hours * 3600
+    return 300
 
 
 __all__ = [

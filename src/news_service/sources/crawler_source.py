@@ -82,11 +82,10 @@ class CrawlerNewsSource(NewsSource):
                 traces.append(trace)
                 if page is None:
                     continue
-                url_hints = _infer_symbols_from_list_url(list_url, configured_symbols)
                 rss_entries = _extract_rss_entries(
                     page,
                     mapping=symbol_mapping,
-                    fallback_symbols=url_hints or configured_symbols,
+                    fallback_symbols=(),
                 )
                 rss_item_count += len(rss_entries)
                 for record, link in rss_entries:
@@ -156,7 +155,7 @@ class CrawlerNewsSource(NewsSource):
                     title=title,
                     summary=summary,
                     mapping=symbol_mapping,
-                    fallback_symbols=configured_symbols,
+                    fallback_symbols=(),
                 )
                 symbols = _filter_symbols(symbols, configured_symbols)
                 if configured_symbols and not symbols:
@@ -276,13 +275,6 @@ def _resolve_symbols(
             token = str(fallback).strip().upper()
             if token:
                 symbols.add(token)
-    elif fallback_symbols:
-        fallback_allowed = _filter_symbols(tuple(symbols), fallback_symbols)
-        if not fallback_allowed:
-            for fallback in fallback_symbols:
-                token = str(fallback).strip().upper()
-                if token:
-                    symbols.add(token)
 
     return sorted(symbols)
 
