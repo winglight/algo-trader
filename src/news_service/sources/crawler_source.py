@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from datetime import UTC
@@ -11,6 +12,7 @@ from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, quote_plus, urljoin, urlparse
 
 import httpx
+from playwright.sync_api import sync_playwright
 
 from src.news_service.background.ingestor import RawNewsRecord
 
@@ -30,6 +32,11 @@ _RSS_DESCRIPTION_PATTERN = re.compile(r"<description\b[^>]*>(.*?)</description>"
 _RSS_PUBDATE_PATTERN = re.compile(r"<pubDate\b[^>]*>(.*?)</pubDate>", re.IGNORECASE | re.DOTALL)
 _RSS_SOURCE_PATTERN = re.compile(r"<source\b[^>]*>(.*?)</source>", re.IGNORECASE | re.DOTALL)
 _CDATA_PATTERN = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.IGNORECASE | re.DOTALL)
+_BLOCKED_PAGE_MARKERS = (
+    "Please enable JS and disable any ad blocker",
+    "DataDome CAPTCHA",
+    "captcha-delivery.com",
+)
 
 
 class CrawlerNewsSource(NewsSource):
@@ -44,7 +51,13 @@ class CrawlerNewsSource(NewsSource):
         params = self.resolve_params(overrides)
         configured_symbols = normalize_symbols(params.get("symbols") or params.get("symbol"))
         explicit_list_urls = _normalize_urls(params.get("list_urls") or params.get("listUrls"))
-        list_urls = list(explicit_list_urls)
+        list_urls = [
+            url
+            for url in explicit_list_urls
+            if not configured_symbols
+            or not _infer_symbols_from_list_url(url, configured_symbols)
+            or any(symbol in configured_symbols for symbol in _infer_symbols_from_list_url(url, configured_symbols))
+        ]
         if not list_urls and configured_symbols:
             list_urls = _build_google_news_urls(configured_symbols)
         if not list_urls:
@@ -62,13 +75,19 @@ class CrawlerNewsSource(NewsSource):
         records: list[RawNewsRecord] = []
         rss_candidates: list[tuple[RawNewsRecord, str]] = []
         rss_item_count = 0
+        blocked_targets: list[str] = []
         symbol_mapping = normalize_mapping(params.get("symbols_mapping") or params.get("symbolsMapping"))
 
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=True,
             headers={
-                "User-Agent": "algo-trader-news-crawler/1.0",
+                "User-Agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/123.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "en-US,en;q=0.9",
                 "Accept": "application/rss+xml, application/xml, text/html;q=0.9, */*;q=0.8",
             },
         ) as client:
@@ -80,6 +99,8 @@ class CrawlerNewsSource(NewsSource):
                     symbol=None,
                 )
                 traces.append(trace)
+                if trace.status == "blocked":
+                    blocked_targets.append(list_url)
                 if page is None:
                     continue
                 rss_entries = _extract_rss_entries(
@@ -142,6 +163,8 @@ class CrawlerNewsSource(NewsSource):
                     symbol=None,
                 )
                 traces.append(trace)
+                if trace.status == "blocked":
+                    blocked_targets.append(detail_url)
                 if page is None:
                     continue
                 title = _extract_text(page, _TITLE_PATTERN) or _extract_text(page, _H1_PATTERN)
@@ -177,10 +200,17 @@ class CrawlerNewsSource(NewsSource):
             "list_urls": list_urls,
             "detail_urls": deduped_detail_urls,
             "rss_item_count": rss_item_count,
+            "blocked_targets": blocked_targets,
             "list_selector": params.get("list_selector") or params.get("listSelector"),
             "detail_selector": params.get("detail_selector") or params.get("detailSelector"),
             "headless": _coerce_bool(params.get("headless"), True),
         }
+
+        if not records and blocked_targets:
+            raise SourceExecutionError(
+                error_class="blocked_by_antibot",
+                message="Upstream site blocked automated access",
+            )
 
         return SourceFetchResult(
             source_id=self.settings.source_id,
@@ -217,10 +247,30 @@ async def _fetch_page(
         text = response.text
         status = "ok"
         error_class = None
+        transport = "http"
+        if _page_requires_browser(text):
+            rendered = await _fetch_page_in_browser(url)
+            if rendered:
+                text = rendered
+                transport = "browser"
+        if _page_is_blocked(text):
+            status = "blocked"
+            error_class = "blocked_by_antibot"
     except Exception as exc:
         text = None
         status = "error"
         error_class = exc.__class__.__name__
+        transport = "http"
+        rendered = await _fetch_page_in_browser(url)
+        if rendered:
+            text = rendered
+            transport = "browser"
+            if _page_is_blocked(text):
+                status = "blocked"
+                error_class = "blocked_by_antibot"
+            else:
+                status = "ok"
+                error_class = None
 
     latency = round((perf_counter() - started) * 1000.0, 3)
     trace = SourceRequestTrace(
@@ -230,7 +280,7 @@ async def _fetch_page(
         status=status,
         error_class=error_class,
         item_count=1 if text else 0,
-        details={"transport": "http"},
+        details={"transport": transport},
     )
     return text, trace
 
@@ -260,7 +310,10 @@ def _resolve_symbols(
     symbols: set[str] = set()
 
     for token, mapped in mapping.items():
-        if token and token.lower() in combined.lower():
+        if not token:
+            continue
+        token_pattern = re.compile(rf"(?<![A-Z0-9]){re.escape(token.upper())}(?![A-Z0-9])")
+        if token_pattern.search(combined.upper()):
             for symbol in _as_symbol_list(mapped):
                 symbols.add(symbol)
 
@@ -355,11 +408,7 @@ def _extract_rss_entries(
                     source=source or None,
                     title=title if not link else f"{title}",
                     summary=summary,
-                    content=(
-                        content_encoded
-                        if _is_better_detail(content_encoded, title)
-                        else summary if _is_better_detail(summary, title) else None
-                    ),
+                    content=content_encoded if _is_better_detail(content_encoded, title) else None,
                     symbols=symbols,
                     sentiment=0.0,
                     published_at=published_at,
@@ -410,6 +459,19 @@ async def _enrich_rss_details(
             )
             if page:
                 detail = _extract_detail_text(page)
+                if not _is_better_detail(detail, record.title):
+                    resolved_link = _extract_external_article_link(page, base_url=link)
+                    if resolved_link and resolved_link != link:
+                        article_page, _ = await _fetch_page(
+                            client,
+                            resolved_link,
+                            mock_pages=mock_pages,
+                            symbol=None,
+                        )
+                        if article_page:
+                            detail = _extract_detail_text(article_page)
+                if not _is_better_detail(detail, record.title):
+                    detail = await _fetch_rendered_article_detail(link, title=record.title)
                 if _is_better_detail(detail, record.title):
                     content = detail
         enriched.append(
@@ -433,6 +495,123 @@ def _extract_detail_text(page: str) -> str:
         return " ".join(candidates[:3]).strip()
     encoded = _clean_fragment(_extract_fragment(page, _CONTENT_ENCODED_PATTERN))
     return encoded.strip()
+
+
+async def _fetch_rendered_article_detail(url: str, *, title: str) -> str:
+    return await asyncio.to_thread(_fetch_rendered_article_detail_sync, url, title)
+
+
+def _fetch_rendered_article_detail_sync(url: str, title: str) -> str:
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/123.0.0.0 Safari/537.36"
+                ),
+                locale="en-US",
+                timezone_id="America/New_York",
+                viewport={"width": 1400, "height": 1000},
+            )
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(4000)
+            html_page = page.content()
+            detail = _extract_detail_text(html_page)
+            if _is_better_detail(detail, title):
+                browser.close()
+                return detail
+
+            external_link = _extract_external_article_link(html_page, base_url=page.url)
+            if external_link:
+                page.goto(external_link, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(4000)
+                html_page = page.content()
+                detail = _extract_detail_text(html_page)
+                if _is_better_detail(detail, title):
+                    browser.close()
+                    return detail
+
+            hrefs = page.locator("a[href]").evaluate_all("(nodes) => nodes.map((node) => node.href)")
+            for candidate in hrefs:
+                token = str(candidate or "").strip()
+                if not token:
+                    continue
+                parsed = urlparse(token)
+                if parsed.scheme not in {"http", "https"}:
+                    continue
+                if parsed.netloc.lower().endswith("news.google.com"):
+                    continue
+                try:
+                    page.goto(token, wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(4000)
+                except Exception:
+                    continue
+                html_page = page.content()
+                detail = _extract_detail_text(html_page)
+                if _is_better_detail(detail, title):
+                    browser.close()
+                    return detail
+            browser.close()
+    except Exception:
+        return ""
+    return ""
+
+
+async def _fetch_page_in_browser(url: str) -> str | None:
+    return await asyncio.to_thread(_fetch_page_in_browser_sync, url)
+
+
+def _fetch_page_in_browser_sync(url: str) -> str | None:
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/123.0.0.0 Safari/537.36"
+                ),
+                locale="en-US",
+                timezone_id="America/New_York",
+                viewport={"width": 1400, "height": 1000},
+            )
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(4000)
+            content = page.content()
+            browser.close()
+            return content
+    except Exception:
+        return None
+
+
+def _page_requires_browser(page: str | None) -> bool:
+    token = str(page or "")
+    if not token:
+        return True
+    return any(marker in token for marker in _BLOCKED_PAGE_MARKERS)
+
+
+def _page_is_blocked(page: str | None) -> bool:
+    token = str(page or "")
+    if not token:
+        return False
+    return any(marker in token for marker in _BLOCKED_PAGE_MARKERS)
+
+
+def _extract_external_article_link(page: str, *, base_url: str) -> str | None:
+    for link in _extract_links(page, base_url=base_url):
+        parsed = urlparse(link)
+        if parsed.scheme not in {"http", "https"}:
+            continue
+        host = parsed.netloc.lower()
+        if not host or host.endswith("news.google.com"):
+            continue
+        return link
+    return None
 
 
 def _is_better_detail(detail: str, title: str) -> bool:
@@ -509,9 +688,21 @@ def _build_google_news_urls(symbols: Sequence[str]) -> list[str]:
         token = str(symbol).strip().upper()
         if not token:
             continue
-        query = quote_plus(f"{token} stock")
-        urls.append(f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en")
+        queries = _build_symbol_queries(token)
+        for query_text in queries:
+            query = quote_plus(query_text)
+            urls.append(f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en")
     return urls
+
+
+def _build_symbol_queries(symbol: str) -> list[str]:
+    if symbol in {"NQ", "MNQ"}:
+        return [f"{symbol} futures", "Nasdaq futures", "Nasdaq 100", "QQQ stock", "Invesco QQQ"]
+    if symbol in {"ES", "MES"}:
+        return [f"{symbol} futures", "S&P 500 futures", "SPY stock", "SPDR S&P 500 ETF"]
+    if symbol in {"RTY", "M2K"}:
+        return [f"{symbol} futures", "Russell 2000 futures", "IWM stock", "iShares Russell 2000 ETF"]
+    return [f"{symbol} stock"]
 
 
 def _as_symbol_list(value: object) -> list[str]:

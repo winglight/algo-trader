@@ -80,6 +80,7 @@ class LlmPromptTemplate:
     module: str
     name: str
     template: str
+    group: str = "default"
     description: str | None = None
     output_schema_hint: str | None = None
     enabled: bool = True
@@ -89,6 +90,7 @@ class LlmPromptTemplate:
         return {
             "id": self.id,
             "module": self.module,
+            "group": self.group,
             "name": self.name,
             "template": self.template,
             "description": self.description,
@@ -103,6 +105,7 @@ class LlmPromptTemplate:
             return None
         template_id = str(payload.get("id") or "").strip()
         module = str(payload.get("module") or "").strip().lower()
+        group = str(payload.get("group") or "default").strip().lower() or "default"
         name = str(payload.get("name") or "").strip()
         template = str(payload.get("template") or "").strip()
         if not template_id or not module or not name or not template:
@@ -110,6 +113,7 @@ class LlmPromptTemplate:
         return cls(
             id=template_id,
             module=module,
+            group=group,
             name=name,
             template=template,
             description=_string_or_none(payload.get("description")),
@@ -137,6 +141,7 @@ class LlmLogEntry:
     id: str
     timestamp: datetime
     module: str
+    template_group: str | None
     template_id: str | None
     status: str
     duration_ms: float | None
@@ -359,7 +364,7 @@ class LlmPromptTemplateStore:
         self,
         templates: Sequence[LlmPromptTemplate],
     ) -> tuple[list[LlmPromptTemplate], str]:
-        self._templates = list(templates)
+        self._templates = self._normalize_templates(list(templates))
         self._updated_at = datetime.now(UTC).isoformat()
         if self._repository is not None:
             try:
@@ -392,7 +397,7 @@ class LlmPromptTemplateStore:
         self._loaded_from_file = True
 
     def _merge_defaults(self, templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
-        merged = list(templates)
+        merged = self._normalize_templates(templates)
         modules_with_enabled = {item.module for item in merged if item.enabled}
         modules_with_any = {item.module for item in merged}
         existing_keys = {(item.module, item.id) for item in merged}
@@ -403,6 +408,30 @@ class LlmPromptTemplateStore:
             ) and (item.module, item.id) not in existing_keys:
                 merged.append(item)
         return merged
+
+    def _normalize_templates(self, templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
+        normalized: list[LlmPromptTemplate] = []
+        seen: dict[tuple[str, str], int] = {}
+        for item in templates:
+            key = (item.module.strip().lower(), item.id.strip())
+            template = LlmPromptTemplate(
+                id=item.id.strip(),
+                module=item.module.strip().lower(),
+                group=(item.group or "default").strip().lower() or "default",
+                name=item.name,
+                template=item.template,
+                description=item.description,
+                output_schema_hint=item.output_schema_hint,
+                enabled=item.enabled,
+                updated_at=item.updated_at,
+            )
+            existing_index = seen.get(key)
+            if existing_index is not None:
+                normalized[existing_index] = template
+            else:
+                seen[key] = len(normalized)
+                normalized.append(template)
+        return normalized
 
     def _load_from_file(self) -> None:
         if not self._path.exists():
@@ -443,6 +472,7 @@ class LlmLogStore:
         self,
         *,
         module: str,
+        template_group: str | None,
         template_id: str | None,
         request_payload: Any,
         response_payload: Any,
@@ -456,6 +486,7 @@ class LlmLogStore:
             "id": log_id,
             "timestamp": datetime.now(UTC).isoformat(),
             "module": module,
+            "template_group": template_group,
             "template_id": template_id,
             "status": "failed" if error else "success",
             "duration_ms": duration_ms,
@@ -474,6 +505,7 @@ class LlmLogStore:
         limit: int = 20,
         day: date | None = None,
         module: str | None = None,
+        group: str | None = None,
         template_id: str | None = None,
     ) -> list[LlmLogEntry]:
         entries = self._load_entries()
@@ -484,6 +516,13 @@ class LlmLogStore:
         if module:
             normalized = module.strip().lower()
             entries = [entry for entry in entries if entry.module.lower() == normalized]
+        if group:
+            normalized_group = group.strip().lower()
+            entries = [
+                entry
+                for entry in entries
+                if (entry.template_group or "").strip().lower() == normalized_group
+            ]
         if template_id:
             normalized_template = template_id.strip()
             entries = [entry for entry in entries if entry.template_id == normalized_template]
@@ -573,10 +612,11 @@ class LlmService:
             rendered_variables["files"] = rendered_files
         prompt = render_prompt(template.template, rendered_variables)
         prompt = prompt.strip() or "请根据附件和上下文生成结构化结果。"
+        request_variables = _summarize_request_variables(rendered_variables)
         request_payload = {
             "module": module,
             "template_id": template.id,
-            "variables": rendered_variables,
+            "variables": request_variables,
             "prompt": prompt,
             "model": config.model,
             "attachments": [
@@ -609,6 +649,7 @@ class LlmService:
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         log_id = self._log_store.log_request(
             module=module,
+            template_group=template.group,
             template_id=template.id,
             request_payload=request_payload,
             response_payload={"text": response_text, "json": json_payload},
@@ -644,6 +685,10 @@ def extract_json_payload(text: str | None) -> Any:
         return None
     parsed = _safe_parse_json(raw)
     if parsed is not None:
+        if isinstance(parsed, str):
+            nested = _safe_parse_json(parsed.strip())
+            if nested is not None:
+                return nested
         return parsed
 
     match = re.search(r"\{.*\}|\[.*\]", raw, flags=re.DOTALL)
@@ -651,6 +696,10 @@ def extract_json_payload(text: str | None) -> Any:
         snippet = match.group(0)
         parsed = _safe_parse_json(snippet)
         if parsed is not None:
+            if isinstance(parsed, str):
+                nested = _safe_parse_json(parsed.strip())
+                if nested is not None:
+                    return nested
             return parsed
     return None
 
@@ -688,6 +737,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="screener-default",
             module="screener",
+            group="default",
             name="Screener 条件生成",
             description="将自然语言转换为 screener profile JSON",
             template=(
@@ -704,6 +754,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="audit-default",
             module="audit",
+            group="default",
             name="审计分析诊断",
             description="基于审计统计输出风险诊断与改进建议 JSON",
             template=(
@@ -725,6 +776,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="pnl-review-default",
             module="pnl_review",
+            group="default",
             name="PnL 复盘生成",
             description="根据订单与策略上下文生成复盘 JSON",
             template=(
@@ -750,6 +802,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="strategy-studio-screener-default",
             module="strategy_studio_screener",
+            group="screener",
             name="Strategy Studio 选标",
             description="基于结构化 market / option flow 数据输出候选标的",
             template=(
@@ -771,6 +824,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="strategy-studio-technical-default",
             module="strategy_studio_technical",
+            group="technical",
             name="Strategy Studio 技术面",
             description="基于结构化技术指标数据生成排序和 thesis",
             template=(
@@ -793,6 +847,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="strategy-studio-options-default",
             module="strategy_studio_options",
+            group="options",
             name="Strategy Studio 定价",
             description="基于结构化期权与标的数据输出定价结果",
             template=(
@@ -817,6 +872,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
         LlmPromptTemplate(
             id="strategy-studio-signal-default",
             module="strategy_studio_signal",
+            group="signal",
             name="Strategy Studio 交易信号",
             description="根据结构化 setup 数据生成标准化交易信号",
             template=(
@@ -853,6 +909,8 @@ async def _request_chat_completion(
         "stream": True,
         "is_new_session": bool(config.is_new_session),
     }
+    if attachments:
+        request_payload["attachments"] = [dict(item) for item in attachments]
 
     timeout = httpx.Timeout(
         connect=10.0,
@@ -986,6 +1044,28 @@ def _extract_attachments_from_variables(
     return attachments, rendered_files
 
 
+def _summarize_request_variables(variables: Mapping[str, Any]) -> dict[str, Any]:
+    summarized: dict[str, Any] = {}
+    raw_files = variables.get("files")
+    attached_names = {
+        str(item.get("name") or "").strip()
+        for item in raw_files
+        if isinstance(item, Mapping)
+    } if isinstance(raw_files, Sequence) and not isinstance(raw_files, (str, bytes, bytearray)) else set()
+    attachment_backed_keys = {
+        "news": "news.csv",
+        "market_data": "market_data.csv",
+        "position_data": "positions.csv",
+    }
+    for key, value in variables.items():
+        attachment_name = attachment_backed_keys.get(key)
+        if attachment_name and attachment_name in attached_names:
+            summarized[key] = {"attachment": attachment_name}
+            continue
+        summarized[key] = value
+    return summarized
+
+
 def _resolve_attachment_mime_type(*, name: str, explicit: Any, format_value: Any) -> str:
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
@@ -1111,6 +1191,9 @@ def _read_entries_from_file(path: Path) -> list[LlmLogEntry]:
                 id=str(payload.get("id") or uuid4()),
                 timestamp=timestamp,
                 module=str(payload.get("module") or "unknown"),
+                template_group=_string_or_none(
+                    payload.get("template_group", payload.get("templateGroup"))
+                ),
                 template_id=_string_or_none(payload.get("template_id")),
                 status=str(payload.get("status") or "unknown"),
                 duration_ms=_coerce_float(payload.get("duration_ms")),

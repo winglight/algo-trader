@@ -8,6 +8,7 @@ import {
   saveNewsLlmConfig,
   testNewsLlmPrompt,
   type NewsLlmConfig,
+  type NewsLlmSourceConfig,
   type NewsLlmTestResult,
   type NewsLlmPromptTemplate
 } from '@services/newsLlmTrade';
@@ -16,11 +17,13 @@ import {
   subscribeToNewsEvents,
   startNewsRefreshJob,
   startNewsSentimentJob,
-  type NewsArticle
+  type NewsArticle,
+  type NewsJobStatus
 } from '@services/newsService';
 
 const EMPTY_CONFIG: NewsLlmConfig = {
   symbols: [],
+  sources: [],
   llm: {
     url: '',
     token: '',
@@ -39,7 +42,7 @@ const createPromptTemplate = (): NewsLlmPromptTemplate => {
     id: `prompt-${Date.now()}-${suffix}`,
     name: '新模板',
     template:
-      '你是新闻交易分析引擎。请基于附件 news.csv、market_data.csv、positions.json 输出交易信号 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。',
+      '你是新闻交易分析引擎。请基于附件 news.csv、market_data.csv、positions.csv 输出交易信号 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。',
     updatedAt: new Date().toISOString()
   };
 };
@@ -48,7 +51,20 @@ const SENTIMENT_TEMPLATE_CONTENT =
   '你是金融新闻情绪分析器。请按 symbol 批量打分并返回 JSON：{"items":[{"sentiment":-1~1,"tag":"推荐买入|推荐卖出|看涨|看跌|中性","reason":"简短依据"}]}。仅使用新闻附件 news.csv（字段：title,published_at,symbol,content）。';
 
 const TRADE_TEMPLATE_CONTENT =
-  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时5m）、持仓附件 positions.json（symbol,position,avg_cost,market_price），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
+  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时5m）、持仓附件 positions.csv（symbol,local_symbol,position,avg_cost），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
+
+const IB_PROVIDER_ALL_VALUE = '__ALL__';
+
+const SOURCE_PLACEHOLDER_HELP = [
+  {
+    token: '{{symbol}}',
+    description: '原始标的代码。示例：TSLA、NQ、MNQ。适合站内搜索 URL。'
+  },
+  {
+    token: '{{query}}',
+    description: '按标的扩展后的搜索词。示例：NQ 会展开为 NQ futures、Nasdaq futures 等。适合 Google News 这类搜索源。'
+  }
+] as const;
 
 const formatJson = (value: Record<string, unknown> | null): string => {
   if (!value) {
@@ -103,6 +119,91 @@ const isMeaningfulDetail = (detail: string, title: string): boolean => {
   return true;
 };
 
+interface DisplaySignal {
+  symbol: string;
+  action: string;
+  confidence: number | null;
+  strategy: string | null;
+  qty: number | null;
+  sl: number | null;
+  tp: number | null;
+}
+
+const parseLooseJson = (value: unknown): unknown => {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const text = value.trim();
+  if (!text) {
+    return value;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed === 'string' && parsed.trim() !== text) {
+      return parseLooseJson(parsed);
+    }
+    return parsed;
+  } catch {
+    return value;
+  }
+};
+
+const toNumber = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
+const normalizeSignalResponse = (payload: unknown, fallbackSymbol: string): DisplaySignal[] => {
+  const normalizedPayload = parseLooseJson(payload);
+  const signalContainer =
+    normalizedPayload && typeof normalizedPayload === 'object' && !Array.isArray(normalizedPayload)
+      ? ((normalizedPayload as Record<string, unknown>).signals ??
+        (normalizedPayload as Record<string, unknown>).signal ??
+        normalizedPayload)
+      : normalizedPayload;
+  const entries = Array.isArray(signalContainer) ? signalContainer : [signalContainer];
+  return entries
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+    .map((entry) => {
+      const action = typeof entry.action === 'string' ? entry.action.trim().toLowerCase() : '';
+      const symbol = typeof entry.symbol === 'string' && entry.symbol.trim() ? entry.symbol.trim().toUpperCase() : fallbackSymbol;
+      if (!action || !symbol) {
+        return null;
+      }
+      return {
+        symbol,
+        action,
+        confidence: toNumber(entry.confidence ?? entry.score ?? entry.probability),
+        strategy: typeof entry.strategy === 'string' ? entry.strategy : typeof entry.reason === 'string' ? entry.reason : null,
+        qty: toNumber(entry.qty ?? entry.quantity ?? entry.size),
+        sl: toNumber(entry.sl ?? entry.stop_loss ?? entry.stopLoss),
+        tp: toNumber(entry.tp ?? entry.take_profit ?? entry.takeProfit)
+      } satisfies DisplaySignal;
+    })
+    .filter((entry): entry is DisplaySignal => entry !== null);
+};
+
+const formatActionLabel = (action: string): string => {
+  switch (action.toLowerCase()) {
+    case 'buy':
+      return '买入';
+    case 'sell':
+      return '卖出';
+    case 'hold':
+      return '观望';
+    default:
+      return action;
+  }
+};
+
 function NewsLlmTradeConfigPage() {
   const [config, setConfig] = useState<NewsLlmConfig>(EMPTY_CONFIG);
   const [marketDataView, setMarketDataView] = useState('');
@@ -133,6 +234,10 @@ function NewsLlmTradeConfigPage() {
   const activeRefreshJobIdRef = useRef<string | null>(null);
   const activeSentimentJobIdRef = useRef<string | null>(null);
   const refreshNewsRef = useRef<() => Promise<void>>(async () => {});
+  const refreshAwaiterRef = useRef<{
+    resolve: ((job: NewsJobStatus) => void) | null;
+    reject: ((error: Error) => void) | null;
+  }>({ resolve: null, reject: null });
 
   const activePrompt = useMemo(
     () => config.prompts.find((prompt) => prompt.id === config.activePromptId) ?? null,
@@ -177,6 +282,26 @@ function NewsLlmTradeConfigPage() {
     const firstEnabled = config.symbols.find((entry) => entry.enabled && entry.symbol.trim());
     return firstEnabled ? firstEnabled.symbol.trim().toUpperCase() : '';
   }, [testSymbol, config.symbols]);
+  const previewSignals = useMemo(
+    () => normalizeSignalResponse(testResponse, resolvedSymbol),
+    [testResponse, resolvedSymbol]
+  );
+  const enabledSourceCount = useMemo(
+    () => config.sources.filter((entry) => entry.enabled).length,
+    [config.sources]
+  );
+  const perSourceNewsLimit = useMemo(
+    () =>
+      config.sources
+        .filter((entry) => entry.enabled)
+        .reduce((max, entry) => Math.max(max, Math.max(1, entry.limitPerSymbol || 20)), 20),
+    [config.sources]
+  );
+  const newsFetchLimit = useMemo(
+    () => Math.max(20, Math.min(200, enabledSourceCount * perSourceNewsLimit)),
+    [enabledSourceCount, perSourceNewsLimit]
+  );
+  const promptNewsLimit = useMemo(() => Math.min(newsFetchLimit, 50), [newsFetchLimit]);
 
   const refreshConfig = useCallback(async () => {
     setLoading(true);
@@ -198,7 +323,7 @@ function NewsLlmTradeConfigPage() {
     try {
       const result = await fetchNews({
         symbol: resolvedSymbol || undefined,
-        limit: 20
+        limit: newsFetchLimit
       });
       setNewsItems(result.items);
       setNewsTotal(result.total);
@@ -213,7 +338,47 @@ function NewsLlmTradeConfigPage() {
     } finally {
       setNewsLoading(false);
     }
-  }, [resolvedSymbol]);
+  }, [newsFetchLimit, resolvedSymbol]);
+
+  const startRefreshJobAndWait = useCallback(
+    async (symbolOverride?: string) => {
+      const job = await startNewsRefreshJob({
+        symbol: symbolOverride || resolvedSymbol || undefined,
+        limit: perSourceNewsLimit
+      });
+      setActiveRefreshJobId(job.jobId);
+      setNewsRefreshing(true);
+      setNewsRefreshStatus('新闻刷新进度：0% · 任务已提交');
+      return await new Promise<NewsJobStatus>((resolve, reject) => {
+        refreshAwaiterRef.current = { resolve, reject };
+      });
+    },
+    [perSourceNewsLimit, resolvedSymbol]
+  );
+
+  const ensureNewsForPreview = useCallback(async () => {
+    let result = await fetchNews({
+      symbol: resolvedSymbol || undefined,
+      limit: newsFetchLimit
+    });
+    const hasDetailedContent = result.items.some((item) =>
+      isMeaningfulDetail(normalizeDetail(item.content || ''), item.title)
+    );
+    if (result.items.length > 0 && hasDetailedContent) {
+      setNewsItems(result.items);
+      setNewsTotal(result.total);
+      return result;
+    }
+    await startRefreshJobAndWait(resolvedSymbol || undefined);
+    result = await fetchNews({
+      symbol: resolvedSymbol || undefined,
+      limit: newsFetchLimit
+    });
+    setNewsItems(result.items);
+    setNewsTotal(result.total);
+    setSelectedNewsId(result.items[0]?.id ?? null);
+    return result;
+  }, [newsFetchLimit, resolvedSymbol, startRefreshJobAndWait]);
 
   const refreshRuntimeSnapshot = useCallback(
     async (showStatus: boolean) => {
@@ -250,20 +415,17 @@ function NewsLlmTradeConfigPage() {
   );
 
   const refreshNewsWithIngestion = useCallback(async () => {
-    setNewsRefreshing(true);
-    setNewsRefreshStatus('正在提交新闻抓取任务…');
+    setNewsRefreshStatus('正在同步配置并创建刷新任务…');
     try {
-      const job = await startNewsRefreshJob({
-        symbol: resolvedSymbol || undefined,
-        limit: 20
-      });
-      setActiveRefreshJobId(job.jobId);
-      setNewsRefreshStatus('抓取进度：0% · 刷新任务已提交');
+      const saved = await saveNewsLlmConfig(config);
+      setConfig(saved.config ?? config);
+      await startRefreshJobAndWait(resolvedSymbol || undefined);
+      await refreshNews();
+      setNewsRefreshStatus('新闻刷新完成，已重新拉取最新列表。');
     } catch (err) {
       setNewsRefreshStatus(err instanceof Error ? err.message : '刷新新闻失败');
-      setNewsRefreshing(false);
     }
-  }, [resolvedSymbol]);
+  }, [config, refreshNews, resolvedSymbol, startRefreshJobAndWait]);
 
   const sendNewsToAi = useCallback(async () => {
     setNewsAiRunning(true);
@@ -271,7 +433,7 @@ function NewsLlmTradeConfigPage() {
     try {
       const job = await startNewsSentimentJob({
         symbol: resolvedSymbol || undefined,
-        limit: 50
+        limit: newsFetchLimit
       });
       setActiveSentimentJobId(job.jobId);
       setNewsAiStatus('AI评估进度：0% · 任务已提交');
@@ -279,7 +441,7 @@ function NewsLlmTradeConfigPage() {
       setNewsAiStatus(err instanceof Error ? err.message : 'AI 评估失败');
       setNewsAiRunning(false);
     }
-  }, [resolvedSymbol]);
+  }, [newsFetchLimit, resolvedSymbol]);
 
   useEffect(() => {
     void refreshConfig();
@@ -312,7 +474,7 @@ function NewsLlmTradeConfigPage() {
   const addSymbol = () => {
     setConfig((prev) => ({
       ...prev,
-      symbols: [...prev.symbols, { symbol: '', intervalSeconds: 900, enabled: true }]
+      symbols: [...prev.symbols, { symbol: '', intervalSeconds: 1800, enabled: true }]
     }));
   };
 
@@ -322,6 +484,69 @@ function NewsLlmTradeConfigPage() {
       symbols: prev.symbols.filter((_, idx) => idx !== index)
     }));
   };
+
+  const updateSource = (index: number, updates: Partial<NewsLlmSourceConfig>) => {
+    setConfig((prev) => {
+      const next = [...prev.sources];
+      next[index] = { ...next[index], ...updates };
+      return { ...prev, sources: next };
+    });
+  };
+
+  const addCustomSource = () => {
+    const suffix = Math.random().toString(16).slice(2, 8);
+    setConfig((prev) => ({
+      ...prev,
+      sources: [
+        ...prev.sources,
+        {
+          sourceId: `custom-${suffix}`,
+          name: 'marketwatch',
+          type: 'url_template',
+          enabled: true,
+          limitPerSymbol: 20,
+          providers: [],
+          urlTemplate: 'https://www.marketwatch.com/search?q={{symbol}}'
+        }
+      ]
+    }));
+  };
+
+  const removeSource = (index: number) => {
+    setConfig((prev) => ({
+      ...prev,
+      sources: prev.sources.filter((_, idx) => idx !== index)
+    }));
+  };
+
+  const ibProviderOptions = useCallback((source: NewsLlmSourceConfig) => {
+    const configured = source.providers
+      .map((item) => item.trim().toUpperCase())
+      .filter((item) => item.length > 0);
+    return [IB_PROVIDER_ALL_VALUE, ...Array.from(new Set(configured))];
+  }, []);
+
+  const ibProviderSelection = useCallback((source: NewsLlmSourceConfig) => {
+    return source.providers.length === 0 ? [IB_PROVIDER_ALL_VALUE] : source.providers;
+  }, []);
+
+  const updateIbProviders = useCallback(
+    (index: number, selectedOptions: HTMLOptionsCollection) => {
+      const selected = Array.from(selectedOptions)
+        .filter((option) => option.selected)
+        .map((option) => option.value);
+      if (selected.includes(IB_PROVIDER_ALL_VALUE) || selected.length === 0) {
+        updateSource(index, { providers: [] });
+        return;
+      }
+      updateSource(index, {
+        providers: selected
+          .map((item) => item.trim().toUpperCase())
+          .filter((item) => item.length > 0)
+      });
+    },
+    []
+  );
 
   const updatePrompt = (index: number, updates: Partial<NewsLlmPromptTemplate>) => {
     setConfig((prev) => {
@@ -376,29 +601,36 @@ function NewsLlmTradeConfigPage() {
   };
 
   const runPromptTest = async (runLlm: boolean) => {
-    setTestStatus(runLlm ? '正在调用 AI 执行测试…' : '正在生成真实模板预览…');
+    setTestStatus(runLlm ? '正在准备数据并调用 AI 测试…' : '正在自动补齐真实数据并生成模板预览…');
     try {
+      const saved = await saveNewsLlmConfig(config);
+      setConfig(saved.config ?? config);
+      const latestNews = await ensureNewsForPreview();
       const snapshot = await refreshRuntimeSnapshot(false);
       const result = await testNewsLlmPrompt({
         promptId: config.activePromptId,
         symbol: resolvedSymbol || undefined,
-        maxNewsItems: 20,
+        maxNewsItems: promptNewsLimit,
         runLlm,
         marketData: snapshot.marketData ?? config.marketData,
         positionData: snapshot.positionData ?? config.positionData
       });
-      applyTestResult(result, runLlm);
+      applyTestResult(result, runLlm, latestNews.items.length);
     } catch (err) {
       setTestStatus(err instanceof Error ? err.message : '测试失败');
     }
   };
 
-  const applyTestResult = (result: NewsLlmTestResult, runLlm: boolean) => {
+  const applyTestResult = (result: NewsLlmTestResult, runLlm: boolean, newsCount: number) => {
     setPreviewPrompt(result.renderedPrompt ?? result.responseSnippet ?? '');
     setPreviewAttachments(result.attachments ?? {});
-    setTestResponse(result.llmResponse ?? null);
+    setTestResponse(parseLooseJson(result.llmResponse ?? null));
     if (result.ok) {
-      setTestStatus(runLlm ? '测试完成：已发送真实请求并返回结果。' : '预览完成：占位符已替换为真实数据。');
+      setTestStatus(
+        runLlm
+          ? `测试成功：已发送真实请求并返回结果。当前已装载 ${newsCount} 条新闻、市场快照与持仓快照。`
+          : `预览完成：已自动补齐 ${newsCount} 条新闻，并填充市场/持仓快照。`
+      );
       return;
     }
     setTestStatus(`测试失败：${result.message}`);
@@ -418,18 +650,44 @@ function NewsLlmTradeConfigPage() {
         const progress = typeof payload.progress === 'number' ? payload.progress : 0;
         const summary = `${Math.round(progress * 100)}% · ${message || status || '处理中'}`;
 
-        const currentRefreshJobId = activeRefreshJobIdRef.current;
         const currentSentimentJobId = activeSentimentJobIdRef.current;
+        const currentRefreshJobId = activeRefreshJobIdRef.current;
+
         if (currentRefreshJobId && jobId === currentRefreshJobId) {
-          setNewsRefreshStatus(`抓取进度：${summary}`);
+          setNewsRefreshStatus(`新闻刷新进度：${summary}`);
           if (status === 'completed') {
             setActiveRefreshJobId(null);
             setNewsRefreshing(false);
-            setNewsRefreshStatus('新闻刷新完成，已拉取最新数据。');
+            const resolver = refreshAwaiterRef.current.resolve;
+            refreshAwaiterRef.current = { resolve: null, reject: null };
+            if (resolver) {
+              resolver({
+                jobId,
+                jobType: 'refresh',
+                status,
+                symbol: typeof payload.symbol === 'string' ? payload.symbol : undefined,
+                limit: typeof payload.limit === 'number' ? payload.limit : 20,
+                progress,
+                processed: typeof payload.processed === 'number' ? payload.processed : 0,
+                total: typeof payload.total === 'number' ? payload.total : 0,
+                message,
+                result:
+                  payload.result && typeof payload.result === 'object'
+                    ? (payload.result as Record<string, unknown>)
+                    : {},
+                createdAt: typeof payload.created_at === 'string' ? payload.created_at : new Date().toISOString(),
+                updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : new Date().toISOString()
+              });
+            }
             void refreshNewsRef.current();
           } else if (status === 'failed') {
             setActiveRefreshJobId(null);
             setNewsRefreshing(false);
+            const rejecter = refreshAwaiterRef.current.reject;
+            refreshAwaiterRef.current = { resolve: null, reject: null };
+            if (rejecter) {
+              rejecter(new Error(message || '刷新新闻失败'));
+            }
             setNewsRefreshStatus(message || '刷新新闻失败');
           }
         }
@@ -452,7 +710,12 @@ function NewsLlmTradeConfigPage() {
       },
       onClose: () => {
         if (activeRefreshJobIdRef.current) {
-          setNewsRefreshStatus('任务推送连接已断开，请重试刷新新闻。');
+          const rejecter = refreshAwaiterRef.current.reject;
+          refreshAwaiterRef.current = { resolve: null, reject: null };
+          setActiveRefreshJobId(null);
+          setNewsRefreshing(false);
+          rejecter?.(new Error('任务推送连接已断开，请重试新闻刷新。'));
+          setNewsRefreshStatus('任务推送连接已断开，请重试新闻刷新。');
         }
         if (activeSentimentJobIdRef.current) {
           setNewsAiStatus('任务推送连接已断开，请重试 AI 评估。');
@@ -483,7 +746,7 @@ function NewsLlmTradeConfigPage() {
           <div className={styles.sectionHeader}>
             <div>
               <h2 className={styles.sectionTitle}>订阅标的与抓取频率</h2>
-              <div className={styles.sectionHint}>控制新闻订阅 symbol 与抓取间隔（秒）。</div>
+              <div className={styles.sectionHint}>symbol 单独维护；每个启用 symbol 会按下方启用的新闻来源分别订阅或抓取。</div>
             </div>
             <div className={styles.buttonRow}>
               <button type="button" className={styles.secondaryButton} onClick={addSymbol}>
@@ -510,12 +773,14 @@ function NewsLlmTradeConfigPage() {
                     />
                   </div>
                   <div className={styles.field}>
-                    <label className={styles.label}>抓取间隔（秒）</label>
+                    <label className={styles.label}>抓取间隔（分钟）</label>
                     <input
                       type="number"
                       className={styles.input}
-                      value={item.intervalSeconds}
-                      onChange={(event) => updateSymbol(index, { intervalSeconds: Number(event.target.value) })}
+                      value={Math.max(1, Math.round(item.intervalSeconds / 60))}
+                      onChange={(event) =>
+                        updateSymbol(index, { intervalSeconds: Math.max(1, Number(event.target.value)) * 60 })
+                      }
                     />
                   </div>
                   <div className={styles.symbolRow}>
@@ -541,6 +806,124 @@ function NewsLlmTradeConfigPage() {
           )}
           {success ? <div className={`${styles.statusMessage} ${styles.statusSuccess}`}>{success}</div> : null}
           {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}
+        </section>
+
+        <section className={styles.panel}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <h2 className={styles.sectionTitle}>新闻来源</h2>
+              <div className={styles.sectionHint}>默认全部选中。每个来源的条数限制独立生效，不是总数共享；symbol 与来源分开维护。</div>
+            </div>
+            <div className={styles.buttonRow}>
+              <button type="button" className={styles.secondaryButton} onClick={addCustomSource}>
+                新增 URL 来源
+              </button>
+              <button type="button" className={styles.primaryButton} onClick={handleSave} disabled={saving}>
+                {saving ? '保存中…' : '保存来源配置'}
+              </button>
+            </div>
+          </div>
+          <div className={styles.payloadStack}>
+            <div className={styles.payloadSection}>
+              <div className={styles.payloadLabel}>有效 URL 占位符</div>
+              <div className={styles.payloadStack}>
+                {SOURCE_PLACEHOLDER_HELP.map((entry) => (
+                  <div key={entry.token} className={styles.sectionHint}>
+                    <strong>{entry.token}</strong>：{entry.description}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+          {config.sources.length === 0 ? (
+            <div className={styles.sectionHint}>暂无新闻来源。</div>
+          ) : (
+            <div className={styles.cardGrid}>
+              {config.sources.map((source, index) => (
+                <div key={source.sourceId} className={styles.card}>
+                  <div className={styles.field}>
+                    <label className={styles.label}>来源名称</label>
+                    <input
+                      className={styles.input}
+                      value={source.name}
+                      onChange={(event) => updateSource(index, { name: event.target.value })}
+                    />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>来源类型</label>
+                    <input className={styles.input} value={source.type} disabled />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>每个来源每个 symbol 条数</label>
+                    <input
+                      type="number"
+                      className={styles.input}
+                      value={source.limitPerSymbol}
+                      onChange={(event) =>
+                        updateSource(index, { limitPerSymbol: Math.max(1, Number(event.target.value) || 20) })
+                      }
+                    />
+                  </div>
+                  {source.type === 'ib' ? (
+                    <Fragment>
+                      <div className={styles.field}>
+                        <label className={styles.label}>IB Providers</label>
+                        <select
+                          className={styles.multiSelect}
+                          multiple
+                          value={ibProviderSelection(source)}
+                          onChange={(event) => updateIbProviders(index, event.target.options)}
+                        >
+                          {ibProviderOptions(source).map((provider) => (
+                            <option key={provider} value={provider}>
+                              {provider === IB_PROVIDER_ALL_VALUE ? '全部已开通 Providers' : provider}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className={styles.sectionHint}>
+                        默认选择“全部已开通 Providers”。当前页面尚未接入 IB provider 自动发现；如需限制到部分 provider，需要先把 provider 列表写入配置。
+                      </div>
+                    </Fragment>
+                  ) : (
+                    <Fragment>
+                      <div className={styles.field}>
+                        <label className={styles.label}>URL 模板</label>
+                        <input
+                          className={styles.input}
+                          value={source.urlTemplate ?? ''}
+                          onChange={(event) => updateSource(index, { urlTemplate: event.target.value })}
+                          placeholder="https://www.marketwatch.com/search?q={{symbol}}"
+                        />
+                      </div>
+                      <div className={styles.sectionHint}>
+                        可用占位符：`{'{{symbol}}'}` 表示原始标的；`{'{{query}}'}` 表示扩展搜索词。
+                      </div>
+                    </Fragment>
+                  )}
+                  <div className={styles.symbolRow}>
+                    <label className={styles.symbolToggle}>
+                      <input
+                        type="checkbox"
+                        checked={source.enabled}
+                        onChange={(event) => updateSource(index, { enabled: event.target.checked })}
+                      />
+                      启用来源
+                    </label>
+                    {source.sourceId !== 'ib' && source.sourceId !== 'google-news' ? (
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => removeSource(index)}
+                      >
+                        移除
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className={styles.panel}>
@@ -656,8 +1039,8 @@ function NewsLlmTradeConfigPage() {
               <pre className={styles.codeBlock}>{previewAttachments['market_data.csv'] ?? '暂无'}</pre>
             </div>
             <div className={styles.field}>
-              <label className={styles.label}>持仓附件（JSON）</label>
-              <pre className={styles.codeBlock}>{previewAttachments['positions.json'] ?? '暂无'}</pre>
+              <label className={styles.label}>持仓附件（CSV）</label>
+              <pre className={styles.codeBlock}>{previewAttachments['positions.csv'] ?? '暂无'}</pre>
             </div>
           </div>
           <div className={styles.field}>
@@ -665,6 +1048,50 @@ function NewsLlmTradeConfigPage() {
             <pre className={styles.codeBlock}>
               {testResponse ? JSON.stringify(testResponse, null, 2) : '点击“发送到 AI 测试”后展示返回结果'}
             </pre>
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>解析后的交易信号</label>
+            {previewSignals.length === 0 ? (
+              <div className={styles.sectionHint}>点击“发送到 AI 测试”后，会在这里展示标准化交易信号与 Redis 发布载荷。</div>
+            ) : (
+              <div className={styles.signalCardGrid}>
+                {previewSignals.map((signal, index) => (
+                  <div key={`${signal.symbol}-${signal.action}-${index}`} className={styles.signalCard}>
+                    <div className={styles.signalCardHeader}>
+                      <strong>{signal.symbol}</strong>
+                      <span className={styles.payloadChip}>{formatActionLabel(signal.action)}</span>
+                    </div>
+                    <div className={styles.signalMetaRow}>
+                      <span>置信度：{signal.confidence != null ? signal.confidence.toFixed(2) : '—'}</span>
+                      <span>数量：{signal.qty != null ? signal.qty : '—'}</span>
+                      <span>止损：{signal.sl != null ? signal.sl : '—'}</span>
+                      <span>止盈：{signal.tp != null ? signal.tp : '—'}</span>
+                    </div>
+                    <div className={styles.signalReason}>{signal.strategy ?? '—'}</div>
+                    <div className={styles.payloadLabel}>发往策略服务的 Redis Pub/Sub 载荷</div>
+                    <pre className={styles.codeBlock}>
+                      {JSON.stringify(
+                        {
+                          type: 'news_trade_signal',
+                          signal_id: `preview-${index + 1}`,
+                          symbol: signal.symbol,
+                          action: signal.action,
+                          qty: signal.qty,
+                          sl: signal.sl,
+                          tp: signal.tp,
+                          confidence: signal.confidence,
+                          prompt_id: config.activePromptId,
+                          strategy: signal.strategy,
+                          requested_symbol: resolvedSymbol || null
+                        },
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 
@@ -726,7 +1153,7 @@ function NewsLlmTradeConfigPage() {
                   </tr>
                 ) : null}
                 {sortedNewsItems.map((item) => {
-                  const detail = normalizeDetail(item.content || item.summary || '');
+                  const detail = normalizeDetail(item.content || '');
                   const hasDetail = isMeaningfulDetail(detail, item.title);
                   const isSelected = selectedNewsId === item.id;
                   return (
@@ -746,6 +1173,12 @@ function NewsLlmTradeConfigPage() {
                         <tr className={styles.detailRow}>
                           <td colSpan={hasVisibleSource ? 6 : 5}>
                             <pre className={styles.inlineDetailContent}>{detail}</pre>
+                          </td>
+                        </tr>
+                      ) : isSelected ? (
+                        <tr className={styles.detailRow}>
+                          <td colSpan={hasVisibleSource ? 6 : 5}>
+                            <div className={styles.sectionHint}>当前新闻还没有抓到正文详情，请先点击“刷新新闻”重新抓取。</div>
                           </td>
                         </tr>
                       ) : null}

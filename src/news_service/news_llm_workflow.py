@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
@@ -11,13 +12,28 @@ from uuid import uuid4
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 
-from .news_llm import NEWS_LLM_MODULE, NewsLlmConfig, NewsLlmPayloadBuilder, NewsLlmPromptTemplate
+from .news_llm import (
+    NEWS_LLM_MODULE,
+    NEWS_LLM_TRADE_GROUP,
+    NewsLlmConfig,
+    NewsLlmPayloadBuilder,
+    NewsLlmPromptTemplate,
+)
 from .schemas import NewsLlmSignalEntry
 from .trade_signal_repository import NewsTradeSignalRepository
 from src.llm import LlmPromptTemplate, LlmService
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class NewsLlmWorkflowResult:
+    signals: list[NewsLlmSignalEntry]
+    message: str
+    llm_log_id: str | None
+    llm_response: Mapping[str, Any]
+    llm_text: str | None
 
 
 async def generate_news_llm_signals(
@@ -34,7 +50,7 @@ async def generate_news_llm_signals(
     redis_channel: str | None,
     max_news_items: int = 10,
     sample: str | None = None,
-) -> tuple[list[NewsLlmSignalEntry], str]:
+) -> NewsLlmWorkflowResult:
     news_items = repository.list_news(symbol=symbol, limit=max_news_items)
     payload = await builder.build_payload(
         template=prompt,
@@ -51,8 +67,7 @@ async def generate_news_llm_signals(
     )
     if not result.ok:
         raise RuntimeError(result.error or "LLM request failed")
-    response_payload = _normalize_llm_response_payload(result)
-    signals, invalid_count = _parse_llm_signals(response_payload, symbol)
+    response_payload, signals, invalid_count = parse_news_llm_signals_from_result(result, symbol)
     message = _build_signal_message(signals, invalid_count)
     await _persist_trade_signals(
         signals,
@@ -66,7 +81,48 @@ async def generate_news_llm_signals(
         prompt_id=prompt_id,
         symbol=symbol,
     )
-    return signals, message
+    return NewsLlmWorkflowResult(
+        signals=signals,
+        message=message,
+        llm_log_id=result.log_id,
+        llm_response=response_payload,
+        llm_text=result.text,
+    )
+
+
+def parse_news_llm_signals_from_result(
+    result,
+    symbol: str,
+) -> tuple[Mapping[str, Any], list[NewsLlmSignalEntry], int]:
+    response_payload = _normalize_llm_response_payload(result)
+    signals, invalid_count = _parse_llm_signals(response_payload, symbol)
+    return response_payload, signals, invalid_count
+
+
+async def persist_news_trade_signals(
+    signals: list[NewsLlmSignalEntry],
+    *,
+    prompt_id: str | None,
+    repository: NewsTradeSignalRepository | None,
+) -> None:
+    await _persist_trade_signals(signals, prompt_id=prompt_id, repository=repository)
+
+
+async def publish_news_trade_signals(
+    signals: list[NewsLlmSignalEntry],
+    *,
+    redis_manager: RedisClientManager | None,
+    channel: str | None,
+    prompt_id: str | None,
+    symbol: str | None,
+) -> None:
+    await _publish_trade_signals(
+        signals,
+        redis_manager=redis_manager,
+        channel=channel,
+        prompt_id=prompt_id,
+        symbol=symbol,
+    )
 
 
 def _build_signal_message(signals: list[NewsLlmSignalEntry], invalid_count: int) -> str:
@@ -109,6 +165,7 @@ def _normalize_llm_response_payload(result) -> Mapping[str, Any]:
 def to_news_prompt_template(template: LlmPromptTemplate) -> NewsLlmPromptTemplate:
     return NewsLlmPromptTemplate(
         id=template.id,
+        group=template.group or NEWS_LLM_TRADE_GROUP,
         name=template.name,
         template=template.template,
         updated_at=template.updated_at,
@@ -164,7 +221,12 @@ def _parse_json_snippet(text: str) -> Any | None:
     if not text:
         return None
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
+        if isinstance(parsed, str):
+            nested = _parse_json_snippet(parsed)
+            if nested is not None:
+                return nested
+        return parsed
     except json.JSONDecodeError:
         pass
     for open_char, close_char in (("{", "}"), ("[", "]")):
@@ -174,7 +236,12 @@ def _parse_json_snippet(text: str) -> Any | None:
             continue
         snippet = text[start : end + 1]
         try:
-            return json.loads(snippet)
+            parsed = json.loads(snippet)
+            if isinstance(parsed, str):
+                nested = _parse_json_snippet(parsed)
+                if nested is not None:
+                    return nested
+            return parsed
         except json.JSONDecodeError:
             continue
     return None
@@ -313,4 +380,10 @@ async def _publish_trade_signals(
             LOGGER.warning("Failed to publish news trade signal to Redis", exc_info=True)
 
 
-__all__ = ["generate_news_llm_signals"]
+__all__ = [
+    "NewsLlmWorkflowResult",
+    "generate_news_llm_signals",
+    "parse_news_llm_signals_from_result",
+    "persist_news_trade_signals",
+    "publish_news_trade_signals",
+]

@@ -444,6 +444,7 @@ class NewsLlmPromptTemplate(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     id: str
+    group: str = Field(default="trade")
     name: str
     template: str
     updated_at: str | None = Field(default=None, alias="updatedAt")

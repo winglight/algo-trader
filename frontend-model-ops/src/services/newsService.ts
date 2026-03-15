@@ -20,6 +20,11 @@ export interface NewsArticle {
 
 export interface NewsQueryFilters {
   symbol?: string;
+  source?: string;
+  page?: number;
+  pageSize?: number;
+  sortBy?: 'published_at' | 'title';
+  sortOrder?: 'asc' | 'desc';
   limit?: number;
 }
 
@@ -158,15 +163,6 @@ const mapNewsArticle = (payload: Record<string, unknown>): NewsArticle | null =>
         : null,
     publishedAt: publishedAtRaw
   };
-};
-
-const normalizeSymbols = (symbols: string[] | undefined): string[] => {
-  if (!Array.isArray(symbols)) {
-    return [];
-  }
-  return symbols
-    .map((item) => item.trim().toUpperCase())
-    .filter((item) => item.length > 0);
 };
 
 const mapNewsJob = (payload: Record<string, unknown>): NewsJobStatus | null => {
@@ -365,10 +361,15 @@ export const subscribeToNewsEvents = (
   };
 };
 
-export const fetchNews = async (filters: NewsQueryFilters): Promise<NewsQueryResult> => {
+export const fetchNews = async (filters: NewsQueryFilters = {}): Promise<NewsQueryResult> => {
   const response = await newsClient.get<{ items?: unknown; total?: unknown }>('news', {
     query: {
       symbol: filters.symbol || undefined,
+      source: filters.source || undefined,
+      page: typeof filters.page === 'number' ? Math.max(1, Math.round(filters.page)) : undefined,
+      pageSize: typeof filters.pageSize === 'number' ? Math.max(1, Math.round(filters.pageSize)) : undefined,
+      sortBy: filters.sortBy || undefined,
+      sortOrder: filters.sortOrder || undefined,
       limit: filters.limit ?? undefined
     }
   });
@@ -400,34 +401,6 @@ export const testNewsSource = async (
   payload: NewsSourceTestPayload
 ): Promise<NewsSourceTestResponse> => {
   return newsClient.post<NewsSourceTestResponse>('news/sources/test', payload);
-};
-
-export const triggerNewsSourceRefresh = async (options: {
-  symbols?: string[];
-  limit?: number;
-} = {}): Promise<void> => {
-  const response = await fetchNewsSources();
-  const sourceIds = (response.sources ?? [])
-    .filter((source) => source.enabled !== false)
-    .map((source) => source.source_id)
-    .filter((sourceId) => typeof sourceId === 'string' && sourceId.trim().length > 0);
-  if (sourceIds.length === 0) {
-    throw new Error('未配置可用新闻源，请先在 Sources 面板启用来源');
-  }
-  const symbols = normalizeSymbols(options.symbols);
-  const limit = Math.max(1, Math.min(200, options.limit ?? 20));
-  for (const sourceId of sourceIds) {
-    const payload: NewsSourceTestPayload = {
-      source_id: sourceId,
-      ingest: true,
-      limit,
-      sample_size: 1
-    };
-    if (symbols.length > 0) {
-      payload.params = { symbols };
-    }
-    await testNewsSource(payload);
-  }
 };
 
 export const scoreNewsSentiment = async (options: {
@@ -481,15 +454,6 @@ export const startNewsSentimentJob = async (options: NewsJobStartPayload = {}): 
   const mapped = mapNewsJob(response);
   if (!mapped) {
     throw new Error('AI 评估任务创建失败');
-  }
-  return mapped;
-};
-
-export const getNewsJob = async (jobId: string): Promise<NewsJobStatus> => {
-  const response = await newsClient.get<Record<string, unknown>>(`news/jobs/${jobId}`);
-  const mapped = mapNewsJob(response);
-  if (!mapped) {
-    throw new Error('任务状态读取失败');
   }
   return mapped;
 };

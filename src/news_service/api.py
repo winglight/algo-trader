@@ -17,12 +17,22 @@ from .dependencies import (
     IngestorDependency,
     LlmPromptTemplateStoreDependency,
     LlmServiceDependency,
+    NewsBusinessConfigStoreDependency,
     RepositoryDependency,
     SignalPublisherDependency,
     SourceRegistryDependency,
 )
 from .inference.router import router as inference_router
 from .news_llm_router import router as news_llm_router
+from .news_llm import NEWS_LLM_MODULE, NEWS_LLM_SENTIMENT_GROUP
+from .news_config import (
+    NewsBusinessConfig,
+    NewsBusinessConfigResponse,
+    NewsBusinessConfigStore,
+    NewsBusinessConfigUpdateRequest,
+    NewsSubscriptionConfig,
+    build_sources_from_business_config,
+)
 from .llm_logs_router import router as llm_logs_router
 from .schemas import (
     ModelMetadata,
@@ -56,7 +66,6 @@ from .sources import NewsSourceRegistry
 from src.llm import LlmPromptTemplate, LlmPromptTemplateStore, LlmService
 from src.redis_client.pubsub import PubSubChannel
 
-_NEWS_SENTIMENT_MODULE = "news_sentiment"
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NUMBER_PATTERN = re.compile(r"[-+]?\d*\.?\d+")
 _JOB_CHANNEL = "news_service.jobs"
@@ -266,9 +275,26 @@ def list_news(
 ) -> NewsQueryResponse:
     """Return recently ingested news items."""
 
-    items = repository.list_news(symbol=query.symbol, limit=query.limit)
+    sort_by = query.sort_by.strip().lower() if isinstance(query.sort_by, str) else "published_at"
+    if sort_by not in {"published_at", "title"}:
+        sort_by = "published_at"
+    sort_order = query.sort_order.strip().lower() if isinstance(query.sort_order, str) else "desc"
+    if sort_order not in {"asc", "desc"}:
+        sort_order = "desc"
+    page_size = query.page_size
+    if "page_size" not in query.model_fields_set and "pageSize" not in query.model_fields_set:
+        page_size = min(max(query.limit, 1), 200)
+    total = repository.count_news(symbol=query.symbol, source=query.source)
+    items = repository.list_news(
+        symbol=query.symbol,
+        source=query.source,
+        limit=page_size,
+        offset=(query.page - 1) * page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
     payload = [NewsItem.model_validate(item.model_dump()) for item in items]
-    return NewsQueryResponse(items=payload, total=len(payload))
+    return NewsQueryResponse(items=payload, total=total)
 
 
 @router.post("/news/sentiment/score", response_model=NewsSentimentScoreResponse)
@@ -490,6 +516,40 @@ def _to_source_settings(payload: NewsSourceConfig) -> SourceSettings:
     )
 
 
+def _to_business_config_from_sources(
+    current: NewsBusinessConfig,
+    sources: Sequence[NewsSourceConfig],
+) -> NewsBusinessConfig:
+    subscriptions: list[NewsSubscriptionConfig] = []
+    for source in sources:
+        params = source.params if isinstance(source.params, Mapping) else {}
+        raw_symbols = params.get("symbols")
+        symbol = ""
+        if isinstance(raw_symbols, Sequence) and not isinstance(raw_symbols, (str, bytes, bytearray)):
+            for item in raw_symbols:
+                token = str(item).strip().upper()
+                if token:
+                    symbol = token
+                    break
+        if not symbol:
+            symbol = str(source.name or source.source_id).strip().upper()
+        schedule = source.schedule if isinstance(source.schedule, Mapping) else {}
+        subscriptions.append(
+            NewsSubscriptionConfig(
+                symbol=symbol,
+                enabled=source.enabled,
+                interval_minutes=max(1, int(round(source.interval_seconds / 60))),
+                cron=str(schedule.get("cron") or "").strip() or None,
+            )
+        )
+    return NewsBusinessConfig(
+        subscriptions=subscriptions,
+        active_prompt_id=current.active_prompt_id,
+        market_data=current.market_data,
+        position_data=current.position_data,
+    )
+
+
 @router.get("/news/overview", response_model=NewsOverviewResponse)
 def get_overview(
     repository=RepositoryDependency,
@@ -594,6 +654,24 @@ def get_overview(
     )
 
 
+@router.get("/news/config", response_model=NewsBusinessConfigResponse)
+def get_news_config(
+    store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
+) -> NewsBusinessConfigResponse:
+    return NewsBusinessConfigResponse(config=store.get_config(), updated_at=store.updated_at)
+
+
+@router.put("/news/config", response_model=NewsBusinessConfigResponse)
+def update_news_config(
+    request: NewsBusinessConfigUpdateRequest,
+    store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
+    source_registry: NewsSourceRegistry = SourceRegistryDependency,
+) -> NewsBusinessConfigResponse:
+    saved = store.save_config(request.config)
+    source_registry.update_sources(build_sources_from_business_config(saved.config))
+    return saved
+
+
 @router.get("/news/sources", response_model=NewsSourcesResponse)
 def list_sources(source_registry: NewsSourceRegistry = SourceRegistryDependency) -> NewsSourcesResponse:
     sources = [_to_source_config(source) for source in source_registry.list_sources()]
@@ -604,9 +682,11 @@ def list_sources(source_registry: NewsSourceRegistry = SourceRegistryDependency)
 def update_sources(
     request: NewsSourcesUpdateRequest,
     source_registry: NewsSourceRegistry = SourceRegistryDependency,
+    store: NewsBusinessConfigStore = NewsBusinessConfigStoreDependency,
 ) -> NewsSourcesResponse:
-    settings = tuple(_to_source_settings(source) for source in request.sources)
-    updated = source_registry.update_sources(settings)
+    config = _to_business_config_from_sources(store.get_config(), request.sources)
+    saved = store.save_config(config)
+    updated = source_registry.update_sources(build_sources_from_business_config(saved.config))
     return NewsSourcesResponse(sources=[_to_source_config(source) for source in updated])
 
 
@@ -721,7 +801,7 @@ async def _score_news_items(
 ) -> int:
     if not news_items:
         return 0
-    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
+    if llm_template_store.find_template(NEWS_LLM_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
         return 0
     updates = await _build_sentiment_updates(
         news_items=list(news_items),
@@ -742,7 +822,7 @@ async def _build_sentiment_updates(
 ) -> list[dict[str, Any]]:
     if not news_items:
         return []
-    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
+    if llm_template_store.find_template(NEWS_LLM_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is None:
         return []
     grouped: dict[str, list[NewsItem]] = {}
     for item in news_items:
@@ -766,7 +846,7 @@ async def _build_sentiment_updates(
             payload_items.append(payload)
         try:
             result = await llm_service.run(
-                module=_NEWS_SENTIMENT_MODULE,
+                module=NEWS_LLM_MODULE,
                 template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
                 variables={"symbol": symbol, "items": payload_items},
             )
@@ -820,14 +900,15 @@ def _extract_batch_sentiment(json_payload: Any, text: str | None) -> list[dict[s
 
 
 def _ensure_default_sentiment_template(llm_template_store: LlmPromptTemplateStore) -> None:
-    if llm_template_store.find_template(_NEWS_SENTIMENT_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is not None:
+    if llm_template_store.find_template(NEWS_LLM_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is not None:
         return
     now = datetime.now().astimezone().isoformat()
     llm_template_store._templates = [
         *llm_template_store.list_templates(),
         LlmPromptTemplate(
             id=_NEWS_SENTIMENT_TEMPLATE_ID,
-            module=_NEWS_SENTIMENT_MODULE,
+            module=NEWS_LLM_MODULE,
+            group=NEWS_LLM_SENTIMENT_GROUP,
             name="News Sentiment Default",
             template=(
                 "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
@@ -896,44 +977,89 @@ async def _run_refresh_job(
     redis_manager: Any | None,
     audit_reporter: Any | None,
 ) -> None:
-    sources = [source for source in source_registry.list_sources() if source.enabled]
-    total = max(len(sources), 1)
-    _JOB_STORE.update(job_id, total=total, processed=0, progress=0.0, message="开始刷新新闻源")
-    job = _JOB_STORE.get(job_id)
-    if job is not None:
-        await _publish_job_event(redis_manager, job)
-    processed = 0
-    for source in sources:
-        await source_registry.test_source(
-            source_id=source.source_id,
-            overrides={"symbols": [symbol]} if symbol else None,
-            limit=limit,
-            ingest=True,
-            sample_size=1,
-            audit_reporter=audit_reporter,
-        )
-        processed += 1
-        updated = _JOB_STORE.update(
+    try:
+        sources = [source for source in source_registry.list_sources() if source.enabled]
+        if symbol:
+            requested = symbol.strip().upper()
+            sources = [
+                source
+                for source in sources
+                if requested in {
+                    str(item).strip().upper()
+                    for item in (
+                        source.params.get("symbols")
+                        if isinstance(source.params.get("symbols"), Sequence)
+                        else []
+                    )
+                }
+                or requested == str(source.name or source.source_id).strip().upper()
+            ]
+        if not sources:
+            failed = _JOB_STORE.update(
+                job_id,
+                status="failed",
+                processed=0,
+                total=0,
+                progress=1.0,
+                message="未找到有效的新闻订阅配置，请先保存 news 配置。",
+            )
+            if failed is not None:
+                await _publish_job_event(redis_manager, failed)
+            return
+        total = max(len(sources), 1)
+        _JOB_STORE.update(job_id, total=total, processed=0, progress=0.0, message="开始刷新新闻源")
+        job = _JOB_STORE.get(job_id)
+        if job is not None:
+            await _publish_job_event(redis_manager, job)
+        processed = 0
+        for source in sources:
+            source_limit = limit
+            if isinstance(source.params, Mapping):
+                raw_limit = source.params.get("limit_per_symbol") or source.params.get("limitPerSymbol")
+                try:
+                    source_limit = max(1, min(int(raw_limit), 200))
+                except (TypeError, ValueError):
+                    source_limit = limit
+            await source_registry.test_source(
+                source_id=source.source_id,
+                overrides={"symbols": [symbol]} if symbol else None,
+                limit=source_limit,
+                ingest=True,
+                sample_size=1,
+                audit_reporter=audit_reporter,
+            )
+            processed += 1
+            updated = _JOB_STORE.update(
+                job_id,
+                processed=processed,
+                total=total,
+                progress=processed / total if total else 1.0,
+                message=f"已刷新来源 {source.source_id}",
+            )
+            if updated is not None:
+                await _publish_job_event(redis_manager, updated)
+        latest_count = len(repository.list_news(symbol=symbol, limit=max(limit * max(len(sources), 1), limit)))
+        completed = _JOB_STORE.update(
             job_id,
-            processed=processed,
+            status="completed",
+            processed=total,
             total=total,
-            progress=processed / total if total else 1.0,
-            message=f"已刷新来源 {source.source_id}",
+            progress=1.0,
+            message="刷新完成",
+            result={"news_count": latest_count},
         )
-        if updated is not None:
-            await _publish_job_event(redis_manager, updated)
-    latest_count = len(repository.list_news(symbol=symbol, limit=limit))
-    completed = _JOB_STORE.update(
-        job_id,
-        status="completed",
-        processed=total,
-        total=total,
-        progress=1.0,
-        message="刷新完成",
-        result={"news_count": latest_count},
-    )
-    if completed is not None:
-        await _publish_job_event(redis_manager, completed)
+        if completed is not None:
+            await _publish_job_event(redis_manager, completed)
+    except Exception as exc:
+        failed = _JOB_STORE.update(
+            job_id,
+            status="failed",
+            progress=1.0,
+            message=str(exc) or "刷新失败",
+        )
+        if failed is not None:
+            await _publish_job_event(redis_manager, failed)
+        raise
 
 
 async def _run_sentiment_job(

@@ -3,6 +3,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 20px;
+  min-width: 0;
 }
 
 .titleRow {
@@ -71,4 +72,27 @@
 .headerMeta {
   font-size: 0.85rem;
   color: var(--color-text-tertiary);
+}
+
+@media (max-width: 900px) {
+  .header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .actions {
+    width: 100%;
+  }
+
+  .primary,
+  .outline {
+    flex: 1 1 160px;
+  }
+}
+
+@media (max-width: 640px) {
+  .primary,
+  .outline {
+    width: 100%;
+  }
 }

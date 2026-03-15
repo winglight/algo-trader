@@ -21,6 +21,12 @@ from .config import NewsServiceSettings, load_settings
 from .inference.cache import PredictionCache
 from .inference.predictor import SentimentPredictor
 from .market_data import MarketDataClient
+from .news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
+from .news_config import (
+    NewsBusinessConfigStore,
+    build_sources_from_business_config,
+    resolve_news_business_config_path,
+)
 from src.llm import (
     LlmLogStore,
     LlmPromptTemplate,
@@ -32,12 +38,17 @@ from src.llm import (
     resolve_llm_prompt_templates_path,
     resolve_llm_provider_config_path,
 )
-from .news_llm import NEWS_LLM_MODULE, NewsLlmConfigStore, NewsLlmPayloadBuilder
+from .news_llm import (
+    NEWS_LLM_MODULE,
+    NEWS_LLM_SENTIMENT_GROUP,
+    NEWS_LLM_TRADE_GROUP,
+    NewsLlmConfigStore,
+    NewsLlmPayloadBuilder,
+)
 from .schemas import ModelMetadata, NewsItem
 from .sources import NewsSourceRegistry
 from .trade_signal_repository import NewsTradeSignalRepository
 
-_NEWS_SENTIMENT_MODULE = "news_sentiment"
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
 LOGGER = logging.getLogger(__name__)
@@ -99,7 +110,16 @@ class InMemoryNewsRepository:
         self._prune_stale_news()
         self._persist_news()
 
-    def list_news(self, *, symbol: Optional[str], limit: int) -> Sequence[NewsItem]:
+    def list_news(
+        self,
+        *,
+        symbol: Optional[str],
+        limit: int,
+        source: Optional[str] = None,
+        offset: int = 0,
+        sort_by: str = "published_at",
+        sort_order: str = "desc",
+    ) -> Sequence[NewsItem]:
         self._prune_stale_news()
         if symbol:
             requested = symbol.strip().upper()
@@ -107,11 +127,29 @@ class InMemoryNewsRepository:
                 item
                 for item in self._news
                 if any(_symbol_matches(requested, candidate) for candidate in item.symbols)
+                and _news_item_text_matches_symbol(item, requested)
             ]
         else:
             filtered = list(self._news)
-        filtered.sort(key=lambda item: item.published_at, reverse=True)
-        return filtered[:limit]
+        if source:
+            requested_source = source.strip().lower()
+            filtered = [
+                item for item in filtered if requested_source in str(item.source or "").strip().lower()
+            ]
+        reverse = str(sort_order or "desc").strip().lower() != "asc"
+        normalized_sort_by = str(sort_by or "published_at").strip().lower()
+        if normalized_sort_by == "title":
+            filtered.sort(key=lambda item: (item.title or "").strip().lower(), reverse=reverse)
+        else:
+            filtered.sort(key=lambda item: item.published_at, reverse=reverse)
+        filtered = _dedupe_news_items(filtered)
+        start = max(0, int(offset))
+        end = start + max(1, int(limit))
+        return filtered[start:end]
+
+    def count_news(self, *, symbol: Optional[str], source: Optional[str] = None) -> int:
+        self._prune_stale_news()
+        return len(self.list_news(symbol=symbol, source=source, limit=max(len(self._news), 1), offset=0))
 
     def iter_news(self) -> Sequence[NewsItem]:
         """Return all stored news items in insertion order."""
@@ -242,6 +280,7 @@ class _Container:
     llm_log_store: LlmLogStore
     llm_service: LlmService
     source_registry: NewsSourceRegistry
+    news_config_store: NewsBusinessConfigStore
 
 
 _SYMBOL_ROOT_PATTERN = re.compile(r"^[A-Z]+")
@@ -276,6 +315,68 @@ def _symbol_root(value: str) -> str:
     return match.group(0)
 
 
+def _news_item_text_matches_symbol(item: NewsItem, requested: str) -> bool:
+    requested_root = _symbol_root(requested)
+    if requested_root in _FUTURES_SYMBOL_ALIASES:
+        candidate_tokens = _FUTURES_SYMBOL_ALIASES[requested_root]
+    else:
+        candidate_tokens = {requested.strip().upper(), requested_root}
+        if requested_root.startswith("M"):
+            candidate_tokens.add(requested_root[1:])
+        else:
+            candidate_tokens.add(f"M{requested_root}")
+    haystack = " ".join(
+        str(part or "").upper()
+        for part in (item.title, item.summary, item.content)
+    )
+    if not haystack.strip():
+        return True
+    for token in candidate_tokens:
+        normalized = str(token).strip().upper()
+        if not normalized:
+            continue
+        pattern = re.compile(rf"(?<![A-Z0-9]){re.escape(normalized)}(?![A-Z0-9])")
+        if pattern.search(haystack):
+            return True
+    return False
+
+
+_FUTURES_SYMBOL_ALIASES: dict[str, set[str]] = {
+    "NQ": {
+        "NQ",
+        "MNQ",
+        "NASDAQ",
+        "NASDAQ 100",
+        "NASDAQ-100",
+        "NASDAQ100",
+        "E-MINI NASDAQ",
+        "E MINI NASDAQ",
+        "NASDAQ FUTURES",
+        "QQQ",
+        "INVESCO QQQ",
+    },
+    "ES": {
+        "ES",
+        "MES",
+        "S&P 500",
+        "SP 500",
+        "S&P500",
+        "SP500",
+        "E-MINI S&P",
+        "E MINI S&P",
+        "S&P FUTURES",
+        "SP FUTURES",
+    },
+    "RTY": {
+        "RTY",
+        "M2K",
+        "RUSSELL 2000",
+        "RUSSELL2000",
+        "RUT",
+    },
+}
+
+
 def _news_item_fingerprint(item: NewsItem) -> str:
     symbols = ",".join(sorted(sym.strip().upper() for sym in item.symbols if sym.strip()))
     source = str(item.source or "").strip().lower()
@@ -284,19 +385,43 @@ def _news_item_fingerprint(item: NewsItem) -> str:
     return f"{source}|{title}|{published_at}|{symbols}"
 
 
+def _dedupe_news_items(items: Sequence[NewsItem]) -> list[NewsItem]:
+    deduped: list[NewsItem] = []
+    seen: dict[str, int] = {}
+    for item in items:
+        symbols = ",".join(sorted(sym.strip().upper() for sym in item.symbols if sym.strip()))
+        title = item.title.strip().lower()
+        published_at = item.published_at.astimezone(UTC).isoformat()
+        fingerprint = f"{title}|{published_at}|{symbols}"
+        existing_index = seen.get(fingerprint)
+        if existing_index is None:
+            seen[fingerprint] = len(deduped)
+            deduped.append(item)
+            continue
+        existing = deduped[existing_index]
+        existing_has_content = bool(str(existing.content or "").strip())
+        candidate_has_content = bool(str(item.content or "").strip())
+        if candidate_has_content and not existing_has_content:
+            deduped[existing_index] = item
+    return deduped
+
+
 @lru_cache()
 def _create_container() -> _Container:
     settings = load_settings()
     backend = InMemorySignalBackend()
     cache_path = Path(settings.ingestion.cache_path)
     cache_path.mkdir(parents=True, exist_ok=True)
+    news_config_store = NewsBusinessConfigStore(resolve_news_business_config_path())
+    business_config = news_config_store.get_config()
+    source_settings = build_sources_from_business_config(business_config) or settings.ingestion.sources
     repository = InMemoryNewsRepository(
         settings.default_model_version,
         storage_path=cache_path / "news_items.json",
         retention_days=settings.ingestion.retention_days,
     )
     ingestor = NewsIngestor(repository, settings.ingestion)
-    source_registry = NewsSourceRegistry(ingestor, settings.ingestion.sources)
+    source_registry = NewsSourceRegistry(ingestor, source_settings)
     model_root = Path(settings.model_registry_path)
     model_root.mkdir(parents=True, exist_ok=True)
 
@@ -316,6 +441,7 @@ def _create_container() -> _Container:
         LlmPromptTemplate(
             id=entry.id,
             module=NEWS_LLM_MODULE,
+            group=getattr(entry, "group", NEWS_LLM_TRADE_GROUP),
             name=entry.name,
             template=entry.template,
             description=None,
@@ -330,12 +456,13 @@ def _create_container() -> _Container:
             LlmPromptTemplate(
                 id=_NEWS_TRADE_TEMPLATE_ID,
                 module=NEWS_LLM_MODULE,
+                group=NEWS_LLM_TRADE_GROUP,
                 name="News LLM Trade Default",
                 template=(
                     "你是新闻交易分析引擎。请基于附件生成交易信号："
                     "news.csv（title,published_at,symbol,content）、"
                     "market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、"
-                    "positions.json（symbol,position,avg_cost,market_price）。"
+                    "positions.csv（symbol,local_symbol,position,avg_cost）。"
                     "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
                     "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
                 ),
@@ -346,7 +473,8 @@ def _create_container() -> _Container:
             ),
             LlmPromptTemplate(
                 id=_NEWS_SENTIMENT_TEMPLATE_ID,
-                module=_NEWS_SENTIMENT_MODULE,
+                module=NEWS_LLM_MODULE,
+                group=NEWS_LLM_SENTIMENT_GROUP,
                 name="News Sentiment Default",
                 template=(
                     "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
@@ -367,6 +495,7 @@ def _create_container() -> _Container:
             settings.market_data.url,
             timeout_seconds=settings.market_data.timeout_seconds,
         )
+    source_registry.set_market_data_client(market_data_client)
     llm_payload_builder = NewsLlmPayloadBuilder(market_data_client)
     llm_provider_config_store = LlmProviderConfigStore(resolve_llm_provider_config_path())
     llm_prompt_template_store = LlmPromptTemplateStore(
@@ -403,6 +532,7 @@ def _create_container() -> _Container:
         llm_log_store=llm_log_store,
         llm_service=llm_service,
         source_registry=source_registry,
+        news_config_store=news_config_store,
     )
 
 
@@ -495,8 +625,16 @@ def get_source_registry() -> NewsSourceRegistry:
     return _create_container().source_registry
 
 
+def get_news_business_config_store() -> NewsBusinessConfigStore:
+    return _create_container().news_config_store
+
+
 def get_trade_signal_repository(request: Request) -> NewsTradeSignalRepository | None:
     return getattr(request.app.state, "trade_signal_repository", None)
+
+
+def get_news_llm_run_store() -> NewsLlmRunStore:
+    return NewsLlmRunStore(resolve_news_llm_runs_path())
 
 
 SettingsDependency = Depends(get_settings)
@@ -513,7 +651,9 @@ LlmPromptTemplateStoreDependency = Depends(get_llm_prompt_template_store)
 LlmLogStoreDependency = Depends(get_llm_log_store)
 LlmServiceDependency = Depends(get_llm_service)
 SourceRegistryDependency = Depends(get_source_registry)
+NewsBusinessConfigStoreDependency = Depends(get_news_business_config_store)
 TradeSignalRepositoryDependency = Depends(get_trade_signal_repository)
+NewsLlmRunStoreDependency = Depends(get_news_llm_run_store)
 
 
 __all__ = [
@@ -534,6 +674,7 @@ __all__ = [
     "get_llm_log_store",
     "get_llm_service",
     "get_source_registry",
+    "get_news_business_config_store",
     "get_trade_signal_repository",
     "reset_container_for_tests",
     "SettingsDependency",
@@ -550,6 +691,7 @@ __all__ = [
     "LlmLogStoreDependency",
     "LlmServiceDependency",
     "SourceRegistryDependency",
+    "NewsBusinessConfigStoreDependency",
     "TradeSignalRepositoryDependency",
     "InMemoryNewsRepository",
 ]

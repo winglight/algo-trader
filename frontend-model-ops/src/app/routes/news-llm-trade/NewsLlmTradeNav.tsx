@@ -4,6 +4,7 @@ import styles from './NewsLlmTrade.module.css';
 
 const navItems = [
   { label: '配置与测试', to: '/news-llm-trade/config' },
+  { label: '新闻', to: '/news-llm-trade/news' },
   { label: '运行管理', to: '/news-llm-trade/logs' }
 ];
 

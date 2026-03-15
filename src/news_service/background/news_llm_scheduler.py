@@ -12,11 +12,13 @@ from ..dependencies import (
     get_llm_provider_config_store,
     get_llm_prompt_template_store,
     get_llm_service,
-    get_news_llm_config_store,
+    get_news_business_config_store,
     get_news_llm_payload_builder,
     get_repository,
 )
-from ..news_llm import NEWS_LLM_MODULE
+from ..news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
+from ..news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
+from ..news_config import NewsBusinessConfig
 from src.llm import LlmPromptTemplate
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
 from ..trade_signal_repository import NewsTradeSignalRepository
@@ -40,6 +42,7 @@ class NewsLlmScheduler:
         self._redis_manager = redis_manager
         self._trade_signal_repository = trade_signal_repository
         self._trade_signal_channel = trade_signal_channel
+        self._run_store = NewsLlmRunStore(resolve_news_llm_runs_path())
         self._stop_event = asyncio.Event()
         self._manager_task: asyncio.Task[None] | None = None
         self._symbol_tasks: dict[str, asyncio.Task[None]] = {}
@@ -87,7 +90,7 @@ class NewsLlmScheduler:
             self._symbol_tasks.pop(symbol, None)
 
     async def _run_symbol(self, symbol: str) -> None:
-        config_store = get_news_llm_config_store()
+        config_store = get_news_business_config_store()
         builder = get_news_llm_payload_builder()
         repository = get_repository()
         llm_service = get_llm_service()
@@ -103,7 +106,7 @@ class NewsLlmScheduler:
 
             if not llm_config_store.get_config().url:
                 LOGGER.warning("LLM URL is not configured; skipping news LLM run for %s", symbol)
-                await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
+                await _sleep_with_stop(self._stop_event, symbol_config.interval_minutes * 60)
                 continue
 
             prompt_id = config.active_prompt_id
@@ -119,6 +122,7 @@ class NewsLlmScheduler:
                             LlmPromptTemplate(
                                 id=entry.id,
                                 module=NEWS_LLM_MODULE,
+                                group=getattr(entry, "group", NEWS_LLM_TRADE_GROUP),
                                 name=entry.name,
                                 template=entry.template,
                                 description=None,
@@ -137,11 +141,11 @@ class NewsLlmScheduler:
                         prompt = to_news_prompt_template(prompt_template)
             if prompt is None:
                 LOGGER.warning("Prompt template is not configured; skipping news LLM run for %s", symbol)
-                await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
+                await _sleep_with_stop(self._stop_event, symbol_config.interval_minutes * 60)
                 continue
 
             try:
-                signals, message = await generate_news_llm_signals(
+                workflow = await generate_news_llm_signals(
                     config=config,
                     prompt=prompt,
                     prompt_id=prompt_id,
@@ -154,29 +158,44 @@ class NewsLlmScheduler:
                     redis_channel=self._trade_signal_channel,
                     max_news_items=10,
                 )
-                if signals:
+                self._run_store.save_run(
+                    {
+                        "run_id": f"scheduler-{symbol.lower()}-{asyncio.get_running_loop().time()}",
+                        "trigger": "scheduler",
+                        "status": "success",
+                        "symbol": symbol,
+                        "prompt_id": prompt_id,
+                        "llm_log_id": workflow.llm_log_id,
+                        "request_payload": {"symbol": symbol, "max_news_items": 10},
+                        "response_payload": workflow.llm_response,
+                        "signals": [signal.model_dump(mode="json", by_alias=True) for signal in workflow.signals],
+                        "signal_ids": [signal.signal_id for signal in workflow.signals],
+                        "message": workflow.message,
+                    }
+                )
+                if workflow.signals:
                     LOGGER.info(
                         "Generated %s news LLM signals for %s: %s",
-                        len(signals),
+                        len(workflow.signals),
                         symbol,
-                        message,
+                        workflow.message,
                     )
                 else:
-                    LOGGER.debug("No news LLM signals generated for %s: %s", symbol, message)
+                    LOGGER.debug("No news LLM signals generated for %s: %s", symbol, workflow.message)
             except Exception:
                 LOGGER.exception("Failed to run news LLM workflow for %s", symbol)
 
-            await _sleep_with_stop(self._stop_event, symbol_config.interval_seconds)
+            await _sleep_with_stop(self._stop_event, symbol_config.interval_minutes * 60)
 
 
 def _get_enabled_symbols() -> list[str]:
-    config_store = get_news_llm_config_store()
+    config_store = get_news_business_config_store()
     config = config_store.get_config()
-    return [entry.symbol.upper() for entry in config.symbols if entry.enabled and entry.symbol]
+    return [entry.symbol.upper() for entry in config.subscriptions if entry.enabled and entry.symbol]
 
 
-def _find_symbol_config(config, symbol: str):
-    for entry in config.symbols:
+def _find_symbol_config(config: NewsBusinessConfig, symbol: str):
+    for entry in config.subscriptions:
         if entry.symbol and entry.symbol.upper() == symbol:
             return entry
     return None

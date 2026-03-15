@@ -31,6 +31,7 @@ class LlmProviderConfigUpdateRequest(BaseModel):
 class LlmPromptTemplateRequest(BaseModel):
     id: str
     module: str
+    group: str = Field(default="default")
     name: str
     template: str
     description: str | None = None
@@ -165,6 +166,7 @@ async def list_llm_logs(
     day: str | None = Query(default=None),
     module: str | None = Query(default=None),
     template_id: str | None = Query(default=None),
+    group: str | None = Query(default=None),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
@@ -173,6 +175,7 @@ async def list_llm_logs(
             limit=limit,
             day=day,
             module=module,
+            group=group,
             template_id=template_id,
         )
     except StrategyServiceUnavailable as exc:
@@ -188,6 +191,8 @@ async def list_llm_logs(
             query += f"&day={day}"
         if module:
             query += f"&module={module}"
+        if group:
+            query += f"&group={group}"
         if template_id:
             query += f"&template_id={template_id}"
         payload = await _watchlist_fallback_request(

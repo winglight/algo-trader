@@ -166,14 +166,65 @@ class MarketDataClient:
                 )
         if not items:
             return {}
-        selected_items = items[-bars_needed:]
+        payload_timeframe = str(payload.get("timeframe") or "").strip().lower()
+        normalized_timeframe = str(timeframe or "").strip().lower()
+        normalized_items = (
+            _aggregate_bars(items, timeframe_seconds=timeframe_seconds)
+            if payload_timeframe and payload_timeframe != normalized_timeframe
+            else items
+        )
+        selected_items = normalized_items[-bars_needed:]
         return {
             "symbol": payload.get("symbol") or symbol,
-            "timeframe": payload.get("timeframe") or timeframe,
+            "timeframe": timeframe,
             "start": selected_items[0].get("timestamp") if selected_items else payload.get("start"),
             "end": selected_items[-1].get("timestamp") if selected_items else payload.get("end"),
             "bars": selected_items,
         }
+
+    async def fetch_news_providers(self) -> list[dict[str, Any]]:
+        base_url = await self._resolve_base_url()
+        if not base_url:
+            raise MarketDataClientUnavailable("Market data service URL is not configured")
+        async with httpx.AsyncClient(base_url=base_url, timeout=self._timeout) as client:
+            response = await client.get("/market/news/providers")
+        if response.status_code >= 400:
+            raise MarketDataClientError(
+                f"Market data service error: {response.status_code} {response.text}"
+            )
+        payload = response.json()
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if not isinstance(items, list):
+            return []
+        return [dict(item) for item in items if isinstance(item, Mapping)]
+
+    async def fetch_ib_news(
+        self,
+        symbol: str,
+        *,
+        providers: list[str] | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        base_url = await self._resolve_base_url()
+        if not base_url:
+            raise MarketDataClientUnavailable("Market data service URL is not configured")
+        params = {
+            "symbol": symbol,
+            "limit": str(max(1, min(int(limit), 100))),
+        }
+        provider_tokens = [str(item).strip().upper() for item in (providers or []) if str(item).strip()]
+        if provider_tokens:
+            params["providers"] = ",".join(provider_tokens)
+        async with httpx.AsyncClient(base_url=base_url, timeout=max(self._timeout, 120.0)) as client:
+            response = await client.get("/market/news/historical", params=params)
+        if response.status_code >= 400:
+            raise MarketDataClientError(
+                f"Market data service error: {response.status_code} {response.text}"
+            )
+        payload = response.json()
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return {}
 
 
 def _derive_price_from_ticker(
@@ -212,10 +263,70 @@ def _coerce_datetime(value: object) -> datetime | None:
         return value
     if isinstance(value, str) and value:
         try:
-            return datetime.fromisoformat(value)
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             return None
     return None
+
+
+def _aggregate_bars(items: list[dict[str, Any]], *, timeframe_seconds: int) -> list[dict[str, Any]]:
+    if timeframe_seconds <= 60:
+        return items
+    buckets: dict[int, dict[str, Any]] = {}
+    ordered_keys: list[int] = []
+    for entry in items:
+        timestamp = _coerce_datetime(entry.get("timestamp"))
+        if timestamp is None:
+            continue
+        bucket = int(timestamp.timestamp()) // timeframe_seconds * timeframe_seconds
+        current = buckets.get(bucket)
+        if current is None:
+            current = {
+                "timestamp": datetime.fromtimestamp(bucket, tz=UTC).isoformat().replace("+00:00", "Z"),
+                "open": entry.get("open"),
+                "high": entry.get("high"),
+                "low": entry.get("low"),
+                "close": entry.get("close"),
+                "volume": entry.get("volume"),
+            }
+            buckets[bucket] = current
+            ordered_keys.append(bucket)
+            continue
+        current["high"] = _merge_high(current.get("high"), entry.get("high"))
+        current["low"] = _merge_low(current.get("low"), entry.get("low"))
+        current["close"] = entry.get("close")
+        current["volume"] = _merge_volume(current.get("volume"), entry.get("volume"))
+    return [buckets[key] for key in sorted(ordered_keys)]
+
+
+def _merge_high(left: Any, right: Any) -> float | None:
+    left_value = _coerce_float(left)
+    right_value = _coerce_float(right)
+    if left_value is None:
+        return right_value
+    if right_value is None:
+        return left_value
+    return max(left_value, right_value)
+
+
+def _merge_low(left: Any, right: Any) -> float | None:
+    left_value = _coerce_float(left)
+    right_value = _coerce_float(right)
+    if left_value is None:
+        return right_value
+    if right_value is None:
+        return left_value
+    return min(left_value, right_value)
+
+
+def _merge_volume(left: Any, right: Any) -> float | None:
+    left_value = _coerce_float(left)
+    right_value = _coerce_float(right)
+    if left_value is None:
+        return right_value
+    if right_value is None:
+        return left_value
+    return left_value + right_value
 
 
 def _to_utc_z(value: datetime) -> str:

@@ -9,6 +9,7 @@ from typing import Any, Mapping, Sequence
 
 from src.news_service.background.ingestor import NewsIngestor, RawNewsRecord
 from src.news_service.config import SourceSettings
+from src.news_service.market_data import MarketDataClient
 
 from .base import NewsSource, SourceExecutionError, utc_now
 from .crawler_source import CrawlerNewsSource
@@ -42,9 +43,11 @@ class NewsSourceRegistry:
         sources: Sequence[SourceSettings],
         *,
         fetch_log_store: NewsFetchLogStore | None = None,
+        market_data_client: MarketDataClient | None = None,
     ) -> None:
         self._ingestor = ingestor
         self._fetch_logs = fetch_log_store or NewsFetchLogStore(resolve_news_fetch_log_path())
+        self._market_data_client = market_data_client
         self._source_settings: dict[str, SourceSettings] = {}
         self._source_instances: dict[str, NewsSource] = {}
         self.update_sources(sources)
@@ -71,10 +74,21 @@ class NewsSourceRegistry:
         normalized = _normalize_sources(sources)
         self._source_settings = {source.source_id: source for source in normalized}
         self._source_instances = {
-            source.source_id: _build_source(source) for source in normalized
+            source.source_id: _build_source(
+                source,
+                market_data_client=self._market_data_client,
+            )
+            for source in normalized
         }
         self._ingestor.set_sources(normalized)
         return self.list_sources()
+
+    def set_market_data_client(
+        self,
+        market_data_client: MarketDataClient | None,
+    ) -> tuple[SourceSettings, ...]:
+        self._market_data_client = market_data_client
+        return self.update_sources(tuple(self._source_settings.values()))
 
     async def test_source(
         self,
@@ -140,6 +154,53 @@ class NewsSourceRegistry:
                 runtime_status=runtime,
                 error_class=exc.error_class,
                 error_message=exc.message,
+            )
+        except Exception as exc:
+            error_class = exc.__class__.__name__
+            error_message = str(exc) or error_class
+            latency_ms = round((perf_counter() - started_perf) * 1000.0, 3)
+            runtime = self._ingestor.report_source_runtime(
+                source_id,
+                run_at=started,
+                success=False,
+                fetched_count=0,
+                ingested_count=0,
+                latency_ms=latency_ms,
+                error_class=error_class,
+                error_message=error_message,
+            )
+            self._log_summary(
+                request_id=request_id,
+                source=source.settings,
+                status="error",
+                fetched_count=0,
+                latency_ms=latency_ms,
+                error_class=error_class,
+                error_message=error_message,
+                diagnostics={},
+            )
+            self._emit_audit_event(
+                audit_reporter,
+                source=source.settings,
+                status="error",
+                latency_ms=latency_ms,
+                fetched_count=0,
+                error_class=error_class,
+            )
+            return SourceTestExecution(
+                source_id=source_id,
+                source_type=source.settings.type,
+                status="error",
+                message=error_message,
+                fetched_count=0,
+                ingested_count=0,
+                latency_ms=latency_ms,
+                sample_records=(),
+                ingested_records=(),
+                diagnostics={},
+                runtime_status=runtime,
+                error_class=error_class,
+                error_message=error_message,
             )
 
         latency_ms = round((perf_counter() - started_perf) * 1000.0, 3)
@@ -318,10 +379,14 @@ def _normalize_sources(sources: Sequence[SourceSettings]) -> tuple[SourceSetting
     return tuple(normalized)
 
 
-def _build_source(source: SourceSettings) -> NewsSource:
+def _build_source(
+    source: SourceSettings,
+    *,
+    market_data_client: MarketDataClient | None = None,
+) -> NewsSource:
     source_type = (source.type or "").strip().lower()
     if source_type == "ib":
-        return IbNewsSource(source)
+        return IbNewsSource(source, market_data_client=market_data_client)
     if source_type in {"web_crawler", "crawler"}:
         return CrawlerNewsSource(source)
     raise ValueError(f"Unsupported source type: {source_type or '<empty>'}")
