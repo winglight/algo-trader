@@ -8,7 +8,7 @@ import json
 import httpx
 from io import StringIO
 from datetime import UTC, datetime
-from typing import Mapping
+from typing import Any, Mapping
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -41,7 +41,7 @@ from .news_llm import (
     NewsLlmRuntimeSnapshot,
 )
 from .news_llm_runs import NewsLlmRunStore
-from .news_config import NewsBusinessConfigStore, next_cron_time
+from .news_config import NewsBusinessConfigStore, next_non_weekend_cron_time
 from .news_llm_workflow import (
     generate_news_llm_signals,
     parse_news_llm_signals_from_result,
@@ -183,6 +183,7 @@ async def generate_signals(
         response_payload=workflow.llm_response,
         signals=workflow.signals,
         message=workflow.message,
+        strategy_dispatch_payloads=workflow.strategy_dispatch_payloads,
     )
     return NewsLlmSignalResponse(
         ok=bool(workflow.signals),
@@ -290,13 +291,15 @@ async def test_prompt(
             prompt_id=prompt.id,
             repository=trade_signal_repository,
         )
-        await publish_news_trade_signals(
+        strategy_dispatch_payloads = await publish_news_trade_signals(
             signals,
             redis_manager=redis_manager,
             channel=channel,
             prompt_id=prompt.id,
             symbol=symbol,
         )
+    else:
+        strategy_dispatch_payloads = []
     _record_trade_run(
         run_store,
         trigger="manual_test",
@@ -312,6 +315,7 @@ async def test_prompt(
         signals=signals,
         message="LLM test executed successfully." if result.ok else (result.error or "LLM test failed."),
         invalid_count=invalid_count,
+        strategy_dispatch_payloads=strategy_dispatch_payloads,
     )
     response_text = _stringify_payload(response_payload)
     snippet = response_text[:2000] if response_text else None
@@ -436,7 +440,9 @@ async def list_runs(
         if not subscription.enabled:
             continue
         try:
-            next_runs[subscription.symbol.upper()] = next_cron_time(subscription.cron or "", now).isoformat()
+            next_runs[subscription.symbol.upper()] = next_non_weekend_cron_time(
+                subscription.cron or "", now
+            ).isoformat()
         except Exception:
             continue
     return NewsLlmRunsResponse(
@@ -486,13 +492,15 @@ async def retry_run_llm(
     channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
     if result.ok and signals:
         await persist_news_trade_signals(signals, prompt_id=prompt.id, repository=trade_signal_repository)
-        await publish_news_trade_signals(
+        strategy_dispatch_payloads = await publish_news_trade_signals(
             signals,
             redis_manager=redis_manager,
             channel=channel,
             prompt_id=prompt.id,
             symbol=symbol,
         )
+    else:
+        strategy_dispatch_payloads = []
     run = _record_trade_run(
         run_store,
         trigger="retry_llm",
@@ -505,6 +513,7 @@ async def retry_run_llm(
         message="Retry completed." if result.ok else (result.error or "Retry failed."),
         invalid_count=invalid_count,
         parent_run_id=run_id,
+        strategy_dispatch_payloads=strategy_dispatch_payloads,
     )
     items = await _build_run_responses([run], trade_signal_repository)
     return items[0]
@@ -564,7 +573,7 @@ async def resend_run_to_strategy(
     redis_manager = getattr(http_request.app.state, "redis_manager", None)
     settings = getattr(http_request.app.state, "settings", None)
     channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
-    await publish_news_trade_signals(
+    strategy_dispatch_payloads = await publish_news_trade_signals(
         signals,
         redis_manager=redis_manager,
         channel=channel,
@@ -582,6 +591,7 @@ async def resend_run_to_strategy(
         signals=signals,
         message="Signals republished to strategy channel.",
         parent_run_id=run_id,
+        strategy_dispatch_payloads=strategy_dispatch_payloads,
     )
     items = await _build_run_responses([run], trade_signal_repository)
     return items[0]
@@ -864,12 +874,16 @@ def _record_trade_run(
     message: str,
     invalid_count: int = 0,
     parent_run_id: str | None = None,
+    strategy_dispatch_payloads: list[Mapping[str, object]] | None = None,
 ) -> dict[str, object]:
     run_id = str(uuid4())
     normalized_signals = [
         signal.model_dump(mode="json", by_alias=True) if hasattr(signal, "model_dump") else dict(signal)
         for signal in signals
     ]
+    request_payload_dict = dict(request_payload)
+    if strategy_dispatch_payloads:
+        request_payload_dict["strategy_dispatch_payloads"] = [dict(item) for item in strategy_dispatch_payloads]
     return store.save_run(
         {
             "run_id": run_id,
@@ -879,7 +893,7 @@ def _record_trade_run(
             "symbol": symbol,
             "prompt_id": prompt_id,
             "llm_log_id": llm_log_id,
-            "request_payload": dict(request_payload),
+            "request_payload": request_payload_dict,
             "response_payload": response_payload,
             "signals": normalized_signals,
             "signal_ids": [item.get("signalId") or item.get("signal_id") for item in normalized_signals if isinstance(item, dict)],

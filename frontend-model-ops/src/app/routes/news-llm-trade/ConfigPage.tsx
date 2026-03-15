@@ -24,6 +24,8 @@ import {
 const EMPTY_CONFIG: NewsLlmConfig = {
   symbols: [],
   sources: [],
+  scheduleStartTimeUtc: '13:00',
+  scheduleEndTimeUtc: '23:00',
   llm: {
     url: '',
     token: '',
@@ -54,6 +56,7 @@ const TRADE_TEMPLATE_CONTENT =
   '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时5m）、持仓附件 positions.csv（symbol,local_symbol,position,avg_cost），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
 
 const IB_PROVIDER_ALL_VALUE = '__ALL__';
+const NEW_YORK_TIMEZONE = 'America/New_York';
 const DEFAULT_SYMBOL_ALIASES: Record<string, string[]> = {
   NQ: ['QQQ', 'NDQ', 'NASDAQ'],
   MNQ: ['NQ', 'QQQ', 'NDQ', 'NASDAQ'],
@@ -204,6 +207,58 @@ const normalizeDetail = (value: string): string =>
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+const formatUtcClock = (value: string, fallback: string): string => {
+  const normalized = String(value || '').trim();
+  const matched = normalized.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (!matched) {
+    return fallback;
+  }
+  const hours = Number(matched[1]);
+  const minutes = Number(matched[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return fallback;
+  }
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+};
+
+const nyDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: NEW_YORK_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit'
+});
+
+const nyTimeFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: NEW_YORK_TIMEZONE,
+  hour12: false,
+  hour: '2-digit',
+  minute: '2-digit'
+});
+
+const utcToNyClock = (utcClock: string): string => {
+  const normalized = formatUtcClock(utcClock, '13:00');
+  const [hours, minutes] = normalized.split(':').map((value) => Number(value));
+  const now = new Date();
+  const probe = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hours, minutes));
+  return nyTimeFormatter.format(probe);
+};
+
+const nyToUtcClock = (nyClock: string, fallback: string): string => {
+  const normalizedTarget = formatUtcClock(nyClock, fallback);
+  const targetDateKey = nyDateFormatter.format(new Date());
+  const now = new Date();
+  for (let minuteOffset = 0; minuteOffset < 1440; minuteOffset += 1) {
+    const candidate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, minuteOffset));
+    if (nyDateFormatter.format(candidate) !== targetDateKey) {
+      continue;
+    }
+    if (nyTimeFormatter.format(candidate) === normalizedTarget) {
+      return `${String(candidate.getUTCHours()).padStart(2, '0')}:${String(candidate.getUTCMinutes()).padStart(2, '0')}`;
+    }
+  }
+  return formatUtcClock(fallback, '13:00');
+};
 
 const isMeaningfulDetail = (detail: string, title: string): boolean => {
   const normalizedDetail = normalizeDetail(detail).toLowerCase();
@@ -595,6 +650,14 @@ function NewsLlmTradeConfigPage() {
     });
   };
 
+  const updateScheduleWindow = (startNy: string, endNy: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      scheduleStartTimeUtc: nyToUtcClock(startNy, prev.scheduleStartTimeUtc || '13:00'),
+      scheduleEndTimeUtc: nyToUtcClock(endNy, prev.scheduleEndTimeUtc || '23:00')
+    }));
+  };
+
   const addSymbol = () => {
     setConfig((prev) => ({
       ...prev,
@@ -905,72 +968,119 @@ function NewsLlmTradeConfigPage() {
               </button>
             </div>
           </div>
-          {config.symbols.length === 0 ? (
-            <div className={styles.sectionHint}>暂无订阅标的，请点击“新增标的”添加。</div>
-          ) : (
-            <div className={styles.cardGrid}>
-              {config.symbols.map((item, index) => (
-                <div key={index} className={styles.card}>
-                  <div className={styles.field}>
-                    <label className={styles.label}>Symbol</label>
-                    <input
-                      className={styles.input}
-                      value={item.symbol}
-                      onChange={(event) => updateSymbol(index, { symbol: event.target.value })}
-                      placeholder="AAPL / NVDA"
-                    />
-                  </div>
-                  <div className={styles.field}>
-                    <label className={styles.label}>同义 Symbol / Alias</label>
-                    <input
-                      className={styles.input}
-                      value={item.aliases.join(', ')}
-                      onChange={(event) =>
-                        updateSymbol(index, {
-                          aliases: event.target.value
-                            .split(',')
-                            .map((entry) => entry.trim().toUpperCase())
-                            .filter((entry) => entry.length > 0)
-                        })
-                      }
-                      placeholder="QQQ, NDQ, NASDAQ"
-                    />
-                    <div className={styles.fieldHint}>
-                      推荐把同一指数的新闻别名一次性配置好。NQ 默认会补齐 `QQQ / NDQ / NASDAQ`。
-                    </div>
-                  </div>
-                  <div className={styles.field}>
-                    <label className={styles.label}>抓取间隔（分钟）</label>
-                    <input
-                      type="number"
-                      className={styles.input}
-                      value={Math.max(1, Math.round(item.intervalSeconds / 60))}
-                      onChange={(event) =>
-                        updateSymbol(index, { intervalSeconds: Math.max(1, Number(event.target.value)) * 60 })
-                      }
-                    />
-                  </div>
-                  <div className={styles.symbolRow}>
-                    <label className={styles.symbolToggle}>
-                      <input
-                        type="checkbox"
-                        checked={item.enabled}
-                        onChange={(event) => updateSymbol(index, { enabled: event.target.checked })}
-                      />
-                      启用订阅
-                    </label>
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      onClick={() => removeSymbol(index)}
-                    >
-                      移除
-                    </button>
+          <div className={styles.cardGrid}>
+            <div className={styles.card}>
+              <div className={styles.field}>
+                <label className={styles.label}>启动时间（纽约）</label>
+                <input
+                  type="time"
+                  className={styles.input}
+                  value={utcToNyClock(config.scheduleStartTimeUtc || '13:00')}
+                  onChange={(event) =>
+                    updateScheduleWindow(
+                      event.target.value,
+                      utcToNyClock(config.scheduleEndTimeUtc || '23:00')
+                    )
+                  }
+                />
+              </div>
+              <div className={styles.fieldHint}>
+                定时任务仅在该纽约时间窗口内触发。保存时会自动转换并写入 UTC。
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.field}>
+                <label className={styles.label}>结束时间（纽约）</label>
+                <input
+                  type="time"
+                  className={styles.input}
+                  value={utcToNyClock(config.scheduleEndTimeUtc || '23:00')}
+                  onChange={(event) =>
+                    updateScheduleWindow(
+                      utcToNyClock(config.scheduleStartTimeUtc || '13:00'),
+                      event.target.value
+                    )
+                  }
+                />
+              </div>
+              <div className={styles.fieldHint}>
+                当前保存 UTC：{config.scheduleStartTimeUtc || '13:00'} - {config.scheduleEndTimeUtc || '23:00'}
+              </div>
+            </div>
+            {config.symbols.map((item, index) => (
+              <div key={index} className={styles.card}>
+                <div className={styles.field}>
+                  <label className={styles.label}>Symbol</label>
+                  <input
+                    className={styles.input}
+                    value={item.symbol}
+                    onChange={(event) => updateSymbol(index, { symbol: event.target.value })}
+                    placeholder="AAPL / NVDA"
+                  />
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>同义 Symbol / Alias</label>
+                  <input
+                    className={styles.input}
+                    value={item.aliases.join(', ')}
+                    onChange={(event) =>
+                      updateSymbol(index, {
+                        aliases: event.target.value
+                          .split(',')
+                          .map((entry) => entry.trim().toUpperCase())
+                          .filter((entry) => entry.length > 0)
+                      })
+                    }
+                    placeholder="QQQ, NDQ, NASDAQ"
+                  />
+                  <div className={styles.fieldHint}>
+                    推荐把同一指数的新闻别名一次性配置好。NQ 默认会补齐 `QQQ / NDQ / NASDAQ`。
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
+                <div className={styles.field}>
+                  <label className={styles.label}>抓取间隔（分钟）</label>
+                  <input
+                    type="number"
+                    className={styles.input}
+                    value={item.intervalSeconds > 0 ? Math.round(item.intervalSeconds / 60) : ''}
+                    onChange={(event) =>
+                      updateSymbol(index, {
+                        intervalSeconds: event.target.value === ''
+                          ? 0
+                          : Math.max(1, Number(event.target.value)) * 60
+                      })
+                    }
+                    onBlur={() => {
+                      if (item.intervalSeconds > 0) {
+                        return;
+                      }
+                      updateSymbol(index, { intervalSeconds: 1800 });
+                    }}
+                  />
+                </div>
+                <div className={styles.symbolRow}>
+                  <label className={styles.symbolToggle}>
+                    <input
+                      type="checkbox"
+                      checked={item.enabled}
+                      onChange={(event) => updateSymbol(index, { enabled: event.target.checked })}
+                    />
+                    启用订阅
+                  </label>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => removeSymbol(index)}
+                  >
+                    移除
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          {config.symbols.length === 0 ? (
+            <div className={styles.sectionHint}>暂无订阅标的，请点击“新增标的”添加。</div>
+          ) : null}
           {success ? <div className={`${styles.statusMessage} ${styles.statusSuccess}`}>{success}</div> : null}
           {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}
         </section>

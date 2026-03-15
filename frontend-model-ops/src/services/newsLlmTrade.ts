@@ -28,6 +28,8 @@ export interface NewsLlmSourceConfig {
 export interface NewsLlmConfig {
   symbols: NewsLlmSymbolConfig[];
   sources: NewsLlmSourceConfig[];
+  scheduleStartTimeUtc: string;
+  scheduleEndTimeUtc: string;
   llm: {
     url: string;
     token: string;
@@ -139,6 +141,8 @@ export interface NewsLlmRunsResponse {
 interface NewsBusinessConfigPayload {
   subscriptions?: Array<Record<string, unknown>>;
   sources?: Array<Record<string, unknown>>;
+  scheduleStartTimeUtc?: string | null;
+  scheduleEndTimeUtc?: string | null;
   activePromptId?: string | null;
   marketData?: Record<string, unknown> | null;
   positionData?: Record<string, unknown> | null;
@@ -212,6 +216,14 @@ export const fetchNewsLlmConfig = async (): Promise<NewsLlmConfigResponse> => {
                 : null
           })).filter((entry) => entry.sourceId && entry.name && entry.type)
         : [],
+      scheduleStartTimeUtc:
+        typeof newsConfigResponse.config?.scheduleStartTimeUtc === 'string'
+          ? newsConfigResponse.config.scheduleStartTimeUtc
+          : '13:00',
+      scheduleEndTimeUtc:
+        typeof newsConfigResponse.config?.scheduleEndTimeUtc === 'string'
+          ? newsConfigResponse.config.scheduleEndTimeUtc
+          : '23:00',
       llm: {
         url: typeof llmConfigPayload?.url === 'string' ? llmConfigPayload.url : '',
         token: typeof llmConfigPayload?.token === 'string' ? llmConfigPayload.token : '',
@@ -261,6 +273,8 @@ export const saveNewsLlmConfig = async (config: NewsLlmConfig): Promise<NewsLlmC
           providers: entry.providers,
           urlTemplate: entry.urlTemplate ?? null
         })),
+        scheduleStartTimeUtc: config.scheduleStartTimeUtc,
+        scheduleEndTimeUtc: config.scheduleEndTimeUtc,
         activePromptId: config.activePromptId,
         marketData: config.marketData,
         positionData: config.positionData

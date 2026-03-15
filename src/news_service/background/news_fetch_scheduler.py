@@ -7,8 +7,12 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from ..dependencies import get_source_registry
-from ..news_config import next_cron_time
+from ..dependencies import get_news_business_config_store, get_source_registry
+from ..news_config import (
+    is_weekend_utc,
+    is_within_utc_schedule_window,
+    next_non_weekend_cron_time,
+)
 from ..sources import NewsSourceRegistry
 
 LOGGER = logging.getLogger(__name__)
@@ -50,9 +54,18 @@ class NewsFetchScheduler:
                 continue
 
     async def _tick(self) -> None:
+        config = get_news_business_config_store().get_config()
         source_registry: NewsSourceRegistry = get_source_registry()
         sources = {source.source_id: source for source in source_registry.list_sources() if source.enabled}
         now = datetime.now(UTC)
+        if is_weekend_utc(now):
+            return
+        if not is_within_utc_schedule_window(
+            now,
+            start_time_utc=config.schedule_start_time_utc,
+            end_time_utc=config.schedule_end_time_utc,
+        ):
+            return
         for source_id, source in sources.items():
             if source_id in self._inflight:
                 continue
@@ -61,7 +74,7 @@ class NewsFetchScheduler:
             if not cron:
                 continue
             reference = self._resolve_reference_time(source_id, source, now)
-            next_run = next_cron_time(cron, reference)
+            next_run = next_non_weekend_cron_time(cron, reference)
             if next_run > now:
                 continue
             self._inflight.add(source_id)

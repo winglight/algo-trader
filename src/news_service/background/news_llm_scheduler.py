@@ -20,7 +20,11 @@ from ..dependencies import (
 from ..news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
 from ..news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
 from ..news_config import NewsBusinessConfig
-from ..news_config import next_cron_time
+from ..news_config import (
+    is_weekend_utc,
+    is_within_utc_schedule_window,
+    next_non_weekend_cron_time,
+)
 from src.llm import LlmPromptTemplate
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
 from ..trade_signal_repository import NewsTradeSignalRepository
@@ -105,6 +109,16 @@ class NewsLlmScheduler:
             if symbol_config is None or not symbol_config.enabled:
                 await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
                 continue
+            if is_weekend_utc(datetime.now(UTC)):
+                await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
+                continue
+            if not is_within_utc_schedule_window(
+                datetime.now(UTC),
+                start_time_utc=config.schedule_start_time_utc,
+                end_time_utc=config.schedule_end_time_utc,
+            ):
+                await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
+                continue
 
             wait_seconds = _seconds_until_next_run(symbol_config.cron)
             if wait_seconds > 0:
@@ -114,6 +128,12 @@ class NewsLlmScheduler:
                 config = config_store.get_config()
                 symbol_config = _find_symbol_config(config, symbol)
                 if symbol_config is None or not symbol_config.enabled:
+                    continue
+                if not is_within_utc_schedule_window(
+                    datetime.now(UTC),
+                    start_time_utc=config.schedule_start_time_utc,
+                    end_time_utc=config.schedule_end_time_utc,
+                ):
                     continue
 
             if not llm_config_store.get_config().url:
@@ -176,7 +196,11 @@ class NewsLlmScheduler:
                         "symbol": symbol,
                         "prompt_id": prompt_id,
                         "llm_log_id": workflow.llm_log_id,
-                        "request_payload": {"symbol": symbol, "max_news_items": 10},
+                        "request_payload": {
+                            "symbol": symbol,
+                            "max_news_items": 10,
+                            "strategy_dispatch_payloads": workflow.strategy_dispatch_payloads,
+                        },
                         "response_payload": workflow.llm_response,
                         "signals": [signal.model_dump(mode="json", by_alias=True) for signal in workflow.signals],
                         "signal_ids": [signal.signal_id for signal in workflow.signals],
@@ -212,7 +236,7 @@ def _find_symbol_config(config: NewsBusinessConfig, symbol: str):
 def _seconds_until_next_run(cron_expression: str | None) -> int:
     now = datetime.now(UTC)
     try:
-        next_run = next_cron_time(cron_expression or "", now)
+        next_run = next_non_weekend_cron_time(cron_expression or "", now)
     except Exception:
         return 60
     delta_seconds = int((next_run - now).total_seconds())
