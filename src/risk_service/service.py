@@ -2730,8 +2730,26 @@ class RiskService:
 
         expected_side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
         close_quantity = abs(current_position)
-        guard_key = self._close_order_guard_key(symbol, position.account)
+        resolved_account = position.account or pending.submission.account
+        guard_key = self._close_order_guard_key(symbol, resolved_account)
         guard = self._close_order_guards.get(guard_key)
+        if guard is None:
+            fallback_keys: list[str] = []
+            if resolved_account:
+                fallback_keys.append(self._close_order_guard_key(symbol, None))
+            else:
+                normalized_symbol = (symbol or "").strip().upper()
+                suffix = f":{normalized_symbol}"
+                fallback_keys.extend(
+                    key for key in self._close_order_guards.keys() if key.endswith(suffix)
+                )
+            for candidate_key in fallback_keys:
+                candidate = self._close_order_guards.get(candidate_key)
+                if candidate is None or candidate.side != expected_side:
+                    continue
+                if guard is None or candidate.submitted_at > guard.submitted_at:
+                    guard = candidate
+                    guard_key = candidate_key
         now = datetime.now(timezone.utc)
         if guard is not None and guard.side == expected_side:
             guard_age_seconds = (now - guard.submitted_at).total_seconds()
@@ -2772,9 +2790,9 @@ class RiskService:
                             "inflight_quantity": inflight_quantity,
                         },
                     )
-                    return False, reason, position.account
+                    return False, reason, resolved_account
                 close_quantity = effective_remaining
-            self._clear_close_order_guard(symbol=symbol, account=position.account)
+            self._close_order_guards.pop(guard_key, None)
             if guard_age_seconds > self._exit_order_guard_stale_seconds:
                 LOGGER.error(
                     "Releasing stale close guard for %s after %ss; allowing a retry",
@@ -2791,11 +2809,11 @@ class RiskService:
                     },
                 )
         elif guard is not None:
-            self._clear_close_order_guard(symbol=symbol, account=position.account)
+            self._close_order_guards.pop(guard_key, None)
 
         pending.submission.side = expected_side
         pending.submission.quantity = close_quantity
-        pending.submission.account = position.account or pending.submission.account
+        pending.submission.account = resolved_account
         if position.currency:
             pending.submission.currency = position.currency
         if position.sec_type:
@@ -2818,9 +2836,9 @@ class RiskService:
                 if guard is not None and guard.side == expected_side
                 else 0.0
             ),
-            account=position.account,
+            account=resolved_account,
         )
-        return True, None, position.account
+        return True, None, resolved_account
 
     async def _acquire_exit_cooldown(
         self,
