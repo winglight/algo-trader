@@ -4262,7 +4262,17 @@ class MarketDataServiceClient:
         expect_mapping: bool = True,
     ) -> Any:
         await self._maybe_refresh_base_url()
-        await self._wait_until_ready()
+        try:
+            await self._wait_until_ready()
+        except MarketDataServiceUnavailable as exc:
+            if not self._base_url:
+                raise
+            LOGGER.warning(
+                "Market data readiness probe failed for %s %s, proceeding with direct request: %s",
+                method.upper(),
+                path,
+                exc,
+            )
         client = await self._ensure_client()
         target_path = path.strip()
         if target_path.startswith("/"):

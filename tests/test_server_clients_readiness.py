@@ -322,7 +322,7 @@ async def test_server_market_data_client_is_ready_returns_true_when_health_ok() 
 
 
 @pytest.mark.asyncio
-async def test_server_market_data_client_raises_when_health_never_ready() -> None:
+async def test_server_market_data_client_proceeds_when_health_probe_never_ready() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
             return httpx.Response(200, json={"status": "critical"})
@@ -335,8 +335,8 @@ async def test_server_market_data_client_raises_when_health_never_ready() -> Non
         readiness_max_wait=0.2,
     )
 
-    with pytest.raises(MarketDataServiceUnavailable):
-        await client.list_subscriptions()
+    subscriptions = await client.list_subscriptions()
+    assert subscriptions == []
     await client.aclose()
 
 
