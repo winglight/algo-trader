@@ -379,10 +379,18 @@
   gap: var(--spacing-sm);
 }
 
+.payloadStackTwoColumn {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--spacing-md);
+  align-items: start;
+}
+
 .payloadSection {
   display: grid;
   gap: 6px;
   min-width: 0;
+  align-content: start;
+  align-self: start;
 }
 
 .payloadLabel {
@@ -396,6 +404,78 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.payloadCardList {
+  display: grid;
+  gap: var(--spacing-sm);
+  align-content: start;
+}
+
+.payloadCard {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
+  padding: var(--spacing-sm);
+  display: block;
+}
+
+.payloadCardEmpty {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
+  padding: var(--spacing-sm);
+  color: var(--color-text-secondary);
+  font-family: 'SFMono-Regular', ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: 0.78rem;
+}
+
+.payloadFieldGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.payloadItem {
+  display: grid;
+  gap: 4px;
+  align-items: start;
+  min-width: 0;
+}
+
+.payloadItemWide {
+  grid-column: 1 / -1;
+}
+
+.payloadKey {
+  color: var(--color-text-tertiary);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  word-break: break-word;
+}
+
+.payloadValue {
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.valueHold {
+  color: #60a5fa;
+  font-weight: 600;
+}
+
+.valueBuy {
+  color: #4ade80;
+  font-weight: 600;
+}
+
+.valueSell {
+  color: #f87171;
+  font-weight: 600;
 }
 
 .payloadChip {
@@ -536,6 +616,10 @@
 
   .logCardHeader {
     flex-direction: column;
+  }
+
+  .payloadStackTwoColumn {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -7160,7 +7160,7 @@ def _normalise_stream_name(value: object) -> str | None:
         return "dom"
     if text in {"ticker", "tick", "ticks"}:
         return "ticker"
-    return text
+    return None
 
 
 def _normalise_streams(streams: Iterable[str] | None) -> FrozenSet[str]:

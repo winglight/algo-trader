@@ -335,7 +335,9 @@ def create_app(
         database_engine = _resolve_database_engine(env_map)
         if database_engine is not None:
             session_factory = create_session_factory(database_engine)
-            application.state.trade_signal_repository = NewsTradeSignalRepository(session_factory)
+            trade_signal_repository = NewsTradeSignalRepository(session_factory)
+            await trade_signal_repository.ensure_schema()
+            application.state.trade_signal_repository = trade_signal_repository
             application.state.database_engine = database_engine
 
         registrar: ServiceRegistrar | None = None

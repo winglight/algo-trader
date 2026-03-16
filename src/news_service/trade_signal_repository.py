@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 from typing import Any, Mapping, Sequence
 
 from src.database.repository import BaseRepository
 from src.database.settings import RetryPolicy
 
 __all__ = ["NewsTradeSignalRecord", "NewsTradeSignalRepository"]
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -36,6 +39,26 @@ class NewsTradeSignalRepository(BaseRepository):
 
     def __init__(self, session_factory, retry_policy: RetryPolicy | None = None) -> None:
         super().__init__(session_factory, retry_policy)
+
+    async def ensure_schema(self) -> None:
+        column_types = await self._load_column_types()
+        news_ref_type = column_types.get("news_ref")
+        if not _needs_longtext_upgrade(news_ref_type):
+            return
+        sql_statements = [
+            "ALTER TABLE news_trade_signal MODIFY COLUMN news_ref LONGTEXT NULL",
+            "ALTER TABLE news_trade_signal ALTER COLUMN news_ref TYPE TEXT",
+        ]
+        for sql in sql_statements:
+            try:
+                await self.execute(sql)
+                return
+            except Exception:
+                continue
+        LOGGER.warning(
+            "Failed to upgrade news_trade_signal.news_ref type to long text; current_type=%s",
+            news_ref_type,
+        )
 
     async def record_signal(
         self,
@@ -72,6 +95,32 @@ class NewsTradeSignalRepository(BaseRepository):
                 created_at_value,
             ],
         )
+
+    async def _load_column_types(self) -> dict[str, str]:
+        columns: dict[str, str] = {}
+        try:
+            describe_rows = await self.fetch_all("SHOW COLUMNS FROM news_trade_signal")
+        except Exception:
+            describe_rows = []
+        for row in describe_rows or []:
+            field = str(row.get("Field") or row.get("field") or "").strip().lower()
+            if not field:
+                continue
+            column_type = str(row.get("Type") or row.get("type") or "").strip().lower()
+            columns[field] = column_type
+        if columns:
+            return columns
+        try:
+            pragma_rows = await self.fetch_all("PRAGMA table_info(news_trade_signal)")
+        except Exception:
+            pragma_rows = []
+        for row in pragma_rows or []:
+            field = str(row.get("name") or "").strip().lower()
+            if not field:
+                continue
+            column_type = str(row.get("type") or "").strip().lower()
+            columns[field] = column_type
+        return columns
 
     async def list_signals(
         self,
@@ -218,6 +267,15 @@ def _coerce_optional_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _needs_longtext_upgrade(column_type: str | None) -> bool:
+    if column_type is None:
+        return False
+    normalized = str(column_type).strip().lower()
+    if not normalized:
+        return False
+    return "longtext" not in normalized and "text" not in normalized
 
 
 def _coerce_float(value: Any) -> float | None:

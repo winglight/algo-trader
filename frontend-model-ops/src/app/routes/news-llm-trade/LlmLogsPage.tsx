@@ -73,6 +73,75 @@ const stringifyPayload = (value: unknown): string => {
   }
 };
 
+const normalizeAction = (value: unknown): 'buy' | 'sell' | 'hold' | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const text = value.trim().toLowerCase();
+  if (text === 'buy' || text === 'sell' || text === 'hold') {
+    return text;
+  }
+  return null;
+};
+
+const formatFieldValue = (value: unknown): string => {
+  if (value == null) {
+    return '-';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+};
+
+const formatConfidencePercent = (value: unknown): string => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return formatFieldValue(value);
+  }
+  return `${(value * 100).toFixed(0)}%`;
+};
+
+const shouldHidePayloadField = (key: string): boolean => {
+  const normalized = key.trim().toLowerCase();
+  return normalized === 'signalid' || normalized === 'signal_id' || normalized === 'type';
+};
+
+const isWidePayloadField = (key: string): boolean => {
+  const normalized = key.trim().toLowerCase();
+  return normalized === 'strategy' || normalized === 'executionreason';
+};
+
+const extractStrategyDispatchPayloads = (run: NewsLlmRunEntry): Record<string, unknown>[] => {
+  const payload = run.requestPayload;
+  if (!payload || typeof payload !== 'object') {
+    return [];
+  }
+  const raw = (payload as { strategy_dispatch_payloads?: unknown }).strategy_dispatch_payloads;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object');
+};
+
+const extractExecutionPayloads = (run: NewsLlmRunEntry): Record<string, unknown>[] => {
+  return run.signals.map((signal) => ({
+    symbol: signal.symbol,
+    action: signal.action,
+    qty: null,
+    confidence: signal.confidence ?? null,
+    executionStatus: signal.executionStatus ?? null,
+    executionOrderId: signal.executionOrderId ?? null,
+    executionReason: signal.executionReason ?? null
+  }));
+};
+
 const extractAttachmentNames = (request: unknown): string[] => {
   if (!request || typeof request !== 'object') {
     return [];
@@ -254,7 +323,7 @@ function NewsLlmTradeLogsPage() {
                         <span className={styles.payloadChip}>{signal.action}</span>
                       </div>
                       <div className={styles.signalMetaRow}>
-                        <span>置信度：{signal.confidence != null ? signal.confidence.toFixed(2) : '—'}</span>
+                        <span>置信度：{signal.confidence != null ? formatConfidencePercent(signal.confidence) : '—'}</span>
                         <span>执行：{signal.executionStatus ?? '待处理'}</span>
                         {signal.executionOrderId != null ? <span>订单：{signal.executionOrderId}</span> : null}
                       </div>
@@ -262,31 +331,82 @@ function NewsLlmTradeLogsPage() {
                     </div>
                   ))}
                 </div>
-                <div className={styles.payloadStack}>
+                <div className={`${styles.payloadStack} ${styles.payloadStackTwoColumn}`}>
                   <section className={styles.payloadSection}>
                     <div className={styles.payloadLabel}>发送给策略服务的信号载荷</div>
-                    <pre className={styles.codeBlock}>
-                      {stringifyPayload(
-                        run.requestPayload && typeof run.requestPayload === 'object'
-                          ? (run.requestPayload as { strategy_dispatch_payloads?: unknown }).strategy_dispatch_payloads ?? []
-                          : []
+                    <div className={styles.payloadCardList}>
+                      {extractStrategyDispatchPayloads(run).length === 0 ? (
+                        <div className={styles.payloadCardEmpty}>[]</div>
+                      ) : (
+                        extractStrategyDispatchPayloads(run).map((payload, index) => {
+                          const action = normalizeAction(payload.action);
+                          return (
+                            <article key={`${run.runId}-dispatch-${index}`} className={styles.payloadCard}>
+                              <div className={styles.payloadFieldGrid}>
+                              {Object.entries(payload).filter(([key]) => !shouldHidePayloadField(key)).map(([key, value]) => {
+                                const highlight =
+                                  (key === 'action' || key === 'qty') && action != null
+                                    ? styles[`value${action[0].toUpperCase()}${action.slice(1)}` as const]
+                                    : '';
+                                const displayValue = key.toLowerCase() === 'confidence'
+                                  ? formatConfidencePercent(value)
+                                  : formatFieldValue(value);
+                                return (
+                                  <div
+                                    key={key}
+                                    className={`${styles.payloadItem} ${isWidePayloadField(key) ? styles.payloadItemWide : ''}`.trim()}
+                                  >
+                                    <span className={styles.payloadKey}>{key}</span>
+                                    <span className={`${styles.payloadValue} ${highlight}`.trim()}>
+                                      {displayValue}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              </div>
+                            </article>
+                          );
+                        })
                       )}
-                    </pre>
+                    </div>
                   </section>
                   <section className={styles.payloadSection}>
                     <div className={styles.payloadLabel}>策略服务处理结果</div>
-                    <pre className={styles.codeBlock}>
-                      {stringifyPayload(
-                        run.signals.map((signal) => ({
-                          signalId: signal.signalId,
-                          symbol: signal.symbol,
-                          action: signal.action,
-                          executionStatus: signal.executionStatus ?? null,
-                          executionOrderId: signal.executionOrderId ?? null,
-                          executionReason: signal.executionReason ?? null
-                        }))
+                    <div className={styles.payloadCardList}>
+                      {extractExecutionPayloads(run).length === 0 ? (
+                        <div className={styles.payloadCardEmpty}>[]</div>
+                      ) : (
+                        extractExecutionPayloads(run).map((payload, index) => {
+                          const action = normalizeAction(payload.action);
+                          return (
+                            <article key={`${run.runId}-execution-${index}`} className={styles.payloadCard}>
+                              <div className={styles.payloadFieldGrid}>
+                              {Object.entries(payload).filter(([key]) => !shouldHidePayloadField(key)).map(([key, value]) => {
+                                const highlight =
+                                  (key === 'action' || key === 'qty') && action != null
+                                    ? styles[`value${action[0].toUpperCase()}${action.slice(1)}` as const]
+                                    : '';
+                                const displayValue = key.toLowerCase() === 'confidence'
+                                  ? formatConfidencePercent(value)
+                                  : formatFieldValue(value);
+                                return (
+                                  <div
+                                    key={key}
+                                    className={`${styles.payloadItem} ${isWidePayloadField(key) ? styles.payloadItemWide : ''}`.trim()}
+                                  >
+                                    <span className={styles.payloadKey}>{key}</span>
+                                    <span className={`${styles.payloadValue} ${highlight}`.trim()}>
+                                      {displayValue}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              </div>
+                            </article>
+                          );
+                        })
                       )}
-                    </pre>
+                    </div>
                   </section>
                 </div>
                 <div className={styles.buttonRow}>

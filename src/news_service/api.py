@@ -69,7 +69,9 @@ from src.redis_client.pubsub import PubSubChannel
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NUMBER_PATTERN = re.compile(r"[-+]?\d*\.?\d+")
 _JOB_CHANNEL = "news_service.jobs"
-_REFRESH_SOURCE_TIMEOUT_SECONDS = 30
+_REFRESH_SOURCE_TIMEOUT_SECONDS = 420.0
+_REFRESH_SOURCE_TIMEOUT_MIN_SECONDS = 10.0
+_REFRESH_SOURCE_TIMEOUT_MAX_SECONDS = 900.0
 _REFRESH_SOURCE_FETCH_OVERFETCH_MULTIPLIER = 5
 _REFRESH_SOURCE_FETCH_OVERFETCH_CAP = 100
 _REFRESH_SOURCE_MAX_PASSES = 8
@@ -197,6 +199,24 @@ def _estimate_refresh_eta_seconds(
         except (TypeError, ValueError):
             remaining_ms += 15000.0
     return max(0, int(round(remaining_ms / 1000.0)))
+
+
+def _resolve_refresh_source_timeout_seconds(source: SourceSettings) -> float:
+    timeout = float(_REFRESH_SOURCE_TIMEOUT_SECONDS)
+    params = source.params if isinstance(source.params, Mapping) else {}
+    if params:
+        raw_timeout = params.get("refresh_timeout_seconds")
+        if raw_timeout is None:
+            raw_timeout = params.get("refreshTimeoutSeconds")
+        if raw_timeout is not None:
+            try:
+                timeout = float(raw_timeout)
+            except (TypeError, ValueError):
+                timeout = float(_REFRESH_SOURCE_TIMEOUT_SECONDS)
+    return max(
+        _REFRESH_SOURCE_TIMEOUT_MIN_SECONDS,
+        min(timeout, _REFRESH_SOURCE_TIMEOUT_MAX_SECONDS),
+    )
 
 
 class _NewsEventsWebSocketHub:
@@ -1049,6 +1069,7 @@ async def _run_refresh_job(
         total_ingested = 0
         error_count = 0
         for source_index, source in enumerate(sources):
+            source_timeout_seconds = _resolve_refresh_source_timeout_seconds(source)
             source_limit = limit
             if isinstance(source.params, Mapping):
                 raw_limit = source.params.get("limit_per_symbol") or source.params.get("limitPerSymbol")
@@ -1091,6 +1112,7 @@ async def _run_refresh_job(
                     "current_symbol": current_symbol,
                     "current_limit": source_limit,
                     "current_fetch_limit": _resolve_refresh_fetch_limit(requested_new_items=source_limit),
+                    "current_source_timeout_seconds": source_timeout_seconds,
                     "source_results": list(source_results),
                     "completed_sources": processed,
                     "total_sources": total,
@@ -1130,6 +1152,7 @@ async def _run_refresh_job(
                         "current_symbol": current_symbol,
                         "current_limit": source_limit,
                         "current_fetch_limit": fetch_limit,
+                        "current_source_timeout_seconds": source_timeout_seconds,
                         "current_source_ingested_count": source_total_ingested,
                         "current_source_passes": source_passes,
                         "source_results": list(source_results),
@@ -1156,10 +1179,13 @@ async def _run_refresh_job(
                             sample_size=1,
                             audit_reporter=audit_reporter,
                         ),
-                        timeout=_REFRESH_SOURCE_TIMEOUT_SECONDS,
+                        timeout=source_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
-                    source_execution = _build_timed_out_source_execution(source=source)
+                    source_execution = _build_timed_out_source_execution(
+                        source=source,
+                        timeout_seconds=source_timeout_seconds,
+                    )
 
                 source_last_execution = source_execution
                 source_total_fetched += source_execution.fetched_count
@@ -1282,23 +1308,25 @@ async def _run_refresh_job(
         raise
 
 
-def _build_timed_out_source_execution(*, source: SourceSettings):
+def _build_timed_out_source_execution(*, source: SourceSettings, timeout_seconds: float):
     from .sources.registry import SourceTestExecution
 
+    timeout = max(float(timeout_seconds), 0.0)
+    timeout_label = int(timeout) if timeout.is_integer() else round(timeout, 1)
     return SourceTestExecution(
         source_id=source.source_id,
         source_type=source.type,
         status="error",
-        message=f"Source timed out after {_REFRESH_SOURCE_TIMEOUT_SECONDS} seconds",
+        message=f"Source timed out after {timeout_label} seconds",
         fetched_count=0,
         ingested_count=0,
-        latency_ms=float(_REFRESH_SOURCE_TIMEOUT_SECONDS * 1000),
+        latency_ms=float(timeout * 1000),
         sample_records=(),
         diagnostics={},
         runtime_status=dict(source.runtime_status if isinstance(source.runtime_status, Mapping) else {}),
         ingested_records=(),
         error_class="timeout",
-        error_message=f"Source timed out after {_REFRESH_SOURCE_TIMEOUT_SECONDS} seconds",
+        error_message=f"Source timed out after {timeout_label} seconds",
     )
 
 
