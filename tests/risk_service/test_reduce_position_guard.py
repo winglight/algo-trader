@@ -224,6 +224,44 @@ async def test_close_position_skips_duplicate_when_position_is_unchanged() -> No
 
 
 @pytest.mark.asyncio
+async def test_close_position_skips_duplicate_when_guard_account_differs_from_position_account() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 1,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", None)] = _CloseOrderGuard(
+        observed_position=1.0,
+        side=OrderSide.SELL,
+        submitted_at=datetime.now(timezone.utc),
+        submitted_quantity=1.0,
+        account=None,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=1.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+
+
+@pytest.mark.asyncio
 async def test_close_position_keeps_blocking_after_short_guard_window_until_position_changes() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(

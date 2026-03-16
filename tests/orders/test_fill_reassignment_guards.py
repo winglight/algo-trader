@@ -375,6 +375,65 @@ def test_extract_execution_identifiers_only_uses_exec_id() -> None:
     assert identifiers == ("top-exec", "exec-1", "exec-2")
 
 
+def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    event_time = datetime(2026, 2, 20, 0, 49, 0, tzinfo=timezone.utc)
+    context = service._extract_trade_match_context(
+        TradeUpdate(
+            ib_order_id=None,
+            event_time=event_time,
+            avg_fill_price=6662.0,
+            message={
+                "contract": {"symbol": "MES"},
+                "status": {"filled": 1, "remaining": 0, "avgFillPrice": 6662.0},
+                "execution": {"time": "20260220 00:49:00", "shares": 1, "price": 6662.0},
+            },
+        )
+    )
+    assert context is not None
+
+    older = OrderRecord(
+        id=2394,
+        symbol="MES",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        created_at=event_time,
+        executed_at=event_time,
+        avg_fill_price=6662.0,
+    )
+    newer = OrderRecord(
+        id=2398,
+        symbol="MES",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        created_at=event_time,
+        executed_at=event_time,
+        avg_fill_price=6662.0,
+    )
+
+    older_score = service._score_trade_match_candidate(
+        older,
+        context,
+        ["MES"],
+        None,
+        timedelta(minutes=5),
+    )
+    newer_score = service._score_trade_match_candidate(
+        newer,
+        context,
+        ["MES"],
+        None,
+        timedelta(minutes=5),
+    )
+
+    assert older_score is not None
+    assert newer_score is not None
+    assert newer_score < older_score
+
+
 @pytest.mark.asyncio
 async def test_record_order_fill_reassigns_existing_exec_when_target_has_broker_ids() -> None:
     fill = OrderFillRecord(
@@ -515,3 +574,38 @@ async def test_apply_trade_update_does_not_estimate_metrics_without_ib_payload()
     assert updated.commission is None
     assert updated.realized_pnl is None
     assert updated.pnl is None
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_present() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=2399,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+    )
+    update = TradeUpdate(
+        ib_order_id="2399",
+        status="Inactive",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=6662.0,
+        last_fill_quantity=1.0,
+        event_time=datetime.now(timezone.utc),
+        message={},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.filled_quantity == 1.0
+    assert updated.remaining_quantity == 0.0

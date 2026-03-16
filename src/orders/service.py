@@ -3830,7 +3830,7 @@ class OrderExecutionService:
         if matched < required_matches:
             return None
 
-        return score + (order.id or 0) * 1e-9
+        return score - (order.id or 0) * 1e-9
 
     def _select_commission_backfill_candidate(
         self,
@@ -5215,11 +5215,21 @@ class OrderExecutionService:
                         updates["remaining_quantity"] = update.remaining
 
         status_for_update = updates.get("status")
+        filled_signal_candidate = updates.get("filled_quantity", order.filled_quantity)
+        filled_signal_value = self._safe_float(filled_signal_candidate)
+        update_filled_value = self._safe_float(getattr(update, "filled", None))
+        update_last_fill_value = self._safe_float(getattr(update, "last_fill_quantity", None))
+        has_positive_fill_signal = any(
+            value is not None and value > 0.0
+            for value in (filled_signal_value, update_filled_value, update_last_fill_value)
+        )
         allowed_for_inference = status_for_update is None or status_for_update in {
             OrderStatus.SUBMITTED,
             OrderStatus.PRESUBMITTED,
             OrderStatus.UNKNOWN,
         }
+        if status_for_update is OrderStatus.INACTIVE and has_positive_fill_signal:
+            allowed_for_inference = True
         if metrics_only:
             allowed_for_inference = False
         if allowed_for_inference and order.status in {
