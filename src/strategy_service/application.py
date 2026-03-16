@@ -1685,6 +1685,36 @@ def create_app(
             payload.setdefault("type", "news_signal")
             payload.setdefault("stream", "news_signal")
             payload.setdefault("signal_source", signal_source)
+            action = payload.get("action")
+            normalized_action = (
+                action.strip().lower()
+                if isinstance(action, str) and action.strip()
+                else None
+            )
+            if normalized_action == "hold":
+                signal_id_value = payload.get("signal_id") or payload.get("signalId")
+                signal_id = (
+                    str(signal_id_value).strip()
+                    if signal_id_value is not None
+                    else ""
+                )
+                if signal_id and news_trade_execution_repository is not None:
+                    try:
+                        await news_trade_execution_repository.record_execution(
+                            signal_id=signal_id,
+                            status="skipped",
+                            order_id=None,
+                            reason="hold_action_no_order",
+                            filled_qty=None,
+                            filled_price=None,
+                        )
+                    except Exception:
+                        LOGGER.debug(
+                            "Failed to record hold execution for signal %s",
+                            signal_id,
+                            exc_info=True,
+                        )
+                return
 
             targets: list[str] = []
             explicit_names = [

@@ -196,6 +196,22 @@ def _extract_signal_candidates(payload: Mapping[str, Any]) -> Any | None:
                 nested_candidates = _extract_signal_candidates(parsed_nested)
                 if nested_candidates is not None:
                     return nested_candidates
+    for key in ("content", "text", "output", "result"):
+        nested = payload.get(key)
+        if isinstance(nested, Mapping):
+            nested_candidates = _extract_signal_candidates(nested)
+            if nested_candidates is not None:
+                return nested_candidates
+        if isinstance(nested, list):
+            return nested
+        if isinstance(nested, str):
+            parsed_nested = _parse_json_snippet(nested)
+            if isinstance(parsed_nested, Mapping):
+                nested_candidates = _extract_signal_candidates(parsed_nested)
+                if nested_candidates is not None:
+                    return nested_candidates
+            elif isinstance(parsed_nested, list):
+                return parsed_nested
     if "choices" in payload:
         return _extract_signals_from_text(payload)
     if "payload" in payload:
@@ -214,6 +230,12 @@ def _extract_signals_from_text(payload: Mapping[str, Any]) -> Any | None:
                 nested_candidates = _extract_signal_candidates(parsed)
                 if nested_candidates is not None:
                     return nested_candidates
+                nested_from_text = _extract_signals_from_text(parsed)
+                if nested_from_text is not None:
+                    return nested_from_text
+                if any(field in parsed for field in ("action", "side", "signal", "symbol", "strategy")):
+                    return parsed
+                continue
             return parsed
         recovered = _recover_signal_candidates_from_text(text)
         if recovered is not None:

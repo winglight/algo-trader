@@ -443,7 +443,7 @@ CREATE TABLE IF NOT EXISTS news_trade_signal (
     take_profit DOUBLE NULL,
     confidence DOUBLE NULL,
     prompt_template_id VARCHAR(191) NULL,
-    news_ref VARCHAR(191) NULL,
+    news_ref LONGTEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -49,6 +49,7 @@ from .news_llm_workflow import (
     publish_news_trade_signals,
 )
 from .schemas import (
+    NewsLlmSignalEntry,
     NewsLlmRunResponse,
     NewsLlmRunsResponse,
     NewsLlmSignalRequest,
@@ -125,7 +126,8 @@ async def generate_signals(
             detail="Prompt template is not configured",
         )
     prompt = _resolve_prompt_template(llm_template_store, prompt_id)
-    if prompt is None and config.prompts:
+    prompts = getattr(config, "prompts", None)
+    if prompt is None and prompts:
         await _save_llm_prompt_templates(config, llm_template_store)
         prompt = _resolve_prompt_template(llm_template_store, prompt_id)
     if prompt is None:
@@ -136,7 +138,7 @@ async def generate_signals(
 
     symbol = (request.symbol or "").strip().upper()
     if not symbol:
-        for entry in config.symbols:
+        for entry in config.subscriptions:
             if entry.enabled and entry.symbol:
                 symbol = entry.symbol.upper()
                 break
@@ -224,7 +226,7 @@ async def test_prompt(
 
     symbol = (request.symbol or "").strip().upper() or None
     if symbol is None:
-        for entry in config.symbols:
+        for entry in config.subscriptions:
             if entry.enabled and entry.symbol:
                 symbol = entry.symbol.upper()
                 break
@@ -341,7 +343,7 @@ async def get_runtime_snapshot(
     config = news_config_store.get_config()
     resolved_symbol = (symbol or "").strip().upper() or None
     if resolved_symbol is None:
-        for entry in config.symbols:
+        for entry in config.subscriptions:
             if entry.enabled and entry.symbol:
                 resolved_symbol = entry.symbol.strip().upper()
                 break
@@ -565,11 +567,11 @@ async def resend_run_to_strategy(
     raw_signals = existing.get("signals")
     if not isinstance(raw_signals, list):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Run does not contain signals")
-    signals: list[NewsLlmTradeSignalEntry] = []
+    signals: list[NewsLlmSignalEntry] = []
     for item in raw_signals:
         if not isinstance(item, Mapping):
             continue
-        signals.append(NewsLlmTradeSignalEntry.model_validate(item))
+        signals.append(NewsLlmSignalEntry.model_validate(item))
     redis_manager = getattr(http_request.app.state, "redis_manager", None)
     settings = getattr(http_request.app.state, "settings", None)
     channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
@@ -919,6 +921,18 @@ async def _build_run_responses(
             signal_map[record.signal_id] = record
     items: list[NewsLlmRunResponse] = []
     for run in runs:
+        request_payload = run.get("request_payload")
+        dispatched_signal_ids: set[str] = set()
+        if isinstance(request_payload, Mapping):
+            dispatch_payloads = request_payload.get("strategy_dispatch_payloads")
+            if isinstance(dispatch_payloads, list):
+                for dispatch_payload in dispatch_payloads:
+                    if not isinstance(dispatch_payload, Mapping):
+                        continue
+                    raw_signal_id = dispatch_payload.get("signal_id") or dispatch_payload.get("signalId")
+                    signal_id_text = str(raw_signal_id).strip() if raw_signal_id is not None else ""
+                    if signal_id_text:
+                        dispatched_signal_ids.add(signal_id_text)
         normalized_signals = []
         raw_signals = run.get("signals")
         for entry in raw_signals if isinstance(raw_signals, list) else []:
@@ -926,6 +940,20 @@ async def _build_run_responses(
                 continue
             signal_id = str(entry.get("signalId") or entry.get("signal_id") or "").strip()
             execution = signal_map.get(signal_id)
+            execution_status = getattr(execution, "execution_status", None)
+            execution_reason = getattr(execution, "execution_reason", None)
+            action_text = str(entry.get("action") or "").strip().lower()
+            if execution_status is None and action_text == "hold":
+                execution_status = "skipped"
+                execution_reason = "hold_action_no_order"
+            if (
+                execution_status is None
+                and run.get("trigger") == "regenerate_signals"
+                and signal_id
+                and signal_id not in dispatched_signal_ids
+            ):
+                execution_status = "not_dispatched"
+                execution_reason = "regenerate_only_no_strategy_dispatch"
             normalized_signals.append(
                 {
                     "signalId": signal_id,
@@ -933,9 +961,9 @@ async def _build_run_responses(
                     "action": entry.get("action"),
                     "confidence": entry.get("confidence"),
                     "strategy": entry.get("strategy"),
-                    "executionStatus": getattr(execution, "execution_status", None),
+                    "executionStatus": execution_status,
                     "executionOrderId": getattr(execution, "execution_order_id", None),
-                    "executionReason": getattr(execution, "execution_reason", None),
+                    "executionReason": execution_reason,
                 }
             )
         items.append(
