@@ -77,6 +77,8 @@ services:
       MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE: docker
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-market-data
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+      MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "0"
+      MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "false"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     restart: unless-stopped

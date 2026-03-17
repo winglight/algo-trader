@@ -428,45 +428,45 @@ class ServiceHealthChecker:
                     status_code = getattr(response, "status", None)
                     if status_code is None:
                         status_code = response.getcode()
-                    response.read()  # Drain body to allow connection reuse.
+                    response.read()
                 latency = (time.monotonic() - inner_start) * 1000
                 return int(status_code), latency
 
             return await asyncio.to_thread(_request)
 
-        try:
-            status_code, latency_ms = await asyncio.wait_for(_fetch(), timeout=self._timeout)
-        except asyncio.TimeoutError:
-            return ServiceStatus(
-                service=service,
-                status="offline",
-                healthy=False,
-                last_checked=datetime.now(timezone.utc),
-                latency_ms=None,
-                error="Health check timed out",
-                status_code=None,
-            )
-        except Exception as exc:  # pragma: no cover - network failures hard to deterministically test
-            return ServiceStatus(
-                service=service,
-                status="offline",
-                healthy=False,
-                last_checked=datetime.now(timezone.utc),
-                latency_ms=None,
-                error=str(exc),
-                status_code=None,
-            )
+        last_error: str | None = None
+        for attempt in range(2):
+            try:
+                status_code, latency_ms = await asyncio.wait_for(
+                    _fetch(), timeout=self._timeout
+                )
+            except asyncio.TimeoutError:
+                last_error = "Health check timed out"
+            except Exception as exc:  # pragma: no cover - network failures hard to deterministically test
+                last_error = str(exc)
+            else:
+                healthy = 200 <= status_code < 400
+                status = "online" if healthy else "degraded"
+                return ServiceStatus(
+                    service=service,
+                    status=status,
+                    healthy=healthy,
+                    last_checked=datetime.now(timezone.utc),
+                    latency_ms=latency_ms,
+                    error=None if healthy else f"Health check returned status {status_code}",
+                    status_code=status_code,
+                )
+            if attempt == 0:
+                await asyncio.sleep(0.15)
 
-        healthy = 200 <= status_code < 400
-        status = "online" if healthy else "degraded"
         return ServiceStatus(
             service=service,
-            status=status,
-            healthy=healthy,
+            status="offline",
+            healthy=False,
             last_checked=datetime.now(timezone.utc),
-            latency_ms=latency_ms,
-            error=None if healthy else f"Health check returned status {status_code}",
-            status_code=status_code,
+            latency_ms=None,
+            error=last_error or "Health check failed",
+            status_code=None,
         )
 
 
