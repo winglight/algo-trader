@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.ib_gateway import IBGatewaySettings
-from src.ib.client import IBAsyncClient
+from src.ib.client import IBAsyncClient, _trade_to_update
 
 
 class _PendingTrade:
@@ -54,3 +54,31 @@ async def test_place_order_returns_after_submission_ack_without_waiting_for_fill
     assert result.order_id == 321
     assert result.status == "Submitted"
     assert ib.wait_calls == 1
+
+
+def test_trade_update_does_not_treat_order_id_as_perm_id_identifier() -> None:
+    trade = SimpleNamespace(
+        order=SimpleNamespace(orderId=290, permId=None),
+        orderStatus=SimpleNamespace(
+            status="Submitted",
+            filled=0.0,
+            remaining=1.0,
+            avgFillPrice=None,
+            lastFillPrice=None,
+            lastFillQty=None,
+            commission=None,
+            whyHeld=None,
+            warningText=None,
+        ),
+        contract=SimpleNamespace(symbol="MES", exchange="CME"),
+        commissionReport=None,
+        advancedError=None,
+        warningText=None,
+        log=[],
+    )
+
+    update = _trade_to_update(trade, "orderStatusEvent")
+
+    assert update.ib_order_id == 290
+    assert isinstance(update.message, dict)
+    assert "order_identifier" not in update.message

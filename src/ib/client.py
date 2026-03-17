@@ -2802,7 +2802,7 @@ def _trade_to_update(
         "commissionReport": _commission_report_to_dict(commission_report_data),
     }
 
-    perm_id = _safe_get(order, "permId") or _safe_get(order, "orderId")
+    perm_id = _safe_get(order, "permId")
     if perm_id not in (None, ""):
         message["order_identifier"] = str(perm_id)
 
