@@ -608,11 +608,13 @@ class OrderExecutionService:
                     )
                     
                     try:
+                        reason_text = "Auto-inactive: zombie order (no broker ID)"
                         await self._repository.update_fields(
                             order.id,  # type: ignore[arg-type]
                             {
                                 "status": OrderStatus.INACTIVE,
-                                "notes": self._merge_notes(order.notes, "Auto-inactive: zombie order (no broker ID)"),
+                                "rejection_reason": reason_text,
+                                "notes": self._merge_notes(order.notes, reason_text),
                             },
                         )
                         self._clear_fill_markers(order.id)  # type: ignore[arg-type]
@@ -4275,6 +4277,14 @@ class OrderExecutionService:
                 if record.status in _TERMINAL_STATUSES:
                     self._market_cancel_exhausted.discard(order_id)
                     return
+                buffered = self._buffered_order_state.get(order_id)
+                if buffered is not None:
+                    if buffered.status in _TERMINAL_STATUSES:
+                        self._market_cancel_exhausted.discard(order_id)
+                        return
+                    if (buffered.filled_quantity or 0.0) > 0:
+                        self._market_cancel_exhausted.discard(order_id)
+                        return
                 if (record.filled_quantity or 0.0) > 0:
                     self._market_cancel_exhausted.discard(order_id)
                     return
@@ -5228,7 +5238,11 @@ class OrderExecutionService:
             OrderStatus.PRESUBMITTED,
             OrderStatus.UNKNOWN,
         }
-        if status_for_update is OrderStatus.INACTIVE and has_positive_fill_signal:
+        if status_for_update in {
+            OrderStatus.INACTIVE,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+        } and has_positive_fill_signal:
             allowed_for_inference = True
         if metrics_only:
             allowed_for_inference = False
@@ -5239,7 +5253,11 @@ class OrderExecutionService:
             OrderStatus.INACTIVE,
         }:
             allow_inactive_recovery = False
-            if order.status is OrderStatus.INACTIVE:
+            if order.status in {
+                OrderStatus.INACTIVE,
+                OrderStatus.CANCELLED,
+                OrderStatus.API_CANCELLED,
+            }:
                 filled_candidate = updates.get("filled_quantity", order.filled_quantity)
                 filled_positive = self._safe_float(filled_candidate)
                 last_fill_positive = self._safe_float(getattr(update, "last_fill_quantity", None))
@@ -5514,6 +5532,7 @@ class OrderExecutionService:
             updates: dict[str, Any] = {
                 "status": OrderStatus.API_CANCELLED,
                 "remaining_quantity": 0.0,
+                "rejection_reason": fallback_reason,
             }
             merged_notes = self._merge_notes(order.notes, fallback_reason)
             if merged_notes is not None and merged_notes != (order.notes or "").strip():
@@ -5534,7 +5553,35 @@ class OrderExecutionService:
         except IBOrderError as exc:
             raise OrderExecutionError(str(exc)) from exc
 
-        updates: dict[str, Any] = {"status": OrderStatus.CANCELLED}
+        refreshed_order = await self._repository.get_by_id(order.id)
+        if refreshed_order is not None:
+            order = refreshed_order
+
+        aggregated = await self._repository.aggregate_fill_metrics(order.id)
+        tolerance = 1e-9
+        fill_total = self._safe_float(order.filled_quantity) or 0.0
+        if aggregated:
+            aggregated_fill = self._safe_float(aggregated.get("filled_quantity"))
+            if aggregated_fill is not None:
+                fill_total = max(fill_total, aggregated_fill)
+        quantity_total = self._safe_float(order.quantity)
+        is_effectively_filled = (
+            fill_total > tolerance
+            and (
+                quantity_total is None
+                or fill_total >= max(quantity_total - tolerance, 0.0)
+            )
+        )
+        if is_effectively_filled:
+            updates: dict[str, Any] = {
+                "status": OrderStatus.FILLED,
+                "filled_quantity": fill_total,
+                "remaining_quantity": 0.0,
+            }
+        else:
+            updates = {"status": OrderStatus.CANCELLED}
+            if reason:
+                updates["rejection_reason"] = reason
         merged_notes = self._merge_notes(order.notes, reason)
         if merged_notes is not None and merged_notes != (order.notes or "").strip():
             updates["notes"] = merged_notes

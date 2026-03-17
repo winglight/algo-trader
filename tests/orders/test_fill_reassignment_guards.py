@@ -7,7 +7,7 @@ import pytest
 from src.common.trade_update import TradeUpdate
 from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus
+from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderType
 from src.orders.service import OrderExecutionService
 
 
@@ -73,6 +73,26 @@ class _FillReassignRepository:
     async def update_fill_fields(self, exec_id: str, **_: object):
         if exec_id == self._fill.exec_id:
             return self._fill
+        return None
+
+
+class _CancelRepository:
+    def __init__(self, record: OrderRecord) -> None:
+        self.record = record
+
+    async def get_by_id(self, order_id: int) -> OrderRecord | None:
+        if self.record.id == order_id:
+            return self.record
+        return None
+
+    async def update_fields(self, order_id: int, fields: dict[str, object]) -> OrderRecord | None:
+        if self.record.id != order_id:
+            return None
+        for key, value in fields.items():
+            setattr(self.record, key, value)
+        return self.record
+
+    async def aggregate_fill_metrics(self, _order_id: int):
         return None
 
 
@@ -609,3 +629,68 @@ async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_presen
     assert updated.status == OrderStatus.FILLED
     assert updated.filled_quantity == 1.0
     assert updated.remaining_quantity == 0.0
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_recovers_from_cancelled_when_fill_signal_present() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=2400,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.CANCELLED,
+        quantity=1.0,
+    )
+    update = TradeUpdate(
+        ib_order_id="2400",
+        status="Cancelled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=6662.0,
+        last_fill_quantity=1.0,
+        event_time=datetime.now(timezone.utc),
+        message={},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.filled_quantity == 1.0
+    assert updated.remaining_quantity == 0.0
+
+
+@pytest.mark.asyncio
+async def test_cancel_record_without_identifier_persists_rejection_reason() -> None:
+    order = OrderRecord(
+        id=3001,
+        symbol="MNQ",
+        status=OrderStatus.SUBMITTED,
+        order_type=OrderType.MARKET,
+        quantity=1.0,
+    )
+    repository = _CancelRepository(order)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    async def _fake_ib_client():
+        return object()
+
+    service._ensure_ib_client = _fake_ib_client  # type: ignore[method-assign]
+
+    updated = await service._cancel_record(
+        order,
+        reason="market_auto_timeout",
+        wait_for_identifier=False,
+    )
+
+    assert updated.status == OrderStatus.API_CANCELLED
+    assert updated.rejection_reason == "market_auto_timeout"
