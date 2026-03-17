@@ -96,6 +96,36 @@ class _CancelRepository:
         return None
 
 
+class _ContextMatchRepository:
+    def __init__(self) -> None:
+        self.include_inactive_flags: list[bool] = []
+
+    async def find_candidates_for_trade_match(
+        self,
+        *,
+        symbols,
+        account,
+        side,
+        event_time,
+        window,
+        limit,
+        include_inactive,
+    ):
+        self.include_inactive_flags.append(bool(include_inactive))
+        return []
+
+    async def find_commission_backfill_candidates(
+        self,
+        *,
+        symbols,
+        account,
+        event_time,
+        window,
+        limit,
+    ):
+        return []
+
+
 @pytest.mark.asyncio
 async def test_record_order_fill_does_not_move_existing_exec_between_orders() -> None:
     existing_fill = OrderFillRecord(
@@ -455,7 +485,7 @@ def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_order_fill_reassigns_existing_exec_when_target_has_broker_ids() -> None:
+async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_broker_ids() -> None:
     fill = OrderFillRecord(
         order_id=448,
         exec_id="exec-reassign",
@@ -500,14 +530,14 @@ async def test_record_order_fill_reassigns_existing_exec_when_target_has_broker_
 
     changed, _, tracked, belongs_to_other_order = await service._record_order_fill(target, update)
 
-    assert changed is True
+    assert changed is False
     assert tracked is True
-    assert belongs_to_other_order is False
-    assert repository.move_calls == [("exec-reassign", 455)]
+    assert belongs_to_other_order is True
+    assert repository.move_calls == []
 
 
 @pytest.mark.asyncio
-async def test_record_order_fill_reassigns_existing_exec_when_target_has_ids_even_with_side_mismatch() -> None:
+async def test_record_order_fill_does_not_reassign_existing_exec_with_side_mismatch() -> None:
     fill = OrderFillRecord(
         order_id=880,
         exec_id="exec-reassign-mismatch",
@@ -554,10 +584,10 @@ async def test_record_order_fill_reassigns_existing_exec_when_target_has_ids_eve
 
     changed, _, tracked, belongs_to_other_order = await service._record_order_fill(target, update)
 
-    assert changed is True
+    assert changed is False
     assert tracked is True
-    assert belongs_to_other_order is False
-    assert repository.move_calls == [("exec-reassign-mismatch", 901)]
+    assert belongs_to_other_order is True
+    assert repository.move_calls == []
 
 
 @pytest.mark.asyncio
@@ -694,3 +724,32 @@ async def test_cancel_record_without_identifier_persists_rejection_reason() -> N
 
     assert updated.status == OrderStatus.API_CANCELLED
     assert updated.rejection_reason == "market_auto_timeout"
+
+
+def test_normalize_symbol_maps_mk_aliases_to_m2k() -> None:
+    assert OrderExecutionService._normalize_symbol_for_match("MK") == "M2K"
+    assert OrderExecutionService._normalize_symbol_for_match("MKH6") == "M2K"
+
+
+@pytest.mark.asyncio
+async def test_match_order_by_context_includes_inactive_for_fill_signal() -> None:
+    repository = _ContextMatchRepository()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="278",
+        status="Submitted",
+        event_time=datetime.now(timezone.utc),
+        message={
+            "contract": {"symbol": "MES"},
+            "fill": {"execution": {"execId": "exec-new", "time": "20260317 13:15:28", "shares": 1}},
+        },
+    )
+
+    matched = await service._match_order_by_context(update)
+
+    assert matched is None
+    assert repository.include_inactive_flags
+    assert all(repository.include_inactive_flags)

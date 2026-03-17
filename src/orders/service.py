@@ -63,6 +63,8 @@ _INDEX_FUTURE_CANONICAL: dict[str, str] = {
     "MYM": "MYM",
     "RTY": "RTY",
     "M2K": "M2K",
+    "MK": "M2K",
+    "MKH": "M2K",
 }
 
 _INDEX_FUTURE_ALIASES: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_CANONICAL.keys(), key=len, reverse=True))
@@ -532,16 +534,6 @@ class OrderExecutionService:
         if existing_account and target_account and existing_account != target_account:
             return None
 
-        existing_has_ids = bool(
-            self._normalise_identifier(existing_order.ib_order_id)
-            or self._normalise_identifier(existing_order.ib_perm_id)
-        )
-        target_has_ids = bool(
-            self._normalise_identifier(target_order.ib_order_id)
-            or self._normalise_identifier(target_order.ib_perm_id)
-        )
-        if target_has_ids and not existing_has_ids:
-            return "target_has_broker_ids_existing_missing"
         if side_mismatch:
             return None
 
@@ -2430,6 +2422,8 @@ class OrderExecutionService:
                                     or alternate
                                 )
                                 record = alternate
+                    else:
+                        record = alternate
         if (
             perm_record is not None
             and record is not None
@@ -2562,6 +2556,25 @@ class OrderExecutionService:
         else:
             status_hint = self._coerce_status(update.status)
             if status_hint in {OrderStatus.INACTIVE, OrderStatus.REJECTED}:
+                include_inactive = True
+        if not include_inactive:
+            has_fill_signal = False
+            if self._safe_float(getattr(update, "last_fill_quantity", None)):
+                has_fill_signal = True
+            elif self._safe_float(getattr(update, "filled", None)):
+                has_fill_signal = True
+            elif self._extract_execution_identifiers(update):
+                has_fill_signal = True
+            else:
+                message = update.message if isinstance(update.message, Mapping) else None
+                if isinstance(message, Mapping):
+                    if isinstance(message.get("fill"), Mapping):
+                        has_fill_signal = True
+                    elif isinstance(message.get("execution"), Mapping):
+                        has_fill_signal = True
+                    elif isinstance(message.get("commissionReport"), Mapping):
+                        has_fill_signal = True
+            if has_fill_signal:
                 include_inactive = True
 
         for window in window_options:
