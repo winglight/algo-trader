@@ -356,7 +356,7 @@ async def test_close_position_only_submits_incremental_delta_beyond_inflight_clo
     service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
         observed_position=2.0,
         side=OrderSide.SELL,
-        submitted_at=datetime.now(timezone.utc),
+        submitted_at=datetime.now(timezone.utc) - timedelta(seconds=45),
         submitted_quantity=2.0,
         account="DU123",
     )
@@ -368,6 +368,47 @@ async def test_close_position_only_submits_incremental_delta_beyond_inflight_clo
     submission = orders.submissions[0]
     assert submission.side is OrderSide.SELL
     assert submission.quantity == 1.0
+
+
+@pytest.mark.asyncio
+async def test_close_position_blocks_incremental_order_during_guard_cooldown() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 3,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=300.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
+        observed_position=2.0,
+        side=OrderSide.SELL,
+        submitted_at=datetime.now(timezone.utc),
+        submitted_quantity=2.0,
+        account="DU123",
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=3.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
 
 
 @pytest.mark.asyncio

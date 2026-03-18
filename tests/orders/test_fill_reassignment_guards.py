@@ -738,13 +738,15 @@ async def test_match_order_by_context_includes_inactive_for_fill_signal() -> Non
         repository=repository,  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
+    now = datetime.now(timezone.utc)
+    exec_time = now.strftime("%Y%m%d %H:%M:%S")
     update = TradeUpdate(
         ib_order_id="278",
         status="Submitted",
-        event_time=datetime.now(timezone.utc),
+        event_time=now,
         message={
             "contract": {"symbol": "MES"},
-            "fill": {"execution": {"execId": "exec-new", "time": "20260317 13:15:28", "shares": 1}},
+            "fill": {"execution": {"execId": "exec-new", "time": exec_time, "shares": 1}},
         },
     )
 

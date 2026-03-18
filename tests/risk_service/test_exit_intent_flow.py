@@ -173,6 +173,31 @@ def test_strategy_exit_submission_uses_rule_id_not_strategy_name() -> None:
     assert submission.rule_id == "Exit Rule: Fixed Rr"
 
 
+def test_derive_risk_order_code_relabels_adverse_take_profit_as_stop_loss() -> None:
+    event = RiskEvent(
+        rule_id="mes:strategy_exit:1",
+        symbol="MES",
+        message="Price 6753.75 reached take-profit price 6686.00",
+        level=RiskEventLevel.WARNING,
+        created_at=datetime.now(timezone.utc),
+        metrics={
+            "market_price": 6753.75,
+            "avg_cost": 6764.0,
+            "position": 2.0,
+            "take_profit_threshold": 6686.0,
+        },
+    )
+    action = RiskAction(
+        action=RiskActionType.CLOSE_POSITION,
+        symbol="MES",
+        side=OrderSide.SELL,
+        quantity=2.0,
+        description="Close position from take profit",
+    )
+
+    assert RiskService._derive_risk_order_code(event, action) == "SL"
+
+
 @pytest.mark.asyncio
 async def test_upsert_strategy_exit_rule_disables_other_enabled_rules_for_same_symbol() -> None:
     service = RiskService(RiskServiceSettings())

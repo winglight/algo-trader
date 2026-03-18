@@ -860,7 +860,16 @@ class RiskEngine:
             if profit_from_offset is not None:
                 profit_candidates.append(profit_from_offset)
             if take_profit_price is not None:
-                profit_candidates.append(take_profit_price)
+                if take_profit_price + tolerance >= context.avg_cost:
+                    profit_candidates.append(take_profit_price)
+                else:
+                    logger.warning(
+                        "Ignoring inverted take-profit price for long position | rule=%s symbol=%s avg_cost=%s take_profit_price=%s",
+                        rule.id,
+                        context.symbol,
+                        context.avg_cost,
+                        take_profit_price,
+                    )
             if dynamic_take_price is not None:
                 profit_candidates.append(dynamic_take_price)
             if dynamic_reduce_price is not None:
@@ -1005,7 +1014,16 @@ class RiskEngine:
             if profit_from_offset is not None:
                 profit_candidates.append(profit_from_offset)
             if take_profit_price is not None:
-                profit_candidates.append(take_profit_price)
+                if take_profit_price - tolerance <= context.avg_cost:
+                    profit_candidates.append(take_profit_price)
+                else:
+                    logger.warning(
+                        "Ignoring inverted take-profit price for short position | rule=%s symbol=%s avg_cost=%s take_profit_price=%s",
+                        rule.id,
+                        context.symbol,
+                        context.avg_cost,
+                        take_profit_price,
+                    )
             if dynamic_take_price is not None:
                 profit_candidates.append(dynamic_take_price)
             if dynamic_reduce_price is not None:
