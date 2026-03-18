@@ -32,6 +32,8 @@ from .config import AccountServiceSettings
 LOGGER = logging.getLogger(__name__)
 
 _REDIS_PUBLISH_TIMEOUT = 1.0
+_TICKER_FALLBACK_STALE_SECONDS = 15.0
+_TICKER_FALLBACK_PULL_COOLDOWN_SECONDS = 3.0
 
 if redis_exceptions is not None:  # pragma: no branch - small tuple creation
     _REDIS_FAILURE_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -464,6 +466,8 @@ class AccountDataService:
         self._publisher_stop = asyncio.Event()
         self._latest_pnl: dict[str, float] = {}
         self._latest_prices: dict[str, float] = {}
+        self._latest_price_updated_at: dict[str, float] = {}
+        self._last_ticker_fallback_pull_at: dict[str, float] = {}
         self._positions_by_symbol: dict[str, tuple[PositionSnapshot, ...]] = {}
         self._loss_tracker: dict[
             tuple[str, int | None, str | None, str | None], _PositionLossState
@@ -1053,9 +1057,67 @@ class AccountDataService:
                         snapshot.mark_price = price
                 self._update_position_metrics(snapshot, timestamp=update_timestamp)
         position_snapshots = tuple(position_list)
-        await self._cache.update(account_snapshot, position_snapshots)
         await self._sync_price_state(position_snapshots)
+        await self._refresh_stale_ticker_prices(position_snapshots)
+        await self._cache.update(account_snapshot, position_snapshots)
         return account_snapshot, position_snapshots
+
+    async def _refresh_stale_ticker_prices(
+        self, positions: Sequence[PositionSnapshot]
+    ) -> None:
+        helper = self._market_data_helper
+        owner = self._market_data_owner_id
+        if helper is None or not owner or not positions:
+            return
+        now = time.monotonic()
+        stale_symbols: list[str] = []
+        sec_type_by_symbol: dict[str, str | None] = {}
+        seen: set[str] = set()
+        for snapshot in positions:
+            symbol_key = self._normalise_symbol(snapshot.symbol)
+            if symbol_key is None or symbol_key in seen:
+                continue
+            seen.add(symbol_key)
+            sec_type_by_symbol[symbol_key] = snapshot.sec_type
+            last_live = self._latest_price_updated_at.get(symbol_key, 0.0)
+            if now - last_live < _TICKER_FALLBACK_STALE_SECONDS:
+                continue
+            last_pull = self._last_ticker_fallback_pull_at.get(symbol_key, 0.0)
+            if now - last_pull < _TICKER_FALLBACK_PULL_COOLDOWN_SECONDS:
+                continue
+            stale_symbols.append(symbol_key)
+
+        if not stale_symbols:
+            return
+
+        for symbol_key in stale_symbols:
+            self._last_ticker_fallback_pull_at[symbol_key] = now
+            try:
+                payload = await helper.refresh_ticker_snapshot(owner, symbol_key, None)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to refresh ticker snapshot fallback for %s", symbol_key
+                )
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            price = self._extract_tick_price(
+                symbol_key,
+                sec_type_by_symbol.get(symbol_key),
+                payload,
+            )
+            if price is None:
+                continue
+            async with self._price_state_lock:
+                self._latest_prices[symbol_key] = price
+                self._latest_price_updated_at[symbol_key] = time.monotonic()
+                snapshots = self._positions_by_symbol.get(symbol_key)
+                if not snapshots:
+                    continue
+                for snapshot in snapshots:
+                    snapshot.market_price = price
+                    snapshot.mark_price = price
+                    self._update_position_metrics(snapshot)
 
     def _compute_pnl_timeout_budget(self, refresh_started_at: float) -> float | None:
         """Keep optional PnL reads from consuming the whole refresh budget."""
@@ -1686,6 +1748,7 @@ class AccountDataService:
             return
         async with self._price_state_lock:
             self._latest_prices[symbol] = price
+            self._latest_price_updated_at[symbol] = time.monotonic()
             snapshots = self._positions_by_symbol.get(symbol)
             if not snapshots:
                 return
