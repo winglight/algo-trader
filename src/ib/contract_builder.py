@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Mapping
+from zoneinfo import ZoneInfo
 
 from ib_async import (
     Bond,
@@ -90,6 +91,7 @@ CONTRACT_MONTH_CODES: dict[str, int] = {
 }
 
 QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+NEW_YORK_TZ = ZoneInfo("America/New_York")
 
 
 @dataclass(slots=True)
@@ -205,16 +207,8 @@ class IBContractFactory:
         expiry = str(expiry_value) if expiry_value is not None else ""
 
         if sec_type == "FUT" and not expiry:
-            # Check for explicit reference date in metadata to support historical inference
             ref_date_val = metadata.get("reference_date") or metadata.get("today")
-            ref_date: date | None = None
-            if isinstance(ref_date_val, (date, datetime)):
-                ref_date = ref_date_val if isinstance(ref_date_val, date) else ref_date_val.date()
-            elif isinstance(ref_date_val, str):
-                try:
-                    ref_date = datetime.fromisoformat(ref_date_val).date()
-                except ValueError:
-                    pass
+            ref_date = _coerce_reference_date(ref_date_val)
             expiry = _infer_future_expiry(symbol, metadata, local_symbol=local_symbol, today=ref_date)
 
         strike_value = params.strike
@@ -536,6 +530,24 @@ def _extract_local_symbol(metadata: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _coerce_reference_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return value.astimezone(NEW_YORK_TZ).date()
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(NEW_YORK_TZ).date()
+        return parsed.date()
+    return None
+
+
 def _infer_security_type(symbol: str, sec_type: str | None, metadata: Mapping[str, Any]) -> str:
     metadata_type = _extract_metadata_sec_type(metadata)
     initial = _string_upper(sec_type) or metadata_type or "STK"
@@ -614,6 +626,14 @@ def _third_friday(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
+def _current_new_york_date() -> date:
+    return datetime.now(NEW_YORK_TZ).date()
+
+
+def _quarterly_rollover_date(expiry: date) -> date:
+    return expiry - timedelta(days=4)
+
+
 def _increment_month(year: int, month: int) -> tuple[int, int]:
     if month == 12:
         return year + 1, 1
@@ -627,7 +647,7 @@ def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> i
     digits = len(year_code)
     suffix = int(year_code)
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
 
     if digits >= 4:
         return suffix
@@ -664,14 +684,14 @@ def _expiry_from_local_symbol(local_symbol: str, *, today: date | None = None) -
 
 def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> str:
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
 
     quarter_offset = max(0, int(offset))
     year = today.year
     while True:
         for month in QUARTERLY_CONTRACT_MONTHS:
             expiry = _third_friday(year, month)
-            if expiry < today:
+            if today >= _quarterly_rollover_date(expiry):
                 continue
             if quarter_offset:
                 quarter_offset -= 1
@@ -710,7 +730,7 @@ def _vix_monthly_settlement(year: int, month: int) -> date:
 
 def _nearest_vix_expiry(*, today: date | None = None, offset: int = 0) -> str:
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
 
     month_offset = max(0, int(offset))
     year = today.year
@@ -764,7 +784,7 @@ def _nearest_monthly_contract_month(*, today: date | None = None, offset: int = 
     are the norm. This avoids empty expiry fields that IB treats as unknown.
     """
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
     month_offset = max(0, int(offset))
     year = today.year
     month = today.month

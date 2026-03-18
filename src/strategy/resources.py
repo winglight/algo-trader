@@ -29,6 +29,7 @@ from typing import (
 )
 from concurrent.futures import CancelledError as _ThreadCancelledError
 from concurrent.futures import Future as _ThreadFuture
+from zoneinfo import ZoneInfo
 
 from .discovery import discover_strategy_templates
 from .metrics import (
@@ -452,11 +453,22 @@ def _third_friday(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
+_NEW_YORK_TZ = ZoneInfo("America/New_York")
+
+
+def _current_new_york_date() -> date:
+    return datetime.now(_NEW_YORK_TZ).date()
+
+
+def _quarterly_rollover_date(expiry: date) -> date:
+    return expiry - timedelta(days=4)
+
+
 def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> int | None:
     if not year_code or not year_code.isdigit():
         return None
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
     digits = len(year_code)
     suffix = int(year_code)
     if digits >= 4:
@@ -471,13 +483,13 @@ def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> i
 
 def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> date:
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
     quarter_offset = max(0, int(offset))
     year = today.year
     while True:
         for month in (3, 6, 9, 12):
             expiry = _third_friday(year, month)
-            if expiry < today:
+            if today >= _quarterly_rollover_date(expiry):
                 continue
             if quarter_offset:
                 quarter_offset -= 1
