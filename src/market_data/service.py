@@ -3908,6 +3908,8 @@ class MarketDataService:
                     for key in (
                         "localSymbol",
                         "local_symbol",
+                        "conId",
+                        "con_id",
                         "expiry",
                         "lastTradeDateOrContractMonth",
                         "lastTradeDate",

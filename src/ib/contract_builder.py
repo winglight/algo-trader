@@ -165,6 +165,8 @@ class IBContractFactory:
                 symbol = mapped
 
         con_id_value = _normalise_con_id(params.con_id, metadata)
+        if sec_type == "FUT" and symbol in INDEX_FUTURE_SYMBOLS and params.con_id is None:
+            con_id_value = None
 
         exchange_value = params.exchange or metadata.get("exchange")
         if exchange_value is None and "primaryExchange" in metadata:
@@ -175,6 +177,8 @@ class IBContractFactory:
         currency = _string_upper(currency_value) or ""
 
         local_symbol = params.local_symbol or metadata.get("local_symbol") or metadata.get("localSymbol")
+        if sec_type == "FUT" and symbol in INDEX_FUTURE_SYMBOLS and params.local_symbol is None:
+            local_symbol = None
         if isinstance(local_symbol, str):
             local_symbol = local_symbol.upper()
         else:
@@ -210,6 +214,12 @@ class IBContractFactory:
             ref_date_val = metadata.get("reference_date") or metadata.get("today")
             ref_date = _coerce_reference_date(ref_date_val)
             expiry = _infer_future_expiry(symbol, metadata, local_symbol=local_symbol, today=ref_date)
+        if sec_type == "FUT" and symbol in INDEX_FUTURE_SYMBOLS and expiry:
+            expiry_month = _contract_month_token(expiry)
+            if expiry_month:
+                rebuilt_local_symbol = _build_index_future_local_symbol(symbol, expiry_month)
+                if rebuilt_local_symbol:
+                    local_symbol = rebuilt_local_symbol
 
         strike_value = params.strike
         if strike_value is None:
@@ -828,6 +838,41 @@ def _nearest_monthly_contract_month(*, today: date | None = None, offset: int = 
     for _ in range(month_offset):
         year, month = _increment_month(year, month)
     return f"{year}{month:02d}"
+
+
+def _contract_month_token(value: str | None) -> str | None:
+    token = str(value or "").strip()
+    if re.fullmatch(r"\d{8}", token):
+        return token[:6]
+    if re.fullmatch(r"\d{6}", token):
+        return token
+    return None
+
+
+def _build_index_future_local_symbol(symbol: str, contract_month: str) -> str | None:
+    match = re.fullmatch(r"(\d{4})(\d{2})", contract_month or "")
+    if not match:
+        return None
+    year = int(match.group(1))
+    month = int(match.group(2))
+    month_codes = {
+        1: "F",
+        2: "G",
+        3: "H",
+        4: "J",
+        5: "K",
+        6: "M",
+        7: "N",
+        8: "Q",
+        9: "U",
+        10: "V",
+        11: "X",
+        12: "Z",
+    }
+    month_code = month_codes.get(month)
+    if month_code is None:
+        return None
+    return f"{symbol}{month_code}{year % 10}"
 
 
 __all__ = [
