@@ -9,6 +9,7 @@ __all__ = ["normalize_order_submission_payload"]
 _VALID_ORDER_TYPES: frozenset[str] = frozenset({"MKT", "LMT", "STP", "STP LMT", "TRAIL"})
 _VALID_SIDES: frozenset[str] = frozenset({"BUY", "SELL"})
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = ("MES", "MNQ", "ES", "NQ", "YM", "MYM", "RTY", "M2K")
 
 
 def normalize_order_submission_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -43,6 +44,17 @@ def normalize_order_submission_payload(payload: Mapping[str, Any]) -> dict[str, 
     if sec_type == "FUT" and last_trade_date is not None:
         if not re.fullmatch(r"\d{6}|\d{8}", last_trade_date):
             raise ValueError("last_trade_date must be YYYYMM or YYYYMMDD for FUT")
+    if sec_type == "FUT":
+        if local_symbol is not None and not re.fullmatch(
+            r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$", local_symbol
+        ):
+            raise ValueError("local_symbol must be an explicit futures contract code")
+        if (
+            local_symbol is None
+            and last_trade_date is None
+            and not _is_index_future_symbol(symbol)
+        ):
+            raise ValueError("FUT order must provide local_symbol or last_trade_date")
 
     normalized["symbol"] = symbol
     normalized["sec_type"] = sec_type
@@ -130,3 +142,10 @@ def _normalize_contract_local_symbol(value: str | None) -> str | None:
         return None
     simplified = re.sub(r"\s+", "", value).upper()
     return simplified or None
+
+
+def _is_index_future_symbol(symbol: str) -> bool:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return False
+    return any(token == root or token.startswith(root) for root in _INDEX_FUTURE_ROOTS)

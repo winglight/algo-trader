@@ -701,8 +701,7 @@ def _expiry_from_local_symbol(local_symbol: str, *, today: date | None = None) -
     if year is None:
         return None
 
-    expiry = _third_friday(year, month)
-    return expiry.strftime("%Y%m%d")
+    return f"{year}{month:02d}"
 
 
 def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> str:
@@ -719,7 +718,7 @@ def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> 
             if quarter_offset:
                 quarter_offset -= 1
                 continue
-            return expiry.strftime("%Y%m%d")
+            return expiry.strftime("%Y%m")
         year += 1
 
 
@@ -775,11 +774,6 @@ def _infer_future_expiry(
     local_symbol: str | None = None,
     today: date | None = None,
 ) -> str:
-    if local_symbol:
-        inferred = _expiry_from_local_symbol(local_symbol, today=today)
-        if inferred:
-            return inferred
-
     offset_value = metadata.get("expiry_offset") or metadata.get("front_month_offset")
     try:
         month_offset = int(offset_value) if offset_value is not None else 0
@@ -796,6 +790,11 @@ def _infer_future_expiry(
 
     if symbol.upper() in INDEX_FUTURE_SYMBOLS:
         return _nearest_quarterly_expiry(today=today, offset=month_offset)
+
+    if local_symbol:
+        inferred = _expiry_from_local_symbol(local_symbol, today=today)
+        if inferred:
+            return inferred
 
     return ""
 

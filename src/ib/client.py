@@ -1098,6 +1098,12 @@ class IBAsyncClient:
             contract, order = request.build()
         except ValueError as exc:
             raise IBOrderError(str(exc)) from exc
+        try:
+            contract = await self.qualify_contract(contract)
+        except Exception as exc:
+            raise IBOrderError(
+                f"Failed to qualify futures contract before submit: {_contract_to_dict(contract)}"
+            ) from exc
         return await self._submit_order(contract, order)
 
     async def cancel_order(self, order_id: int | str) -> None:
