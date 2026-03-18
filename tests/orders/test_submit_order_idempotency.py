@@ -50,3 +50,35 @@ def test_submit_order_returns_existing_record_for_duplicate_command_id() -> None
 
     assert result is existing
     assert repository.lookup_count == 1
+
+
+def test_submit_order_slots_payload_validation_does_not_require_dict() -> None:
+    existing = OrderRecord(
+        id=88,
+        command_id="req-duplicate-slots",
+        symbol="MES",
+        side=OrderSide.SELL,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+    )
+    repository = _Repository(existing)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: (_ for _ in ()).throw(AssertionError("broker should not be called")),
+    )
+
+    submission = OrderSubmission(
+        symbol="MESH6",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        sec_type="FUT",
+        command_id="req-duplicate-slots",
+    )
+
+    result = asyncio.run(service.submit_order(submission))
+
+    assert result is existing
+    assert submission.symbol == "MES"
+    assert submission.local_symbol == "MESH6"
