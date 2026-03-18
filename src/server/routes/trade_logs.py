@@ -34,6 +34,22 @@ _AI_GENERATION_INFLIGHT_KEYS: set[str] = set()
 
 _SUPPORTED_PERIODS = {"daily", "weekly", "monthly", "yearly"}
 _MARKET_TZ = ZoneInfo("America/New_York")
+_WEEKLY_VIOLATED_PLAN_OPTIONS: tuple[str, ...] = (
+    "计划外开仓",
+    "逆势加仓",
+    "未按止损执行",
+    "提前止盈",
+    "过度交易",
+    "仓位失控",
+)
+_WEEKLY_EMOTIONAL_FACTOR_OPTIONS: tuple[str, ...] = (
+    "贪婪",
+    "恐惧",
+    "犹豫",
+    "报复性交易",
+    "FOMO",
+    "疲劳交易",
+)
 _ORDER_REVIEW_FIELDS: tuple[str, ...] = (
     "id",
     "executed_at",
@@ -258,6 +274,22 @@ def _normalize_generated_trade_log_payload(
             payload[key] = json.dumps(value, ensure_ascii=False, indent=2)
             continue
         payload[key] = value
+
+    alias_map = {
+        "planned_trades": "success_planned_trades",
+        "violated_plans": "mistake_violated_plans",
+        "emotional_factors": "mistake_emotional_factors",
+        "good_habit_to_keep": "next_good_habit",
+        "mistake_to_avoid": "next_mistake_to_avoid",
+        "specific_actions": "next_specific_actions",
+    }
+    for source_key, target_key in alias_map.items():
+        if target_key in payload or source_key not in generated:
+            continue
+        payload[target_key] = generated[source_key]
+
+    if "success_planned_trades" not in payload and "emotional_stability" in generated:
+        payload["success_planned_trades"] = generated["emotional_stability"]
 
     stats_payload = generated.get("stats")
     if "trades_count" not in payload and isinstance(stats_payload, Mapping):
@@ -662,6 +694,7 @@ async def generate_trade_log_by_ai(
 
             llm_body = {
                 "module": "pnl_review",
+                "template_id": "pnl-review-weekly" if period_type == "weekly" else "pnl-review-default",
                 "request_id": request_id,
                 "variables": {
                     "period_type": period_type,
@@ -679,6 +712,8 @@ async def generate_trade_log_by_ai(
                     "trade_logs_schema": _TRADE_LOGS_SCHEMA_WITH_COMMENT,
                     "existing_trade_logs": trade_logs_client_payload,
                     "current_log": body.current_log or {},
+                    "violated_plan_options": list(_WEEKLY_VIOLATED_PLAN_OPTIONS),
+                    "emotional_factor_options": list(_WEEKLY_EMOTIONAL_FACTOR_OPTIONS),
                 },
             }
 
