@@ -1111,7 +1111,10 @@ async def _run_refresh_job(
                     "current_source_name": source.source_name,
                     "current_symbol": current_symbol,
                     "current_limit": source_limit,
-                    "current_fetch_limit": _resolve_refresh_fetch_limit(requested_new_items=source_limit),
+                    "current_fetch_limit": _resolve_refresh_fetch_limit(
+                        requested_new_items=source_limit,
+                        source_type=source.type,
+                    ),
                     "current_source_timeout_seconds": source_timeout_seconds,
                     "source_results": list(source_results),
                     "completed_sources": processed,
@@ -1133,7 +1136,10 @@ async def _run_refresh_job(
             while source_total_ingested < source_limit and source_passes < _REFRESH_SOURCE_MAX_PASSES:
                 source_passes += 1
                 remaining_new_items = max(source_limit - source_total_ingested, 1)
-                fetch_limit = _resolve_refresh_fetch_limit(requested_new_items=remaining_new_items)
+                fetch_limit = _resolve_refresh_fetch_limit(
+                    requested_new_items=remaining_new_items,
+                    source_type=source.type,
+                )
                 overrides: dict[str, Any] = {}
                 if symbol:
                     overrides["symbols"] = [symbol]
@@ -1378,8 +1384,11 @@ def _coerce_news_timestamp(value: object) -> datetime | None:
     return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def _resolve_refresh_fetch_limit(*, requested_new_items: int) -> int:
+def _resolve_refresh_fetch_limit(*, requested_new_items: int, source_type: str | None = None) -> int:
     target = max(1, int(requested_new_items))
+    normalized_source_type = str(source_type or "").strip().lower()
+    if normalized_source_type != "ib":
+        return target
     return min(max(target * _REFRESH_SOURCE_FETCH_OVERFETCH_MULTIPLIER, target), _REFRESH_SOURCE_FETCH_OVERFETCH_CAP)
 
 
