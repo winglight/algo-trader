@@ -19,6 +19,7 @@ from uuid import uuid4
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
 from src.ib.exceptions import IBOrderError
+from src.ib.contract_builder import normalize_index_future_exchange
 from src.ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
@@ -889,9 +890,12 @@ class OrderExecutionService:
         normalized_sec_type = sec_type.strip().upper()
         if normalized_sec_type == "FUT":
             symbol_key = symbol.strip().upper()
-            if normalized_exchange in {"", "GLOBEX", "SMART"} and _matches_index_future(symbol_key):
-                return "CME"
-            # No explicit root match found; continue with default handling
+            if _matches_index_future(symbol_key):
+                resolved_exchange = normalize_index_future_exchange(
+                    symbol_key, normalized_exchange or None
+                )
+                if resolved_exchange:
+                    return resolved_exchange
         return normalized_exchange or (
             self._settings.default_future_exchange
             if normalized_sec_type == "FUT"
