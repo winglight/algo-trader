@@ -3,8 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from src.news_service.news_config import (
+    build_sources_from_business_config,
     is_within_utc_schedule_window,
     NewsBusinessConfig,
+    NewsSourceDefinition,
     NewsSubscriptionConfig,
     next_non_weekend_cron_time,
     normalize_cron,
@@ -62,3 +64,28 @@ def test_is_within_utc_schedule_window_supports_cross_day_window() -> None:
         start_time_utc="22:00",
         end_time_utc="06:00",
     )
+
+
+def test_url_template_source_defaults_to_fast_refresh_params() -> None:
+    config = NewsBusinessConfig(
+        subscriptions=[
+            NewsSubscriptionConfig(symbol="NQ", enabled=True, intervalMinutes=30),
+        ],
+        sources=[
+            NewsSourceDefinition(
+                sourceId="google-news",
+                name="Google News",
+                type="url_template",
+                enabled=True,
+                limitPerSymbol=20,
+                urlTemplate="https://news.google.com/rss/search?q={{query}}&hl=en-US&gl=US&ceid=US:en",
+            )
+        ],
+    )
+    sources = build_sources_from_business_config(config)
+    assert len(sources) == 1
+    params = sources[0].params
+    assert params["enable_browser_fallback"] is False
+    assert params["enable_rendered_detail_fallback"] is False
+    assert params["rss_detail_enrichment_limit"] == 5
+    assert params["refresh_timeout_seconds"] == 180
