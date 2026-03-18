@@ -82,3 +82,24 @@ def test_submit_order_slots_payload_validation_does_not_require_dict() -> None:
     assert result is existing
     assert submission.symbol == "MES"
     assert submission.local_symbol == "MESH6"
+
+
+def test_normalise_exchange_uses_index_future_default_venue() -> None:
+    existing = OrderRecord(
+        id=99,
+        command_id="req-exchange-1",
+        symbol="YM",
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+    )
+    repository = _Repository(existing)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: (_ for _ in ()).throw(AssertionError("broker should not be called")),
+    )
+
+    assert service._normalise_exchange("YM", "FUT", None) == "CBOT"
+    assert service._normalise_exchange("YM", "FUT", "SMART") == "CBOT"
+    assert service._normalise_exchange("MES", "FUT", "SMART") == "CME"
