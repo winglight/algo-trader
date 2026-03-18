@@ -23,6 +23,7 @@ from src.ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide
+from src.common.order_submission_validation import normalize_order_submission_payload
 from .config import OrdersServiceSettings
 from .models import (
     OrderFillRecord,
@@ -999,6 +1000,22 @@ class OrderExecutionService:
 
     async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
+
+        try:
+            normalized_payload = normalize_order_submission_payload(submission.__dict__)
+        except ValueError as exc:
+            raise OrderExecutionError(str(exc)) from exc
+        submission.symbol = str(normalized_payload["symbol"])
+        submission.sec_type = str(normalized_payload["sec_type"])
+        submission.local_symbol = normalized_payload.get("local_symbol")
+        submission.last_trade_date = normalized_payload.get("last_trade_date")
+        submission.side = OrderSide(str(normalized_payload["side"]))
+        submission.order_type = OrderType(str(normalized_payload["order_type"]))
+        submission.quantity = float(normalized_payload["quantity"])
+        submission.limit_price = normalized_payload.get("limit_price")
+        submission.stop_price = normalized_payload.get("stop_price")
+        submission.exchange = normalized_payload.get("exchange")
+        submission.currency = normalized_payload.get("currency")
 
         # Global risk gate check from Redis
         await self._enforce_global_risk_gate(submission)
