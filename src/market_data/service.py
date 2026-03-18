@@ -98,6 +98,7 @@ _FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
 }
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
+_NEW_YORK_TZ = ZoneInfo("America/New_York")
 
 
 _DEFAULT_OWNER_ID = "__default__"
@@ -874,6 +875,14 @@ def _third_friday(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
+def _current_new_york_date() -> date:
+    return datetime.now(_NEW_YORK_TZ).date()
+
+
+def _quarterly_rollover_date(expiry: date) -> date:
+    return expiry - timedelta(days=4)
+
+
 def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> int | None:
     """Resolve a year from a suffix embedded within a local symbol."""
 
@@ -883,7 +892,7 @@ def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> i
     digits = len(year_code)
     suffix = int(year_code)
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
 
     if digits >= 4:
         return suffix
@@ -928,14 +937,14 @@ def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> 
     """Return the next quarterly equity index future expiry date."""
 
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
 
     quarter_offset = max(0, int(offset))
     year = today.year
     while True:
         for month in _QUARTERLY_CONTRACT_MONTHS:
             expiry = _third_friday(year, month)
-            if expiry < today:
+            if today >= _quarterly_rollover_date(expiry):
                 continue
             if quarter_offset:
                 quarter_offset -= 1

@@ -2,8 +2,9 @@
 
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal, Tuple
+from zoneinfo import ZoneInfo
 
 from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
 
@@ -179,6 +180,7 @@ def _build_order(
 
 
 _QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+_NEW_YORK_TZ = ZoneInfo("America/New_York")
 
 
 def _third_friday(year: int, month: int) -> date:
@@ -191,11 +193,19 @@ def _third_friday(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
+def _current_new_york_date() -> date:
+    return datetime.now(_NEW_YORK_TZ).date()
+
+
+def _quarterly_rollover_date(expiry: date) -> date:
+    return expiry - timedelta(days=4)
+
+
 def _nearest_future_expiry(symbol: str, today: date | None = None) -> str:
     """Infer the nearest expiry for well-known futures contracts."""
 
     if today is None:
-        today = date.today()
+        today = _current_new_york_date()
 
     upper_symbol = symbol.upper()
     if upper_symbol in _INDEX_FUTURE_SYMBOLS:
@@ -203,8 +213,9 @@ def _nearest_future_expiry(symbol: str, today: date | None = None) -> str:
         while True:
             for month in _QUARTERLY_CONTRACT_MONTHS:
                 expiry = _third_friday(year, month)
-                if expiry >= today:
-                    return expiry.strftime("%Y%m%d")
+                if today >= _quarterly_rollover_date(expiry):
+                    continue
+                return expiry.strftime("%Y%m%d")
             year += 1
 
     return ""
