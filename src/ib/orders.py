@@ -1,6 +1,7 @@
 """Order helpers for building contracts and results."""
 
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal, Tuple
@@ -8,20 +9,16 @@ from zoneinfo import ZoneInfo
 
 from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
 
-from .contract_builder import ContractParams, IBContractFactory
-
-_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
-    {
-        "ES",
-        "MES",
-        "NQ",
-        "MNQ",
-        "YM",
-        "MYM",
-        "RTY",
-        "M2K",
-    }
+from .contract_builder import (
+    ContractParams,
+    FUTURE_SYMBOL_CODE_PATTERN,
+    IBContractFactory,
+    INDEX_FUTURE_SYMBOLS,
+    infer_future_expiry,
+    normalize_contract_local_symbol,
 )
+
+_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(INDEX_FUTURE_SYMBOLS)
 
 
 OrderSide = Literal["BUY", "SELL"]
@@ -106,9 +103,17 @@ class FutureOrderRequest:
         exchange = (self.exchange or "CME").strip() or "CME"
         currency = (self.currency or "USD").strip() or "USD"
         explicit_last_trade_date = str(self.last_trade_date or "").strip()
+        symbol, explicit_local_symbol = _normalize_future_symbol_inputs(
+            symbol=symbol,
+            local_symbol=self.local_symbol,
+        )
         inferred_last_trade_date = ""
         if not explicit_last_trade_date:
-            inferred_last_trade_date = _nearest_future_expiry(symbol.upper())
+            inferred_last_trade_date = infer_future_expiry(
+                symbol,
+                {},
+                local_symbol=explicit_local_symbol,
+            ) or _nearest_future_expiry(symbol.upper())
 
         params = ContractParams(
             symbol=symbol,
@@ -116,7 +121,7 @@ class FutureOrderRequest:
             exchange=exchange,
             currency=currency,
             primary_exchange=self.primary_exchange,
-            local_symbol=self.local_symbol,
+            local_symbol=explicit_local_symbol,
             trading_class=self.trading_class,
             multiplier=self.multiplier,
             last_trade_date_or_contract_month=(explicit_last_trade_date or inferred_last_trade_date),
@@ -219,3 +224,19 @@ def _nearest_future_expiry(symbol: str, today: date | None = None) -> str:
             year += 1
 
     return ""
+
+
+def _normalize_future_symbol_inputs(
+    *,
+    symbol: str,
+    local_symbol: str | None,
+) -> tuple[str, str | None]:
+    symbol_token = (symbol or "").strip().upper()
+    local_symbol_token = normalize_contract_local_symbol(local_symbol)
+    if FUTURE_SYMBOL_CODE_PATTERN.match(symbol_token):
+        if local_symbol_token is None:
+            local_symbol_token = symbol_token
+        match = re.match(r"^([A-Z]{1,3})[FGHJKMNQUVXZ]\d{1,4}$", symbol_token)
+        if match:
+            symbol_token = match.group(1)
+    return symbol_token or symbol, local_symbol_token
