@@ -195,7 +195,11 @@ class RiskDataMonitor:
         for position in positions:
             if abs(position.quantity) < 1e-9:
                 continue
-            price = await self._state.get_price(position.symbol)
+            price = await self._state.get_price(
+                position.symbol,
+                local_symbol=position.local_symbol,
+                contract_id=position.contract_id,
+            )
             await self._evaluate_position(position, price)
 
     async def _evaluate_position(

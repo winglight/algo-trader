@@ -530,6 +530,17 @@ def _extract_local_symbol(metadata: Mapping[str, Any]) -> str | None:
     return None
 
 
+def normalize_contract_local_symbol(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    simplified = re.sub(r"\s+", "", value).upper()
+    return simplified or None
+
+
+def extract_local_symbol_from_metadata(metadata: Mapping[str, Any]) -> str | None:
+    return _extract_local_symbol(metadata)
+
+
 def _coerce_reference_date(value: Any) -> date | None:
     if isinstance(value, datetime):
         if value.tzinfo is not None:
@@ -589,6 +600,10 @@ def _infer_security_type(symbol: str, sec_type: str | None, metadata: Mapping[st
     return "STK"
 
 
+def infer_security_type(symbol: str, sec_type: str | None, metadata: Mapping[str, Any]) -> str:
+    return _infer_security_type(symbol, sec_type, metadata)
+
+
 def _index_future_root(symbol: str) -> str | None:
     token = (symbol or "").strip().upper()
     if not token:
@@ -597,6 +612,10 @@ def _index_future_root(symbol: str) -> str | None:
         if token.startswith(candidate):
             return candidate
     return None
+
+
+def resolve_index_future_root(symbol: str) -> str | None:
+    return _index_future_root(symbol)
 
 
 def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
@@ -617,6 +636,10 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
         return normalised_exchange
 
     return default_exchange
+
+
+def normalize_index_future_exchange(symbol: str, exchange: str | None) -> str:
+    return _normalise_index_future_exchange(symbol, exchange)
 
 
 def _third_friday(year: int, month: int) -> date:
@@ -777,6 +800,21 @@ def _infer_future_expiry(
     return ""
 
 
+def infer_future_expiry(
+    symbol: str,
+    metadata: Mapping[str, Any],
+    *,
+    local_symbol: str | None = None,
+    today: date | None = None,
+) -> str:
+    return _infer_future_expiry(
+        symbol,
+        metadata,
+        local_symbol=local_symbol,
+        today=today,
+    )
+
+
 def _nearest_monthly_contract_month(*, today: date | None = None, offset: int = 0) -> str:
     """Return the current or next monthly contract month in YYYYMM format.
 
@@ -804,4 +842,10 @@ __all__ = [
     "INDEX_FUTURE_ROOTS",
     "FUTURE_EXCHANGE_FALLBACKS",
     "FUTURE_SYMBOL_CODE_PATTERN",
+    "extract_local_symbol_from_metadata",
+    "infer_future_expiry",
+    "infer_security_type",
+    "normalize_contract_local_symbol",
+    "normalize_index_future_exchange",
+    "resolve_index_future_root",
 ]
