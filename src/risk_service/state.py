@@ -36,6 +36,8 @@ class PositionState:
     sec_type: str | None = None
     exchange: str | None = None
     currency: str | None = None
+    local_symbol: str | None = None
+    contract_id: int | None = None
     updated_at: datetime | None = None
     price_scale: float | None = None
     price_scale_source: str | None = None
@@ -60,6 +62,8 @@ class PriceState:
     spread: float | None = None
     volume: float | None = None
     timestamp: datetime | None = None
+    local_symbol: str | None = None
+    contract_id: int | None = None
     account_price: float | None = None
     account_timestamp: datetime | None = None
     price_scale: float | None = None
@@ -137,6 +141,9 @@ class RiskStateStore:
         self._position_epsilon = max(position_epsilon, 0.0)
         self._positions: dict[str, PositionState] = {}
         self._prices: dict[str, PriceState] = {}
+        self._price_symbol_index: dict[str, set[str]] = {}
+        self._price_local_symbol_index: dict[str, str] = {}
+        self._price_contract_index: dict[int, str] = {}
         self._bar_history: dict[
             tuple[str, str], list[dict[str, float | datetime | None]]
         ] = {}
@@ -179,6 +186,15 @@ class RiskStateStore:
                     sec_type=sec_type,
                     exchange=_coerce_str(item.get("exchange")),
                     currency=_coerce_str(item.get("currency")),
+                    local_symbol=_normalize_local_symbol(
+                        item.get("local_symbol") or item.get("localSymbol")
+                    ),
+                    contract_id=_coerce_int(
+                        item.get("contract_id")
+                        or item.get("contractId")
+                        or item.get("con_id")
+                        or item.get("conId")
+                    ),
                     updated_at=timestamp,
                     price_scale=normalization.context.scale,
                     price_scale_source=normalization.context.source,
@@ -206,6 +222,18 @@ class RiskStateStore:
         if symbol is None:
             return None
 
+        local_symbol = _normalize_local_symbol(
+            payload.get("local_symbol")
+            or payload.get("localSymbol")
+            or payload.get("ib_local_symbol")
+            or payload.get("ibLocalSymbol")
+        )
+        contract_id = _coerce_int(
+            payload.get("contract_id")
+            or payload.get("contractId")
+            or payload.get("con_id")
+            or payload.get("conId")
+        )
         sec_type = _coerce_str(payload.get("sec_type"))
         normalization = self._resolve_normalization_context(symbol, sec_type, payload)
         incoming_daily_atr = _coerce_float(payload.get("daily_atr") or payload.get("dailyAtr"))
@@ -219,19 +247,25 @@ class RiskStateStore:
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
             timestamp=_parse_datetime(payload.get("timestamp")),
+            local_symbol=local_symbol,
+            contract_id=contract_id,
             daily_atr=incoming_daily_atr,
             session_progress=_coerce_float(
                 payload.get("session_progress") or payload.get("sessionProgress")
             ),
         )
         async with self._lock:
-            existing = self._prices.get(symbol)
+            existing = self._find_price_locked(
+                symbol,
+                local_symbol=local_symbol,
+                contract_id=contract_id,
+            )
             if existing is not None:
                 price.account_price = existing.account_price
                 price.account_timestamp = existing.account_timestamp
             if price.daily_atr is None and existing is not None:
                 price.daily_atr = existing.daily_atr
-            self._prices[symbol] = price
+            self._upsert_price_locked(price)
         return price
 
     async def update_account_prices(
@@ -251,6 +285,18 @@ class RiskStateStore:
                 symbol = _coerce_str(item.get("symbol"))
                 if symbol is None:
                     continue
+                local_symbol = _normalize_local_symbol(
+                    item.get("local_symbol")
+                    or item.get("localSymbol")
+                    or item.get("ib_local_symbol")
+                    or item.get("ibLocalSymbol")
+                )
+                contract_id = _coerce_int(
+                    item.get("contract_id")
+                    or item.get("contractId")
+                    or item.get("con_id")
+                    or item.get("conId")
+                )
                 sec_type = _coerce_str(item.get("sec_type"))
                 normalization = self._resolve_normalization_context(symbol, sec_type, item)
                 raw_price = (
@@ -262,7 +308,11 @@ class RiskStateStore:
                 account_price = _normalize_price(raw_price, normalization)
                 if account_price is None:
                     continue
-                existing = self._prices.get(symbol)
+                existing = self._find_price_locked(
+                    symbol,
+                    local_symbol=local_symbol,
+                    contract_id=contract_id,
+                )
                 if existing is None:
                     existing = PriceState(symbol=symbol)
                 merged = PriceState(
@@ -275,6 +325,8 @@ class RiskStateStore:
                     spread=existing.spread,
                     volume=existing.volume,
                     timestamp=existing.timestamp,
+                    local_symbol=local_symbol or existing.local_symbol,
+                    contract_id=contract_id or existing.contract_id,
                     account_price=account_price,
                     account_timestamp=updated_at,
                     price_scale=existing.price_scale,
@@ -282,7 +334,7 @@ class RiskStateStore:
                     daily_atr=existing.daily_atr,
                     session_progress=existing.session_progress,
                 )
-                self._prices[symbol] = merged
+                self._upsert_price_locked(merged)
                 updated.append(merged)
         return tuple(updated)
 
@@ -383,9 +435,10 @@ class RiskStateStore:
             atr_bucket[target_token] = atr_value
             self._atr_values[normalized_symbol] = atr_bucket
             if target_token == "1d":
-                price = self._prices.get(normalized_symbol)
-                if price is not None:
-                    price.daily_atr = atr_value
+                for key in self._price_symbol_index.get(normalized_symbol, set()):
+                    price = self._prices.get(key)
+                    if price is not None:
+                        price.daily_atr = atr_value
                 position = self._positions.get(normalized_symbol)
                 if position is not None:
                     position.daily_atr = atr_value
@@ -416,9 +469,19 @@ class RiskStateStore:
         async with self._lock:
             return tuple(self._positions.values())
 
-    async def get_price(self, symbol: str) -> PriceState | None:
+    async def get_price(
+        self,
+        symbol: str,
+        *,
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
+    ) -> PriceState | None:
         async with self._lock:
-            return self._prices.get(symbol)
+            return self._find_price_locked(
+                symbol,
+                local_symbol=local_symbol,
+                contract_id=contract_id,
+            )
 
     async def list_prices(self) -> tuple[PriceState, ...]:
         async with self._lock:
@@ -437,6 +500,9 @@ class RiskStateStore:
         async with self._lock:
             self._positions.clear()
             self._prices.clear()
+            self._price_symbol_index.clear()
+            self._price_local_symbol_index.clear()
+            self._price_contract_index.clear()
             self._bar_history.clear()
             self._atr_values.clear()
 
@@ -460,6 +526,68 @@ class RiskStateStore:
         if source and context.source == "default":
             context = PriceNormalizationContext(scale=context.scale, source=source)
         return _NormalizationResult(context=context, apply_scale=apply_scale)
+
+    def _upsert_price_locked(self, price: PriceState) -> None:
+        key = _price_cache_key(
+            symbol=price.symbol,
+            local_symbol=price.local_symbol,
+            contract_id=price.contract_id,
+        )
+        self._prices[key] = price
+        symbol_key = _coerce_str(price.symbol)
+        if symbol_key is not None:
+            symbol_bucket = self._price_symbol_index.setdefault(symbol_key.upper(), set())
+            symbol_bucket.add(key)
+        if price.local_symbol:
+            self._price_local_symbol_index[price.local_symbol] = key
+        if price.contract_id is not None:
+            self._price_contract_index[int(price.contract_id)] = key
+
+    def _find_price_locked(
+        self,
+        symbol: str,
+        *,
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
+    ) -> PriceState | None:
+        if contract_id is not None:
+            key = self._price_contract_index.get(int(contract_id))
+            if key:
+                price = self._prices.get(key)
+                if price is not None:
+                    return price
+        normalized_local = _normalize_local_symbol(local_symbol)
+        if normalized_local:
+            key = self._price_local_symbol_index.get(normalized_local)
+            if key:
+                price = self._prices.get(key)
+                if price is not None:
+                    return price
+        symbol_key = _coerce_str(symbol)
+        if symbol_key is None:
+            return None
+        candidate_keys = self._price_symbol_index.get(symbol_key.upper(), set())
+        latest_price: PriceState | None = None
+        latest_timestamp: datetime | None = None
+        for key in candidate_keys:
+            candidate = self._prices.get(key)
+            if candidate is None:
+                continue
+            candidate_ts = candidate.timestamp
+            if candidate.account_timestamp is not None and (
+                candidate_ts is None or candidate.account_timestamp > candidate_ts
+            ):
+                candidate_ts = candidate.account_timestamp
+            if latest_price is None:
+                latest_price = candidate
+                latest_timestamp = candidate_ts
+                continue
+            if candidate_ts is None:
+                continue
+            if latest_timestamp is None or candidate_ts > latest_timestamp:
+                latest_price = candidate
+                latest_timestamp = candidate_ts
+        return latest_price
 
 
 def _coerce_float(value: object) -> float | None:
@@ -485,6 +613,29 @@ def _coerce_str(value: object) -> str | None:
         return None
     value = str(value).strip()
     return value or None
+
+
+def _normalize_local_symbol(value: object) -> str | None:
+    token = _coerce_str(value)
+    if token is None:
+        return None
+    simplified = re.sub(r"\s+", "", token).upper()
+    return simplified or None
+
+
+def _price_cache_key(
+    *,
+    symbol: str,
+    local_symbol: str | None,
+    contract_id: int | None,
+) -> str:
+    if contract_id is not None:
+        return f"conid:{int(contract_id)}"
+    normalized_local = _normalize_local_symbol(local_symbol)
+    if normalized_local:
+        return f"local:{normalized_local}"
+    symbol_key = (_coerce_str(symbol) or "").upper()
+    return f"symbol:{symbol_key}"
 
 
 def _parse_datetime(value: object) -> datetime | None:

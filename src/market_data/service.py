@@ -18,7 +18,7 @@ import math
 import random
 from time import monotonic
 import re
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -31,7 +31,17 @@ from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePri
 from src.ib.contract_builder import (
     ContractDefaults,
     ContractParams,
+    FUTURE_EXCHANGE_FALLBACKS,
+    FUTURE_SYMBOL_CODE_PATTERN,
     IBContractFactory,
+    INDEX_FUTURE_DEFAULT_EXCHANGES,
+    INDEX_FUTURE_EXCHANGE_OVERRIDES,
+    INDEX_FUTURE_ROOTS,
+    INDEX_FUTURE_SYMBOLS,
+    infer_security_type,
+    normalize_contract_local_symbol,
+    normalize_index_future_exchange,
+    resolve_index_future_root,
 )
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
@@ -51,56 +61,12 @@ from src.common.market_data.history_chunks import (
 
 LOGGER = logging.getLogger(__name__)
 
-_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
-    {
-        "ES",
-        "MES",
-        "NQ",
-        "MNQ",
-        "YM",
-        "MYM",
-        "RTY",
-        "M2K",
-    }
-)
-
-_INDEX_FUTURE_DEFAULT_EXCHANGES: dict[str, str] = {
-    "ES": "CME",
-    "MES": "CME",
-    "NQ": "CME",
-    "MNQ": "CME",
-    "YM": "CBOT",
-    "MYM": "CBOT",
-    "RTY": "CME",
-    "M2K": "CME",
-}
-
-_INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
-    "SMART": "CME",
-    "NYBOT": "CME",
-    "ICE": "CME",
-    "ICEUS": "CME",
-}
-
-_INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_SYMBOLS, key=len, reverse=True))
-
-_FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = {
-    "GLOBEX": ("GLOBEX", "CME", "CFE"),
-    "CME": ("CME", "GLOBEX", "CFE"),
-    "ECBOT": ("ECBOT", "CBOT"),
-    "CBOT": ("CBOT", "ECBOT"),
-    "CBOE": ("CBOE", "CFE"),
-    "NYBOT": ("NYBOT", "CME", "ICEUS", "ICE"),
-    "ICEUS": ("ICEUS", "CME", "NYBOT"),
-    "ICE": ("ICE", "CME", "NYBOT"),
-    "SMART": ("SMART", "CFE"),
-    "CFE": ("CFE", "CBOE"),
-}
-
-_FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
-_NEW_YORK_TZ = ZoneInfo("America/New_York")
-
-
+_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(INDEX_FUTURE_SYMBOLS)
+_INDEX_FUTURE_DEFAULT_EXCHANGES: dict[str, str] = dict(INDEX_FUTURE_DEFAULT_EXCHANGES)
+_INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = dict(INDEX_FUTURE_EXCHANGE_OVERRIDES)
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(INDEX_FUTURE_ROOTS)
+_FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = dict(FUTURE_EXCHANGE_FALLBACKS)
+_FUTURE_SYMBOL_CODE_PATTERN = FUTURE_SYMBOL_CODE_PATTERN
 _DEFAULT_OWNER_ID = "__default__"
 
 
@@ -557,64 +523,10 @@ def _option_snapshot_has_signal(snapshot: Mapping[str, Any] | None) -> bool:
     return False
 
 
-def _extract_metadata_sec_type(metadata: Mapping[str, Any]) -> str | None:
-    for key in (
-        "sec_type",
-        "sectype",
-        "secType",
-        "security_type",
-        "securityType",
-        "instrument_type",
-        "instrumentType",
-        "type",
-    ):
-        candidate = _string_upper(metadata.get(key))
-        if candidate:
-            return candidate
-    instrument = metadata.get("instrument")
-    if isinstance(instrument, str):
-        parts = [part.strip() for part in instrument.split("|")]
-        if len(parts) > 1 and parts[1]:
-            return parts[1].upper()
-    return None
-
-
-def _extract_local_symbol(metadata: Mapping[str, Any]) -> str | None:
-    for key in ("local_symbol", "localSymbol", "ib_local_symbol", "ibLocalSymbol"):
-        value = metadata.get(key)
-        normalised = _normalise_string(value)
-        if normalised:
-            simplified = re.sub(r"\s+", "", normalised).upper()
-            if simplified:
-                return simplified
-    return None
-
-
 def _infer_security_type(
     symbol: str, sec_type: str | None, metadata: Mapping[str, Any]
 ) -> str:
-    metadata_type = _extract_metadata_sec_type(metadata)
-    initial = _string_upper(sec_type) or metadata_type or "STK"
-
-    if metadata_type and metadata_type != "STK":
-        return metadata_type
-
-    if initial and initial != "STK":
-        return initial
-
-    symbol_key = _string_upper(symbol) or ""
-    if _FUTURE_SYMBOL_CODE_PATTERN.match(symbol_key):
-        return "FUT"
-
-    # Limit implicit promotion to longer index future roots to avoid clashes with stocks
-    if len(symbol_key) >= 3 and symbol_key in _INDEX_FUTURE_SYMBOLS:
-        return "FUT"
-
-    local_symbol = _extract_local_symbol(metadata)
-    if local_symbol and _FUTURE_SYMBOL_CODE_PATTERN.match(local_symbol):
-        return "FUT"
-
-    return "STK"
+    return infer_security_type(symbol, sec_type, metadata)
 
 
 def _detect_dom_unsupported(exc: BaseException) -> str | None:
@@ -716,34 +628,6 @@ def _competing_session_backoff_seconds(
     penalty = 5.0 * (2 ** capped_power)
     return max(default_delay, min(120.0, penalty))
 
-_CONTRACT_MONTH_CODES: dict[str, int] = {
-    "F": 1,
-    "G": 2,
-    "H": 3,
-    "J": 4,
-    "K": 5,
-    "M": 6,
-    "N": 7,
-    "Q": 8,
-    "U": 9,
-    "V": 10,
-    "X": 11,
-    "Z": 12,
-}
-
-_QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
-
-
-def _index_future_root(symbol: str) -> str | None:
-    token = (symbol or "").strip().upper()
-    if not token:
-        return None
-    for candidate in _INDEX_FUTURE_ROOTS:
-        if token.startswith(candidate):
-            return candidate
-    return None
-
-
 def _build_contract_qualification_candidates(contract: Contract) -> list[Contract]:
     candidates: list[Contract] = []
     seen: set[tuple[Any, ...]] = set()
@@ -797,7 +681,9 @@ def _build_contract_qualification_candidates(contract: Contract) -> list[Contrac
     exchange = _string_upper(getattr(contract, "exchange", None))
     fallbacks: tuple[str, ...] | list[str] = _FUTURE_EXCHANGE_FALLBACKS.get(exchange or "", ())
 
-    root = _index_future_root(_string_upper(getattr(contract, "symbol", None)) or "")
+    root = resolve_index_future_root(
+        _string_upper(getattr(contract, "symbol", None)) or ""
+    )
     default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root or "", "")
 
     # 保持标准候选集逻辑：不为 MET 注入 CMECRYPTO，优先使用 CME/GLOBEX/CFE 既有映射
@@ -840,143 +726,6 @@ def _select_qualified_contract(payload: Any) -> Contract | None:
             if isinstance(item, Contract):
                 return item
     return None
-
-
-def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
-    """Return the appropriate exchange for well-known equity index futures."""
-
-    normalised_exchange = (exchange or "").upper()
-    root = _index_future_root(symbol)
-    if root is None:
-        return normalised_exchange
-
-    default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root, "CME")
-    if not normalised_exchange:
-        return default_exchange
-
-    override = _INDEX_FUTURE_EXCHANGE_OVERRIDES.get(normalised_exchange)
-    if override is not None:
-        return override or default_exchange
-
-    if normalised_exchange == default_exchange:
-        return normalised_exchange
-
-    # Fallback to the known-good venue for the index future to avoid IB qualification failures.
-    return default_exchange
-
-
-def _third_friday(year: int, month: int) -> date:
-    """Return the third Friday for the given month."""
-
-    first_day = date(year, month, 1)
-    # weekday(): Monday == 0, Friday == 4
-    days_until_friday = (4 - first_day.weekday()) % 7
-    first_friday = first_day + timedelta(days=days_until_friday)
-    return first_friday + timedelta(days=14)
-
-
-def _current_new_york_date() -> date:
-    return datetime.now(_NEW_YORK_TZ).date()
-
-
-def _quarterly_rollover_date(expiry: date) -> date:
-    return expiry - timedelta(days=4)
-
-
-def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> int | None:
-    """Resolve a year from a suffix embedded within a local symbol."""
-
-    if not year_code or not year_code.isdigit():
-        return None
-
-    digits = len(year_code)
-    suffix = int(year_code)
-    if today is None:
-        today = _current_new_york_date()
-
-    if digits >= 4:
-        return suffix
-
-    current_year = today.year
-    base = current_year - (current_year % (10**digits))
-    year = base + suffix
-
-    # Ensure the inferred year is not unreasonably in the past. Allow a one-year
-    # lag so that recently expired contracts can still be referenced.
-    while year < current_year - 1:
-        year += 10**digits
-
-    return year
-
-
-def _expiry_from_local_symbol(local_symbol: str, *, today: date | None = None) -> str | None:
-    """Attempt to infer an expiry from an IB local symbol."""
-
-    simplified = re.sub(r"\s+", "", local_symbol or "").upper()
-    if not simplified:
-        return None
-
-    match = re.match(r"^[A-Z]+([FGHJKMNQUVXZ])(\d{1,4})$", simplified)
-    if not match:
-        return None
-
-    month_code, year_code = match.groups()
-    month = _CONTRACT_MONTH_CODES.get(month_code)
-    if month is None:
-        return None
-
-    year = _resolve_year_from_suffix(year_code, today=today)
-    if year is None:
-        return None
-
-    expiry = _third_friday(year, month)
-    return expiry.strftime("%Y%m%d")
-
-
-def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> str:
-    """Return the next quarterly equity index future expiry date."""
-
-    if today is None:
-        today = _current_new_york_date()
-
-    quarter_offset = max(0, int(offset))
-    year = today.year
-    while True:
-        for month in _QUARTERLY_CONTRACT_MONTHS:
-            expiry = _third_friday(year, month)
-            if today >= _quarterly_rollover_date(expiry):
-                continue
-            if quarter_offset:
-                quarter_offset -= 1
-                continue
-            return expiry.strftime("%Y%m%d")
-        year += 1
-
-
-def _infer_future_expiry(
-    symbol: str,
-    metadata: Mapping[str, Any],
-    *,
-    local_symbol: str | None = None,
-    today: date | None = None,
-) -> str:
-    """Infer a future contract expiry when one is not provided."""
-
-    if local_symbol:
-        inferred = _expiry_from_local_symbol(local_symbol, today=today)
-        if inferred:
-            return inferred
-
-    offset_value = metadata.get("expiry_offset") or metadata.get("front_month_offset")
-    try:
-        quarter_offset = int(offset_value) if offset_value is not None else 0
-    except (TypeError, ValueError):
-        quarter_offset = 0
-
-    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
-        return _nearest_quarterly_expiry(today=today, offset=quarter_offset)
-
-    return ""
 
 __all__ = [
     "MarketDataServiceError",
@@ -3082,7 +2831,7 @@ class MarketDataService:
             sec_type_key = sec_type.upper() if sec_type else None
             exchange_key = exchange.upper() if exchange else None
             currency_key = currency.upper() if currency else None
-            local_symbol_key = local_symbol.upper() if local_symbol else None
+            local_symbol_key = normalize_contract_local_symbol(local_symbol)
 
             async with self._subscriptions_lock:
                 active_matches: list[tuple[MarketDataSubscription, bool]] = []
@@ -3857,7 +3606,7 @@ class MarketDataService:
         sec_type_key = sec_type.upper() if sec_type else None
         exchange_key = exchange.upper() if exchange else None
         currency_key = currency.upper() if currency else None
-        local_symbol_key = local_symbol.upper() if local_symbol else None
+        local_symbol_key = normalize_contract_local_symbol(local_symbol)
 
         async with self._subscriptions_lock:
             active_matches: list[MarketDataSubscription] = []
@@ -4064,7 +3813,7 @@ class MarketDataService:
             inferred_sec_type = _infer_security_type(symbol, sec_type, metadata)
             inferred_exchange = exchange
             if inferred_sec_type == "FUT":
-                inferred_exchange = _normalise_index_future_exchange(symbol, exchange)
+                inferred_exchange = normalize_index_future_exchange(symbol, exchange)
             config = MarketDataSubscription(
                 symbol=symbol,
                 sec_type=inferred_sec_type,
@@ -4108,11 +3857,7 @@ class MarketDataService:
         else:
             interval_td = timedelta(minutes=1)
 
-        explicit_local_symbol = None
-        if isinstance(local_symbol, str):
-            stripped_local = local_symbol.strip()
-            if stripped_local:
-                explicit_local_symbol = stripped_local
+        explicit_local_symbol = normalize_contract_local_symbol(local_symbol)
 
         is_index_future = is_index_future_symbol(symbol)
         chunks: list[tuple[datetime, datetime]] = []
@@ -5523,12 +5268,22 @@ class MarketDataService:
         best_bid = _maybe_price_dict(bid, tick.bid_size)
         best_ask = _maybe_price_dict(ask, tick.ask_size)
         spread = _compute_spread(best_bid, best_ask)
+        contract = handle.config.contract
+        contract_id = getattr(contract, "conId", None) if contract is not None else None
+        local_symbol = normalize_contract_local_symbol(
+            handle.config.local_symbol
+            or (getattr(contract, "localSymbol", None) if contract is not None else None)
+        )
         payload = {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
+            "local_symbol": local_symbol,
+            "localSymbol": local_symbol,
+            "contract_id": contract_id,
+            "con_id": contract_id,
             "timestamp": _to_iso(tick.timestamp),
             "bid": bid,
             "ask": ask,

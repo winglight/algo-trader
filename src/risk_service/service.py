@@ -1319,7 +1319,15 @@ class RiskService:
             )
             store = self._state_store
             position = await store.get_position(symbol) if store is not None else None
-            price_state = await store.get_price(symbol) if store is not None else None
+            price_state = (
+                await store.get_price(
+                    symbol,
+                    local_symbol=position.local_symbol if position is not None else None,
+                    contract_id=position.contract_id if position is not None else None,
+                )
+                if store is not None
+                else None
+            )
             market_price = price_state.best_price() if price_state is not None else None
             if market_price is None:
                 if metadata_mapping is not None:

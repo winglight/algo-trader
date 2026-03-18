@@ -1,0 +1,68 @@
+import pytest
+
+from src.risk_service.state import RiskStateStore
+
+
+@pytest.mark.asyncio
+async def test_get_price_prefers_contract_id_and_local_symbol_match():
+    store = RiskStateStore()
+    await store.update_price(
+        {
+            "symbol": "MES",
+            "sec_type": "FUT",
+            "local_symbol": "MESM6",
+            "contract_id": 1001,
+            "last": 6807.0,
+            "timestamp": "2026-03-18T10:00:00+00:00",
+        }
+    )
+    await store.update_account_prices(
+        {
+            "updated_at": "2026-03-18T10:00:01+00:00",
+            "positions": [
+                {
+                    "symbol": "MES",
+                    "sec_type": "FUT",
+                    "local_symbol": "MESH6",
+                    "contract_id": 2002,
+                    "mark_price": 6756.25,
+                }
+            ],
+        }
+    )
+
+    matched = await store.get_price("MES", local_symbol="MESH6", contract_id=2002)
+    assert matched is not None
+    assert matched.account_price == 6756.25
+    assert matched.local_symbol == "MESH6"
+    assert matched.contract_id == 2002
+
+    other = await store.get_price("MES", local_symbol="MESM6", contract_id=1001)
+    assert other is not None
+    assert other.last == 6807.0
+    assert other.local_symbol == "MESM6"
+    assert other.contract_id == 1001
+
+
+@pytest.mark.asyncio
+async def test_update_positions_keeps_local_symbol_and_contract_id():
+    store = RiskStateStore()
+    positions = await store.update_positions(
+        {
+            "updated_at": "2026-03-18T10:00:01+00:00",
+            "positions": [
+                {
+                    "symbol": "MES",
+                    "sec_type": "FUT",
+                    "position": 2,
+                    "avg_cost": 6756.124,
+                    "local_symbol": "mes h6",
+                    "contract_id": 2529,
+                }
+            ],
+        }
+    )
+    assert len(positions) == 1
+    position = positions[0]
+    assert position.local_symbol == "MESH6"
+    assert position.contract_id == 2529
