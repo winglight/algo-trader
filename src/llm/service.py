@@ -800,6 +800,33 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="pnl-review-weekly",
+            module="pnl_review",
+            group="weekly",
+            name="PnL 周复盘生成",
+            description="根据订单上下文生成周复盘 JSON",
+            template=(
+                "你是资深交易复盘教练。请仅返回 JSON，不要附加解释。\n"
+                "复盘周期: {{period_type}}\n"
+                "区间: {{start_date}} ~ {{end_date}}\n"
+                "时区: {{timezone}}\n"
+                "请重点参考附件文件:\n"
+                "- 订单CSV: {{orders_file_name_csv}}\n"
+                "订单条数: {{orders_count}}\n"
+                "文件列表: {{files}}\n"
+                "订单表结构: {{orders_schema}}\n"
+                "复盘表结构: {{trade_logs_schema}}\n"
+                "已有复盘(可为空): {{current_log}}\n"
+                "可选违背计划标签(必须从中选择): {{violated_plan_options}}\n"
+                "可选情绪标签(必须从中选择): {{emotional_factor_options}}\n"
+                "输出字段必须兼容 trade_logs，至少包含: overall_feeling,fact_record,learning_points,improvement_direction,self_affirmation,planned_trades,emotional_stability,violated_plans,emotional_factors,good_habit_to_keep,mistake_to_avoid,specific_actions,weekly_affirmation\n"
+                "其中 violated_plans 与 emotional_factors 请返回字符串数组，且元素必须来自上述可选标签；specific_actions 请返回字符串数组，或返回按换行分隔的字符串。"
+            ),
+            output_schema_hint="Weekly trade log JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="strategy-studio-screener-default",
             module="strategy_studio_screener",
             group="screener",
