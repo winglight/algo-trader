@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, MutableMapp
 import httpx
 
 from src.common.orders import OrderSide
+from src.common.order_submission_validation import normalize_order_submission_payload
 from src.orders.models import OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
 from src.risk.engine import RiskDecision
@@ -321,6 +322,10 @@ class AsyncOrdersClient:
         """Submit an order and return the orders service response."""
 
         payload = submission.as_payload()
+        try:
+            payload = normalize_order_submission_payload(payload)
+        except ValueError as exc:
+            raise OrdersClientResponseError(400, str(exc)) from exc
         LOGGER.debug(
             "Dispatching orders service request",
             extra={
@@ -2322,7 +2327,6 @@ class StrategyOrderExecutor:
         submission: OrderSubmissionRequest,
         order: Mapping[str, Any],
     ) -> float:
-        metadata = _ensure_mapping(order.get("metadata")) or {}
         strategy_key = _strategy_identifier(strategy)
         strategy_name = getattr(strategy, "name", None)
         metrics_owner_identifier = normalize_strategy_identifier(
