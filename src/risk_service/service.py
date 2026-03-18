@@ -2855,6 +2855,41 @@ class RiskService:
             guard_age_seconds = (now - guard.submitted_at).total_seconds()
             if guard_age_seconds <= self._exit_order_guard_stale_seconds:
                 inflight_quantity = max(float(guard.submitted_quantity or 0.0), 0.0)
+                if guard_age_seconds <= self._exit_order_guard_seconds:
+                    reason = self._close_guard_block_reason(guard_age_seconds)
+                    stats = self._stats_for_symbol(symbol)
+                    stats.blocked_orders += 1
+                    stats.intercepted_orders += 1
+                    self._append_exit_log(
+                        symbol=symbol,
+                        event="exit.order.blocked",
+                        level="WARN",
+                        details={
+                            "rule_id": pending.event.rule_id,
+                            "reason": reason,
+                            "current_position": current_position,
+                            "expected_side": expected_side.value,
+                            "guard_age_seconds": guard_age_seconds,
+                            "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                            "inflight_quantity": inflight_quantity,
+                        },
+                    )
+                    LOGGER.warning(
+                        "Skipping duplicate risk close for %s; close guard cooldown is still active",
+                        symbol,
+                        extra={
+                            "event": "risk.close.blocked",
+                            "rule_id": pending.event.rule_id,
+                            "symbol": symbol,
+                            "reason": reason,
+                            "current_position": current_position,
+                            "expected_side": expected_side.value,
+                            "guard_age_seconds": guard_age_seconds,
+                            "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                            "inflight_quantity": inflight_quantity,
+                        },
+                    )
+                    return False, reason, resolved_account
                 effective_remaining = max(abs(current_position) - inflight_quantity, 0.0)
                 if effective_remaining <= epsilon:
                     reason = self._close_guard_block_reason(guard_age_seconds)
@@ -4050,17 +4085,29 @@ class RiskService:
         message = (event.message or "").lower()
         description = (action.description or "").lower()
         combined = f"{message} {description}".strip()
+        metrics = event.metrics or {}
+        market_price = metrics.get("market_price")
+        avg_cost = metrics.get("avg_cost")
+        position = metrics.get("position")
+        if (
+            isinstance(market_price, (int, float))
+            and isinstance(avg_cost, (int, float))
+            and isinstance(position, (int, float))
+        ):
+            directional_spread = (float(market_price) - float(avg_cost)) * float(position)
+            if directional_spread < -1e-9:
+                if (
+                    any(keyword in combined for keyword in ("take-profit", "take profit"))
+                    or "take_profit_threshold" in metrics
+                ):
+                    return "SL"
         if "trailing stop" in combined:
-            metrics = event.metrics or {}
             pnl = metrics.get("unrealized_pnl")
             if isinstance(pnl, (int, float)):
                 if pnl > 0:
                     return "TP"
                 if pnl < 0:
                     return "SL"
-            market_price = metrics.get("market_price")
-            avg_cost = metrics.get("avg_cost")
-            position = metrics.get("position")
             if (
                 isinstance(market_price, (int, float))
                 and isinstance(avg_cost, (int, float))
@@ -4075,7 +4122,6 @@ class RiskService:
             return "SL"
         if any(keyword in combined for keyword in ("time limit", "held for", "timeout")):
             return "TIME"
-        metrics = event.metrics or {}
         if "stop_threshold" in metrics:
             return "SL"
         if "take_profit_threshold" in metrics:
