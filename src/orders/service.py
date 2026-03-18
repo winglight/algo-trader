@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 import hashlib
 import time
 from datetime import datetime, timedelta, timezone
@@ -1002,7 +1002,12 @@ class OrderExecutionService:
         """Submit an order to IBKR and persist the initial record."""
 
         try:
-            normalized_payload = normalize_order_submission_payload(submission.__dict__)
+            normalized_payload = normalize_order_submission_payload(
+                {
+                    item.name: getattr(submission, item.name)
+                    for item in fields(OrderSubmission)
+                }
+            )
         except ValueError as exc:
             raise OrderExecutionError(str(exc)) from exc
         submission.symbol = str(normalized_payload["symbol"])
