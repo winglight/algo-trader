@@ -105,10 +105,17 @@ class FutureOrderRequest:
             symbol=symbol,
             local_symbol=self.local_symbol,
         )
+        if _is_index_future_symbol(symbol) and not explicit_last_trade_date:
+            explicit_local_symbol = None
         contract_month = _resolve_contract_month(
             symbol=symbol,
             local_symbol=explicit_local_symbol,
             last_trade_date=explicit_last_trade_date,
+        )
+        explicit_local_symbol = _align_local_symbol_with_contract_month(
+            symbol=symbol,
+            local_symbol=explicit_local_symbol,
+            contract_month=contract_month,
         )
 
         params = ContractParams(
@@ -202,6 +209,11 @@ def _resolve_contract_month(
     local_symbol: str | None,
     last_trade_date: str,
 ) -> str:
+    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
+        inferred = infer_future_expiry(symbol, {}, local_symbol=None)
+        if inferred:
+            return inferred
+
     if last_trade_date:
         token = last_trade_date.strip()
         if re.fullmatch(r"\d{8}", token):
@@ -209,6 +221,7 @@ def _resolve_contract_month(
         if re.fullmatch(r"\d{6}", token):
             return token
         raise ValueError("last_trade_date must be YYYYMM or YYYYMMDD")
+
     if local_symbol:
         match = re.match(r"^[A-Z]{1,3}([FGHJKMNQUVXZ])(\d{1,4})$", local_symbol)
         if match:
@@ -240,3 +253,83 @@ def _resolve_contract_month(
     if inferred:
         return inferred
     raise ValueError(f"Unable to resolve contract month for FUT symbol: {symbol}")
+
+
+def _is_index_future_symbol(symbol: str) -> bool:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return False
+    return token in _INDEX_FUTURE_SYMBOLS
+
+
+def _align_local_symbol_with_contract_month(
+    *,
+    symbol: str,
+    local_symbol: str | None,
+    contract_month: str,
+) -> str | None:
+    if symbol.upper() not in _INDEX_FUTURE_SYMBOLS:
+        return local_symbol
+    month_token = contract_month[:6] if len(contract_month) >= 6 else contract_month
+    local_month = _parse_local_symbol_month(local_symbol)
+    if local_month == month_token:
+        return local_symbol
+    return _build_index_future_local_symbol(symbol, month_token)
+
+
+def _parse_local_symbol_month(local_symbol: str | None) -> str | None:
+    token = normalize_contract_local_symbol(local_symbol)
+    if token is None:
+        return None
+    match = re.match(r"^[A-Z]{1,3}([FGHJKMNQUVXZ])(\d{1,4})$", token)
+    if not match:
+        return None
+    month_code, year_code = match.groups()
+    month_map = {
+        "F": 1,
+        "G": 2,
+        "H": 3,
+        "J": 4,
+        "K": 5,
+        "M": 6,
+        "N": 7,
+        "Q": 8,
+        "U": 9,
+        "V": 10,
+        "X": 11,
+        "Z": 12,
+    }
+    month = month_map.get(month_code)
+    if month is None:
+        return None
+    if len(year_code) >= 4:
+        year = int(year_code)
+    else:
+        year = 2000 + int(year_code[-2:])
+    return f"{year:04d}{month:02d}"
+
+
+def _build_index_future_local_symbol(symbol: str, contract_month: str) -> str | None:
+    match = re.fullmatch(r"(\d{4})(\d{2})", contract_month or "")
+    if not match:
+        return None
+    year = int(match.group(1))
+    month = int(match.group(2))
+    code_map = {
+        1: "F",
+        2: "G",
+        3: "H",
+        4: "J",
+        5: "K",
+        6: "M",
+        7: "N",
+        8: "Q",
+        9: "U",
+        10: "V",
+        11: "X",
+        12: "Z",
+    }
+    month_code = code_map.get(month)
+    if month_code is None:
+        return None
+    return f"{symbol.upper()}{month_code}{year % 10}"
