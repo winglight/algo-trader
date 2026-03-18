@@ -3,9 +3,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
 from typing import Literal, Tuple
-from zoneinfo import ZoneInfo
 
 from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
 
@@ -107,13 +105,11 @@ class FutureOrderRequest:
             symbol=symbol,
             local_symbol=self.local_symbol,
         )
-        inferred_last_trade_date = ""
-        if not explicit_last_trade_date:
-            inferred_last_trade_date = infer_future_expiry(
-                symbol,
-                {},
-                local_symbol=explicit_local_symbol,
-            ) or _nearest_future_expiry(symbol.upper())
+        contract_month = _resolve_contract_month(
+            symbol=symbol,
+            local_symbol=explicit_local_symbol,
+            last_trade_date=explicit_last_trade_date,
+        )
 
         params = ContractParams(
             symbol=symbol,
@@ -124,7 +120,7 @@ class FutureOrderRequest:
             local_symbol=explicit_local_symbol,
             trading_class=self.trading_class,
             multiplier=self.multiplier,
-            last_trade_date_or_contract_month=(explicit_last_trade_date or inferred_last_trade_date),
+            last_trade_date_or_contract_month=contract_month,
         )
         result = _CONTRACT_FACTORY.build(params)
         contract = result.contract
@@ -184,48 +180,6 @@ def _build_order(
     return order
 
 
-_QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
-_NEW_YORK_TZ = ZoneInfo("America/New_York")
-
-
-def _third_friday(year: int, month: int) -> date:
-    """Return the third Friday for the given month."""
-
-    first_day = date(year, month, 1)
-    # weekday(): Monday == 0, Friday == 4
-    days_until_friday = (4 - first_day.weekday()) % 7
-    first_friday = first_day + timedelta(days=days_until_friday)
-    return first_friday + timedelta(days=14)
-
-
-def _current_new_york_date() -> date:
-    return datetime.now(_NEW_YORK_TZ).date()
-
-
-def _quarterly_rollover_date(expiry: date) -> date:
-    return expiry - timedelta(days=4)
-
-
-def _nearest_future_expiry(symbol: str, today: date | None = None) -> str:
-    """Infer the nearest expiry for well-known futures contracts."""
-
-    if today is None:
-        today = _current_new_york_date()
-
-    upper_symbol = symbol.upper()
-    if upper_symbol in _INDEX_FUTURE_SYMBOLS:
-        year = today.year
-        while True:
-            for month in _QUARTERLY_CONTRACT_MONTHS:
-                expiry = _third_friday(year, month)
-                if today >= _quarterly_rollover_date(expiry):
-                    continue
-                return expiry.strftime("%Y%m%d")
-            year += 1
-
-    return ""
-
-
 def _normalize_future_symbol_inputs(
     *,
     symbol: str,
@@ -240,3 +194,49 @@ def _normalize_future_symbol_inputs(
         if match:
             symbol_token = match.group(1)
     return symbol_token or symbol, local_symbol_token
+
+
+def _resolve_contract_month(
+    *,
+    symbol: str,
+    local_symbol: str | None,
+    last_trade_date: str,
+) -> str:
+    if last_trade_date:
+        token = last_trade_date.strip()
+        if re.fullmatch(r"\d{8}", token):
+            return token
+        if re.fullmatch(r"\d{6}", token):
+            return token
+        raise ValueError("last_trade_date must be YYYYMM or YYYYMMDD")
+    if local_symbol:
+        match = re.match(r"^[A-Z]{1,3}([FGHJKMNQUVXZ])(\d{1,4})$", local_symbol)
+        if match:
+            month_code, year_code = match.groups()
+            month_map = {
+                "F": 1,
+                "G": 2,
+                "H": 3,
+                "J": 4,
+                "K": 5,
+                "M": 6,
+                "N": 7,
+                "Q": 8,
+                "U": 9,
+                "V": 10,
+                "X": 11,
+                "Z": 12,
+            }
+            month = month_map.get(month_code)
+            if month is None:
+                raise ValueError("invalid month code in local_symbol")
+            if len(year_code) >= 4:
+                year = int(year_code)
+            else:
+                current_year = 2000
+                year = current_year + int(year_code[-2:])
+            return f"{year:04d}{month:02d}"
+    inferred = infer_future_expiry(symbol, {}, local_symbol=local_symbol)
+    if inferred:
+        return inferred
+    raise ValueError(f"Unable to resolve contract month for FUT symbol: {symbol}")
