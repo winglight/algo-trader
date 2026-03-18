@@ -2506,6 +2506,86 @@ class RiskService:
     def _clear_close_order_guard(self, *, symbol: str, account: str | None) -> None:
         self._close_order_guards.pop(self._close_order_guard_key(symbol, account), None)
 
+    async def _load_close_order_guard_from_redis(self, key: str) -> _CloseOrderGuard | None:
+        if self._redis_manager is None:
+            return None
+        try:
+            client = await self._redis_manager.get_client()
+            raw = await client.get(key)
+        except Exception:
+            return None
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            text = raw.decode("utf-8", errors="ignore").strip()
+        else:
+            text = str(raw).strip()
+        if not text:
+            return None
+        try:
+            payload = json.loads(text)
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        side_raw = payload.get("side")
+        try:
+            side = OrderSide(str(side_raw).strip().upper())
+        except Exception:
+            return None
+        submitted_at = payload.get("submitted_at")
+        if isinstance(submitted_at, str):
+            try:
+                parsed = datetime.fromisoformat(submitted_at)
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            else:
+                parsed = parsed.astimezone(timezone.utc)
+        else:
+            return None
+        observed_position = self._to_float(payload.get("observed_position"))
+        if observed_position is None:
+            return None
+        submitted_quantity = self._to_float(payload.get("submitted_quantity")) or 0.0
+        account = payload.get("account")
+        if account is not None:
+            account = str(account).strip() or None
+        return _CloseOrderGuard(
+            observed_position=float(observed_position),
+            side=side,
+            submitted_at=parsed,
+            submitted_quantity=max(float(submitted_quantity), 0.0),
+            account=account,
+        )
+
+    async def _store_close_order_guard_to_redis(self, key: str, guard: _CloseOrderGuard) -> None:
+        if self._redis_manager is None:
+            return
+        ttl = max(1, int(math.ceil(self._exit_order_guard_stale_seconds)))
+        payload = {
+            "observed_position": float(guard.observed_position),
+            "side": guard.side.value,
+            "submitted_at": guard.submitted_at.astimezone(timezone.utc).isoformat(),
+            "submitted_quantity": max(float(guard.submitted_quantity or 0.0), 0.0),
+            "account": guard.account,
+        }
+        try:
+            client = await self._redis_manager.get_client()
+            await client.set(key, json.dumps(payload), ex=ttl)
+        except Exception:
+            return
+
+    async def _delete_close_order_guard_from_redis(self, key: str) -> None:
+        if self._redis_manager is None:
+            return
+        try:
+            client = await self._redis_manager.get_client()
+            await client.delete(key)
+        except Exception:
+            return
+
     def _clear_reduce_order_guard(self, *, symbol: str, account: str | None) -> None:
         self._reduce_order_guards.pop(self._reduce_order_guard_key(symbol, account), None)
 
@@ -2703,7 +2783,9 @@ class RiskService:
         current_position = float(position.quantity)
         epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
         if abs(current_position) <= epsilon:
-            self._clear_close_order_guard(symbol=symbol, account=position.account)
+            clear_key = self._close_order_guard_key(symbol, position.account)
+            self._close_order_guards.pop(clear_key, None)
+            await self._delete_close_order_guard_from_redis(clear_key)
             stats = self._stats_for_symbol(symbol)
             stats.blocked_orders += 1
             stats.intercepted_orders += 1
@@ -2734,6 +2816,11 @@ class RiskService:
         guard_key = self._close_order_guard_key(symbol, resolved_account)
         guard = self._close_order_guards.get(guard_key)
         if guard is None:
+            restored = await self._load_close_order_guard_from_redis(guard_key)
+            if restored is not None:
+                self._close_order_guards[guard_key] = restored
+                guard = restored
+        if guard is None:
             fallback_keys: list[str] = []
             if resolved_account:
                 fallback_keys.append(self._close_order_guard_key(symbol, None))
@@ -2749,6 +2836,19 @@ class RiskService:
                     continue
                 if guard is None or candidate.submitted_at > guard.submitted_at:
                     guard = candidate
+                    guard_key = candidate_key
+        if guard is None and self._redis_manager is not None:
+            redis_candidate_keys: list[str] = []
+            if resolved_account:
+                redis_candidate_keys.append(self._close_order_guard_key(symbol, None))
+            redis_candidate_keys.append(guard_key)
+            for candidate_key in redis_candidate_keys:
+                restored = await self._load_close_order_guard_from_redis(candidate_key)
+                if restored is None or restored.side != expected_side:
+                    continue
+                self._close_order_guards[candidate_key] = restored
+                if guard is None or restored.submitted_at > guard.submitted_at:
+                    guard = restored
                     guard_key = candidate_key
         now = datetime.now(timezone.utc)
         if guard is not None and guard.side == expected_side:
@@ -2793,6 +2893,7 @@ class RiskService:
                     return False, reason, resolved_account
                 close_quantity = effective_remaining
             self._close_order_guards.pop(guard_key, None)
+            await self._delete_close_order_guard_from_redis(guard_key)
             if guard_age_seconds > self._exit_order_guard_stale_seconds:
                 LOGGER.error(
                     "Releasing stale close guard for %s after %ss; allowing a retry",
@@ -2810,6 +2911,7 @@ class RiskService:
                 )
         elif guard is not None:
             self._close_order_guards.pop(guard_key, None)
+            await self._delete_close_order_guard_from_redis(guard_key)
 
         pending.submission.side = expected_side
         pending.submission.quantity = close_quantity
@@ -4143,12 +4245,15 @@ class RiskService:
                     break
                 else:
                     if pending.action.action is RiskActionType.CLOSE_POSITION and pending.close_guard is not None:
-                        self._close_order_guards[
-                            self._close_order_guard_key(
-                                pending.submission.symbol,
-                                pending.close_guard.account,
-                            )
-                        ] = pending.close_guard
+                        close_guard_key = self._close_order_guard_key(
+                            pending.submission.symbol,
+                            pending.close_guard.account,
+                        )
+                        self._close_order_guards[close_guard_key] = pending.close_guard
+                        await self._store_close_order_guard_to_redis(
+                            close_guard_key,
+                            pending.close_guard,
+                        )
                     if pending.action.action is RiskActionType.REDUCE_POSITION and pending.reduce_guard is not None:
                         self._reduce_order_guards[
                             self._reduce_order_guard_key(

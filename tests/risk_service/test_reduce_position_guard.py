@@ -27,6 +27,30 @@ class _DummyOrdersClient:
         return {"id": len(self.submissions), "status": "Submitted"}
 
 
+class _DummyRedisClient:
+    def __init__(self) -> None:
+        self._store: dict[str, str] = {}
+
+    async def get(self, key: str):
+        return self._store.get(key)
+
+    async def set(self, key: str, value: str, **_: object):
+        self._store[key] = value
+        return True
+
+    async def delete(self, key: str):
+        self._store.pop(key, None)
+        return 1
+
+
+class _DummyRedisManager:
+    def __init__(self, client: _DummyRedisClient) -> None:
+        self._client = client
+
+    async def get_client(self):
+        return self._client
+
+
 def _reduce_pending_order(*, side: OrderSide, quantity: float) -> _PendingOrder:
     action = RiskAction(
         action=RiskActionType.REDUCE_POSITION,
@@ -387,3 +411,48 @@ async def test_close_position_releases_stale_guard_after_extended_timeout() -> N
     assert len(orders.submissions) == 1
     assert orders.submissions[0].side is OrderSide.BUY
     assert orders.submissions[0].quantity == 10.0
+
+
+@pytest.mark.asyncio
+async def test_close_position_skips_duplicate_with_redis_persisted_guard() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    redis_client = _DummyRedisClient()
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=300.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+        redis_manager=_DummyRedisManager(redis_client),  # type: ignore[arg-type]
+    )
+    guard = _CloseOrderGuard(
+        observed_position=-2.0,
+        side=OrderSide.BUY,
+        submitted_at=datetime.now(timezone.utc),
+        submitted_quantity=2.0,
+        account="DU123",
+    )
+    guard_key = service._close_order_guard_key("M2K", "DU123")
+    await service._store_close_order_guard_to_redis(guard_key, guard)
+    service._order_queue.append(_close_pending_order(side=OrderSide.BUY, quantity=2.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
