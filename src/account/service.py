@@ -1401,34 +1401,15 @@ class AccountDataService:
                     key, positions
                 )
 
-            for key in sorted(desired & current):
-                record = self._market_data_subscriptions.get(key)
-                metadata = metadata_by_symbol.get(key, {"source": "account-service"})
-                if record is not None:
-                    self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
-                        symbol=record.symbol or normalized_symbols.get(key, key),
-                        subscription_id=record.subscription_id,
-                        owner_id=owner,
-                        streams=record.streams or tuple(stream_keys),
-                        metadata=dict(metadata),
-                        requested_at=_now(),
-                        symbol_state=record.symbol_state,
-                        subscribers=record.subscribers,
-                        dom_subscribers=record.dom_subscribers,
-                        ticker_subscribers=record.ticker_subscribers,
-                        bar_subscribers=record.bar_subscribers,
-                    )
-
-            for key in sorted(new_symbols):
+            async def _ensure_ticker_stream(
+                key: str,
+                *,
+                source_symbol: str,
+                metadata: Mapping[str, Any],
+            ) -> _MarketDataSubscriptionRecord | None:
                 if not self._can_attempt_market_subscription(key):
                     self._schedule_market_subscription_retry(key)
-                    continue
-                source_symbol = normalized_symbols.get(key, key)
-                positions = snapshot_map.get(source_symbol, tuple())
-                metadata = metadata_by_symbol.get(key, {
-                    "source": "account-service",
-                    "symbol": key,
-                })
+                    return None
                 try:
                     result = await helper.ensure_subscription(
                         owner,
@@ -1444,7 +1425,7 @@ class AccountDataService:
                     )
                     self._record_market_subscription_failure(key)
                     self._schedule_market_subscription_retry(key)
-                    continue
+                    return None
 
                 if not result.success:
                     LOGGER.warning(
@@ -1454,25 +1435,30 @@ class AccountDataService:
                     )
                     self._record_market_subscription_failure(key)
                     self._schedule_market_subscription_retry(key)
-                    continue
+                    return None
 
-                self._clear_market_subscription_failure(key)
-                self._cancel_market_subscription_retry_task(key)
-                if "ticker" not in (result.enabled_streams or frozenset()):
-                    LOGGER.debug(
+                enabled_streams = tuple(sorted(result.enabled_streams or frozenset()))
+                has_ticker_stream = "ticker" in (result.enabled_streams or frozenset())
+                if has_ticker_stream:
+                    self._clear_market_subscription_failure(key)
+                    self._cancel_market_subscription_retry_task(key)
+                else:
+                    LOGGER.warning(
                         "Market data subscription for %s did not enable ticker stream; enabled=%s",
                         key,
                         sorted(result.enabled_streams),
                     )
+                    self._record_market_subscription_failure(key)
+                    self._schedule_market_subscription_retry(key)
                 subscription_id = getattr(result, "subscription_id", None)
                 subscription_token = (
                     subscription_id.strip() if isinstance(subscription_id, str) else None
                 )
-                self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                return _MarketDataSubscriptionRecord(
                     symbol=source_symbol,
                     subscription_id=subscription_token,
                     owner_id=owner,
-                    streams=tuple(stream_keys),
+                    streams=enabled_streams,
                     metadata=dict(metadata),
                     requested_at=_now(),
                     symbol_state=_clone_mapping(getattr(result, "symbol_state", None)),
@@ -1489,6 +1475,63 @@ class AccountDataService:
                         getattr(result, "bar_subscribers", None)
                     ),
                 )
+
+            for key in sorted(desired & current):
+                record = self._market_data_subscriptions.get(key)
+                metadata = metadata_by_symbol.get(key, {"source": "account-service"})
+                if record is not None:
+                    if "ticker" in record.streams:
+                        self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                            symbol=record.symbol or normalized_symbols.get(key, key),
+                            subscription_id=record.subscription_id,
+                            owner_id=owner,
+                            streams=record.streams or tuple(stream_keys),
+                            metadata=dict(metadata),
+                            requested_at=_now(),
+                            symbol_state=record.symbol_state,
+                            subscribers=record.subscribers,
+                            dom_subscribers=record.dom_subscribers,
+                            ticker_subscribers=record.ticker_subscribers,
+                            bar_subscribers=record.bar_subscribers,
+                        )
+                    else:
+                        source_symbol = normalized_symbols.get(key, key)
+                        ensured_record = await _ensure_ticker_stream(
+                            key,
+                            source_symbol=source_symbol,
+                            metadata=metadata,
+                        )
+                        if ensured_record is not None:
+                            self._market_data_subscriptions[key] = ensured_record
+                        else:
+                            self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                                symbol=record.symbol or source_symbol,
+                                subscription_id=record.subscription_id,
+                                owner_id=owner,
+                                streams=record.streams,
+                                metadata=dict(metadata),
+                                requested_at=_now(),
+                                symbol_state=record.symbol_state,
+                                subscribers=record.subscribers,
+                                dom_subscribers=record.dom_subscribers,
+                                ticker_subscribers=record.ticker_subscribers,
+                                bar_subscribers=record.bar_subscribers,
+                            )
+
+            for key in sorted(new_symbols):
+                source_symbol = normalized_symbols.get(key, key)
+                positions = snapshot_map.get(source_symbol, tuple())
+                metadata = metadata_by_symbol.get(key, {
+                    "source": "account-service",
+                    "symbol": key,
+                })
+                ensured_record = await _ensure_ticker_stream(
+                    key,
+                    source_symbol=source_symbol,
+                    metadata=metadata,
+                )
+                if ensured_record is not None:
+                    self._market_data_subscriptions[key] = ensured_record
 
             for key in sorted(removed_symbols):
                 self._cancel_market_subscription_retry_task(key)

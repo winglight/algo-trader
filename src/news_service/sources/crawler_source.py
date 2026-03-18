@@ -79,6 +79,25 @@ class CrawlerNewsSource(NewsSource):
         mock_pages = normalize_mapping(params.get("mock_pages") or params.get("mockPages"))
         timeout_seconds = _coerce_float(params.get("request_timeout_seconds"), 8.0)
         max_details = max(1, _coerce_int(params.get("max_detail_pages"), max(limit, 1)))
+        enable_browser_fallback = _coerce_bool(
+            params.get("enable_browser_fallback") if "enable_browser_fallback" in params else params.get("enableBrowserFallback"),
+            False,
+        )
+        enable_rendered_detail_fallback = _coerce_bool(
+            params.get("enable_rendered_detail_fallback")
+            if "enable_rendered_detail_fallback" in params
+            else params.get("enableRenderedDetailFallback"),
+            False,
+        )
+        rss_detail_enrichment_limit = max(
+            0,
+            _coerce_int(
+                params.get("rss_detail_enrichment_limit")
+                if "rss_detail_enrichment_limit" in params
+                else params.get("rssDetailEnrichmentLimit"),
+                min(limit, 5),
+            ),
+        )
 
         traces: list[SourceRequestTrace] = []
         detail_urls: list[str] = []
@@ -107,6 +126,7 @@ class CrawlerNewsSource(NewsSource):
                     list_url,
                     mock_pages=mock_pages,
                     symbol=None,
+                    allow_browser_fallback=enable_browser_fallback,
                 )
                 traces.append(trace)
                 if trace.status == "blocked":
@@ -155,6 +175,9 @@ class CrawlerNewsSource(NewsSource):
                     selected_records,
                     link_mapping=link_mapping,
                     mock_pages=mock_pages,
+                    detail_enrichment_limit=rss_detail_enrichment_limit,
+                    enable_rendered_detail_fallback=enable_rendered_detail_fallback,
+                    allow_browser_fallback=enable_browser_fallback,
                 )
                 records.extend(enriched_records)
 
@@ -171,6 +194,7 @@ class CrawlerNewsSource(NewsSource):
                     detail_url,
                     mock_pages=mock_pages,
                     symbol=None,
+                    allow_browser_fallback=enable_browser_fallback,
                 )
                 traces.append(trace)
                 if trace.status == "blocked":
@@ -214,6 +238,9 @@ class CrawlerNewsSource(NewsSource):
             "list_selector": params.get("list_selector") or params.get("listSelector"),
             "detail_selector": params.get("detail_selector") or params.get("detailSelector"),
             "headless": _coerce_bool(params.get("headless"), True),
+            "enable_browser_fallback": enable_browser_fallback,
+            "enable_rendered_detail_fallback": enable_rendered_detail_fallback,
+            "rss_detail_enrichment_limit": rss_detail_enrichment_limit,
         }
 
         if not records and blocked_targets:
@@ -237,6 +264,7 @@ async def _fetch_page(
     *,
     mock_pages: Mapping[str, Any],
     symbol: str | None,
+    allow_browser_fallback: bool = True,
 ) -> tuple[str | None, SourceRequestTrace]:
     started = perf_counter()
     mock_value = mock_pages.get(url)
@@ -258,7 +286,7 @@ async def _fetch_page(
         status = "ok"
         error_class = None
         transport = "http"
-        if _page_requires_browser(text):
+        if allow_browser_fallback and _page_requires_browser(text):
             rendered = await _fetch_page_in_browser(url)
             if rendered:
                 text = rendered
@@ -271,16 +299,17 @@ async def _fetch_page(
         status = "error"
         error_class = exc.__class__.__name__
         transport = "http"
-        rendered = await _fetch_page_in_browser(url)
-        if rendered:
-            text = rendered
-            transport = "browser"
-            if _page_is_blocked(text):
-                status = "blocked"
-                error_class = "blocked_by_antibot"
-            else:
-                status = "ok"
-                error_class = None
+        if allow_browser_fallback:
+            rendered = await _fetch_page_in_browser(url)
+            if rendered:
+                text = rendered
+                transport = "browser"
+                if _page_is_blocked(text):
+                    status = "blocked"
+                    error_class = "blocked_by_antibot"
+                else:
+                    status = "ok"
+                    error_class = None
 
     latency = round((perf_counter() - started) * 1000.0, 3)
     trace = SourceRequestTrace(
@@ -457,18 +486,22 @@ async def _enrich_rss_details(
     *,
     link_mapping: Mapping[str, str],
     mock_pages: Mapping[str, Any],
+    detail_enrichment_limit: int,
+    enable_rendered_detail_fallback: bool,
+    allow_browser_fallback: bool,
 ) -> list[RawNewsRecord]:
     enriched: list[RawNewsRecord] = []
-    for record in records:
+    for index, record in enumerate(records):
         link = str(link_mapping.get(record.title) or "").strip()
         content = str(record.content or "").strip()
         has_content = _is_better_detail(content, record.title)
-        if link and not has_content:
+        if index < detail_enrichment_limit and link and not has_content:
             page, _ = await _fetch_page(
                 client,
                 link,
                 mock_pages=mock_pages,
                 symbol=None,
+                allow_browser_fallback=allow_browser_fallback,
             )
             if page:
                 detail = _extract_detail_text(page)
@@ -480,10 +513,11 @@ async def _enrich_rss_details(
                             resolved_link,
                             mock_pages=mock_pages,
                             symbol=None,
+                            allow_browser_fallback=allow_browser_fallback,
                         )
                         if article_page:
                             detail = _extract_detail_text(article_page)
-                if not _is_better_detail(detail, record.title):
+                if enable_rendered_detail_fallback and not _is_better_detail(detail, record.title):
                     detail = await _fetch_rendered_article_detail(link, title=record.title)
                 if _is_better_detail(detail, record.title):
                     content = detail
