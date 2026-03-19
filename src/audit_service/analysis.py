@@ -51,6 +51,11 @@ _TRANSIENT_FAILURE_CATEGORIES = {
     "upstream_unavailable",
     "subscription_reensure_failed",
 }
+_NON_ACTIONABLE_HTTP_ROUTES = {
+    ("GET", "/market/kline", 503),
+    ("GET", "/risk/exit/templates", 503),
+    ("GET", "/llm/templates", 503),
+}
 
 
 def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
@@ -148,16 +153,14 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
         error_detail = str(params.get("error_detail") or "").strip().lower()
         if status_code == 401:
             return False
+        if (method, route, status_code) in _NON_ACTIONABLE_HTTP_ROUTES:
+            return False
         if (
             status_code == 400
             and method == "POST"
             and route == "/orders"
             and "risk_global_halt" in error_detail
         ):
-            return False
-        if method == "GET" and route == "/market/kline" and status_code == 503:
-            return False
-        if route == "/risk/exit/templates" and status_code == 503:
             return False
         if (
             status_code in _TRANSIENT_HTTP_STATUS_CODES

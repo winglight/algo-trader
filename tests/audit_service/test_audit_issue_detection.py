@@ -72,6 +72,23 @@ def _market_kline_503_error_event(event_id: str) -> dict[str, object]:
     }
 
 
+def _llm_templates_503_error_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "http.request.error",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "server",
+        "stage": "api_gateway",
+        "level": "error",
+        "params": {
+            "method": "GET",
+            "route": "/llm/templates",
+            "status_code": 503,
+            "error_detail": "Strategy service temporarily unavailable",
+        },
+    }
+
+
 def test_issue_detection_and_resolve() -> None:
     app = create_app()
 
@@ -149,6 +166,22 @@ def test_market_kline_503_error_not_marked_as_issue() -> None:
         ingest_response = client.post(
             "/audit/events/ingest",
             json={"events": [_market_kline_503_error_event("market-kline-503-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 0
+
+
+def test_llm_templates_503_error_not_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_llm_templates_503_error_event("llm-templates-503-evt-1")]},
         )
         assert ingest_response.status_code == 200
 

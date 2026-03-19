@@ -1033,7 +1033,10 @@ def create_app(
             app.state.redis_forwarder_status = redis_forward_status
 
             def _cache_strategy_market_data(topic: str, payload: Any) -> None:
-                if isinstance(topic, str) and topic.endswith("strategy.market_data"):
+                if not isinstance(topic, str):
+                    return
+                parsed = parse_market_topic(topic)
+                if parsed is not None and parsed.base == "strategy.market_data":
                     app.state.strategy_market_data_snapshot = copy.deepcopy(payload)
 
             redis_forward_task = asyncio.create_task(
