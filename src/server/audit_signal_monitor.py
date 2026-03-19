@@ -21,6 +21,7 @@ class AuditSignalMonitor:
         self._last_pushed_at: str | None = None
         self._push_count = 0
         self._strategies: dict[str, dict[str, Any]] = {}
+        self._strategy_alias_to_id: dict[str, str] = {}
         self._hub.add_broadcast_listener(self.on_event)
 
     async def close(self) -> None:
@@ -40,6 +41,7 @@ class AuditSignalMonitor:
             self._last_pushed_at = now
             self._push_count = 0
             self._strategies = {}
+            self._strategy_alias_to_id = {}
         await self._seed_strategies()
         return await self.snapshot()
 
@@ -71,17 +73,18 @@ class AuditSignalMonitor:
         async with self._lock:
             if not self._running:
                 return
-            strategy_key = self._resolve_strategy_key(payload)
-            if not strategy_key:
+            strategy_id = self._resolve_strategy_id(payload)
+            if not strategy_id:
                 return
-            strategy = self._strategies.get(strategy_key)
+            strategy = self._strategies.get(strategy_id)
             if strategy is None:
-                strategy = self._new_strategy_state(strategy_key, payload)
+                strategy = self._new_strategy_state(strategy_id, payload)
                 if self._strategy_filter == "active" and not strategy["active"]:
                     return
                 if not strategy["enabled"]:
                     return
-                self._strategies[strategy_key] = strategy
+                self._strategies[strategy_id] = strategy
+                self._register_strategy_aliases(strategy)
             stage = self._stage_from_event(event_type)
             now = datetime.now(timezone.utc).isoformat()
             detail = {
@@ -131,14 +134,25 @@ class AuditSignalMonitor:
             "strategies": rows,
         }
 
-    def _resolve_strategy_key(self, payload: Mapping[str, Any]) -> str | None:
-        for key in ("strategy_id", "strategy", "strategy_name", "name", "id"):
-            value = payload.get(key)
-            if value is None:
+    def _normalize_alias(self, value: Any) -> str | None:
+        if value is None:
+            return None
+        candidate = str(value).strip().lower()
+        return candidate or None
+
+    def _resolve_strategy_id(self, payload: Mapping[str, Any]) -> str | None:
+        direct_id = self._normalize_alias(payload.get("strategy_id"))
+        if direct_id and direct_id in self._strategies:
+            return direct_id
+        for key in ("strategy", "strategy_name", "name"):
+            alias = self._normalize_alias(payload.get(key))
+            if not alias:
                 continue
-            candidate = str(value).strip()
-            if candidate:
-                return candidate
+            mapped = self._strategy_alias_to_id.get(alias)
+            if mapped:
+                return mapped
+        if direct_id and direct_id in self._strategy_alias_to_id:
+            return self._strategy_alias_to_id[direct_id]
         return None
 
     def _new_strategy_state(self, strategy_key: str, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -164,6 +178,15 @@ class AuditSignalMonitor:
             "latest_status": "idle",
             "details": [],
         }
+
+    def _register_strategy_aliases(self, strategy: Mapping[str, Any]) -> None:
+        strategy_id = self._normalize_alias(strategy.get("strategy_id"))
+        if strategy_id:
+            self._strategy_alias_to_id[strategy_id] = strategy_id
+        for key in ("strategy_name", "name"):
+            alias = self._normalize_alias(strategy.get(key))
+            if alias and strategy_id:
+                self._strategy_alias_to_id[alias] = strategy_id
 
     def _stage_from_event(self, event_type: str) -> str:
         if event_type == "strategy.market_data":
@@ -201,10 +224,12 @@ class AuditSignalMonitor:
                     continue
                 if self._strategy_filter == "active" and not active:
                     continue
-                strategy_id = str(item.get("id") or "").strip()
+                strategy_id = self._normalize_alias(item.get("id"))
                 if not strategy_id:
                     continue
-                self._strategies[strategy_id] = self._new_strategy_state(strategy_id, item)
+                state = self._new_strategy_state(strategy_id, item)
+                self._strategies[strategy_id] = state
+                self._register_strategy_aliases(state)
 
     def _resolve_strategy_base_url(self) -> str | None:
         settings = getattr(self._app.state, "settings", None)
