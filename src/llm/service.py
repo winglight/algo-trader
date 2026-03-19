@@ -774,6 +774,26 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="audit-signal-monitor-default",
+            module="audit",
+            group="monitor",
+            name="策略信号链路自检分析",
+            description="分析策略订阅-信号-风控-下单链路监控结果并输出诊断结论",
+            template=(
+                "你是量化交易系统的排障专家。请严格输出 JSON，不要输出额外文字。\n"
+                "监控开始时间: {{monitor_started_at}}\n"
+                "监控最近刷新: {{monitor_last_polled_at}}\n"
+                "轮询次数: {{monitor_poll_count}}\n"
+                "策略统计总览: {{strategy_stats}}\n"
+                "策略详细记录: {{strategy_details}}\n"
+                "请判断每个策略是否卡在以下阶段之一：订阅、信号生成、风控、下单。\n"
+                "输出 JSON 结构: {\"summary\":\"\",\"per_strategy\":[{\"strategy_id\":\"\",\"strategy_name\":\"\",\"bottleneck_stage\":\"\",\"evidence\":[\"\"],\"actions\":[\"\"]}],\"global_actions\":[\"\"]}"
+            ),
+            output_schema_hint="Signal monitor diagnosis JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="pnl-review-default",
             module="pnl_review",
             group="default",
