@@ -96,7 +96,7 @@ async def _resolve_audit_service_url(request: Request) -> tuple[str | None, floa
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"content-type", "accept", "x-request-id"}
+    allowed = {"content-type", "accept", "x-request-id", "authorization", "cookie"}
     filtered: dict[str, str] = {}
     for key, value in headers.items():
         lowered = key.lower()
