@@ -280,8 +280,8 @@ class IBContractFactory:
                 default_future_exchange = default_future_exchange.upper()
             if builder_exchange == "SMART" and default_future_exchange:
                 builder_exchange = default_future_exchange
-                if primary_exchange is None or primary_exchange == "":
-                    primary_exchange = "SMART"
+            if primary_exchange == "SMART":
+                primary_exchange = None
             builder_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
 
             future_root = _resolve_future_root(symbol, metadata) or ""

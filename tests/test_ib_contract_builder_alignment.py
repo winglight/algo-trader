@@ -39,3 +39,19 @@ def test_index_future_ignores_stale_metadata_con_id_and_local_symbol():
     contract = result.contract
     assert int(getattr(contract, "conId", 0) or 0) == 0
     assert getattr(contract, "localSymbol", None) == "MNQM6"
+
+
+def test_index_future_smart_exchange_does_not_set_primary_exchange():
+    factory = IBContractFactory()
+    result = factory.build(
+        ContractParams(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="SMART",
+            currency="USD",
+            metadata={"lastTradeDateOrContractMonth": "202606"},
+        )
+    )
+    contract = result.contract
+    assert getattr(contract, "exchange", None) == "CME"
+    assert not getattr(contract, "primaryExchange", None)
