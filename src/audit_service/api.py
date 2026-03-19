@@ -341,9 +341,12 @@ def _resolve_authorization_header(token: str | None) -> str | None:
 
 
 def _build_api_headers(request: Request) -> dict[str, str]:
-    token = getattr(request.app.state, "audit_api_auth_token", None)
     headers: dict[str, str] = {}
-    authorization = _resolve_authorization_header(token)
+    incoming_authorization = request.headers.get("Authorization")
+    authorization = _resolve_authorization_header(incoming_authorization)
+    if not authorization:
+        token = getattr(request.app.state, "audit_api_auth_token", None)
+        authorization = _resolve_authorization_header(token)
     if authorization:
         headers["Authorization"] = authorization
     return headers
