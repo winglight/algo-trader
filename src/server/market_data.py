@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_C
 from uuid import uuid4
 
 import httpx
-from .service_client_retry import await_service_readiness
+from .service_client_retry import await_service_readiness, request_with_retry
 try:
     from app_logging.context import ContextRequestIdManager
 except Exception:  # pragma: no cover
@@ -2734,6 +2734,10 @@ class MarketDataServiceUnavailable(MarketDataServiceError):
         self.retryable = retryable
 
 
+class _RetryableMarketDataRequestError(RuntimeError):
+    pass
+
+
 class MarketDataServiceClient:
     """HTTP client wrapper for the downstream Market Data service."""
 
@@ -2744,6 +2748,9 @@ class MarketDataServiceClient:
         timeout: float | httpx.Timeout = 20.0,
         transport: httpx.AsyncBaseTransport | None = None,
         base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        retry_attempts: int = 2,
+        retry_backoff: float = 0.25,
+        retry_max_backoff: float = 2.0,
         readiness_timeout: float = 1.5,
         readiness_retry_backoff: float = 0.5,
         readiness_max_wait: float = 8.0,
@@ -2758,6 +2765,9 @@ class MarketDataServiceClient:
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
         self._request_id_manager = ContextRequestIdManager()
+        self._retry_attempts = max(0, int(retry_attempts))
+        self._retry_backoff = max(0.0, float(retry_backoff))
+        self._retry_max_backoff = max(0.0, float(retry_max_backoff))
         self._readiness_timeout = max(0.1, float(readiness_timeout))
         self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
         self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
@@ -4273,93 +4283,36 @@ class MarketDataServiceClient:
                 path,
                 exc,
             )
-        client = await self._ensure_client()
         target_path = path.strip()
         if target_path.startswith("/"):
             target_path = target_path.lstrip("/")
+        request_headers: dict[str, str] = {}
+        request_id = self._request_id_manager.get_request_id()
+        if request_id:
+            request_headers["X-Request-ID"] = request_id
+
+        normalized_method = method.upper().strip()
+        retries = self._retry_attempts if normalized_method in {"GET", "HEAD", "OPTIONS"} else 0
+
         try:
-            request_headers: dict[str, str] = {}
-            request_id = self._request_id_manager.get_request_id()
-            if request_id:
-                request_headers["X-Request-ID"] = request_id
-            response = await client.request(
-                method,
-                target_path,
-                params=params,
-                json=json,
-                headers=request_headers or None,
-            )
-        except RuntimeError as exc:
-            text = str(exc)
-            try:
-                await self.aclose()
-                await self._maybe_refresh_base_url()
-            except Exception:
-                pass
-            if "Event loop is closed" in text:
-                await asyncio.sleep(0.05)
-                client = await self._ensure_client()
-                try:
-                    response = await client.request(
-                        method,
-                        target_path,
-                        params=params,
-                        json=json,
-                        headers=request_headers or None,
-                    )
-                except Exception:
-                    try:
-                        self.set_base_url(self._base_url or None)
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.05)
-                    client = await self._ensure_client()
-                    try:
-                        response = await client.request(
-                            method,
-                            target_path,
-                            params=params,
-                            json=json,
-                            headers=request_headers or None,
-                        )
-                    except Exception:
-                        raise MarketDataServiceUnavailable("Event loop is closed", retryable=True)
-            else:
-                raise MarketDataServiceUnavailable("Market data service request failed", retryable=True) from exc
-        except httpx.TimeoutException as exc:
-            raise MarketDataServiceUnavailable(
-                "Market data service request failed",
-                retryable=True,
-            ) from exc
-        except httpx.InvalidURL as exc:
-            LOGGER.error(
-                "Market data request failed due to invalid URL for %s %s: %s",
-                method.upper(),
-                path,
-                exc,
-            )
-            raise MarketDataServiceUnavailable(
-                "Market data service request failed",
-                retryable=False,
-            ) from exc
-        except httpx.RequestError as exc:
-            retryable = isinstance(
-                exc,
-                (
-                    httpx.ConnectError,
-                    httpx.RemoteProtocolError,
-                    httpx.NetworkError,
-                    httpx.TransportError,
+            response = await request_with_retry(
+                send_request=lambda: self._send_request_with_recovery(
+                    method=method,
+                    path=path,
+                    target_path=target_path,
+                    params=params,
+                    json=json,
+                    headers=request_headers or None,
                 ),
+                refresh_base_url=self._maybe_refresh_base_url,
+                retry_attempts=retries,
+                retry_backoff=self._retry_backoff,
+                retry_max_backoff=self._retry_max_backoff,
+                retryable=(_RetryableMarketDataRequestError,),
             )
-            log = LOGGER.warning if retryable else LOGGER.error
-            log(
-                "Market data request error for %s %s: %s", method.upper(), path, exc
-            )
-            raise MarketDataServiceUnavailable(
-                "Market data service request failed",
-                retryable=retryable,
-            ) from exc
+        except _RetryableMarketDataRequestError as exc:
+            message = str(exc).strip() or "Market data service request failed"
+            raise MarketDataServiceUnavailable(message, retryable=True) from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
@@ -4405,6 +4358,93 @@ class MarketDataServiceClient:
             )
 
         return data
+
+    async def _send_request_with_recovery(
+        self,
+        *,
+        method: str,
+        path: str,
+        target_path: str,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
+        client = await self._ensure_client()
+        try:
+            return await client.request(
+                method,
+                target_path,
+                params=params,
+                json=json,
+                headers=headers,
+            )
+        except RuntimeError as exc:
+            text = str(exc)
+            try:
+                await self.aclose()
+                await self._maybe_refresh_base_url()
+            except Exception:
+                pass
+            if "Event loop is closed" in text:
+                await asyncio.sleep(0.05)
+                client = await self._ensure_client()
+                try:
+                    return await client.request(
+                        method,
+                        target_path,
+                        params=params,
+                        json=json,
+                        headers=headers,
+                    )
+                except Exception:
+                    try:
+                        self.set_base_url(self._base_url or None)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.05)
+                    client = await self._ensure_client()
+                    try:
+                        return await client.request(
+                            method,
+                            target_path,
+                            params=params,
+                            json=json,
+                            headers=headers,
+                        )
+                    except Exception as retry_exc:
+                        raise _RetryableMarketDataRequestError("Event loop is closed") from retry_exc
+            raise _RetryableMarketDataRequestError("Market data service request failed") from exc
+        except httpx.TimeoutException as exc:
+            raise _RetryableMarketDataRequestError("Market data service request failed") from exc
+        except httpx.InvalidURL as exc:
+            LOGGER.error(
+                "Market data request failed due to invalid URL for %s %s: %s",
+                method.upper(),
+                path,
+                exc,
+            )
+            raise MarketDataServiceUnavailable(
+                "Market data service request failed",
+                retryable=False,
+            ) from exc
+        except httpx.RequestError as exc:
+            retryable = isinstance(
+                exc,
+                (
+                    httpx.ConnectError,
+                    httpx.RemoteProtocolError,
+                    httpx.NetworkError,
+                    httpx.TransportError,
+                ),
+            )
+            log = LOGGER.warning if retryable else LOGGER.error
+            log("Market data request error for %s %s: %s", method.upper(), path, exc)
+            if retryable:
+                raise _RetryableMarketDataRequestError("Market data service request failed") from exc
+            raise MarketDataServiceUnavailable(
+                "Market data service request failed",
+                retryable=False,
+            ) from exc
 
     async def is_ready(self) -> bool:
         try:
