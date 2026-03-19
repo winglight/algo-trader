@@ -5156,30 +5156,20 @@ class StrategyServiceResources:
                             max_backoff = 4.0
 
                         for attempt in range(attempts):
-                            if hasattr(client, "is_ready"):
-                                ready = await client.is_ready()
-                                if not ready:
-                                    error = AccountServiceUnavailable(
-                                        "Account service is not ready"
-                                    )
-                                    if attempt >= attempts - 1:
-                                        LOGGER.warning(
-                                            "Failed to subscribe to account service updates; positions may be stale",
-                                            exc_info=error,
-                                        )
-                                        return
-                                    delay = min(max_backoff, backoff * (2**attempt))
-                                    if delay > 0:
-                                        await asyncio.sleep(delay)
-                                    continue
                             try:
                                 status = await client.subscribe()
                             except AccountServiceUnavailable as exc:
                                 if attempt >= attempts - 1:
-                                    LOGGER.warning(
-                                        "Failed to subscribe to account service updates; positions may be stale",
-                                        exc_info=exc,
-                                    )
+                                    detail = str(exc).strip().lower()
+                                    if "not ready" in detail:
+                                        LOGGER.info(
+                                            "Account service is not ready; skipping account update subscription bootstrap"
+                                        )
+                                    else:
+                                        LOGGER.warning(
+                                            "Failed to subscribe to account service updates; positions may be stale",
+                                            exc_info=exc,
+                                        )
                                     return
                             except AccountServiceResponseError as exc:
                                 if exc.status_code < 500 or attempt >= attempts - 1:

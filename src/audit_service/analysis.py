@@ -38,6 +38,8 @@ _NON_ACTIONABLE_MESSAGE_FRAGMENTS = (
     "error sending analytics",
     "failed to send analytics",
     "projected position",
+    "failed to subscribe to account service updates; positions may be stale",
+    "account service is not ready",
 )
 
 _TRANSIENT_HTTP_STATUS_CODES = {502, 503, 504}

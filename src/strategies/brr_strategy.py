@@ -1260,6 +1260,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         range_size = high_price - low_price
         body = close_price - open_price
         body_ratio = abs(body) / range_size if range_size > 0 else None
+        body_ratio_display = f"{body_ratio:.2f}" if body_ratio is not None else "n/a"
         ts = None
         try:
             ts = candle.get("end")
@@ -1286,7 +1287,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     self._stats["reject_breakout_body"] += 1
                 if not cond_strength:
                     self._stats["reject_breakout_strength"] += 1
-                self.logger.debug(f"Breakout candidate rejected (Long): Level={level}, Close={close_price}, BodyRatio={body_ratio:.2f}(req {self.breakout_body_ratio}), Strength={cond_strength}")
+                self.logger.debug(f"Breakout candidate rejected (Long): Level={level}, Close={close_price}, BodyRatio={body_ratio_display}(req {self.breakout_body_ratio}), Strength={cond_strength}")
             
             try:
                 tag = f"breakout_eval.{timeframe}.long"
@@ -1364,7 +1365,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 self._stats["reject_breakout_body"] += 1
             if not cond_strength:
                 self._stats["reject_breakout_strength"] += 1
-            self.logger.info(f"Breakout candidate rejected (Short): Level={level}, Close={close_price}, BodyRatio={body_ratio:.2f}(req {self.breakout_body_ratio}), Strength={cond_strength}")
+            self.logger.info(f"Breakout candidate rejected (Short): Level={level}, Close={close_price}, BodyRatio={body_ratio_display}(req {self.breakout_body_ratio}), Strength={cond_strength}")
 
         try:
             tag = f"breakout_eval.{timeframe}.short"
