@@ -783,7 +783,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "你是量化交易系统的排障专家。请严格输出 JSON，不要输出额外文字。\n"
                 "监控开始时间: {{monitor_started_at}}\n"
                 "监控最近刷新: {{monitor_last_polled_at}}\n"
-                "轮询次数: {{monitor_poll_count}}\n"
+                "推送次数: {{monitor_push_count}}\n"
                 "策略统计总览: {{strategy_stats}}\n"
                 "策略详细记录: {{strategy_details}}\n"
                 "请判断每个策略是否卡在以下阶段之一：订阅、信号生成、风控、下单。\n"

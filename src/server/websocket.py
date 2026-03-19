@@ -50,6 +50,9 @@ class WebSocketHub:
         self._allowed_topics = allowed_exact
         self._allowed_topic_bases = allowed_bases
         self._allowed_topic_prefixes = allowed_prefixes
+        self._broadcast_listeners: set[
+            Callable[[str, Any], Awaitable[None] | None]
+        ] = set()
 
     @staticmethod
     def _normalize_allowed_topics(
@@ -239,7 +242,25 @@ class WebSocketHub:
         LOGGER.debug("Broadcast payload for %s: %s", event_type, payload)
         if include_metadata:
             message["meta"] = metadata
+        listeners = tuple(self._broadcast_listeners)
+        for listener in listeners:
+            try:
+                result = listener(event_type, payload)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                LOGGER.exception("WebSocket broadcast listener failed for %s", event_type)
         await self._dispatch(recipients, message)
+
+    def add_broadcast_listener(
+        self, listener: Callable[[str, Any], Awaitable[None] | None]
+    ) -> None:
+        self._broadcast_listeners.add(listener)
+
+    def remove_broadcast_listener(
+        self, listener: Callable[[str, Any], Awaitable[None] | None]
+    ) -> None:
+        self._broadcast_listeners.discard(listener)
 
     async def send_direct(self, client_id: str, message: Mapping[str, Any]) -> None:
         """Send a message to a specific client if still connected."""

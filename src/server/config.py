@@ -299,8 +299,6 @@ class AppSettings:
                 openapi_url = f"{base_url}/openapi.json"
                 if not any(doc.name == "audit" for doc in docs):
                     docs.append(ServiceDocConfig(name="audit", openapi_url=openapi_url))
-        websocket_channels.add("audit.signal_monitor")
-        channel_mappings.setdefault("audit.signal_monitor", "audit.signal_monitor")
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
