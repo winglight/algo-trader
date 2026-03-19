@@ -89,6 +89,70 @@ def _llm_templates_503_error_event(event_id: str) -> dict[str, object]:
     }
 
 
+def _page_candles_503_error_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "http.request.error",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "server",
+        "stage": "strategy_pipeline",
+        "level": "error",
+        "params": {
+            "method": "GET",
+            "route": "/strategies/5/candles",
+            "status_code": 503,
+            "latency_ms": 15866.035,
+            "request_id": None,
+            "correlation_id": None,
+            "query": {"interval": "5m"},
+            "error_detail": "None",
+            "failure_category": "server_error",
+        },
+    }
+
+
+def _page_subscription_start_503_error_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "http.request.error",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "server",
+        "stage": "market_data_pipeline",
+        "level": "error",
+        "params": {
+            "method": "POST",
+            "route": "/market/subscription/start",
+            "status_code": 503,
+            "latency_ms": 8081.106,
+            "request_id": None,
+            "correlation_id": None,
+            "failure_category": "server_error",
+            "error_detail": "subscription start failed",
+        },
+    }
+
+
+def _internal_service_503_error_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "http.request.error",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "server",
+        "stage": "strategy_pipeline",
+        "level": "error",
+        "params": {
+            "method": "GET",
+            "route": "/strategies/runtime",
+            "status_code": 503,
+            "request_id": "req-123",
+            "correlation_id": "corr-123",
+            "caller_service": "strategy",
+            "failure_category": "server_error",
+            "error_detail": "upstream unavailable",
+        },
+    }
+
+
 def test_issue_detection_and_resolve() -> None:
     app = create_app()
 
@@ -189,3 +253,51 @@ def test_llm_templates_503_error_not_marked_as_issue() -> None:
         assert list_open.status_code == 200
         payload = list_open.json()
         assert payload["total"] == 0
+
+
+def test_page_candles_503_error_not_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_page_candles_503_error_event("page-candles-503-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 0
+
+
+def test_page_subscription_start_503_error_not_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_page_subscription_start_503_error_event("page-sub-start-503-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 0
+
+
+def test_internal_service_503_error_still_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_internal_service_503_error_event("internal-503-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 1

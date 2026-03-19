@@ -591,25 +591,6 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     self._entry_price = None
             except Exception:
                 self.logger.debug("Failed to evaluate exit targets for mean reversion", exc_info=True)
-            # Track signal-generation phase telemetry for kline UI
-            try:
-                if not hasattr(self, "_signals_generated"):
-                    self._signals_generated = 0  # type: ignore[attr-defined]
-                self._signals_generated += 1  # type: ignore[attr-defined]
-            except Exception:
-                # Defensive: ensure counter does not break runtime
-                pass
-            self._telemetry_set_phase_status(
-                self._PHASE_SIGNALS,
-                status="ready",
-                status_code="signal_generated",
-            )
-            self._telemetry_update_phase_metrics(
-                self._PHASE_SIGNALS,
-                signals_generated=getattr(self, "_signals_generated", 1),
-                last_signal_side=signal.side,
-                last_signal_quantity=signal.quantity,
-            )
             details = dict(signal.metadata)
             details.update(
                 {

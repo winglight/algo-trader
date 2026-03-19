@@ -649,6 +649,19 @@ class StrategyOrderExecutor:
                     status="rejected",
                     reason=submission_reason or "invalid_submission",
                 )
+                record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                if callable(record_submission):
+                    try:
+                        record_submission(
+                            "rejected",
+                            reason=submission_reason or "invalid_submission",
+                            order=order,
+                        )
+                    except Exception:
+                        strategy.logger.debug(
+                            "Failed to record invalid submission telemetry for %s",
+                            strategy.name,
+                        )
                 continue
 
             permitted, risk_reason = await self._passes_risk(strategy, submission, order)
@@ -714,6 +727,19 @@ class StrategyOrderExecutor:
                         status="rejected",
                         reason=reason,
                     )
+                    record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                    if callable(record_submission):
+                        try:
+                            record_submission(
+                                "rejected",
+                                reason=reason,
+                                order=submission.as_payload(),
+                            )
+                        except Exception:
+                            strategy.logger.debug(
+                                "Failed to record rejected submission telemetry for %s",
+                                strategy.name,
+                            )
                     await self._record_news_trade_execution(
                         order,
                         status="rejected",
@@ -727,6 +753,19 @@ class StrategyOrderExecutor:
                     submission=submission,
                 )
                 if delegated:
+                    record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                    if callable(record_submission):
+                        try:
+                            record_submission(
+                                "delegated",
+                                reason="risk_exit_intent",
+                                order=submission.as_payload(),
+                            )
+                        except Exception:
+                            strategy.logger.debug(
+                                "Failed to record delegated submission telemetry for %s",
+                                strategy.name,
+                            )
                     await self._record_execution_result(
                         strategy,
                         order=order,
@@ -742,6 +781,19 @@ class StrategyOrderExecutor:
                     )
                 else:
                     reason = "risk_exit_intent_delegate_failed"
+                    record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                    if callable(record_submission):
+                        try:
+                            record_submission(
+                                "rejected",
+                                reason=reason,
+                                order=submission.as_payload(),
+                            )
+                        except Exception:
+                            strategy.logger.debug(
+                                "Failed to record rejected submission telemetry for %s",
+                                strategy.name,
+                            )
                     await self._record_execution_result(
                         strategy,
                         order=order,
@@ -893,6 +945,19 @@ class StrategyOrderExecutor:
                     status="rejected" if expected_rejection else "failed",
                     reason=reason_text,
                 )
+                record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                if callable(record_submission):
+                    try:
+                        record_submission(
+                            "rejected" if expected_rejection else "failed",
+                            reason=reason_text,
+                            order=submission.as_payload(),
+                        )
+                    except Exception:
+                        strategy.logger.debug(
+                            "Failed to record submission telemetry for %s",
+                            strategy.name,
+                        )
                 await self._record_news_trade_execution(
                     order,
                     status="rejected" if expected_rejection else "failed",
@@ -942,6 +1007,20 @@ class StrategyOrderExecutor:
                     order_id=_coerce_optional_int(response.get("id")),
                     reason=None,
                 )
+                record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                if callable(record_submission):
+                    try:
+                        record_submission(
+                            "submitted",
+                            reason=None,
+                            order=submission.as_payload(),
+                            response=response,
+                        )
+                    except Exception:
+                        strategy.logger.debug(
+                            "Failed to record submission telemetry for %s",
+                            strategy.name,
+                        )
 
     async def _delegate_exit_intent(
         self,
@@ -1772,6 +1851,16 @@ class StrategyOrderExecutor:
             )
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to emit structured risk evaluation event for %s", strategy.name)
+        record_risk_outcome = getattr(strategy, "_telemetry_record_risk_outcome", None)
+        if callable(record_risk_outcome):
+            try:
+                record_risk_outcome(
+                    permitted=permitted,
+                    reason=reason,
+                    order=order,
+                )
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to record risk telemetry for %s", strategy.name)
         if not permitted:
             self._log_violation(strategy, reason, order, current_position)
             return False, reason

@@ -56,6 +56,14 @@ _NON_ACTIONABLE_HTTP_ROUTES = {
     ("GET", "/risk/exit/templates", 503),
     ("GET", "/llm/templates", 503),
 }
+_BROWSER_USER_AGENT_TOKENS = (
+    "mozilla/",
+    "applewebkit/",
+    "chrome/",
+    "safari/",
+    "firefox/",
+    "edg/",
+)
 
 
 def detect_issues(events: Iterable[AuditEvent]) -> list[AuditIssue]:
@@ -153,6 +161,8 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
         error_detail = str(params.get("error_detail") or "").strip().lower()
         if status_code == 401:
             return False
+        if _is_frontend_page_503(params):
+            return False
         if (method, route, status_code) in _NON_ACTIONABLE_HTTP_ROUTES:
             return False
         if (
@@ -175,6 +185,22 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
     if event.level.lower() == "warn" and any(token in message for token in _NON_ACTIONABLE_WARNING_MESSAGES):
         return False
     return True
+
+
+def _is_frontend_page_503(params: dict) -> bool:
+    status_code = int(params.get("status_code") or 0)
+    if status_code != 503:
+        return False
+    request_id = str(params.get("request_id") or "").strip()
+    correlation_id = str(params.get("correlation_id") or "").strip()
+    caller_service = str(params.get("caller_service") or "").strip()
+    user_agent = str(params.get("user_agent") or "").strip().lower()
+    browser_user_agent = any(token in user_agent for token in _BROWSER_USER_AGENT_TOKENS)
+    if caller_service:
+        return False
+    if browser_user_agent:
+        return True
+    return not request_id and not correlation_id
 
 
 def _classify_issue(event: AuditEvent) -> tuple[str, str, list[str]]:

@@ -155,6 +155,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _PHASE_AGGREGATION: ClassVar[str] = "aggregation"
     _PHASE_DISPATCH: ClassVar[str] = "dispatch"
     _PHASE_SIGNALS: ClassVar[str] = "signal_generation"
+    _PHASE_EXECUTION: ClassVar[str] = "execution"
     symbol: str = ""
     interval: str = "1m"
     subscription_interval: str | None = None
@@ -229,6 +230,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _last_runtime_status: str | None = field(default=None, init=False, repr=False)
+    _signals_generated: int = field(default=0, init=False, repr=False)
+    _buy_signals_generated: int = field(default=0, init=False, repr=False)
+    _sell_signals_generated: int = field(default=0, init=False, repr=False)
+    _risk_evaluation_count: int = field(default=0, init=False, repr=False)
+    _risk_blocked_count: int = field(default=0, init=False, repr=False)
+    _local_order_block_count: int = field(default=0, init=False, repr=False)
+    _orders_submitted_count: int = field(default=0, init=False, repr=False)
+    _orders_rejected_count: int = field(default=0, init=False, repr=False)
+    _orders_failed_count: int = field(default=0, init=False, repr=False)
+    _orders_delegated_count: int = field(default=0, init=False, repr=False)
     _last_signal_wait_state: tuple[Any, ...] | None = field(default=None, init=False, repr=False)
     _last_subscription_wait_state: tuple[str | None, str | None] | None = field(
         default=None, init=False, repr=False
@@ -880,7 +891,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._telemetry_update_phase_metrics(
             self._PHASE_SIGNALS,
             signals_generated=0,
+            buy_signals=0,
+            sell_signals=0,
             last_signal_side=None,
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status="idle",
+            status_code="awaiting_signal",
+            status_reason="Awaiting generated orders for risk evaluation",
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_EXECUTION,
+            risk_evaluation_count=0,
+            risk_blocked_count=0,
+            local_blocked_count=0,
+            orders_submitted_count=0,
+            orders_rejected_count=0,
+            orders_failed_count=0,
+            orders_delegated_count=0,
+            last_risk_reason=None,
+            last_order_status=None,
+            last_order_reason=None,
+            last_order_at=None,
         )
         mode = get_data_layer_mode()
         self._use_unified_data = is_unified_mode(mode)
@@ -1625,6 +1658,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
             deduplicate=False,
             details=payload,
         )
+        self._telemetry_record_local_block(
+            code,
+            message=message,
+            details=details,
+        )
 
     # ------------------------------------------------------------------
     def pop_last_order_block(self) -> Mapping[str, Any] | None:
@@ -2073,44 +2111,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._cooldown_until = max(now_monotonic, self._cooldown_until) + cooldown
         self._last_order_block = None
 
-        side_value = normalised.get("side") or normalised.get("action")
-        telemetry = self._telemetry()
-        if telemetry is not None and isinstance(side_value, str):
-            side_token = side_value.strip().upper()
-            if side_token in {"BUY", "SELL"}:
-                quantity = normalised.get("quantity") or order.get("quantity")
-                signal_timestamp = None
-                metadata = normalised.get("metadata")
-                if isinstance(metadata, Mapping):
-                    raw_ts = (
-                        metadata.get("interval_end")
-                        or metadata.get("timestamp")
-                        or metadata.get("bar_end")
-                    )
-                    if raw_ts is not None:
-                        try:
-                            signal_timestamp = _parse_timestamp(raw_ts)
-                        except Exception:
-                            signal_timestamp = None
-                try:
-                    telemetry.record_signal(
-                        self._telemetry_strategy_id(),
-                        side_token,
-                        stage=self._PHASE_SIGNALS,
-                        quantity=quantity,
-                        timestamp=signal_timestamp,
-                        notes=normalised.get("reason") or order.get("reason"),
-                    )
-                except KeyError:
-                    pass
-        recorder = getattr(self, "_telemetry_record_signal", None)
-        if callable(recorder) and isinstance(side_value, str):
-            side_token = side_value.strip().upper()
-            if side_token in {"BUY", "SELL"}:
-                try:
-                    recorder(side_token)
-                except Exception:  # pragma: no cover - defensive telemetry
-                    self.logger.debug("Failed to record telemetry signal", exc_info=True)
+        self._telemetry_record_generated_signal(
+            normalised.get("side") or normalised.get("action"),
+            quantity=normalised.get("quantity") or order.get("quantity"),
+            reason=normalised.get("reason") or order.get("reason"),
+            metadata=normalised.get("metadata"),
+        )
         return True
 
     # ------------------------------------------------------------------
@@ -4057,6 +4063,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_closed_volume = 0.0
         self._last_closed_price = 0.0
         self._last_runtime_status = None
+        self._signals_generated = 0
+        self._buy_signals_generated = 0
+        self._sell_signals_generated = 0
+        self._risk_evaluation_count = 0
+        self._risk_blocked_count = 0
+        self._local_order_block_count = 0
+        self._orders_submitted_count = 0
+        self._orders_rejected_count = 0
+        self._orders_failed_count = 0
+        self._orders_delegated_count = 0
 
     # ------------------------------------------------------------------
     def _telemetry(self) -> DomRuntimeTelemetryService | None:
@@ -4160,6 +4176,165 @@ class CandleSubscriptionStrategy(BaseStrategy):
             return
         except Exception:  # pragma: no cover - defensive
             self.logger.exception("Failed to update telemetry metrics")
+
+    def _telemetry_record_generated_signal(
+        self,
+        side: Any,
+        *,
+        quantity: Any = None,
+        reason: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not isinstance(side, str):
+            return
+        side_token = side.strip().upper()
+        if side_token not in {"BUY", "SELL"}:
+            return
+        self._signals_generated += 1
+        if side_token == "BUY":
+            self._buy_signals_generated += 1
+        else:
+            self._sell_signals_generated += 1
+        signal_timestamp = None
+        if isinstance(metadata, Mapping):
+            raw_ts = (
+                metadata.get("interval_end")
+                or metadata.get("timestamp")
+                or metadata.get("bar_end")
+            )
+            if raw_ts is not None:
+                try:
+                    signal_timestamp = _parse_timestamp(raw_ts)
+                except Exception:
+                    signal_timestamp = None
+        telemetry = self._telemetry()
+        if telemetry is not None:
+            try:
+                telemetry.record_signal(
+                    self._telemetry_strategy_id(),
+                    side_token,
+                    stage=self._PHASE_SIGNALS,
+                    quantity=quantity,
+                    timestamp=signal_timestamp,
+                    notes=reason,
+                )
+            except KeyError:
+                pass
+            except Exception:  # pragma: no cover - defensive
+                self.logger.debug("Failed to record telemetry signal", exc_info=True)
+        self._telemetry_set_phase_status(
+            self._PHASE_SIGNALS,
+            status="ready",
+            status_code="signal_generated",
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status="running",
+            status_code="awaiting_risk",
+            status_reason="Generated signal awaiting risk evaluation and order submission",
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SIGNALS,
+            signals_generated=self._signals_generated,
+            buy_signals=self._buy_signals_generated,
+            sell_signals=self._sell_signals_generated,
+            last_signal_side=side_token,
+            last_signal_quantity=quantity,
+            last_signal_reason=reason,
+            last_signal_at=signal_timestamp or datetime.now(timezone.utc),
+        )
+
+    def _telemetry_record_local_block(
+        self,
+        code: str,
+        *,
+        message: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._local_order_block_count += 1
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status="blocked",
+            status_code="local_guard_blocked",
+            status_reason=message or code,
+            status_details=details,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_EXECUTION,
+            local_blocked_count=self._local_order_block_count,
+            last_order_status="blocked_local",
+            last_order_reason=message or code,
+            last_order_at=datetime.now(timezone.utc),
+        )
+
+    def _telemetry_record_risk_outcome(
+        self,
+        *,
+        permitted: bool,
+        reason: str | None = None,
+        order: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._risk_evaluation_count += 1
+        if not permitted:
+            self._risk_blocked_count += 1
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status="running" if permitted else "blocked",
+            status_code="risk_permitted" if permitted else "risk_blocked",
+            status_reason=reason,
+            status_details={"order": dict(order)} if isinstance(order, Mapping) else None,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_EXECUTION,
+            risk_evaluation_count=self._risk_evaluation_count,
+            risk_blocked_count=self._risk_blocked_count,
+            last_risk_reason=reason,
+            last_order_status="risk_permitted" if permitted else "risk_blocked",
+            last_order_reason=reason,
+            last_order_at=datetime.now(timezone.utc),
+        )
+
+    def _telemetry_record_order_submission(
+        self,
+        status: str,
+        *,
+        reason: str | None = None,
+        order: Mapping[str, Any] | None = None,
+        response: Mapping[str, Any] | None = None,
+    ) -> None:
+        status_token = str(status).strip().lower()
+        if status_token == "submitted":
+            self._orders_submitted_count += 1
+        elif status_token == "rejected":
+            self._orders_rejected_count += 1
+        elif status_token == "failed":
+            self._orders_failed_count += 1
+        elif status_token == "delegated":
+            self._orders_delegated_count += 1
+        phase_status = "ready" if status_token == "submitted" else "blocked"
+        phase_code = f"order_{status_token}" if status_token else "order_update"
+        details: dict[str, Any] = {}
+        if isinstance(order, Mapping):
+            details["order"] = dict(order)
+        if isinstance(response, Mapping):
+            details["response"] = dict(response)
+        self._telemetry_set_phase_status(
+            self._PHASE_EXECUTION,
+            status=phase_status,
+            status_code=phase_code,
+            status_reason=reason,
+            status_details=details or None,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_EXECUTION,
+            orders_submitted_count=self._orders_submitted_count,
+            orders_rejected_count=self._orders_rejected_count,
+            orders_failed_count=self._orders_failed_count,
+            orders_delegated_count=self._orders_delegated_count,
+            last_order_status=status_token or None,
+            last_order_reason=reason,
+            last_order_at=datetime.now(timezone.utc),
+        )
 
     def _telemetry_log(
         self,
