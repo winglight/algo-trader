@@ -40,6 +40,21 @@ def _dom_refresh_rejected_warn_event(event_id: str) -> dict[str, object]:
     }
 
 
+def _account_not_ready_warn_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "log.warning",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "strategy",
+        "stage": "strategy_pipeline",
+        "level": "warn",
+        "params": {
+            "message": "Failed to subscribe to account service updates; positions may be stale",
+            "exception": "src.server.account.AccountServiceUnavailable: Account service is not ready",
+        },
+    }
+
+
 def test_issue_detection_and_resolve() -> None:
     app = create_app()
 
@@ -85,6 +100,22 @@ def test_dom_refresh_recovered_warning_not_marked_as_issue() -> None:
         ingest_response = client.post(
             "/audit/events/ingest",
             json={"events": [_dom_refresh_rejected_warn_event("dom-warn-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 0
+
+
+def test_account_not_ready_warning_not_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_account_not_ready_warn_event("account-not-ready-warn-evt-1")]},
         )
         assert ingest_response.status_code == 200
 

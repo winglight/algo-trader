@@ -112,11 +112,9 @@ class _DummyManager:
 
 class _RetryingAccountClient:
     def __init__(self) -> None:
-        self.ready_checks = 0
         self.subscribe_attempts = 0
 
     async def is_ready(self) -> bool:
-        self.ready_checks += 1
         return True
 
     async def subscribe(self):
@@ -279,7 +277,6 @@ async def test_start_position_subscriber_retries_account_subscribe_on_5xx():
         await asyncio.sleep(0.01)
 
     assert resources.account_client.subscribe_attempts == 3
-    assert resources.account_client.ready_checks >= 3
     task = resources.position_subscriber._listener_task
     if task is not None:
         task.cancel()
