@@ -119,6 +119,7 @@ from .websocket import (
     RedisForwarderStatus,
     MARKET_DATA_BACKFILL_TOPIC_PREFIX,
 )
+from .audit_signal_monitor import AuditSignalMonitor
 from .telemetry import track_server_start
 from .routes import include_routes
 from src.strategies.predictive_strategy import (
@@ -1398,6 +1399,11 @@ def create_app(
             if audit_reporter is not None:
                 await audit_reporter.aclose()
             app.state.audit_reporter = None
+            audit_signal_monitor = getattr(app.state, "audit_signal_monitor", None)
+            if audit_signal_monitor is not None:
+                with suppress(Exception):
+                    await audit_signal_monitor.close()
+            app.state.audit_signal_monitor = None
 
     app = FastAPI(
         title=settings.app_name,
@@ -1444,6 +1450,7 @@ def create_app(
     _configure_auth_state()
     app.state.websocket_hub = hub
     resources.websocket_hub = hub
+    app.state.audit_signal_monitor = AuditSignalMonitor(app, hub)
 
     app.state.notification_settings = notification_settings_manager
     notification_dispatcher = resources.notification_dispatcher or NotificationDispatcher(
