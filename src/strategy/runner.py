@@ -155,10 +155,6 @@ class StrategyRunner:
         if bool(getattr(strategy, "is_screener", False)) or getattr(strategy, "strategy_type", None) == "screener":
             strategy.logger.info("Skipping runner start for screener strategy")
             return
-        started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
-        self._start_runtime_telemetry(strategy)
-        if not started and not strategy.active:
-            return
         subscriptions = self._build_subscriptions(strategy)
         queue_map: Dict[_StreamSubscription, asyncio.Queue[StrategyEvent]] = {
             subscription: asyncio.Queue() for subscription in subscriptions
@@ -173,6 +169,10 @@ class StrategyRunner:
         self._stop_signals[strategy_id] = stop_event
         self._starting.add(strategy_id)
         try:
+            started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
+            self._start_runtime_telemetry(strategy)
+            if not started and not strategy.active:
+                return
             if started:
                 await self._dispatch_started(strategy)
             task = asyncio.create_task(

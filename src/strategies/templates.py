@@ -302,6 +302,17 @@ class StrategyTemplate(BaseStrategy):
         if not accepted:
             return False
         self._signals.append(signal)
+        recorder = getattr(self, "_telemetry_record_generated_signal", None)
+        if callable(recorder):
+            try:
+                recorder(
+                    signal.side,
+                    quantity=signal.quantity,
+                    reason=signal.reason,
+                    metadata=signal.metadata,
+                )
+            except Exception:
+                pass
         now_monotonic = self._monotonic_now()
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = self._wall_clock_now()
