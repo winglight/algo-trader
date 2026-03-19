@@ -22,6 +22,8 @@ class AuditSignalMonitor:
         self._push_count = 0
         self._strategies: dict[str, dict[str, Any]] = {}
         self._strategy_alias_to_id: dict[str, str] = {}
+        self._last_signal_totals: dict[str, int] = {}
+        self._seen_strategy_order_ids: dict[str, set[str]] = {}
         self._hub.add_broadcast_listener(self.on_event)
 
     async def close(self) -> None:
@@ -42,6 +44,8 @@ class AuditSignalMonitor:
             self._push_count = 0
             self._strategies = {}
             self._strategy_alias_to_id = {}
+            self._last_signal_totals = {}
+            self._seen_strategy_order_ids = {}
         await self._seed_strategies()
         return await self.snapshot()
 
@@ -85,33 +89,55 @@ class AuditSignalMonitor:
                     return
                 self._strategies[strategy_id] = strategy
                 self._register_strategy_aliases(strategy)
-            stage = self._stage_from_event(event_type)
-            now = datetime.now(timezone.utc).isoformat()
-            detail = {
-                "time": now,
-                "stage": stage,
-                "message": event_type,
-                "metadata": dict(payload),
-            }
+            self._sync_strategy_state_fields(strategy, payload)
+            event_time = self._extract_event_time(payload)
             details = list(strategy.get("details") or [])
-            details.append(detail)
+            changed = False
+            signal_delta = 0
+            signal_total = self._extract_signal_total(payload)
+            if signal_total is not None:
+                if strategy_id not in self._last_signal_totals:
+                    self._last_signal_totals[strategy_id] = signal_total
+                else:
+                    previous_total = self._last_signal_totals.get(strategy_id, 0)
+                    self._last_signal_totals[strategy_id] = max(previous_total, signal_total)
+                    signal_delta = max(signal_total - previous_total, 0)
+            stage = self._stage_from_event(event_type)
+            if stage == "subscription":
+                strategy["subscription_healthy_count"] = int(strategy.get("subscription_healthy_count") or 0) + 1
+                strategy["last_subscription_at"] = event_time
+                details.append(self._build_detail(event_time, "subscription", event_type, payload))
+                changed = True
+            elif stage == "risk":
+                strategy["risk_count"] = int(strategy.get("risk_count") or 0) + 1
+                strategy["last_risk_at"] = event_time
+                details.append(self._build_detail(event_time, "risk", event_type, payload))
+                changed = True
+            elif stage == "order":
+                if self._is_strategy_order_event(payload):
+                    order_token = self._resolve_order_token(payload)
+                    seen = self._seen_strategy_order_ids.setdefault(strategy_id, set())
+                    is_new_order = order_token is None or order_token not in seen
+                    if order_token is not None:
+                        seen.add(order_token)
+                    if is_new_order:
+                        strategy["order_count"] = int(strategy.get("order_count") or 0) + 1
+                        strategy["last_order_at"] = event_time
+                        details.append(self._build_detail(event_time, "order", event_type, payload))
+                        changed = True
+            else:
+                if signal_delta > 0:
+                    strategy["signal_count"] = int(strategy.get("signal_count") or 0) + signal_delta
+                    strategy["last_signal_at"] = event_time
+                    details.append(self._build_detail(event_time, "signal", event_type, payload))
+                    changed = True
+            if not changed:
+                return
             details = details[-200:]
             strategy["details"] = details
             strategy["push_count"] = int(strategy.get("push_count") or 0) + 1
-            if stage == "subscription":
-                strategy["subscription_healthy_count"] = int(strategy.get("subscription_healthy_count") or 0) + 1
-                strategy["last_subscription_at"] = now
-            elif stage == "signal":
-                strategy["signal_count"] = int(strategy.get("signal_count") or 0) + 1
-                strategy["last_signal_at"] = now
-            elif stage == "risk":
-                strategy["risk_count"] = int(strategy.get("risk_count") or 0) + 1
-                strategy["last_risk_at"] = now
-            elif stage == "order":
-                strategy["order_count"] = int(strategy.get("order_count") or 0) + 1
-                strategy["last_order_at"] = now
             strategy["latest_status"] = stage
-            self._last_pushed_at = now
+            self._last_pushed_at = event_time
             self._push_count += 1
             snapshot = self._snapshot_locked()
         await self._hub.broadcast("audit.signal_monitor", snapshot)
@@ -178,6 +204,103 @@ class AuditSignalMonitor:
             "latest_status": "idle",
             "details": [],
         }
+
+    def _build_detail(
+        self,
+        event_time: str,
+        stage: str,
+        event_type: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "time": event_time,
+            "stage": stage,
+            "message": event_type,
+            "metadata": dict(payload),
+        }
+
+    def _sync_strategy_state_fields(
+        self, strategy: dict[str, Any], payload: Mapping[str, Any]
+    ) -> None:
+        for key, target in (("strategy_name", "strategy_name"), ("name", "strategy_name"), ("strategy_type", "strategy_type")):
+            value = payload.get(key)
+            if value is None:
+                continue
+            text = str(value).strip()
+            if text:
+                strategy[target] = text
+        if "active" in payload:
+            strategy["active"] = bool(payload.get("active"))
+        if "enabled" in payload:
+            strategy["enabled"] = bool(payload.get("enabled"))
+
+    def _extract_event_time(self, payload: Mapping[str, Any]) -> str:
+        for key in ("timestamp", "event_time", "updated_at", "updatedAt"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return datetime.now(timezone.utc).isoformat()
+
+    def _extract_signal_total(self, payload: Mapping[str, Any]) -> int | None:
+        direct_keys = ("signals_generated", "signals_emitted", "signals")
+        for key in direct_keys:
+            value = payload.get(key)
+            parsed = self._coerce_int(value)
+            if parsed is not None:
+                return parsed
+        telemetry = payload.get("telemetry")
+        if isinstance(telemetry, Mapping):
+            summary = telemetry.get("summary")
+            if isinstance(summary, Mapping):
+                for key in ("signals_emitted", "signals_generated", "signals"):
+                    parsed = self._coerce_int(summary.get(key))
+                    if parsed is not None:
+                        return parsed
+            metrics = telemetry.get("metrics")
+            if isinstance(metrics, Mapping):
+                for key in ("signals_generated", "signals_emitted", "signals"):
+                    parsed = self._coerce_int(metrics.get(key))
+                    if parsed is not None:
+                        return parsed
+        runtime = payload.get("runtime")
+        if isinstance(runtime, Mapping):
+            telemetry_runtime = runtime.get("telemetry")
+            if isinstance(telemetry_runtime, Mapping):
+                summary_runtime = telemetry_runtime.get("summary")
+                if isinstance(summary_runtime, Mapping):
+                    for key in ("signals_emitted", "signals_generated", "signals"):
+                        parsed = self._coerce_int(summary_runtime.get(key))
+                        if parsed is not None:
+                            return parsed
+        return None
+
+    def _coerce_int(self, value: Any) -> int | None:
+        if value is None:
+            return None
+        try:
+            parsed = int(value)
+        except Exception:
+            return None
+        if parsed < 0:
+            return None
+        return parsed
+
+    def _is_strategy_order_event(self, payload: Mapping[str, Any]) -> bool:
+        order_source = payload.get("order_source")
+        if order_source is None:
+            return False
+        source = str(order_source).strip().lower()
+        return source == "strategy"
+
+    def _resolve_order_token(self, payload: Mapping[str, Any]) -> str | None:
+        for key in ("id", "order_id", "client_order_id", "command_id"):
+            value = payload.get(key)
+            if value is None:
+                continue
+            token = str(value).strip()
+            if token:
+                return token
+        return None
 
     def _register_strategy_aliases(self, strategy: Mapping[str, Any]) -> None:
         strategy_id = self._normalize_alias(strategy.get("strategy_id"))

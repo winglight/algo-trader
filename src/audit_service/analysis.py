@@ -155,6 +155,8 @@ def _is_actionable_issue(event: AuditEvent) -> bool:
             and "risk_global_halt" in error_detail
         ):
             return False
+        if method == "GET" and route == "/market/kline" and status_code == 503:
+            return False
         if route == "/risk/exit/templates" and status_code == 503:
             return False
         if (
