@@ -341,6 +341,66 @@ async def test_server_market_data_client_proceeds_when_health_probe_never_ready(
 
 
 @pytest.mark.asyncio
+async def test_server_market_data_client_retries_get_after_transport_error() -> None:
+    request_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_attempts
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/market/subscription":
+            request_attempts += 1
+            if request_attempts == 1:
+                raise httpx.ReadError("connection dropped", request=request)
+            return httpx.Response(200, json=[])
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        retry_attempts=2,
+        retry_backoff=0.0,
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    subscriptions = await client.list_subscriptions()
+
+    assert subscriptions == []
+    assert request_attempts == 2
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_server_market_data_client_does_not_retry_post_after_transport_error() -> None:
+    request_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_attempts
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/market/subscription/resubscribe":
+            request_attempts += 1
+            raise httpx.ReadError("connection dropped", request=request)
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        retry_attempts=2,
+        retry_backoff=0.0,
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    with pytest.raises(MarketDataServiceUnavailable):
+        await client.resubscribe_all()
+
+    assert request_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_server_market_data_client_accepts_degraded_health_status() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":

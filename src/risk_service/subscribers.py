@@ -189,7 +189,16 @@ class RiskDataMonitor:
         position = await self._state.get_position(price.symbol)
         if position is None:
             return
-        await self._evaluate_position(position, price)
+        matched_price = price
+        if not _price_matches_position(price, position):
+            matched_price = await self._state.get_price(
+                position.symbol,
+                local_symbol=position.local_symbol,
+                contract_id=position.contract_id,
+            )
+        if matched_price is None or not _price_matches_position(matched_price, position):
+            return
+        await self._evaluate_position(position, matched_price)
 
     async def _evaluate_positions(self, positions: Sequence[PositionState]) -> None:
         for position in positions:
@@ -387,3 +396,24 @@ def _normalize_interval_token(value: object) -> str | None:
     if token == "1mo":
         return "1mo"
     return token
+
+
+def _price_matches_position(price: PriceState, position: PositionState) -> bool:
+    if position.contract_id is not None and price.contract_id is not None:
+        return int(position.contract_id) == int(price.contract_id)
+    if position.local_symbol and price.local_symbol:
+        return _normalize_local_symbol(position.local_symbol) == _normalize_local_symbol(
+            price.local_symbol
+        )
+    if position.contract_id is not None and price.contract_id is None:
+        return False
+    if position.local_symbol and not price.local_symbol:
+        return False
+    return True
+
+
+def _normalize_local_symbol(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    token = value.strip().upper().replace(" ", "")
+    return token or None
