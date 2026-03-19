@@ -94,6 +94,46 @@ async def test_market_data_client_run_scanner_accepts_list_payload(
     assert result == [{"symbol": "AAPL"}]
 
 
+@pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_ticker_uses_symbol_for_plain_identifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/ticker/latest"
+        assert kwargs.get("params") == {"symbol": "MES"}
+        return {"symbol": "MES"}
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+
+    result = await client.fetch_latest_ticker("MES")
+
+    assert result.symbol == "MES"
+    assert result.subscription_id == "MES"
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_ticker_keeps_subscription_id_for_composite_identifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/ticker/latest"
+        assert kwargs.get("params") == {"subscription_id": "MNQ|FUT|CME"}
+        return {"symbol": "MNQ", "subscription_id": "MNQ|FUT|CME"}
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+
+    result = await client.fetch_latest_ticker("MNQ|FUT|CME")
+
+    assert result.symbol == "MNQ"
+    assert result.subscription_id == "MNQ|FUT|CME"
+
+
 def test_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
     config = MarketDataSubscriptionConfig.model_validate(
         {
