@@ -531,6 +531,8 @@ class RiskServiceUnavailable(RiskServiceError):
 class RiskServiceClient:
     """HTTP client wrapper for communicating with the risk microservice."""
 
+    _EXIT_SETTINGS_TIMEOUT_SECONDS = 20.0
+
     def __init__(
         self,
         base_url: str,
@@ -757,6 +759,7 @@ class RiskServiceClient:
             "POST",
             "/risk/exit/settings",
             json=payload.model_dump(mode="json", exclude_none=True),
+            timeout=max(self._timeout, self._EXIT_SETTINGS_TIMEOUT_SECONDS),
         )
         return data or {}
 
@@ -877,6 +880,7 @@ class RiskServiceClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
         retry_attempts: int | None = None,
+        timeout: float | None = None,
     ) -> Mapping[str, Any] | None:
         await self._refresh_base_url(force=False)
         await self._wait_until_ready()
@@ -899,6 +903,7 @@ class RiskServiceClient:
                     params=params,
                     json=json,
                     headers=request_headers or None,
+                    timeout=timeout,
                 ),
                 refresh_base_url=lambda: self._refresh_base_url(force=True),
                 retry_attempts=effective_retries,
@@ -950,6 +955,7 @@ class RiskServiceClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
     ) -> httpx.Response:
         client = await self._ensure_client()
         return await client.request(
@@ -958,6 +964,7 @@ class RiskServiceClient:
             params=params,
             json=json,
             headers=headers,
+            timeout=timeout,
         )
 
     async def _probe_ready(self) -> bool:

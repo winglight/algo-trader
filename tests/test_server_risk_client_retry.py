@@ -2,6 +2,7 @@ import pytest
 import httpx
 
 from src.server.risk import (
+    ExitSettingsPayload,
     OrderEvaluationRequest,
     RiskServiceClient,
     RiskServiceUnavailable,
@@ -143,3 +144,23 @@ async def test_risk_client_forces_refresh_when_resolver_owner_supports_refresh()
     assert result.permitted is True
     assert resolver.refresh_calls >= 1
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_upsert_exit_settings_uses_extended_timeout() -> None:
+    captured: dict[str, object] = {}
+
+    async def _fake_request(method: str, path: str, **kwargs: object) -> dict[str, object]:
+        captured["method"] = method
+        captured["path"] = path
+        captured.update(kwargs)
+        return {}
+
+    client = RiskServiceClient("http://risk-service:8103", timeout=5.0)
+    client._request = _fake_request  # type: ignore[method-assign]
+
+    await client.upsert_exit_settings(ExitSettingsPayload(symbol="MYM"))
+
+    assert captured["method"] == "POST"
+    assert captured["path"] == "/risk/exit/settings"
+    assert float(captured["timeout"]) >= 20.0
