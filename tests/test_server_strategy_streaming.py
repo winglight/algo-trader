@@ -73,3 +73,18 @@ async def test_generate_screener_ai_wraps_stream_failures(monkeypatch: pytest.Mo
     tail_event = json.loads(chunks[-1].decode("utf-8"))
     assert tail_event["type"] == "error"
     assert "stream interrupted" in tail_event["message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_strategy_client_normalizes_api_suffix_for_watchlist() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/strategies/watchlist"
+        return httpx.Response(200, json={"groups": [], "items": []})
+
+    client = StrategyServiceClient(
+        "http://strategy-service:8104/api",
+        transport=httpx.MockTransport(_handler),
+    )
+    payload = await client.list_watchlist()
+    assert payload == {"groups": [], "items": []}
+    await client.aclose()

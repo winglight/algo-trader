@@ -6,18 +6,22 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 from typing import Iterable
+from urllib.parse import urlparse, urlunparse
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts.env._env_shared import load_env_file, render_env_template  # noqa: E402
-import re
-from urllib.parse import urlparse, urlunparse
+from scripts.env._env_shared import (  # noqa: E402
+    load_env_file,
+    render_env_template,
+    resolve_ib_gateway_host,
+)
 
 DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_root_env.py",
@@ -321,7 +325,7 @@ def _synchronise_url_hosts_in_file(path: pathlib.Path) -> None:
     base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
     redis_url = base_env.get("REDIS_URL")
     mariadb_url = base_env.get("MARIADB_URL")
-    ib_host = base_env.get("IB_GATEWAY_HOST")
+    ib_host = resolve_ib_gateway_host(base_env.get("IB_GATEWAY_HOST"))
     ib_port = base_env.get("IB_GATEWAY_PORT")
     if not any((redis_url, mariadb_url, ib_host, ib_port)):
         return

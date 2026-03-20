@@ -11,7 +11,7 @@ from typing import Any, AsyncIterator, Mapping
 from contextlib import suppress
 import time as time_module
 
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 import logging
 
 import httpx
@@ -402,7 +402,7 @@ class StrategyServiceClient:
         base_url_resolver: callable | None = None,
         unavailable_handler: callable | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._base_url = self._normalize_base_url(base_url)
         self._timeout = timeout
         self._long_request_timeout = (
             long_request_timeout if long_request_timeout is not None else timeout
@@ -475,7 +475,7 @@ class StrategyServiceClient:
         return self._base_url
 
     def set_base_url(self, base_url: str | None) -> bool:
-        normalized = (base_url or "").rstrip("/")
+        normalized = self._normalize_base_url(base_url)
         if normalized == self._base_url:
             return False
         self._base_url = normalized
@@ -1747,6 +1747,10 @@ class StrategyServiceClient:
                 if delay > 0:
                     delay += random.uniform(0, delay * 0.2)
                 try:
+                    await self._maybe_refresh_base_url()
+                except Exception:
+                    pass
+                try:
                     LOGGER.warning(
                         "strategy.client.retry method=%s path=%s attempt=%s delay=%.2f error=%s",
                         method,
@@ -1824,13 +1828,31 @@ class StrategyServiceClient:
                 resolved = await resolver()
             except Exception:
                 return
-            text = (resolved or "").strip().rstrip("/")
+            text = self._normalize_base_url(resolved)
             if text and text != self._base_url:
                 await self.aclose()
                 self._base_url = text
 
     def set_base_url_resolver(self, resolver: callable | None) -> None:
         self._base_url_resolver = resolver
+
+    @staticmethod
+    def _normalize_base_url(base_url: str | None) -> str:
+        text = (base_url or "").strip()
+        if not text:
+            return ""
+        normalized = text
+        if "://" not in normalized:
+            stripped = normalized.lstrip("/")
+            if not stripped:
+                return ""
+            normalized = f"http://{stripped}"
+        parsed = urlsplit(normalized)
+        path = parsed.path or ""
+        if path.rstrip("/").lower() == "/api":
+            parsed = parsed._replace(path="")
+            normalized = urlunsplit(parsed)
+        return normalized.rstrip("/")
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str | None:

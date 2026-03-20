@@ -86,6 +86,30 @@ def resolve_service_base_url(
     return urlunparse(updated)
 
 
+def resolve_ib_gateway_host(
+    host: str | None,
+    docker_service_name: str = "ib-gateway",
+) -> str | None:
+    if host is None:
+        return None
+    text = str(host).strip()
+    if not text:
+        return None
+    quote: str | None = None
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        quote = text[0]
+        text = text[1:-1].strip()
+    if not text:
+        return None
+    if _is_docker_runtime() and text.lower() in _LOCALHOST_VALUES:
+        resolved = docker_service_name
+    else:
+        resolved = text
+    if quote:
+        return f"{quote}{resolved}{quote}"
+    return resolved
+
+
 class RegistryResolutionError(RuntimeError):
     """Raised when the service registry cannot be queried for shared values."""
 
@@ -473,11 +497,15 @@ def load_shared_env_values(
 
     for key in keys:
         registry_value = registry_values.get(key)
+        if key == "IB_GATEWAY_HOST" and registry_value is not None:
+            registry_value = resolve_ib_gateway_host(registry_value)
         if registry_value is not None and registry_value != "":
             resolved[key] = registry_value
             continue
 
         env_value = _value_from_environ(key)
+        if key == "IB_GATEWAY_HOST" and env_value is not None:
+            env_value = resolve_ib_gateway_host(env_value)
 
         if prefer_env and env_value is not None:
             resolved[key] = env_value
@@ -486,6 +514,8 @@ def load_shared_env_values(
         found = False
         for candidate_source in (env_values, example_values):
             candidate = candidate_source.get(key)
+            if key == "IB_GATEWAY_HOST" and candidate is not None:
+                candidate = resolve_ib_gateway_host(candidate)
             if candidate is not None and candidate != "":
                 resolved[key] = candidate
                 found = True
@@ -550,6 +580,8 @@ def apply_root_env_overrides(target: dict[str, str]) -> None:
         if key in _ROOT_ENV_PROTECTED_KEYS:
             continue
         candidate = project_env.get(key)
+        if key == "IB_GATEWAY_HOST" and candidate is not None:
+            candidate = resolve_ib_gateway_host(candidate)
         if candidate is not None and candidate != "":
             quote = _infer_quote_style(target.get(key))
             target[key] = (
@@ -562,6 +594,8 @@ def apply_root_env_overrides(target: dict[str, str]) -> None:
         if key in _ROOT_ENV_PROTECTED_KEYS:
             continue
         env_value = _value_from_environ(key)
+        if key == "IB_GATEWAY_HOST" and env_value is not None:
+            env_value = resolve_ib_gateway_host(env_value)
         if env_value is not None and env_value != "":
             quote = _infer_quote_style(target.get(key))
             target[key] = (

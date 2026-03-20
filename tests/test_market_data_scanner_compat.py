@@ -1,4 +1,5 @@
 import pytest
+import httpx
 
 from src.common.market_data.api import (
     MarketDataServiceClient,
@@ -210,3 +211,35 @@ def test_market_data_client_normalize_base_url_strips_api_suffix() -> None:
         "http://market-data-service:8102/api"
     )
     assert normalized == "http://market-data-service:8102/"
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_start_subscription_retries_on_read_error() -> None:
+    attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/market/subscription/start":
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ReadError("stream interrupted", request=request)
+            return httpx.Response(
+                200,
+                json={"status": "ok", "symbol": "MNQ"},
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = MarketDataServiceClient(
+        "http://127.0.0.1:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+    result = await client.start_subscription(
+        {"symbol": "MNQ", "source": "strategy-service"}
+    )
+    assert result.symbol == "MNQ"
+    assert attempts == 2
+    await client.aclose()
