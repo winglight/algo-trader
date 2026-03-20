@@ -11,17 +11,15 @@ from src.market_data.service import RealTimeDataUnavailableError
 
 class _Service:
     def __init__(self) -> None:
-        self.get_latest_price = AsyncMock()
         self.get_latest_ticker_by_symbol = AsyncMock()
 
 
 @pytest.mark.asyncio
-async def test_get_latest_ticker_prefers_subscription_id_lookup() -> None:
+async def test_get_latest_ticker_uses_symbol_lookup() -> None:
     service = _Service()
-    service.get_latest_price.return_value = {"subscription_id": "MNQ", "last": 1.0}
+    service.get_latest_ticker_by_symbol.return_value = {"symbol": "MNQ", "last": 1.0}
 
     payload = await get_latest_ticker(
-        subscription_id="MNQ",
         symbol="MNQ",
         sec_type=None,
         exchange=None,
@@ -31,27 +29,29 @@ async def test_get_latest_ticker_prefers_subscription_id_lookup() -> None:
         service=service,  # type: ignore[arg-type]
     )
 
-    assert payload["subscription_id"] == "MNQ"
-    service.get_latest_price.assert_awaited_once_with(
+    assert payload["symbol"] == "MNQ"
+    service.get_latest_ticker_by_symbol.assert_awaited_once_with(
         "MNQ",
-        force_refresh=True,
+        sec_type=None,
+        exchange=None,
+        currency=None,
+        local_symbol=None,
+        ensure_snapshot=True,
         snapshot=True,
     )
-    service.get_latest_ticker_by_symbol.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_get_latest_ticker_subscription_missing_maps_to_404() -> None:
+async def test_get_latest_ticker_symbol_missing_maps_to_503() -> None:
     service = _Service()
-    service.get_latest_price.side_effect = RealTimeDataUnavailableError(
+    service.get_latest_ticker_by_symbol.side_effect = RealTimeDataUnavailableError(
         "missing",
-        reason="subscription_missing",
+        reason="symbol_missing",
     )
 
     with pytest.raises(HTTPException) as exc_info:
         await get_latest_ticker(
-            subscription_id="missing",
-            symbol=None,
+            symbol="MNQ",
             sec_type=None,
             exchange=None,
             currency=None,
@@ -60,4 +60,4 @@ async def test_get_latest_ticker_subscription_missing_maps_to_404() -> None:
             service=service,  # type: ignore[arg-type]
         )
 
-    assert exc_info.value.status_code == 404
+    assert exc_info.value.status_code == 503

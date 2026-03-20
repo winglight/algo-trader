@@ -30,17 +30,17 @@ def test_market_subscription_compat_endpoints() -> None:
         assert listed.status_code == 200
         assert any(item["subscription_id"] == subscription_id for item in listed.json())
 
-        latest_bar = client.get("/market/bar/latest", params={"subscription_id": subscription_id})
+        latest_bar = client.get("/market/bar/latest", params={"symbol": "MNQ"})
         assert latest_bar.status_code == 200
         bar_payload = latest_bar.json()
         assert bar_payload["subscription_id"] == subscription_id
         assert bar_payload["symbol"] == "MNQ"
 
-        latest_dom = client.get("/market/dom/latest", params={"subscription_id": subscription_id})
+        latest_dom = client.get("/market/dom/latest", params={"symbol": "MNQ"})
         assert latest_dom.status_code == 200
         assert latest_dom.json()["depth"] >= 1
 
-        latest_ticker = client.get("/market/ticker/latest", params={"subscription_id": subscription_id})
+        latest_ticker = client.get("/market/ticker/latest", params={"symbol": "MNQ"})
         assert latest_ticker.status_code == 200
         assert latest_ticker.json()["last"] is not None
 
