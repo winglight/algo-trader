@@ -47,3 +47,20 @@ def test_sync_replaces_spaced_ib_gateway_host_and_port(tmp_path: Path) -> None:
     assert "IB_GATEWAY_HOST=ib-gateway" in content
     assert "IB_GATEWAY_PORT=4004" in content
     assert "old-host" not in content
+
+
+def test_sync_maps_localhost_ib_gateway_host_in_docker(tmp_path: Path) -> None:
+    sync_fn = _load_sync_function()
+    target = tmp_path / "service.env"
+    target.write_text("IB_GATEWAY_HOST=old-host\n", encoding="utf-8")
+
+    sync_fn.__globals__["ROOT_DIR"] = tmp_path
+    sync_fn.__globals__["load_env_file"] = lambda *_args, **_kwargs: {
+        "IB_GATEWAY_HOST": "127.0.0.1",
+    }
+    sync_fn.__globals__["resolve_ib_gateway_host"] = lambda value: "ib-gateway"
+
+    sync_fn(target)
+
+    content = target.read_text(encoding="utf-8")
+    assert "IB_GATEWAY_HOST=ib-gateway" in content

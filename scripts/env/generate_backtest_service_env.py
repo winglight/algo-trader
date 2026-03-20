@@ -18,6 +18,7 @@ from scripts.env._env_shared import (  # noqa: E402
     apply_root_env_overrides,
     load_env_file,
     render_env_template,
+    resolve_ib_gateway_host,
 )
 
 
@@ -93,7 +94,7 @@ def generate_backtest_service_env(path: Path, *, overwrite: bool = False) -> Pat
         template_mariadb = template_values.get("BACKTEST_MARIADB_URL")
         if template_mariadb:
             config["BACKTEST_MARIADB_URL"] = template_mariadb
-    ib_host = project_env.get("IB_GATEWAY_HOST")
+    ib_host = resolve_ib_gateway_host(project_env.get("IB_GATEWAY_HOST"))
     if ib_host:
         config["IB_GATEWAY_HOST"] = ib_host
     ib_port = project_env.get("IB_GATEWAY_PORT")

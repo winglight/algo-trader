@@ -19,3 +19,34 @@ def test_apply_root_env_overrides_skips_ib_client_id(monkeypatch) -> None:
 
     assert target["IB_CLIENT_ID"] == "10"
     assert target["LOG_LEVEL"] == "DEBUG"
+
+
+def test_apply_root_env_overrides_maps_ib_gateway_host_in_docker(monkeypatch) -> None:
+    target = {"IB_GATEWAY_HOST": "127.0.0.1"}
+
+    monkeypatch.setattr(
+        _env_shared,
+        "_load_env_file",
+        lambda *_args, **_kwargs: {"IB_GATEWAY_HOST": "127.0.0.1"},
+    )
+    monkeypatch.setattr(_env_shared, "_value_from_environ", lambda _key: None)
+    monkeypatch.setattr(_env_shared, "_is_docker_runtime", lambda: True)
+
+    _env_shared.apply_root_env_overrides(target)
+
+    assert target["IB_GATEWAY_HOST"] == "ib-gateway"
+
+
+def test_load_shared_env_values_maps_ib_gateway_host_in_docker(monkeypatch) -> None:
+    monkeypatch.setattr(
+        _env_shared,
+        "_load_env_file",
+        lambda *_args, **_kwargs: {"IB_GATEWAY_HOST": "localhost"},
+    )
+    monkeypatch.setattr(_env_shared, "_value_from_environ", lambda _key: None)
+    monkeypatch.setattr(_env_shared, "_is_docker_runtime", lambda: True)
+    monkeypatch.setattr(_env_shared, "_resolve_registry_shared_env", lambda *args, **kwargs: {})
+
+    resolved = _env_shared.load_shared_env_values(("IB_GATEWAY_HOST",), keep_quotes=True)
+
+    assert resolved["IB_GATEWAY_HOST"] == "ib-gateway"
