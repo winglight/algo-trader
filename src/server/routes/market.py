@@ -226,7 +226,6 @@ class ActiveMarketSubscriptionStreamSummary(BaseModel):
 class ActiveMarketSubscriptionSummary(BaseModel):
     """Aggregated subscription metadata including local coordinator details."""
 
-    subscription_id: str
     symbol: str
     sec_type: str | None = None
     timeframe: str | None = None
@@ -496,12 +495,10 @@ async def list_active_market_subscriptions(
                 subscriber.timeframe = timeframe or inferred
         return subscribers
 
-    async def _resolve_record(
-        subscription_id: str,
-    ) -> SubscriptionRecord | None:
+    async def _resolve_record(symbol: str) -> SubscriptionRecord | None:
         if not isinstance(coordinator, MarketSubscriptionCoordinator):
             return None
-        return await coordinator.get_subscription_record(subscription_id)
+        return await coordinator.get_subscription_record(symbol)
 
     stream_owner_attr = {
         "dom": "dom",
@@ -558,7 +555,7 @@ async def list_active_market_subscriptions(
 
     for config in configs:
         try:
-            record = await _resolve_record(config.subscription_id)
+            record = await _resolve_record(config.symbol)
             timeframe = record.timeframe if record and record.timeframe else config.timeframe
             if not timeframe:
                 timeframe = _extract_timeframe_hint(
@@ -699,7 +696,6 @@ async def list_active_market_subscriptions(
                 sources = ["market-data-service"]
 
             summary = ActiveMarketSubscriptionSummary(
-                subscription_id=config.subscription_id,
                 symbol=config.symbol,
                 sec_type=config.sec_type,
                 timeframe=None,
@@ -713,16 +709,16 @@ async def list_active_market_subscriptions(
                 sources=sources,
                 streams=stream_summaries,
             )
-            summary_map[config.subscription_id] = summary
+            summary_map[config.symbol] = summary
         except Exception:
             LOGGER.exception(
                 "Failed to build active market subscription summary",
                 extra={
                     "event": "market.subscription.summary_failed",
-                    "subscription_id": getattr(config, "subscription_id", None),
+                    "symbol": getattr(config, "symbol", None),
                 },
             )
-        subscription_order.append(config.subscription_id)
+        subscription_order.append(config.symbol)
 
     account_client: AccountServiceClient | None = None
     try:
@@ -747,11 +743,9 @@ async def list_active_market_subscriptions(
             )
         else:
             for record in response.items:
-                subscription_key = record.subscription_id or record.symbol or ""
+                subscription_key = record.symbol or ""
                 if not subscription_key:
-                    subscription_key = (
-                        f"account::{record.symbol}" if record.symbol else "account::unknown"
-                    )
+                    continue
                 metadata = dict(record.metadata or {})
                 timeframe_hint = metadata.get("timeframe")
                 if isinstance(timeframe_hint, str):
@@ -762,7 +756,6 @@ async def list_active_market_subscriptions(
                 summary = summary_map.get(subscription_key)
                 if summary is None:
                     summary = ActiveMarketSubscriptionSummary(
-                        subscription_id=subscription_key,
                         symbol=record.symbol or subscription_key,
                         sec_type=metadata.get("sec_type"),
                         timeframe=timeframe_hint,
@@ -935,24 +928,21 @@ async def list_active_market_subscriptions(
                 for entry in subscriptions:
                     if not isinstance(entry, Mapping):
                         continue
-                    sub_id = entry.get("subscriptionId") or entry.get("subscription_id")
-                    symbol = entry.get("symbol") or sub_id
-                    if not isinstance(sub_id, str) or not sub_id.strip():
-                        continue
+                    symbol = entry.get("symbol")
                     if not isinstance(symbol, str) or not symbol.strip():
-                        symbol = str(sub_id)
+                        continue
+                    symbol = symbol.strip()
                     entry_timeframe = _coerce_stream_timeframe(
                         entry.get("interval") or entry.get("timeframe")
                     )
-                    summary = summary_map.get(sub_id)
+                    summary = summary_map.get(symbol)
                     if summary is None:
                         summary = ActiveMarketSubscriptionSummary(
-                            subscription_id=str(sub_id),
-                            symbol=str(symbol),
+                            symbol=symbol,
                             sources=["strategy-service", str(record.name or record.id)],
                         )
-                        summary_map[sub_id] = summary
-                        subscription_order.append(sub_id)
+                        summary_map[symbol] = summary
+                        subscription_order.append(symbol)
                     elif "strategy-service" not in summary.sources:
                         summary.sources.append("strategy-service")
                     streams = entry.get("streams")
