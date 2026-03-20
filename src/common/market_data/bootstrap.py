@@ -881,9 +881,9 @@ class MarketDataSubscriptionBootstrapper:
                 enabled_streams=frozenset(),
             )
 
-        subscription_id = getattr(response, "subscription_id", None)
-        if not isinstance(subscription_id, str) or not subscription_id.strip():
-            failure = RuntimeError("Market data service returned an empty subscription id")
+        resolved_symbol = getattr(response, "symbol", None)
+        if not isinstance(resolved_symbol, str) or not resolved_symbol.strip():
+            failure = RuntimeError("Market data service returned an empty symbol")
             return SubscriptionEnsureResult(
                 success=False,
                 subscription_id=None,
@@ -892,7 +892,7 @@ class MarketDataSubscriptionBootstrapper:
                 enabled_streams=frozenset(),
             )
 
-        subscription_id = subscription_id.strip()
+        subscription_id = resolved_symbol.strip()
         enable_dom = _resolve_enable_flag(
             getattr(response, "enable_dom", None), "dom" in requested_streams
         )

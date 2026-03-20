@@ -1687,7 +1687,6 @@ class MarketDataSubscriptionResponse(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    subscription_id: str = Field(..., description="Assigned subscription identifier")
     status: str = Field(
         ..., description="Indicates whether the stream was created or reused"
     )
@@ -3046,11 +3045,11 @@ class MarketDataServiceClient:
         result = MarketDataSubscriptionResponse.model_validate(normalized)
 
         request_mapping = dict(body) if isinstance(body, Mapping) else {}
-        subscription_id = self._select_first_non_empty(
-            [result.subscription_id, request_mapping.get("subscription_id")]
+        symbol_key = self._select_first_non_empty(
+            [result.symbol, request_mapping.get("symbol")]
         )
 
-        if subscription_id:
+        if symbol_key:
             fallback_enable = {
                 "enable_dom": request_mapping.get("enable_dom"),
                 "enable_ticker": request_mapping.get("enable_ticker"),
@@ -3059,7 +3058,7 @@ class MarketDataServiceClient:
             fallback_symbol = request_mapping.get("symbol")
             fallback_sec_type = request_mapping.get("sec_type")
             entry = self._update_subscription_cache_entry(
-                subscription_id,
+                symbol_key,
                 symbol=result.symbol,
                 symbol_state=result.symbol_state,
                 fallback_symbol=fallback_symbol,
