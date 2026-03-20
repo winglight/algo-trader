@@ -13,6 +13,7 @@ import math
 import re
 import time as time_module
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -1961,6 +1962,11 @@ class MarketDataServiceClient:
             if not stripped:
                 return None
             normalized = f"http://{stripped}"
+        parsed = urlsplit(normalized)
+        path = parsed.path or ""
+        if path.rstrip("/").lower() == "/api":
+            parsed = parsed._replace(path="")
+            normalized = urlunsplit(parsed)
         cleaned = normalized.rstrip("/") + "/"
         return cleaned
 

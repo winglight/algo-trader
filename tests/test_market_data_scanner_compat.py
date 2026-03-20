@@ -203,3 +203,10 @@ def test_market_data_subscription_config_infers_timeframe_from_bar_subscribers()
     )
 
     assert config.timeframe == "bar_1m"
+
+
+def test_market_data_client_normalize_base_url_strips_api_suffix() -> None:
+    normalized = MarketDataServiceClient._normalize_base_url(
+        "http://market-data-service:8102/api"
+    )
+    assert normalized == "http://market-data-service:8102/"
