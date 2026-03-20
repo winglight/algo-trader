@@ -2763,6 +2763,19 @@ class MarketDataServiceClient:
                     ),
                 )
                 log = LOGGER.warning if retryable else LOGGER.error
+                if retryable and attempt < effective_retries:
+                    LOGGER.info(
+                        "Market data transient request error for %s %s [base_url=%s] attempt=%s: %s",
+                        method.upper(),
+                        path,
+                        self._base_url or "<empty>",
+                        attempt + 1,
+                        _error_detail(exc),
+                    )
+                    attempt += 1
+                    await asyncio.sleep(min(0.5, 0.1 * attempt))
+                    await self._maybe_refresh_base_url(force=True)
+                    continue
                 log(
                     "Market data request error for %s %s [base_url=%s]: %s",
                     method.upper(),
@@ -2770,11 +2783,6 @@ class MarketDataServiceClient:
                     self._base_url or "<empty>",
                     _error_detail(exc),
                 )
-                if retryable and attempt < effective_retries:
-                    attempt += 1
-                    await asyncio.sleep(min(0.5, 0.1 * attempt))
-                    await self._maybe_refresh_base_url(force=True)
-                    continue
                 raise MarketDataServiceUnavailable(
                     f"Market data service request failed: {_error_detail(exc)}",
                     retryable=retryable,
