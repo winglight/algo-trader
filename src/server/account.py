@@ -299,7 +299,17 @@ class AccountServiceClient:
         json: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         await self._maybe_refresh_base_url()
-        await self._wait_until_ready()
+        for attempt in range(self._retry_attempts + 1):
+            try:
+                await self._wait_until_ready()
+                break
+            except AccountServiceUnavailable:
+                if attempt >= self._retry_attempts:
+                    raise
+                await self._maybe_refresh_base_url()
+                delay = min(self._retry_max_backoff, self._retry_backoff * (2**attempt))
+                if delay > 0:
+                    await asyncio.sleep(delay)
         request_headers: dict[str, str] = {}
         request_id = self._request_id_manager.get_request_id()
         if request_id:
@@ -333,6 +343,12 @@ class AccountServiceClient:
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
+            if (
+                response.status_code >= 500
+                and detail is not None
+                and ("timed out" in detail.lower() or "not ready" in detail.lower())
+            ):
+                raise AccountServiceUnavailable(detail)
             LOGGER.warning(
                 "Account service returned error response",
                 extra={

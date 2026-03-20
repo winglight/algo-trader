@@ -4862,11 +4862,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     registered = False
             if not registered and callable(registration_checker):
                 try:
-                    registered = await registration_checker(self.name)
+                    registration_candidates: list[str] = []
+                    telemetry_id = self._telemetry_strategy_id()
+                    registration_candidates.append(str(telemetry_id))
+                    if self.name not in registration_candidates:
+                        registration_candidates.append(self.name)
+                    for candidate in registration_candidates:
+                        registered = await registration_checker(candidate)
+                        if registered:
+                            break
                     if not registered:
-                        self.logger.warning(f"Strategy {self.name} registration check failed via coordinator")
+                        self.logger.info(
+                            "Strategy %s registration check pending via coordinator",
+                            self.name,
+                            extra={"event": "strategy.subscription.registration_pending"},
+                        )
                 except Exception as e:
-                    self.logger.warning(f"Strategy {self.name} registration check raised exception: {e}")
+                    self.logger.info(
+                        "Strategy %s registration check raised transient exception: %s",
+                        self.name,
+                        e,
+                    )
                     registered = False
             
             if not registered:

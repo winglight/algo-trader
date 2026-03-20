@@ -256,7 +256,7 @@ async def _subscribe_to_account_updates(
     try:
         status_payload = await client.subscribe()
     except AccountServiceUnavailable as exc:
-        LOGGER.warning(
+        LOGGER.info(
             "Account service unavailable during subscription request",
             extra={"account_service.error": str(exc)},
         )
@@ -302,7 +302,7 @@ async def _unsubscribe_from_account_updates(
     try:
         status_payload = await client.unsubscribe()
     except AccountServiceUnavailable as exc:
-        LOGGER.warning(
+        LOGGER.info(
             "Account service unavailable during unsubscribe request",
             extra={"account_service.error": str(exc)},
         )
@@ -349,7 +349,7 @@ async def _fetch_account_summary(
     try:
         summary = await client.fetch_summary(refresh=refresh)
     except AccountServiceUnavailable as exc:
-        LOGGER.warning(
+        LOGGER.info(
             "Account service unavailable during summary fetch",
             extra={"account_service.error": str(exc)},
         )
@@ -415,7 +415,7 @@ async def _fetch_account_positions(
     try:
         positions = await client.fetch_positions(refresh=refresh)
     except AccountServiceUnavailable as exc:
-        LOGGER.warning(
+        LOGGER.info(
             "Account service unavailable during positions fetch",
             extra={"account_service.error": str(exc)},
         )

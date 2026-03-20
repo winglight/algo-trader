@@ -2663,6 +2663,8 @@ class MarketDataServiceClient:
             effective_retries = max(0, int(retry_attempts))
         elif normalized_method in {"GET", "HEAD", "OPTIONS"}:
             effective_retries = 1
+        elif normalized_method == "POST" and target_path.startswith("/market/subscription/start"):
+            effective_retries = 2
         else:
             effective_retries = 0
         attempt = 0
@@ -2725,6 +2727,19 @@ class MarketDataServiceClient:
                     ) from exc
                 break
             except httpx.TimeoutException as exc:
+                if attempt < effective_retries:
+                    LOGGER.info(
+                        "Market data request timed out for %s %s [base_url=%s], retrying attempt=%s: %s",
+                        method.upper(),
+                        path,
+                        self._base_url or "<empty>",
+                        attempt + 1,
+                        _error_detail(exc),
+                    )
+                    attempt += 1
+                    await asyncio.sleep(min(0.5, 0.1 * attempt))
+                    await self._maybe_refresh_base_url(force=True)
+                    continue
                 LOGGER.warning(
                     "Market data request timed out for %s %s [base_url=%s]: %s",
                     method.upper(),
@@ -2732,11 +2747,6 @@ class MarketDataServiceClient:
                     self._base_url or "<empty>",
                     _error_detail(exc),
                 )
-                if attempt < effective_retries:
-                    attempt += 1
-                    await asyncio.sleep(min(0.5, 0.1 * attempt))
-                    await self._maybe_refresh_base_url(force=True)
-                    continue
                 raise MarketDataServiceUnavailable(
                     f"Market data service request timed out: {_error_detail(exc)}",
                     retryable=True,
