@@ -64,6 +64,49 @@ EXIT_REVERSE_MIN_HOLD_MESSAGE = (
     "Reverse-signal exit suppressed until minimum hold ({min_hold:.0f}s) for {symbol}"
 )
 EXPECTED_ORDER_REJECTION_CODES = frozenset({"risk_global_halt"})
+RAW_PAYLOAD_ALLOWED_TOP_LEVEL_KEYS = frozenset(
+    {
+        "symbol",
+        "side",
+        "quantity",
+        "order_type",
+        "type",
+        "limit_price",
+        "stop_price",
+        "price",
+        "tif",
+        "time_in_force",
+        "exchange",
+        "destination",
+        "currency",
+        "account",
+        "sec_type",
+        "last_trade_date",
+        "multiplier",
+        "local_symbol",
+        "trading_class",
+        "command_id",
+        "client_order_id",
+        "order_source",
+        "strategy",
+        "strategy_name",
+        "rule_id",
+        "parent_order_id",
+        "notes",
+        "reason",
+        "close_position",
+        "reduce_only",
+        "exit_intent",
+        "invoker",
+        "invoker_type",
+        "invoker_price",
+        "decision_trace_id",
+        "sim_run_id",
+        "exec_plan_id",
+        "signal_id",
+        "source",
+    }
+)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -172,6 +215,21 @@ def _is_backtest_strategy(strategy: BaseStrategy) -> bool:
         return True
     name = str(getattr(strategy, "name", "") or "")
     return name.startswith("bt_")
+
+
+def _build_order_raw_payload(
+    order: Mapping[str, Any],
+    metadata: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    raw_payload: dict[str, Any] = {}
+    for key in RAW_PAYLOAD_ALLOWED_TOP_LEVEL_KEYS:
+        value = order.get(key)
+        if value is None:
+            continue
+        raw_payload[key] = value
+    if metadata is not None:
+        raw_payload["metadata"] = dict(metadata)
+    return raw_payload
 
 
 class OrdersClientError(RuntimeError):
@@ -2245,9 +2303,7 @@ class StrategyOrderExecutor:
                 rule_id = raw_rule_id
         if rule_id is None:
             rule_id = _get_metadata_value(order, "rule_id")
-        raw_payload = dict(order)
-        if metadata is not None:
-            raw_payload["metadata"] = dict(metadata)
+        raw_payload = _build_order_raw_payload(order, metadata)
 
         submission = OrderSubmissionRequest(
             symbol=str(symbol),
