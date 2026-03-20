@@ -117,6 +117,46 @@ async def test_account_client_raises_when_health_never_ready() -> None:
 
 
 @pytest.mark.asyncio
+async def test_account_client_retries_when_readiness_temporarily_unavailable() -> None:
+    wait_attempts = 0
+
+    async def _flaky_wait_until_ready() -> None:
+        nonlocal wait_attempts
+        wait_attempts += 1
+        if wait_attempts == 1:
+            raise AccountServiceUnavailable("Account service is not ready")
+
+    async def _fake_send_request(
+        *,
+        method: str,
+        path: str,
+        params=None,
+        json=None,
+        headers=None,
+    ) -> httpx.Response:
+        request = httpx.Request(method, f"http://account-service:8100{path}")
+        return httpx.Response(
+            200,
+            json={"status": "subscribed", "subscriptions": 1},
+            request=request,
+        )
+
+    client = AccountServiceClient(
+        "http://account-service:8100",
+        retry_backoff=0.0,
+        retry_max_backoff=0.0,
+    )
+    client._wait_until_ready = _flaky_wait_until_ready  # type: ignore[method-assign]
+    client._send_request = _fake_send_request  # type: ignore[method-assign]
+
+    result = await client.subscribe()
+
+    assert result.status == "subscribed"
+    assert wait_attempts == 2
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_orders_client_raises_when_health_never_ready() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":

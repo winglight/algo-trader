@@ -708,9 +708,8 @@ class StrategyOrderExecutor:
             runtime_mode = str(getattr(strategy, "runtime_mode", "") or "").strip().lower()
             if close_position_flag:
                 if self._exit_intent_recorder is None:
-                    reason = "risk_exit_intent_unavailable"
-                    self.logger.warning(
-                        "Exit order rejected because risk exit intent recorder is unavailable",
+                    self.logger.info(
+                        "Risk exit intent recorder is unavailable, fallback to direct order submit",
                         extra={
                             "event": "strategy.exit_intent.unavailable",
                             "strategy": strategy.name,
@@ -718,96 +717,54 @@ class StrategyOrderExecutor:
                             "side": submission.side.value,
                             "quantity": submission.quantity,
                             "runtime_mode": runtime_mode,
+                            "fallback": "direct_order_submit",
                         },
                     )
-                    await self._record_execution_result(
-                        strategy,
-                        order=order,
-                        submission=submission,
-                        status="rejected",
-                        reason=reason,
-                    )
-                    record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
-                    if callable(record_submission):
-                        try:
-                            record_submission(
-                                "rejected",
-                                reason=reason,
-                                order=submission.as_payload(),
-                            )
-                        except Exception:
-                            strategy.logger.debug(
-                                "Failed to record rejected submission telemetry for %s",
-                                strategy.name,
-                            )
-                    await self._record_news_trade_execution(
-                        order,
-                        status="rejected",
-                        order_id=None,
-                        reason=reason,
-                    )
-                    continue
-                delegated = await self._delegate_exit_intent(
-                    strategy,
-                    order=order,
-                    submission=submission,
-                )
-                if delegated:
-                    record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
-                    if callable(record_submission):
-                        try:
-                            record_submission(
-                                "delegated",
-                                reason="risk_exit_intent",
-                                order=submission.as_payload(),
-                            )
-                        except Exception:
-                            strategy.logger.debug(
-                                "Failed to record delegated submission telemetry for %s",
-                                strategy.name,
-                            )
-                    await self._record_execution_result(
-                        strategy,
-                        order=order,
-                        submission=submission,
-                        status="delegated",
-                        reason="risk_exit_intent",
-                    )
-                    await self._record_news_trade_execution(
-                        order,
-                        status="delegated",
-                        order_id=None,
-                        reason="risk_exit_intent",
-                    )
                 else:
-                    reason = "risk_exit_intent_delegate_failed"
-                    record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
-                    if callable(record_submission):
-                        try:
-                            record_submission(
-                                "rejected",
-                                reason=reason,
-                                order=submission.as_payload(),
-                            )
-                        except Exception:
-                            strategy.logger.debug(
-                                "Failed to record rejected submission telemetry for %s",
-                                strategy.name,
-                            )
-                    await self._record_execution_result(
+                    delegated = await self._delegate_exit_intent(
                         strategy,
                         order=order,
                         submission=submission,
-                        status="rejected",
-                        reason=reason,
                     )
-                    await self._record_news_trade_execution(
-                        order,
-                        status="rejected",
-                        order_id=None,
-                        reason=reason,
+                    if delegated:
+                        record_submission = getattr(strategy, "_telemetry_record_order_submission", None)
+                        if callable(record_submission):
+                            try:
+                                record_submission(
+                                    "delegated",
+                                    reason="risk_exit_intent",
+                                    order=submission.as_payload(),
+                                )
+                            except Exception:
+                                strategy.logger.debug(
+                                    "Failed to record delegated submission telemetry for %s",
+                                    strategy.name,
+                                )
+                        await self._record_execution_result(
+                            strategy,
+                            order=order,
+                            submission=submission,
+                            status="delegated",
+                            reason="risk_exit_intent",
+                        )
+                        await self._record_news_trade_execution(
+                            order,
+                            status="delegated",
+                            order_id=None,
+                            reason="risk_exit_intent",
+                        )
+                        continue
+                    self.logger.warning(
+                        "Failed to delegate exit intent to risk service, fallback to direct order submit",
+                        extra={
+                            "event": "strategy.exit_intent.delegate_fallback",
+                            "strategy": strategy.name,
+                            "symbol": submission.symbol,
+                            "side": submission.side.value,
+                            "quantity": submission.quantity,
+                            "runtime_mode": runtime_mode,
+                        },
                     )
-                continue
 
             # Ensure strategy-origin notes are informative for UI rendering
             try:
@@ -1812,8 +1769,12 @@ class StrategyOrderExecutor:
         if not exit_guard_blocked and permitted and evaluator is not None:
             try:
                 decision = await evaluator(str(strategy_key), submission)
-            except Exception:  # pragma: no cover - network/remote error path
-                LOGGER.exception("Risk evaluation failed for %s", strategy_name or strategy_key)
+            except Exception as exc:  # pragma: no cover - network/remote error path
+                LOGGER.warning(
+                    "Risk evaluation failed for %s: %s",
+                    strategy_name or strategy_key,
+                    exc,
+                )
                 permitted = False
                 reason = "Risk service unavailable during order evaluation"
                 risk_engine_metadata = {

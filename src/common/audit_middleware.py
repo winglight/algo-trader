@@ -96,6 +96,13 @@ def _classify_failure(stage: str, status_code: int, detail: str | None) -> str |
             return "upstream_timeout"
         if "not ready" in detail_text or "unavailable" in detail_text:
             return "upstream_unavailable"
+    if stage == "performance" and status_code == 503:
+        if "timeout" in detail_text:
+            return "dependency_timeout"
+        if "not ready" in detail_text:
+            return "service_not_ready"
+        if "unavailable" in detail_text:
+            return "dependency_not_ready_or_unavailable"
     if stage == "infra" and status_code == 503:
         if "simulation service is not ready" in detail_text:
             return "service_not_ready"

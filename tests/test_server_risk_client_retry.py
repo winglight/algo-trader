@@ -164,3 +164,46 @@ async def test_upsert_exit_settings_uses_extended_timeout() -> None:
     assert captured["method"] == "POST"
     assert captured["path"] == "/risk/exit/settings"
     assert float(captured["timeout"]) >= 20.0
+
+
+@pytest.mark.asyncio
+async def test_risk_client_retries_when_readiness_check_temporarily_fails() -> None:
+    wait_attempts = 0
+
+    async def _flaky_wait_until_ready() -> None:
+        nonlocal wait_attempts
+        wait_attempts += 1
+        if wait_attempts == 1:
+            raise RiskServiceUnavailable("Risk service is not ready")
+
+    async def _fake_send_request(
+        *,
+        method: str,
+        path: str,
+        params=None,
+        json=None,
+        headers=None,
+        timeout=None,
+    ) -> httpx.Response:
+        request = httpx.Request(method, f"http://risk-service:8103{path}")
+        return httpx.Response(
+            200,
+            json={"permitted": True, "reason": None, "events": []},
+            request=request,
+        )
+
+    client = RiskServiceClient(
+        "http://risk-service:8103",
+        retry_backoff=0.0,
+        retry_max_backoff=0.0,
+        evaluation_retry_attempts=1,
+    )
+    client._wait_until_ready = _flaky_wait_until_ready  # type: ignore[method-assign]
+    client._send_request = _fake_send_request  # type: ignore[method-assign]
+
+    payload = OrderEvaluationRequest(symbol="MES", side="BUY", quantity=1.0)
+    result = await client.evaluate_order(payload)
+
+    assert result.permitted is True
+    assert wait_attempts == 2
+    await client.aclose()
