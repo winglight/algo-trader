@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 import re
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -3595,6 +3596,11 @@ class MarketDataServiceClient:
             if not stripped:
                 return None
             normalized = f"http://{stripped}"
+        parsed = urlsplit(normalized)
+        path = parsed.path or ""
+        if path.rstrip("/").lower() == "/api":
+            parsed = parsed._replace(path="")
+            normalized = urlunsplit(parsed)
         cleaned = normalized.rstrip("/") + "/"
         return cleaned
 

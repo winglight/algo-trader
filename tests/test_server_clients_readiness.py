@@ -453,6 +453,13 @@ async def test_server_market_data_client_fetch_latest_dom_uses_symbol() -> None:
     await client.aclose()
 
 
+def test_server_market_data_client_normalize_base_url_strips_api_suffix() -> None:
+    normalized = ServerMarketDataServiceClient._normalize_base_url(
+        "http://market-data-service:8102/api"
+    )
+    assert normalized == "http://market-data-service:8102/"
+
+
 def test_server_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
     config = MarketDataSubscriptionConfig.model_validate(
         {
