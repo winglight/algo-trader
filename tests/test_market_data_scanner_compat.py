@@ -115,7 +115,7 @@ async def test_market_data_client_fetch_latest_ticker_uses_symbol_for_plain_iden
 
 
 @pytest.mark.asyncio
-async def test_market_data_client_fetch_latest_ticker_keeps_subscription_id_for_composite_identifier(
+async def test_market_data_client_fetch_latest_ticker_uses_symbol_for_composite_identifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = MarketDataServiceClient("http://127.0.0.1:8102")
@@ -123,7 +123,7 @@ async def test_market_data_client_fetch_latest_ticker_keeps_subscription_id_for_
     async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
         assert method == "GET"
         assert path == "/market/ticker/latest"
-        assert kwargs.get("params") == {"subscription_id": "MNQ|FUT|CME"}
+        assert kwargs.get("params") == {"symbol": "MNQ|FUT|CME"}
         return {"symbol": "MNQ", "subscription_id": "MNQ|FUT|CME"}
 
     monkeypatch.setattr(client, "_request", _fake_request)
@@ -134,10 +134,62 @@ async def test_market_data_client_fetch_latest_ticker_keeps_subscription_id_for_
     assert result.subscription_id == "MNQ|FUT|CME"
 
 
+@pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_dom_uses_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/dom/latest"
+        assert kwargs.get("params") == {
+            "symbol": "MNQ",
+            "ensure_snapshot": "false",
+        }
+        return {
+            "status": "ok",
+            "subscription_id": "MNQ",
+            "symbol": "MNQ",
+            "depth": 1,
+            "bids": [{"price": 1.0, "size": 1.0}],
+            "asks": [{"price": 1.5, "size": 1.0}],
+        }
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+    result = await client.fetch_latest_dom("MNQ", ensure_snapshot=False)
+    assert result.subscription_id == "MNQ"
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_bar_uses_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/bar/latest"
+        assert kwargs.get("params") == {"symbol": "MNQ"}
+        return {
+            "status": "ok",
+            "subscription_id": "MNQ",
+            "symbol": "MNQ",
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1.0,
+        }
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+    result = await client.fetch_latest_bar("MNQ")
+    assert result.symbol == "MNQ"
+
+
 def test_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
     config = MarketDataSubscriptionConfig.model_validate(
         {
-            "subscription_id": "M2K",
             "symbol": "M2K",
             "enable_bars": True,
             "bar_subscribers": [

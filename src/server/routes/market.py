@@ -1044,7 +1044,7 @@ async def list_active_market_subscriptions(
 )
 async def get_latest_bar(
     request: Request,
-    subscription_id: str = Query(..., min_length=1),
+    symbol: str = Query(..., min_length=1),
     force_refresh: bool = Query(
         False, description="Force refresh from IB for the latest bar"
     ),
@@ -1052,7 +1052,7 @@ async def get_latest_bar(
 ) -> MarketLatestBarResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_latest_bar(subscription_id, force_refresh=force_refresh)
+        return await client.fetch_latest_bar(symbol, force_refresh=force_refresh)
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1069,31 +1069,12 @@ async def get_latest_bar(
 )
 async def get_latest_ticker(
     request: Request,
-    subscription_id: str | None = Query(default=None, min_length=1),
-    symbol: str | None = Query(default=None, min_length=1),
+    symbol: str = Query(..., min_length=1),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestTickerResponse:
     client = _get_market_client(request)
     try:
-        resolved_subscription_id = subscription_id
-        if not resolved_subscription_id and symbol:
-            created = await client.start_subscription(
-                {
-                    "symbol": symbol.strip().upper(),
-                    "enable_dom": False,
-                    "enable_ticker": True,
-                    "enable_bars": False,
-                    "owner_id": "api.market.ticker.latest",
-                    "source": "api.market.ticker.latest",
-                }
-            )
-            resolved_subscription_id = created.subscription_id
-        if not resolved_subscription_id:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Either subscription_id or symbol is required",
-            )
-        return await client.fetch_latest_ticker(resolved_subscription_id)
+        return await client.fetch_latest_ticker(symbol)
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1110,12 +1091,12 @@ async def get_latest_ticker(
 )
 async def get_latest_dom(
     request: Request,
-    subscription_id: str = Query(..., min_length=1),
+    symbol: str = Query(..., min_length=1),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestDOMResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_latest_dom(subscription_id)
+        return await client.fetch_latest_dom(symbol)
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1132,12 +1113,12 @@ async def get_latest_dom(
 )
 async def get_latest_price(
     request: Request,
-    subscription_id: str = Query(..., min_length=1),
+    symbol: str = Query(..., min_length=1),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataPriceResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_latest_price(subscription_id)
+        return await client.fetch_latest_price(symbol)
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -420,10 +420,42 @@ async def test_server_market_data_client_accepts_degraded_health_status() -> Non
     await client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_server_market_data_client_fetch_latest_dom_uses_symbol() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/market/dom/latest":
+            assert request.url.params.get("symbol") == "MNQ"
+            assert request.url.params.get("ensure_snapshot") == "false"
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "subscription_id": "MNQ",
+                    "symbol": "MNQ",
+                    "depth": 1,
+                    "bids": [{"price": 1.0, "size": 1.0}],
+                    "asks": [{"price": 1.5, "size": 1.0}],
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    payload = await client.fetch_latest_dom("MNQ", ensure_snapshot=False)
+    assert payload.subscription_id == "MNQ"
+    await client.aclose()
+
+
 def test_server_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
     config = MarketDataSubscriptionConfig.model_validate(
         {
-            "subscription_id": "MNQ",
             "symbol": "MNQ",
             "enable_bars": True,
             "bar_subscribers": [

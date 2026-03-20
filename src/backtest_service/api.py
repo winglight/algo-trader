@@ -321,12 +321,11 @@ async def stop_market_subscription(
 @router.get("/market/bar/latest", response_model=MarketLatestBarResponse)
 async def latest_bar(
     request: Request,
-    subscription_id: str | None = Query(default=None),
-    symbol: str | None = Query(default=None),
+    symbol: str = Query(...),
 ) -> MarketLatestBarResponse:
     repository = _repo(request)
     try:
-        return repository.latest_bar(subscription_id=subscription_id, symbol=symbol)
+        return repository.latest_bar(subscription_id=symbol, symbol=symbol)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subscription not found") from exc
 
@@ -334,12 +333,11 @@ async def latest_bar(
 @router.get("/market/dom/latest", response_model=MarketLatestDOMResponse)
 async def latest_dom(
     request: Request,
-    subscription_id: str | None = Query(default=None),
-    symbol: str | None = Query(default=None),
+    symbol: str = Query(...),
 ) -> MarketLatestDOMResponse:
     repository = _repo(request)
     try:
-        return repository.latest_dom(subscription_id=subscription_id, symbol=symbol)
+        return repository.latest_dom(subscription_id=symbol, symbol=symbol)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subscription not found") from exc
 
@@ -347,12 +345,11 @@ async def latest_dom(
 @router.get("/market/ticker/latest", response_model=MarketLatestTickerResponse)
 async def latest_ticker(
     request: Request,
-    subscription_id: str | None = Query(default=None),
-    symbol: str | None = Query(default=None),
+    symbol: str = Query(...),
 ) -> MarketLatestTickerResponse:
     repository = _repo(request)
     try:
-        return repository.latest_ticker(subscription_id=subscription_id, symbol=symbol)
+        return repository.latest_ticker(subscription_id=symbol, symbol=symbol)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subscription not found") from exc
 
