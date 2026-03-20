@@ -114,15 +114,28 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         )
         
         try:
-            records = await asyncio.wait_for(
-                self._load_history_records(
-                    request=request,
-                    start=start_time,
-                    end=now,
-                    interval=delta,
-                ),
-                timeout=60.0,
-            )
+            primary_timeout = 180.0
+            fallback_timeout = 240.0
+            try:
+                records = await asyncio.wait_for(
+                    self._load_history_records(
+                        request=request,
+                        start=start_time,
+                        end=now,
+                        interval=delta,
+                    ),
+                    timeout=primary_timeout,
+                )
+            except asyncio.TimeoutError:
+                records = []
+                self.logger.warning(
+                    "MeanReversion primary backfill timed out",
+                    extra={
+                        "symbol": self.symbol,
+                        "interval": self.interval,
+                        "timeout_seconds": primary_timeout,
+                    },
+                )
 
             # Fallback to IB if empty or insufficient
             if not records or len(records) < required_history:
@@ -134,16 +147,27 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "need": required_history
                     }
                 )
-                ib_records = await asyncio.wait_for(
-                    self._load_history_records(
-                        request=request,
-                        start=start_time,
-                        end=now,
-                        interval=delta,
-                        force_ib=True,
-                    ),
-                    timeout=90.0,
-                )
+                try:
+                    ib_records = await asyncio.wait_for(
+                        self._load_history_records(
+                            request=request,
+                            start=start_time,
+                            end=now,
+                            interval=delta,
+                            force_ib=True,
+                        ),
+                        timeout=fallback_timeout,
+                    )
+                except asyncio.TimeoutError:
+                    ib_records = []
+                    self.logger.warning(
+                        "MeanReversion IB fallback backfill timed out",
+                        extra={
+                            "symbol": self.symbol,
+                            "interval": self.interval,
+                            "timeout_seconds": fallback_timeout,
+                        },
+                    )
                 if not records or (ib_records and len(ib_records) > len(records)):
                     records = ib_records
             
