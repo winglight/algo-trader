@@ -390,3 +390,37 @@ def test_risk_global_halt_is_treated_as_expected_order_rejection() -> None:
 def test_non_risk_error_is_not_treated_as_expected_order_rejection() -> None:
     exc = OrdersClientResponseError(400, "invalid_quantity")
     assert _is_expected_order_rejection(exc) is False
+
+
+def test_build_submission_excludes_top_level_indicator_metrics_from_raw_payload() -> None:
+    strategy = _DummyStrategy(name="predictive")
+    executor = StrategyOrderExecutor(_DummyClient())  # type: ignore[arg-type]
+    submission, reason = executor._build_submission(  # noqa: SLF001
+        strategy,
+        {
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "type": "MARKET",
+            "reason": "predictive-buy",
+            "probability": 0.91,
+            "policy_score": 0.37,
+            "metadata": {
+                "probability": 0.91,
+                "policy_score": 0.37,
+                "signal_id": "sig-139",
+            },
+        },
+    )
+
+    assert reason is None
+    assert submission is not None
+    raw_payload = submission.raw_payload
+    assert isinstance(raw_payload, dict)
+    assert raw_payload.get("symbol") == "MNQ"
+    assert raw_payload.get("reason") == "predictive-buy"
+    assert "probability" not in raw_payload
+    assert "policy_score" not in raw_payload
+    assert isinstance(raw_payload.get("metadata"), dict)
+    assert raw_payload["metadata"]["probability"] == pytest.approx(0.91)
+    assert raw_payload["metadata"]["policy_score"] == pytest.approx(0.37)
