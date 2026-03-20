@@ -40,6 +40,9 @@ _NON_ACTIONABLE_MESSAGE_FRAGMENTS = (
     "projected position",
     "failed to subscribe to account service updates; positions may be stale",
     "account service is not ready",
+    "strategy.client.rebuild",
+    "strategy.client.init.rebuild_new",
+    "strategy.client.retry",
 )
 
 _TRANSIENT_HTTP_STATUS_CODES = {502, 503, 504}
