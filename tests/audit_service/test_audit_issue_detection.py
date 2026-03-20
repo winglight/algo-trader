@@ -55,6 +55,20 @@ def _account_not_ready_warn_event(event_id: str) -> dict[str, object]:
     }
 
 
+def _strategy_client_rebuild_warn_event(event_id: str) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "event_name": "log.warning",
+        "event_time": datetime.now(timezone.utc).isoformat(),
+        "service": "server",
+        "stage": "strategy_pipeline",
+        "level": "warn",
+        "params": {
+            "message": "strategy.client.rebuild url_changed=True missing_method=False current_url= target_url=http://strategy-service:8104",
+        },
+    }
+
+
 def _market_kline_503_error_event(event_id: str) -> dict[str, object]:
     return {
         "event_id": event_id,
@@ -214,6 +228,22 @@ def test_account_not_ready_warning_not_marked_as_issue() -> None:
         ingest_response = client.post(
             "/audit/events/ingest",
             json={"events": [_account_not_ready_warn_event("account-not-ready-warn-evt-1")]},
+        )
+        assert ingest_response.status_code == 200
+
+        list_open = client.get("/audit/issues", params={"status": "open"})
+        assert list_open.status_code == 200
+        payload = list_open.json()
+        assert payload["total"] == 0
+
+
+def test_strategy_client_rebuild_warning_not_marked_as_issue() -> None:
+    app = create_app()
+
+    with TestClient(app) as client:
+        ingest_response = client.post(
+            "/audit/events/ingest",
+            json={"events": [_strategy_client_rebuild_warn_event("strategy-client-rebuild-warn-evt-1")]},
         )
         assert ingest_response.status_code == 200
 
