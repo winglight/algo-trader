@@ -29,7 +29,7 @@ async def test_refresh_dom_snapshot_prefers_cached_lookup() -> None:
     payload = await bootstrapper.refresh_dom_snapshot("strategy-service", "MES", None)
 
     assert payload == {"subscription_id": "MES", "symbol": "MES"}
-    assert client.calls == [("MES", False)]
+    assert client.calls == [("MES", True)]
 
 
 class _MissingDomClient:

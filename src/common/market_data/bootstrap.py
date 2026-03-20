@@ -1232,7 +1232,7 @@ class MarketDataSubscriptionBootstrapper:
         async def _refresh() -> Mapping[str, Any]:
             response = await self._client.fetch_latest_dom(
                 subscription_id,
-                ensure_snapshot=False,
+                ensure_snapshot=True,
             )
             return response.model_dump()
 
