@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Mapping
 from urllib.parse import urlparse
@@ -8,6 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
+from src.server.service_client_retry import request_with_retry
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["audit"])
@@ -96,13 +98,52 @@ async def _resolve_audit_service_url(request: Request) -> tuple[str | None, floa
 
 
 def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = {"content-type", "accept", "x-request-id", "authorization", "cookie"}
+    allowed = {
+        "content-type",
+        "accept",
+        "x-request-id",
+        "x-correlation-id",
+        "authorization",
+        "cookie",
+    }
     filtered: dict[str, str] = {}
     for key, value in headers.items():
         lowered = key.lower()
         if lowered in allowed:
             filtered[key] = value
     return filtered
+
+
+def _effective_retry_attempts(method: str) -> int:
+    normalized = method.upper().strip()
+    if normalized in {"GET", "HEAD", "OPTIONS"}:
+        return 2
+    return 0
+
+
+async def _get_proxy_client(request: Request, *, base_url: str, timeout: float) -> httpx.AsyncClient:
+    state = request.app.state
+    lock = getattr(state, "audit_proxy_client_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        state.audit_proxy_client_lock = lock
+    async with lock:
+        current_base_url = getattr(state, "audit_proxy_client_base_url", None)
+        current_timeout = getattr(state, "audit_proxy_client_timeout", None)
+        client = getattr(state, "audit_proxy_client", None)
+        needs_rebuild = (
+            client is None
+            or current_base_url != base_url
+            or current_timeout != timeout
+        )
+        if needs_rebuild:
+            if client is not None:
+                await client.aclose()
+            client = httpx.AsyncClient(base_url=base_url, timeout=timeout)
+            state.audit_proxy_client = client
+            state.audit_proxy_client_base_url = base_url
+            state.audit_proxy_client_timeout = timeout
+        return client
 
 
 async def _proxy_request(request: Request, path: str) -> Response:
@@ -116,16 +157,31 @@ async def _proxy_request(request: Request, path: str) -> Response:
     params = request.query_params
     payload = await request.body()
     headers = _filter_headers(request.headers)
+    request_id = getattr(request.state, "request_id", None)
+    if request_id and "x-request-id" not in {key.lower() for key in headers}:
+        headers["X-Request-ID"] = str(request_id)
+    client = await _get_proxy_client(request, base_url=base_url, timeout=timeout)
+    retry_attempts = _effective_retry_attempts(request.method)
 
     try:
-        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
-            response = await client.request(
+        response = await request_with_retry(
+            send_request=lambda: client.request(
                 request.method,
                 upstream_path,
                 params=params,
                 content=payload,
                 headers=headers or None,
-            )
+            ),
+            refresh_base_url=lambda: _resolve_audit_service_url(request),
+            retry_attempts=retry_attempts,
+            retry_backoff=0.2,
+            retry_max_backoff=1.0,
+        )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Audit service request timed out",
+        ) from exc
     except httpx.RequestError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
