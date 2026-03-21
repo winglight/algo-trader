@@ -7,6 +7,110 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class StrategyStudioWorkflowExecutionProfile(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    mode: Literal["research", "backtest", "paper", "live", "replay"] = "research"
+    symbol: str | None = None
+    timeframe: str | None = None
+    max_concurrency: int = Field(default=1, alias="maxConcurrency")
+
+
+class StrategyStudioWorkflowEdge(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_node_id: str = Field(alias="fromNodeId")
+    to_node_id: str = Field(alias="toNodeId")
+    to_input_key: str = Field(alias="toInputKey")
+    from_path: str = Field(default="$", alias="fromPath")
+
+
+class StrategyStudioWorkflowNode(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId")
+    type: str
+    title: str
+    description: str | None = None
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowDefinition(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    name: str
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    execution_profile: StrategyStudioWorkflowExecutionProfile = Field(
+        default_factory=StrategyStudioWorkflowExecutionProfile,
+        alias="executionProfile",
+    )
+    nodes: list[StrategyStudioWorkflowNode] = Field(default_factory=list)
+    edges: list[StrategyStudioWorkflowEdge] = Field(default_factory=list)
+    output_node_id: str | None = Field(default=None, alias="outputNodeId")
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowValidationIssue(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    severity: Literal["error", "warning"] = "error"
+    path: str
+    message: str
+
+
+class StrategyStudioWorkflowNodeRun(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId")
+    node_type: str = Field(alias="nodeType")
+    status: Literal["completed", "failed", "skipped"] = "completed"
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    output: Any = None
+    error: str | None = None
+    duration_ms: float | None = Field(default=None, alias="durationMs")
+    started_at: str | None = Field(default=None, alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+
+
+class StrategyStudioWorkflowRunState(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    run_id: str = Field(alias="runId")
+    workflow_id: str = Field(alias="workflowId")
+    status: Literal["completed", "failed", "validated"] = "validated"
+    started_at: str = Field(alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+    output_node_id: str | None = Field(default=None, alias="outputNodeId")
+    output: Any = None
+    node_runs: list[StrategyStudioWorkflowNodeRun] = Field(default_factory=list, alias="nodeRuns")
+    validation_issues: list[StrategyStudioWorkflowValidationIssue] = Field(
+        default_factory=list,
+        alias="validationIssues",
+    )
+    error: str | None = None
+
+
+class StrategyStudioNodeDefinition(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_type: str = Field(alias="nodeType")
+    title: str
+    category: str
+    description: str
+    input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
+    config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
+    output_schema: dict[str, Any] = Field(default_factory=dict, alias="outputSchema")
+
+
+class StrategyStudioNodeRegistryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioNodeDefinition]
+
+
 class StrategyStudioScreenerProfile(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -85,7 +189,7 @@ class StrategyStudioExecutionLogEntry(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
-class StrategyStudioWorkflowNode(BaseModel):
+class StrategyStudioLegacyWorkflowNode(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     node_id: str = Field(alias="nodeId")
@@ -97,9 +201,9 @@ class StrategyStudioWorkflowNode(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
-def default_workflow_nodes() -> list[StrategyStudioWorkflowNode]:
+def default_workflow_nodes() -> list[StrategyStudioLegacyWorkflowNode]:
     return [
-        StrategyStudioWorkflowNode(
+        StrategyStudioLegacyWorkflowNode(
             nodeId="flow-momentum-screener",
             stageId="screener",
             title="选标的",
@@ -119,7 +223,7 @@ def default_workflow_nodes() -> list[StrategyStudioWorkflowNode]:
                 },
             },
         ),
-        StrategyStudioWorkflowNode(
+        StrategyStudioLegacyWorkflowNode(
             nodeId="technical-ranking",
             stageId="technical",
             title="技术面筛选",
@@ -131,7 +235,7 @@ def default_workflow_nodes() -> list[StrategyStudioWorkflowNode]:
                 "top_ranked": 3,
             },
         ),
-        StrategyStudioWorkflowNode(
+        StrategyStudioLegacyWorkflowNode(
             nodeId="options-pricing",
             stageId="options",
             title="定价",
@@ -143,7 +247,7 @@ def default_workflow_nodes() -> list[StrategyStudioWorkflowNode]:
                 "use_gamma_levels": True,
             },
         ),
-        StrategyStudioWorkflowNode(
+        StrategyStudioLegacyWorkflowNode(
             nodeId="signal-plan",
             stageId="signal",
             title="交易信号",
@@ -153,6 +257,110 @@ def default_workflow_nodes() -> list[StrategyStudioWorkflowNode]:
                 "emit_fields": ["action", "entry_price", "take_profit", "stop_loss", "reason"],
             },
         ),
+    ]
+
+
+def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
+    return [
+        StrategyStudioWorkflowDefinition(
+            workflowId="trend-tracker-v1",
+            name="TrendTracker Strategy Workflow",
+            description="基于 TrendTracker Pine Script 的 Strategy Studio DAG 工作流。",
+            tags=["strategy-studio", "trend-tracker", "pinescript"],
+            executionProfile=StrategyStudioWorkflowExecutionProfile(
+                mode="research",
+                symbol="MNQ",
+                timeframe="5m",
+                maxConcurrency=1,
+            ),
+            nodes=[
+                StrategyStudioWorkflowNode(
+                    nodeId="bars-source",
+                    type="input.market_bars",
+                    title="Market Bars",
+                    description="读取回测/研究所需的 K 线输入。",
+                    config={
+                        "symbol": "MNQ",
+                        "timeframe": "5m",
+                        "lookbackBars": 720,
+                    },
+                ),
+                StrategyStudioWorkflowNode(
+                    nodeId="trend-tracker",
+                    type="strategy.trend_tracker",
+                    title="TrendTracker Engine",
+                    description="执行 TrendTracker 2.0 Pro 策略逻辑并产出信号。",
+                    config={
+                        "hmaLen": 30,
+                        "rsiLen": 14,
+                        "rsiMid": 50.0,
+                        "minBarsConfirm": 1,
+                        "useAdxFilter": True,
+                        "adxLen": 14,
+                        "adxSmooth": 14,
+                        "adxThresh": 15.0,
+                        "useBasicFilter": True,
+                        "minBarsBetweenSig": 8,
+                        "useAtrNormSlope": True,
+                        "slopeLookback": 4,
+                        "atrLenSlope": 14,
+                        "autoSlopeThresh": True,
+                        "autoLen": 600,
+                        "autoPct": 75.0,
+                        "capMult": 1.8,
+                        "capFloor": 6.0,
+                        "strongSlopePct": 10.0,
+                        "strongRsiThresh": 30.0,
+                        "volSpikeMult": 1.5,
+                        "trendHystPct": 2.0,
+                        "useReentry": False,
+                        "reSlopeMult": 1.5,
+                        "minBarsSinceLastSig": 1,
+                        "cooldownBars": 24,
+                        "maxSignalsDay": 3,
+                        "revSlopeMult": 1.2,
+                        "revAdxMin": 18.0,
+                        "revPct": 60.0,
+                        "atrLenTrade": 14,
+                        "useScaledTP": True,
+                        "tp1Mult": 0.8,
+                        "tp2Mult": 1.6,
+                        "tp3Mult": 2.4,
+                        "slMult": 0.6,
+                        "tp1Pct": 33,
+                        "tp2Pct": 33,
+                        "tp3Pct": 34,
+                        "enterNextBarAfterClose": True,
+                    },
+                ),
+                StrategyStudioWorkflowNode(
+                    nodeId="trade-plan",
+                    type="signal.trade_plan",
+                    title="Trade Plan",
+                    description="将策略输出标准化为 Strategy Studio 可消费的交易计划。",
+                    config={},
+                ),
+            ],
+            edges=[
+                StrategyStudioWorkflowEdge(
+                    fromNodeId="bars-source",
+                    toNodeId="trend-tracker",
+                    toInputKey="bars",
+                    fromPath="$.bars",
+                ),
+                StrategyStudioWorkflowEdge(
+                    fromNodeId="trend-tracker",
+                    toNodeId="trade-plan",
+                    toInputKey="strategy",
+                    fromPath="$",
+                ),
+            ],
+            outputNodeId="trade-plan",
+            metadata={
+                "strategySourcePath": "docs/strategy/strategy_idea/trend_tracker_strategy.pinescript",
+                "strategySourceType": "pinescript",
+            },
+        )
     ]
 
 
@@ -169,11 +377,17 @@ class StrategyStudioWorkspace(BaseModel):
     options: StrategyStudioOptionsProfile = Field(default_factory=StrategyStudioOptionsProfile)
     signal: StrategyStudioSignalProfile = Field(default_factory=StrategyStudioSignalProfile)
     binding: StrategyStudioBinding = Field(default_factory=StrategyStudioBinding)
-    workflow_nodes: list[StrategyStudioWorkflowNode] = Field(
+    workflow_nodes: list[StrategyStudioLegacyWorkflowNode] = Field(
         default_factory=default_workflow_nodes,
         alias="workflowNodes",
     )
     stage_runs: dict[str, StrategyStudioNodeRunState] = Field(default_factory=dict, alias="stageRuns")
+    workflow_definitions: list[StrategyStudioWorkflowDefinition] = Field(
+        default_factory=default_workflow_definitions,
+        alias="workflowDefinitions",
+    )
+    selected_workflow_id: str | None = Field(default="trend-tracker-v1", alias="selectedWorkflowId")
+    workflow_runs: dict[str, StrategyStudioWorkflowRunState] = Field(default_factory=dict, alias="workflowRuns")
 
 
 class StrategyStudioWorkspaceResponse(BaseModel):
@@ -257,6 +471,39 @@ class StrategyStudioStrategyDraftRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     symbol: str | None = None
+
+
+class StrategyStudioWorkflowValidateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    workflow: StrategyStudioWorkflowDefinition | None = None
+    workspace: StrategyStudioWorkspace | None = None
+
+
+class StrategyStudioWorkflowValidateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool
+    workflow_id: str = Field(alias="workflowId")
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    normalized_workflow: StrategyStudioWorkflowDefinition = Field(alias="normalizedWorkflow")
+
+
+class StrategyStudioWorkflowRunRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    workflow: StrategyStudioWorkflowDefinition | None = None
+    workspace: StrategyStudioWorkspace | None = None
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    variables: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowRunResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    run: StrategyStudioWorkflowRunState
 
 
 class StrategyStudioStrategyDraftResponse(BaseModel):

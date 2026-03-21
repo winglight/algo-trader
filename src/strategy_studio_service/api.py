@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
     StrategyStudioBlueprintResponse,
+    StrategyStudioNodeRegistryResponse,
     StrategyStudioStageJobRequest,
     StrategyStudioStageJobStatusResponse,
     StrategyStudioWorkspaceCreateRequest,
@@ -18,6 +19,11 @@ from .schemas import (
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftRequest,
     StrategyStudioStrategyDraftResponse,
+    StrategyStudioWorkflowRunRequest,
+    StrategyStudioWorkflowRunResponse,
+    StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowValidateRequest,
+    StrategyStudioWorkflowValidateResponse,
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
 )
@@ -148,6 +154,14 @@ async def get_default_blueprint(request: Request) -> StrategyStudioBlueprintResp
 
 
 @router.get(
+    "/strategy-studio/node-registry",
+    response_model=StrategyStudioNodeRegistryResponse,
+)
+async def get_node_registry(request: Request) -> StrategyStudioNodeRegistryResponse:
+    return _get_service(request).get_node_registry()
+
+
+@router.get(
     "/strategy-studio/options/capability",
     response_model=StrategyStudioOptionsCapabilityResponse,
 )
@@ -214,3 +228,39 @@ async def get_stage_job(
         return _get_service(request).get_stage_job(job_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stage job not found") from exc
+
+
+@router.post(
+    "/strategy-studio/workflows/validate",
+    response_model=StrategyStudioWorkflowValidateResponse,
+)
+async def validate_workflow(
+    request: Request,
+    payload: StrategyStudioWorkflowValidateRequest,
+) -> StrategyStudioWorkflowValidateResponse:
+    return _get_service(request).validate_workflow(payload)
+
+
+@router.post(
+    "/strategy-studio/workflows/run",
+    response_model=StrategyStudioWorkflowRunResponse,
+)
+async def run_workflow(
+    request: Request,
+    payload: StrategyStudioWorkflowRunRequest,
+) -> StrategyStudioWorkflowRunResponse:
+    return await _get_service(request).run_workflow(payload)
+
+
+@router.get(
+    "/strategy-studio/runs/{run_id}",
+    response_model=StrategyStudioWorkflowRunState,
+)
+async def get_workflow_run(
+    run_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowRunState:
+    try:
+        return _get_service(request).get_workflow_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found") from exc

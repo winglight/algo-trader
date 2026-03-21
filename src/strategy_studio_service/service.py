@@ -21,6 +21,7 @@ from .schemas import (
     StrategyStudioBinding,
     StrategyStudioBlueprintResponse,
     StrategyStudioExecutionLogEntry,
+    StrategyStudioNodeRegistryResponse,
     StrategyStudioNodeRunState,
     StrategyStudioOptionsCapabilityResponse,
     StrategyStudioSignalPublishRequest,
@@ -31,11 +32,18 @@ from .schemas import (
     StrategyStudioStageRunRequest,
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftResponse,
-    StrategyStudioWorkflowNode,
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowRunRequest,
+    StrategyStudioWorkflowRunResponse,
+    StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowValidateRequest,
+    StrategyStudioWorkflowValidateResponse,
+    StrategyStudioLegacyWorkflowNode,
     StrategyStudioWorkspace,
     StrategyStudioWorkspaceListResponse,
     StrategyStudioWorkspaceResponse,
 )
+from .workflow_engine import StrategyStudioWorkflowEngine
 
 try:  # pragma: no cover - typing only at runtime
     from src.redis_client.pubsub import PubSubChannel
@@ -383,6 +391,7 @@ class StrategyStudioService:
         self._market_data_client = market_data_client
         self._stage_jobs: dict[str, _StageJobState] = {}
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
+        self._workflow_engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
 
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
@@ -508,6 +517,70 @@ class StrategyStudioService:
             ],
         )
 
+    def get_node_registry(self) -> StrategyStudioNodeRegistryResponse:
+        return StrategyStudioNodeRegistryResponse(items=self._workflow_engine.list_node_definitions())
+
+    def validate_workflow(
+        self,
+        request: StrategyStudioWorkflowValidateRequest,
+    ) -> StrategyStudioWorkflowValidateResponse:
+        workspace = self._normalize_workspace_request(request.workspace)
+        workflow = self._resolve_workflow_definition(
+            workspace=workspace,
+            workflow_id=request.workflow_id,
+            inline_workflow=request.workflow,
+        )
+        issues = self._workflow_engine.validate(workflow)
+        return StrategyStudioWorkflowValidateResponse(
+            ok=not any(item.severity == "error" for item in issues),
+            workflowId=workflow.workflow_id,
+            issues=issues,
+            normalizedWorkflow=workflow,
+        )
+
+    async def run_workflow(
+        self,
+        request: StrategyStudioWorkflowRunRequest,
+    ) -> StrategyStudioWorkflowRunResponse:
+        workspace = self._normalize_workspace_request(request.workspace)
+        workflow = self._resolve_workflow_definition(
+            workspace=workspace,
+            workflow_id=request.workflow_id,
+            inline_workflow=request.workflow,
+        )
+        run = await self._workflow_engine.run(
+            workflow,
+            inputs=request.inputs,
+            variables=request.variables,
+        )
+        await self._persist_workflow_run(workspace=workspace, run=run)
+        self._emit_audit_event(
+            "strategy_studio.workflow.ran",
+            strategy_id=workspace.workspace_id,
+            level="info" if run.status == "completed" else "error",
+            params={
+                "workspace_id": workspace.workspace_id,
+                "workflow_id": run.workflow_id,
+                "run_id": run.run_id,
+                "status": run.status,
+                "node_runs": len(run.node_runs),
+                "error": run.error,
+            },
+        )
+        return StrategyStudioWorkflowRunResponse(run=run)
+
+    def get_workflow_run(
+        self,
+        run_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> StrategyStudioWorkflowRunState:
+        workspace = self._workspace_store.get_workspace(workspace_id)
+        run = workspace.workflow_runs.get(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        return run
+
     async def check_options_capability(self) -> StrategyStudioOptionsCapabilityResponse:
         base_url = self._market_data_service_url
         if not base_url:
@@ -564,7 +637,11 @@ class StrategyStudioService:
         workspace = self._workspace_store.get_workspace(workspace_id)
         selected_symbol = self._resolve_primary_symbol(workspace, symbol)
         parameters = [
-            {"name": "workflow_id", "type": "str", "value": workspace.workspace_id},
+            {
+                "name": "workflow_id",
+                "type": "str",
+                "value": workspace.selected_workflow_id or workspace.workspace_id,
+            },
             {"name": "signal_source", "type": "str", "value": "strategy_studio"},
             {"name": "default_quantity", "type": "int", "value": workspace.signal.default_quantity},
             {"name": "holding_period_days", "type": "int", "value": workspace.technical.holding_period_days},
@@ -592,6 +669,8 @@ class StrategyStudioService:
             notes.append("当前工作台未指定默认 symbol，创建策略前建议先在 watchlist 中指定主交易标的。")
         if workspace.binding.strategy_id:
             notes.append(f"当前工作台已绑定策略 {workspace.binding.strategy_id}。")
+        if workspace.selected_workflow_id:
+            notes.append(f"当前工作台默认工作流为 {workspace.selected_workflow_id}。")
         notes.append("该策略实例只消费 Strategy Studio 信号，不会绕过 strategy_service 直接访问 orders。")
         return StrategyStudioStrategyDraftResponse(strategyPayload=payload, notes=notes)
 
@@ -1179,7 +1258,7 @@ class StrategyStudioService:
         self,
         workspace: StrategyStudioWorkspace,
         request: StrategyStudioStageRunRequest,
-    ) -> tuple[StrategyStudioWorkflowNode | None, int]:
+    ) -> tuple[StrategyStudioLegacyWorkflowNode | None, int]:
         requested_node_id = str(request.variables.get("nodeId") or "").strip()
         for index, node in enumerate(workspace.workflow_nodes):
             if requested_node_id and node.node_id == requested_node_id:
@@ -1188,6 +1267,37 @@ class StrategyStudioService:
             if node.stage_id == request.stage_id:
                 return node, index
         return None, len(workspace.workflow_nodes)
+
+    def _resolve_workflow_definition(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace,
+        workflow_id: str | None,
+        inline_workflow: StrategyStudioWorkflowDefinition | None,
+    ) -> StrategyStudioWorkflowDefinition:
+        if inline_workflow is not None:
+            return inline_workflow.model_copy(deep=True)
+        selected_id = workflow_id or workspace.selected_workflow_id
+        for workflow in workspace.workflow_definitions:
+            if workflow.workflow_id == selected_id:
+                return workflow.model_copy(deep=True)
+        if workspace.workflow_definitions:
+            return workspace.workflow_definitions[0].model_copy(deep=True)
+        raise KeyError(selected_id or "workflow")
+
+    async def _persist_workflow_run(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace,
+        run: StrategyStudioWorkflowRunState,
+    ) -> None:
+        updated_workspace = workspace.model_copy(deep=True)
+        workflow_runs = dict(updated_workspace.workflow_runs)
+        workflow_runs[run.run_id] = run
+        updated_workspace.workflow_runs = workflow_runs
+        if updated_workspace.selected_workflow_id is None:
+            updated_workspace.selected_workflow_id = run.workflow_id
+        await self._workspace_store.save_workspace(updated_workspace)
 
     def _collect_previous_stage_results(
         self,
@@ -1224,7 +1334,7 @@ class StrategyStudioService:
         *,
         workspace: StrategyStudioWorkspace,
         request: StrategyStudioStageRunRequest,
-        node: StrategyStudioWorkflowNode | None,
+        node: StrategyStudioLegacyWorkflowNode | None,
         previous_stage_results: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
         if request.stage_id == "screener":
@@ -1257,7 +1367,7 @@ class StrategyStudioService:
         self,
         *,
         workspace: StrategyStudioWorkspace,
-        node: StrategyStudioWorkflowNode | None,
+        node: StrategyStudioLegacyWorkflowNode | None,
         previous_stage_results: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
         node_config = dict(node.config) if node is not None else {}
@@ -1476,7 +1586,7 @@ class StrategyStudioService:
         *,
         workspace: StrategyStudioWorkspace,
         request: StrategyStudioStageRunRequest,
-        node: StrategyStudioWorkflowNode | None,
+        node: StrategyStudioLegacyWorkflowNode | None,
         previous_stage_results: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
         node_config = dict(node.config) if node is not None else {}
@@ -1514,7 +1624,7 @@ class StrategyStudioService:
         *,
         workspace: StrategyStudioWorkspace,
         request: StrategyStudioStageRunRequest,
-        node: StrategyStudioWorkflowNode | None,
+        node: StrategyStudioLegacyWorkflowNode | None,
         previous_stage_results: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
         node_config = dict(node.config) if node is not None else {}
@@ -1596,7 +1706,7 @@ class StrategyStudioService:
         *,
         workspace: StrategyStudioWorkspace,
         request: StrategyStudioStageRunRequest,
-        node: StrategyStudioWorkflowNode | None,
+        node: StrategyStudioLegacyWorkflowNode | None,
         previous_stage_results: Mapping[str, Mapping[str, Any]],
         data_context: Mapping[str, Any],
     ) -> dict[str, Any]:
