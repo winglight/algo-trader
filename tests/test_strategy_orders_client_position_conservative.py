@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from src.common.orders import OrderSide
@@ -10,6 +12,7 @@ from src.strategy.orders_client import (
     OrderSubmissionRequest,
     StrategyOrderExecutor,
 )
+from src.strategy.runtime import DomRuntimeTelemetryService
 
 
 class _DummyRiskManager:
@@ -85,3 +88,31 @@ async def test_snapshot_position_used_when_it_is_more_conservative_than_risk_sta
     assert risk_manager.last_request is not None
     assert risk_manager.last_request.current_position == 2.0
     assert risk_manager.last_request.position_source == "account_snapshot"
+
+
+def test_log_telemetry_event_falls_back_to_strategy_name_when_identifier_session_missing() -> None:
+    telemetry = DomRuntimeTelemetryService()
+    strategy = SimpleNamespace(
+        name="PairMnqNvda",
+        identifier=13,
+        runtime_telemetry=telemetry,
+    )
+    telemetry.start_session(strategy.name)
+    executor = StrategyOrderExecutor(AsyncOrdersClient("http://127.0.0.1:8101"))
+
+    executor._log_telemetry_event(
+        strategy,
+        "strategy.order.submitted",
+        level="INFO",
+        tone="positive",
+        details={"order": {"symbol": "MNQ"}},
+        telemetry=telemetry,
+        strategy_id=strategy.identifier,
+    )
+
+    snapshot = telemetry.snapshot(strategy.name)
+    assert any(
+        entry["message"] == "strategy.order.submitted"
+        for entry in snapshot["logs"]
+        if isinstance(entry, dict)
+    )
