@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import os
 from math import sqrt
 from statistics import pstdev
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
+from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 
 from .schemas import (
     StrategyStudioNodeDefinition,
@@ -72,6 +74,27 @@ def _timestamp_to_iso(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+def _interval_seconds(timeframe: str) -> int:
+    normalized = (timeframe or "").strip().lower()
+    if not normalized:
+        return 300
+    if normalized.startswith("bar_"):
+        normalized = normalized[4:]
+    digits = "".join(char for char in normalized if char.isdigit())
+    unit = normalized[len(digits) :]
+    magnitude = int(digits or "1")
+    mapping = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "mo": 2592000,
+        "y": 31536000,
+    }
+    return magnitude * mapping.get(unit, 300)
 
 
 def _json_path_get(payload: Any, path: str) -> Any:
@@ -312,6 +335,7 @@ class StrategyStudioWorkflowEngine:
             "strategy.trend_tracker": self._execute_trend_tracker,
             "signal.trade_plan": self._execute_trade_plan,
         }
+        self._local_bar_provider: HistoricalDataProvider | None = None
 
     def list_node_definitions(self) -> list[StrategyStudioNodeDefinition]:
         return list(self._definitions.values())
@@ -414,12 +438,26 @@ class StrategyStudioWorkflowEngine:
                     _coerce_int(node.config.get("hmaLen"), default=30) * 3,
                     _coerce_int(node.config.get("adxLen"), default=14) + _coerce_int(node.config.get("adxSmooth"), default=14),
                 )
-                if bars_requirement > 0:
+                source_nodes = [
+                    edge.from_node_id
+                    for edge in workflow.edges
+                    if edge.to_node_id == node.node_id and edge.to_input_key == "bars"
+                ]
+                source_lookback = None
+                for source_node_id in source_nodes:
+                    source_node = nodes_by_id.get(source_node_id)
+                    if source_node and source_node.type == "input.market_bars":
+                        source_lookback = _coerce_int(source_node.config.get("lookbackBars"), default=720)
+                        break
+                if bars_requirement > 0 and source_lookback is not None and source_lookback < bars_requirement:
                     issues.append(
                         StrategyStudioWorkflowValidationIssue(
                             severity="warning",
                             path=f"nodes[{index}].config.autoLen",
-                            message=f"TrendTracker 建议至少提供 {bars_requirement} 根 bars，以稳定计算自适应阈值与 ADX。",
+                            message=(
+                                f"TrendTracker 建议至少提供 {bars_requirement} 根 bars；运行时会自动补足，"
+                                "少量数据优先走 market_data API，大窗口优先读取本地 Parquet。"
+                            ),
                         )
                     )
         return issues
@@ -588,28 +626,165 @@ class StrategyStudioWorkflowEngine:
                 "bars": normalized_bars,
                 "source": "inline",
             }
-        if context.market_data_client is None:
-            raise RuntimeError("Market data client is not configured and inline bars were not provided.")
-        lookback_bars = max(_coerce_int(config.get("lookbackBars"), default=720), 50)
+        configured_lookback = max(_coerce_int(config.get("lookbackBars"), default=720), 50)
+        required_lookback = self._required_lookback_for_node(context.workflow, node.node_id)
+        lookback_bars = max(configured_lookback, required_lookback)
+        prefer_local_threshold = max(_coerce_int(config.get("preferLocalAboveBars"), default=600), 1)
         end = datetime.now(UTC)
-        if timeframe.endswith("m"):
-            start = datetime.fromtimestamp(end.timestamp() - (lookback_bars * int(timeframe[:-1]) * 60), UTC)
-        elif timeframe.endswith("h"):
-            start = datetime.fromtimestamp(end.timestamp() - (lookback_bars * int(timeframe[:-1]) * 3600), UTC)
-        else:
-            start = datetime.fromtimestamp(end.timestamp() - (lookback_bars * 86400), UTC)
-        response = await context.market_data_client.fetch_historical(
+        interval_seconds = _interval_seconds(timeframe)
+        start = datetime.fromtimestamp(end.timestamp() - (lookback_bars * interval_seconds), UTC)
+
+        # Small windows go through the market-data API; larger windows read local Parquet first.
+        if lookback_bars < prefer_local_threshold:
+            api_result = await self._load_bars_from_api(
+                symbol=symbol,
+                timeframe=timeframe,
+                start=start,
+                end=end,
+            )
+            if len(api_result) >= required_lookback:
+                return {
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "bars": api_result[-lookback_bars:],
+                    "source": "market_data_service",
+                    "requestedBars": configured_lookback,
+                    "effectiveBars": lookback_bars,
+                    "minimumRequiredBars": required_lookback,
+                }
+
+        local_result = await self._load_bars_from_local_cache(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+        if len(local_result) >= required_lookback:
+            return {
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "bars": local_result[-lookback_bars:],
+                "source": "local_parquet",
+                "requestedBars": configured_lookback,
+                "effectiveBars": lookback_bars,
+                "minimumRequiredBars": required_lookback,
+            }
+
+        if context.market_data_client is None:
+            raise RuntimeError("Market data client is not configured and local parquet data was insufficient.")
+        api_result = await self._load_bars_from_api(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+        if len(api_result) < required_lookback:
+            raise RuntimeError(
+                f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
+            )
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "bars": api_result[-lookback_bars:],
+            "source": "market_data_service",
+            "requestedBars": configured_lookback,
+            "effectiveBars": lookback_bars,
+            "minimumRequiredBars": required_lookback,
+        }
+
+    async def _load_bars_from_api(
+        self,
+        *,
+        symbol: str | None,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        if self._market_data_client is None:
+            return []
+        response = await self._market_data_client.fetch_historical(
             symbol=symbol or "",
             timeframe=timeframe,
             start=start,
             end=end,
         )
-        return {
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "bars": _bars_to_dicts(response.items),
-            "source": "market_data_service",
-        }
+        return _bars_to_dicts(response.items)
+
+    async def _load_bars_from_local_cache(
+        self,
+        *,
+        symbol: str | None,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        if not symbol:
+            return []
+        provider = self._get_local_bar_provider()
+        if provider is None:
+            return []
+        try:
+            rows = await provider.fetch_bars(symbol, timeframe, start=start, end=end)
+        except (DataUnavailableError, ImportError):
+            return []
+        normalized: list[dict[str, Any]] = []
+        for row in rows:
+            timestamp = row.get("timestamp")
+            normalized.append(
+                {
+                    "symbol": row.get("symbol", symbol),
+                    "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else timestamp,
+                    "time": timestamp.isoformat() if isinstance(timestamp, datetime) else timestamp,
+                    "open": row.get("open"),
+                    "high": row.get("high"),
+                    "low": row.get("low"),
+                    "close": row.get("close"),
+                    "volume": row.get("volume"),
+                }
+            )
+        return normalized
+
+    def _get_local_bar_provider(self) -> HistoricalDataProvider | None:
+        if self._local_bar_provider is not None:
+            return self._local_bar_provider
+        base_path = os.environ.get("MARKET_DATA_PERSISTENCE_BASE_PATH", "data/market-data").strip() or "data/market-data"
+        bars_subdir = os.environ.get("MARKET_DATA_PERSISTENCE_BARS_SUBDIR", "").strip()
+        if bars_subdir:
+            base_path = os.path.join(base_path, bars_subdir)
+        try:
+            self._local_bar_provider = HistoricalDataProvider(base_path=base_path)
+        except ImportError:
+            self._local_bar_provider = None
+        return self._local_bar_provider
+
+    def _required_lookback_for_node(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        node_id: str,
+    ) -> int:
+        direct_targets = [edge.to_node_id for edge in workflow.edges if edge.from_node_id == node_id]
+        nodes_by_id = {node.node_id: node for node in workflow.nodes}
+        required = 0
+        for target_id in direct_targets:
+            target = nodes_by_id.get(target_id)
+            if target is None:
+                continue
+            if target.type == "strategy.trend_tracker":
+                config = dict(target.config)
+                auto_len = max(_coerce_int(config.get("autoLen"), default=600), 10)
+                hma_len = max(_coerce_int(config.get("hmaLen"), default=30), 1)
+                slope_lookback = max(_coerce_int(config.get("slopeLookback"), default=4), 1)
+                adx_len = max(_coerce_int(config.get("adxLen"), default=14), 1)
+                adx_smooth = max(_coerce_int(config.get("adxSmooth"), default=14), 1)
+                atr_len_trade = max(_coerce_int(config.get("atrLenTrade"), default=14), 1)
+                required = max(
+                    required,
+                    auto_len + 20,
+                    hma_len + slope_lookback + 20,
+                    adx_len + adx_smooth + 20,
+                    atr_len_trade + 20,
+                )
+        return required
 
     async def _execute_trend_tracker(
         self,
