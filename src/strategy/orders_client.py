@@ -1927,16 +1927,15 @@ class StrategyOrderExecutor:
             )
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is not None:
-            try:
-                telemetry.log_event(
-                    _strategy_identifier(strategy),
-                    message,
-                    level="INFO",
-                    tone="neutral",
-                    details={"order": dict(order)},
-                )
-            except Exception:  # pragma: no cover - defensive logging
-                LOGGER.exception("Failed to record telemetry violation for %s", strategy.name)
+            self._log_telemetry_event(
+                strategy,
+                message,
+                level="INFO",
+                tone="neutral",
+                details={"order": dict(order)},
+                telemetry=telemetry,
+                strategy_id=identifier,
+            )
 
         publisher = getattr(self, "_event_publisher", None)
         if (
@@ -2508,21 +2507,36 @@ class StrategyOrderExecutor:
         telemetry_service = telemetry or getattr(strategy, "runtime_telemetry", None)
         if telemetry_service is None:
             return
-        if strategy_id is None:
-            strategy_id = _strategy_identifier(strategy)
+        candidates = _telemetry_strategy_candidates(strategy, primary=strategy_id)
+        if not candidates:
+            return
         details_payload = dict(details or {})
         if not details_payload:
             details_payload = {}
-        try:
-            telemetry_service.log_event(
-                strategy_id,
+        last_key_error: KeyError | None = None
+        for candidate in candidates:
+            try:
+                telemetry_service.log_event(
+                    candidate,
+                    message,
+                    level=level,
+                    tone=tone,
+                    details=details_payload or None,
+                )
+            except KeyError as exc:
+                last_key_error = exc
+                continue
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to record telemetry event for %s", strategy.name)
+                return
+            else:
+                return
+        if last_key_error is not None:
+            LOGGER.debug(
+                "Telemetry session not found for identifiers %s while recording event %s",
+                candidates,
                 message,
-                level=level,
-                tone=tone,
-                details=details_payload or None,
             )
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to record telemetry event for %s", strategy.name)
 
     def _telemetry_event_id_from_submission(
         self,
@@ -3347,6 +3361,32 @@ def _strategy_identifier(strategy: BaseStrategy) -> StrategyIdentifier:
     if slug is not None:
         return slug
     return strategy.name
+
+
+def _telemetry_strategy_candidates(
+    strategy: BaseStrategy,
+    *,
+    primary: StrategyIdentifier | None = None,
+) -> tuple[StrategyIdentifier, ...]:
+    candidates: list[StrategyIdentifier] = []
+
+    def _add(value: Any) -> None:
+        normalized = normalize_strategy_identifier(value)
+        if normalized is None:
+            return
+        if normalized not in candidates:
+            candidates.append(normalized)
+
+    _add(primary)
+    _add(getattr(strategy, "identifier", None))
+    _add(strategy.name)
+    symbol = getattr(strategy, "symbol", None)
+    interval = getattr(strategy, "interval", None)
+    symbol_text = symbol.strip().upper() if isinstance(symbol, str) else None
+    interval_text = interval.strip() if isinstance(interval, str) else None
+    if symbol_text and interval_text:
+        _add(f"{strategy.name}:{symbol_text}:{interval_text}")
+    return tuple(candidates)
 
 
 def _normalise_key(value: Any) -> str | None:
