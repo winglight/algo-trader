@@ -244,6 +244,7 @@ data/artifacts/
 data/training_summaries/
 data/backtest*
 data/news/
+data/strategy_studio/
 docker/tmp/
 *.tmp
 .trae
