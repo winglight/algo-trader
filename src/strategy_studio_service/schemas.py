@@ -87,6 +87,7 @@ class StrategyStudioWorkflowNodeRun(BaseModel):
     status: Literal["completed", "failed", "skipped"] = "completed"
     inputs: dict[str, Any] = Field(default_factory=dict)
     output: Any = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
     duration_ms: float | None = Field(default=None, alias="durationMs")
     started_at: str | None = Field(default=None, alias="startedAt")
@@ -98,7 +99,7 @@ class StrategyStudioWorkflowRunState(BaseModel):
 
     run_id: str = Field(alias="runId")
     workflow_id: str = Field(alias="workflowId")
-    status: Literal["completed", "failed", "validated"] = "validated"
+    status: Literal["queued", "running", "completed", "failed", "validated"] = "validated"
     started_at: str = Field(alias="startedAt")
     finished_at: str | None = Field(default=None, alias="finishedAt")
     output_node_id: str | None = Field(default=None, alias="outputNodeId")
@@ -109,6 +110,40 @@ class StrategyStudioWorkflowRunState(BaseModel):
         alias="validationIssues",
     )
     error: str | None = None
+
+
+class StrategyStudioWorkflowNodeRunListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    run_id: str = Field(alias="runId")
+    items: list[StrategyStudioWorkflowNodeRun]
+
+
+class StrategyStudioArtifactPreviewResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    artifact_id: str = Field(alias="artifactId")
+    type: str
+    preview: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioArtifactPageResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    artifact_id: str = Field(alias="artifactId")
+    type: str
+    page: int = 1
+    page_size: int = Field(default=20, alias="pageSize")
+    total: int = 0
+    columns: list[str] = Field(default_factory=list)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class StrategyStudioArtifactChartResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    artifact_id: str = Field(alias="artifactId")
+    chart: dict[str, Any] = Field(default_factory=dict)
 
 
 class StrategyStudioWorkflowSummary(BaseModel):
@@ -145,6 +180,65 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class StrategyStudioWorkflowTemplate(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    template_id: str = Field(alias="templateId")
+    name: str
+    category: str = "general"
+    description: str | None = None
+    workflow_json: StrategyStudioWorkflowDefinition = Field(alias="workflowJson")
+    parameter_schema: dict[str, Any] = Field(default_factory=dict, alias="parameterSchema")
+    preview_image: str | None = Field(default=None, alias="previewImage")
+    author: str | None = None
+    version: str = "1.0.0"
+    install_count: int = Field(default=0, alias="installCount")
+    tags: list[str] = Field(default_factory=list)
+
+
+class StrategyStudioWorkflowTemplateSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    template_id: str = Field(alias="templateId")
+    name: str
+    category: str = "general"
+    description: str | None = None
+    preview_image: str | None = Field(default=None, alias="previewImage")
+    author: str | None = None
+    version: str = "1.0.0"
+    install_count: int = Field(default=0, alias="installCount")
+    tags: list[str] = Field(default_factory=list)
+
+
+class StrategyStudioWorkflowTemplateListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioWorkflowTemplateSummary] = Field(default_factory=list)
+
+
+class StrategyStudioWorkflowTemplateDetailResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    template: StrategyStudioWorkflowTemplate
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioWorkflowTemplateInstallRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowTemplateInstallResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    template_id: str = Field(alias="templateId")
+    workflow: StrategyStudioWorkflowDefinition
+    source_workspace_id: str = Field(alias="sourceWorkspaceId")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
 class StrategyStudioWorkflowCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -170,6 +264,7 @@ class StrategyStudioNodeDefinition(BaseModel):
     description: str
     input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
     config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
+    ui_schema: dict[str, Any] = Field(default_factory=dict, alias="uiSchema")
     output_schema: dict[str, Any] = Field(default_factory=dict, alias="outputSchema")
 
 
@@ -360,6 +455,7 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                         "symbol": "MNQ",
                         "timeframe": "5m",
                         "lookbackBars": 720,
+                        "cachePolicy": {"enabled": True, "scope": "session"},
                     },
                 ),
                 StrategyStudioWorkflowNode(
@@ -408,6 +504,7 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                         "tp2Pct": 33,
                         "tp3Pct": 34,
                         "enterNextBarAfterClose": True,
+                        "cachePolicy": {"enabled": True, "scope": "session"},
                     },
                 ),
                 StrategyStudioWorkflowNode(
@@ -577,12 +674,33 @@ class StrategyStudioWorkflowRunRequest(BaseModel):
     workspace: StrategyStudioWorkspace | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
     variables: dict[str, Any] = Field(default_factory=dict)
+    async_mode: bool = Field(default=False, alias="asyncMode")
 
 
 class StrategyStudioWorkflowRunResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     run: StrategyStudioWorkflowRunState
+
+
+class StrategyStudioNodeDebugRunRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    config: dict[str, Any] = Field(default_factory=dict)
+    resolved_inputs: dict[str, Any] = Field(default_factory=dict, alias="resolvedInputs")
+    runtime_mode: Literal["research", "backtest", "paper", "live", "replay"] = Field(
+        default="research",
+        alias="runtimeMode",
+    )
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    variables: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategyStudioWorkflowBindingResolutionResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class StrategyStudioStrategyDraftResponse(BaseModel):

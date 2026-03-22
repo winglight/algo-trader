@@ -5,14 +5,34 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import hashlib
+import json
 import os
 from math import sqrt
 from statistics import pstdev
 from typing import Any, Awaitable, Callable, Mapping, Sequence
+from uuid import uuid4
 
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 
+from .builtin_nodes import (
+    AnalysisMarketRegimeNode,
+    AnalysisNewsSentimentNode,
+    ContentNewsFetchNode,
+    DecisionSignalRuleEngineNode,
+    DecisionEESignalEngineNode,
+    ExecutionTradeSignalBatchNode,
+    FeatureIndicatorPackNode,
+    RiskSignalGuardrailsNode,
+    SelectorSymbolRankerNode,
+    SourceAccountPositionsNode,
+    SourceMarketBarsNode,
+    SourceMarketQuoteNode,
+    SourceOptionChainNode,
+    SourceRealtimeSubscriptionNode,
+)
+from .node_framework import NodeContext as RuntimeNodeContext
 from .schemas import (
     StrategyStudioNodeDefinition,
     StrategyStudioWorkflowDefinition,
@@ -289,6 +309,9 @@ class WorkflowExecutionContext:
     inputs: Mapping[str, Any]
     variables: Mapping[str, Any]
     market_data_client: MarketDataServiceClient | None = None
+    workflow_resolver: Callable[[str], Awaitable[StrategyStudioWorkflowDefinition]] | None = None
+    run_recorder: Callable[[StrategyStudioWorkflowRunState], Awaitable[None]] | None = None
+    event_emitter: Callable[[dict[str, Any]], None] | None = None
 
 
 WorkflowExecutor = Callable[[StrategyStudioWorkflowNode, dict[str, Any], WorkflowExecutionContext], Awaitable[Any]]
@@ -299,8 +322,15 @@ class StrategyStudioWorkflowEngine:
         self,
         *,
         market_data_client: MarketDataServiceClient | None = None,
+        workflow_resolver: Callable[[str], Awaitable[StrategyStudioWorkflowDefinition]] | None = None,
+        run_recorder: Callable[[StrategyStudioWorkflowRunState], Awaitable[None]] | None = None,
+        event_emitter: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._market_data_client = market_data_client
+        self._workflow_resolver = workflow_resolver
+        self._run_recorder = run_recorder
+        self._event_emitter = event_emitter
+        self._node_cache: dict[str, dict[str, Any]] = {}
         self._definitions: dict[str, StrategyStudioNodeDefinition] = {
             "input.market_bars": StrategyStudioNodeDefinition(
                 nodeType="input.market_bars",
@@ -309,7 +339,155 @@ class StrategyStudioWorkflowEngine:
                 description="读取内联 bars 或通过 market_data_service 拉取历史 K 线。",
                 inputKeys=[],
                 configSchema={"required": ["symbol", "timeframe"]},
+                uiSchema={"fields": [
+                    {"name": "symbol", "component": "text"},
+                    {"name": "timeframe", "component": "select", "options": ["1m", "5m", "1h", "1d"]},
+                    {"name": "lookbackBars", "component": "number"},
+                ]},
                 outputSchema={"type": "object", "required": ["symbol", "timeframe", "bars"]},
+            ),
+            "source.market_bars": StrategyStudioNodeDefinition(
+                nodeType="source.market_bars",
+                title="Market Bars",
+                category="source",
+                description="读取内联 bars 或通过 market_data_service / Parquet 拉取历史 K 线。",
+                inputKeys=[],
+                configSchema={"required": ["symbol", "timeframe"]},
+                uiSchema={"fields": [
+                    {"name": "symbol", "component": "text"},
+                    {"name": "timeframe", "component": "select", "options": ["1m", "5m", "1h", "1d"]},
+                    {"name": "lookbackBars", "component": "number"},
+                ]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "source.market_quote": StrategyStudioNodeDefinition(
+                nodeType="source.market_quote",
+                title="Market Quote",
+                category="source",
+                description="读取行情快照并输出 market_snapshot。",
+                inputKeys=[],
+                configSchema={"required": ["symbol"]},
+                uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "source.option_chain": StrategyStudioNodeDefinition(
+                nodeType="source.option_chain",
+                title="Option Chain",
+                category="source",
+                description="读取期权链快照并输出 market_snapshot。",
+                inputKeys=[],
+                configSchema={"required": ["symbol"]},
+                uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "source.realtime_subscription": StrategyStudioNodeDefinition(
+                nodeType="source.realtime_subscription",
+                title="Realtime Subscription",
+                category="source",
+                description="输出 research/paper 模式下的实时快照结果。",
+                inputKeys=[],
+                configSchema={"required": ["symbol"]},
+                uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "content.news_fetch": StrategyStudioNodeDefinition(
+                nodeType="content.news_fetch",
+                title="News Fetch",
+                category="content",
+                description="读取新闻并输出 content_bundle。",
+                inputKeys=[],
+                configSchema={"required": []},
+                uiSchema={"fields": [{"name": "symbol", "component": "text"}]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "analysis.news_sentiment": StrategyStudioNodeDefinition(
+                nodeType="analysis.news_sentiment",
+                title="News Sentiment",
+                category="analysis",
+                description="对新闻 bundle 做情绪分析，输出 analysis_result。",
+                inputKeys=["content"],
+                configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "analysis.market_regime": StrategyStudioNodeDefinition(
+                nodeType="analysis.market_regime",
+                title="Market Regime",
+                category="analysis",
+                description="结合 bars 和新闻上下文判断市场状态。",
+                inputKeys=["bars", "content"],
+                configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "selector.symbol_ranker": StrategyStudioNodeDefinition(
+                nodeType="selector.symbol_ranker",
+                title="Symbol Ranker",
+                category="selector",
+                description="根据 feature_set 和 analysis_result 输出 selection_result。",
+                inputKeys=["features", "analysis"],
+                configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "feature.indicator_pack": StrategyStudioNodeDefinition(
+                nodeType="feature.indicator_pack",
+                title="Indicator Pack",
+                category="feature",
+                description="计算 HMA / RSI / ATR / ADX 等技术特征，输出 feature_set。",
+                inputKeys=["bars"],
+                configSchema={"required": []},
+                uiSchema={"fields": [
+                    {"name": "hmaLen", "component": "number"},
+                    {"name": "rsiLen", "component": "number"},
+                    {"name": "adxLen", "component": "number"},
+                    {"name": "adxSmooth", "component": "number"},
+                ]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "decision.signal_rule_engine": StrategyStudioNodeDefinition(
+                nodeType="decision.signal_rule_engine",
+                title="Signal Rule Engine",
+                category="decision",
+                description="根据 feature_set 输出基础 decision_result。",
+                inputKeys=["features"],
+                configSchema={"required": []},
+                uiSchema={"fields": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "decision.ee_signal_engine": StrategyStudioNodeDefinition(
+                nodeType="decision.ee_signal_engine",
+                title="EE Signal Engine",
+                category="decision",
+                description="结合 feature_set 与 analysis_result 输出增强 decision_result。",
+                inputKeys=["features", "analysis"],
+                configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "risk.signal_guardrails": StrategyStudioNodeDefinition(
+                nodeType="risk.signal_guardrails",
+                title="Signal Guardrails",
+                category="risk",
+                description="根据账户与市场快照过滤 decision_result。",
+                inputKeys=["decision", "market", "account"],
+                configSchema={"required": []},
+                uiSchema={"fields": [{"name": "maxPositions", "component": "number"}]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "execution.trade_signal_batch": StrategyStudioNodeDefinition(
+                nodeType="execution.trade_signal_batch",
+                title="Trade Signal Batch",
+                category="execution",
+                description="将 decision_result 标准化为 trade_signal_batch。",
+                inputKeys=["decision"],
+                configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "source.account_positions": StrategyStudioNodeDefinition(
+                nodeType="source.account_positions",
+                title="Account Positions",
+                category="source",
+                description="读取账户/仓位快照并输出 market_snapshot。",
+                inputKeys=[],
+                configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
             ),
             "strategy.trend_tracker": StrategyStudioNodeDefinition(
                 nodeType="strategy.trend_tracker",
@@ -318,6 +496,12 @@ class StrategyStudioWorkflowEngine:
                 description="执行 TrendTracker Pine Script 对应的趋势跟踪策略逻辑。",
                 inputKeys=["bars"],
                 configSchema={"required": ["hmaLen", "rsiLen", "autoLen"]},
+                uiSchema={"fields": [
+                    {"name": "hmaLen", "component": "number"},
+                    {"name": "rsiLen", "component": "number"},
+                    {"name": "autoLen", "component": "number"},
+                    {"name": "useAdxFilter", "component": "boolean"},
+                ]},
                 outputSchema={"type": "object", "required": ["signals", "summary"]},
             ),
             "signal.trade_plan": StrategyStudioNodeDefinition(
@@ -329,16 +513,138 @@ class StrategyStudioWorkflowEngine:
                 configSchema={"required": []},
                 outputSchema={"type": "object", "required": ["status", "latestSignal"]},
             ),
+            "workflow.subflow": StrategyStudioNodeDefinition(
+                nodeType="workflow.subflow",
+                title="Workflow Subflow",
+                category="workflow",
+                description="执行一个已存在的子工作流，并将其输出映射回当前 DAG。",
+                inputKeys=[],
+                configSchema={"required": ["workflowId"]},
+                outputSchema={"type": "object", "required": ["subflowRunId", "result"]},
+            ),
         }
         self._executors: dict[str, WorkflowExecutor] = {
             "input.market_bars": self._execute_market_bars,
+            "source.market_bars": self._execute_source_market_bars,
+            "source.market_quote": self._execute_market_quote,
+            "source.option_chain": self._execute_option_chain,
+            "source.realtime_subscription": self._execute_realtime_subscription,
+            "content.news_fetch": self._execute_news_fetch,
+            "analysis.news_sentiment": self._execute_news_sentiment,
+            "analysis.market_regime": self._execute_market_regime,
+            "selector.symbol_ranker": self._execute_symbol_ranker,
+            "feature.indicator_pack": self._execute_indicator_pack,
+            "decision.signal_rule_engine": self._execute_signal_rule_engine,
+            "decision.ee_signal_engine": self._execute_ee_signal_engine,
+            "risk.signal_guardrails": self._execute_signal_guardrails,
+            "execution.trade_signal_batch": self._execute_trade_signal_batch,
+            "source.account_positions": self._execute_account_positions,
             "strategy.trend_tracker": self._execute_trend_tracker,
             "signal.trade_plan": self._execute_trade_plan,
+            "workflow.subflow": self._execute_subflow,
         }
+        self._framework_nodes: dict[str, FunctionNode] = {}
+        self._register_framework_nodes()
         self._local_bar_provider: HistoricalDataProvider | None = None
 
     def list_node_definitions(self) -> list[StrategyStudioNodeDefinition]:
-        return list(self._definitions.values())
+        return [self._definitions[item] for item in sorted(self._definitions.keys())]
+
+    def get_node_definition(self, node_type: str) -> StrategyStudioNodeDefinition:
+        return self._definitions[node_type]
+
+    def _register_framework_nodes(self) -> None:
+        self._framework_nodes["source.market_bars"] = SourceMarketBarsNode(
+            lambda node_ctx, inputs: self._run_framework_node("source.market_bars", node_ctx, inputs)
+        )
+        self._framework_nodes["source.market_quote"] = SourceMarketQuoteNode(
+            lambda node_ctx, inputs: self._run_framework_node("source.market_quote", node_ctx, inputs)
+        )
+        self._framework_nodes["source.option_chain"] = SourceOptionChainNode(
+            lambda node_ctx, inputs: self._run_framework_node("source.option_chain", node_ctx, inputs)
+        )
+        self._framework_nodes["source.realtime_subscription"] = SourceRealtimeSubscriptionNode(
+            lambda node_ctx, inputs: self._run_framework_node("source.realtime_subscription", node_ctx, inputs)
+        )
+        self._framework_nodes["content.news_fetch"] = ContentNewsFetchNode(
+            lambda node_ctx, inputs: self._run_framework_node("content.news_fetch", node_ctx, inputs)
+        )
+        self._framework_nodes["analysis.news_sentiment"] = AnalysisNewsSentimentNode(
+            lambda node_ctx, inputs: self._run_framework_node("analysis.news_sentiment", node_ctx, inputs)
+        )
+        self._framework_nodes["analysis.market_regime"] = AnalysisMarketRegimeNode(
+            lambda node_ctx, inputs: self._run_framework_node("analysis.market_regime", node_ctx, inputs)
+        )
+        self._framework_nodes["selector.symbol_ranker"] = SelectorSymbolRankerNode(
+            lambda node_ctx, inputs: self._run_framework_node("selector.symbol_ranker", node_ctx, inputs)
+        )
+        self._framework_nodes["feature.indicator_pack"] = FeatureIndicatorPackNode(
+            lambda node_ctx, inputs: self._run_framework_node("feature.indicator_pack", node_ctx, inputs)
+        )
+        self._framework_nodes["decision.signal_rule_engine"] = DecisionSignalRuleEngineNode(
+            lambda node_ctx, inputs: self._run_framework_node("decision.signal_rule_engine", node_ctx, inputs)
+        )
+        self._framework_nodes["decision.ee_signal_engine"] = DecisionEESignalEngineNode(
+            lambda node_ctx, inputs: self._run_framework_node("decision.ee_signal_engine", node_ctx, inputs)
+        )
+        self._framework_nodes["risk.signal_guardrails"] = RiskSignalGuardrailsNode(
+            lambda node_ctx, inputs: self._run_framework_node("risk.signal_guardrails", node_ctx, inputs)
+        )
+        self._framework_nodes["execution.trade_signal_batch"] = ExecutionTradeSignalBatchNode(
+            lambda node_ctx, inputs: self._run_framework_node("execution.trade_signal_batch", node_ctx, inputs)
+        )
+        self._framework_nodes["source.account_positions"] = SourceAccountPositionsNode(
+            lambda node_ctx, inputs: self._run_framework_node("source.account_positions", node_ctx, inputs)
+        )
+
+    async def _run_framework_node(
+        self,
+        node_type: str,
+        node_ctx: RuntimeNodeContext,
+        inputs: dict[str, Any],
+    ) -> dict[str, Any]:
+        workflow_ctx = WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(
+                workflowId=node_ctx.workflow_id,
+                name=node_ctx.workflow_id,
+                executionProfile={"mode": node_ctx.mode},
+            ),
+            inputs=node_ctx.runtime_inputs,
+            variables=node_ctx.variables,
+            market_data_client=self._market_data_client,
+            workflow_resolver=self._workflow_resolver,
+            run_recorder=self._run_recorder,
+            event_emitter=self._event_emitter,
+        )
+        legacy_node = StrategyStudioWorkflowNode(
+            nodeId=node_ctx.node_id,
+            type=node_type,
+            title=node_type,
+            config=node_ctx.config,
+        )
+        return await self._executors[node_type](legacy_node, inputs, workflow_ctx)
+
+    def _build_node_context(
+        self,
+        *,
+        run_id: str,
+        node: StrategyStudioWorkflowNode,
+        workflow: StrategyStudioWorkflowDefinition,
+        resolved_inputs: dict[str, Any],
+        workflow_inputs: Mapping[str, Any],
+        variables: Mapping[str, Any],
+    ) -> RuntimeNodeContext:
+        return RuntimeNodeContext(
+            workflow_id=workflow.workflow_id,
+            workflow_version="1",
+            run_id=run_id,
+            node_id=node.node_id,
+            node_type=node.type,
+            mode=workflow.execution_profile.mode,
+            config=dict(node.config),
+            runtime_inputs=dict(workflow_inputs),
+            variables=dict(variables),
+        )
 
     def validate(self, workflow: StrategyStudioWorkflowDefinition) -> list[StrategyStudioWorkflowValidationIssue]:
         issues: list[StrategyStudioWorkflowValidationIssue] = []
@@ -462,14 +768,93 @@ class StrategyStudioWorkflowEngine:
                     )
         return issues
 
+    async def debug_node(
+        self,
+        *,
+        node_type: str,
+        config: Mapping[str, Any] | None = None,
+        resolved_inputs: Mapping[str, Any] | None = None,
+        runtime_mode: str = "research",
+        workflow_id: str | None = None,
+        variables: Mapping[str, Any] | None = None,
+    ) -> StrategyStudioWorkflowNodeRun:
+        definition = self.get_node_definition(node_type)
+        node = StrategyStudioWorkflowNode(
+            nodeId="debug-node",
+            type=node_type,
+            title=definition.title,
+            description=definition.description,
+            config=dict(config or {}),
+        )
+        workflow = StrategyStudioWorkflowDefinition(
+            workflowId=workflow_id or "debug-workflow",
+            name="Debug Workflow",
+            executionProfile={"mode": runtime_mode},
+            nodes=[node],
+            edges=[],
+            outputNodeId=node.node_id,
+        )
+        started_at = datetime.now(UTC)
+        context = WorkflowExecutionContext(
+            workflow=workflow,
+            inputs=dict(resolved_inputs or {}),
+            variables=dict(variables or {}),
+            market_data_client=self._market_data_client,
+            workflow_resolver=self._workflow_resolver,
+            run_recorder=self._run_recorder,
+            event_emitter=self._event_emitter,
+        )
+        try:
+            if node_type in self._framework_nodes:
+                output = await self._framework_nodes[node_type].run(
+                    self._build_node_context(
+                        run_id="debug-run",
+                        node=node,
+                        workflow=workflow,
+                        resolved_inputs=dict(resolved_inputs or {}),
+                        workflow_inputs=dict(resolved_inputs or {}),
+                        variables=dict(variables or {}),
+                    ),
+                    dict(resolved_inputs or {}),
+                )
+            else:
+                output = await self._executors[node_type](node, dict(resolved_inputs or {}), context)
+            finished_at = datetime.now(UTC)
+            return StrategyStudioWorkflowNodeRun(
+                nodeId=node.node_id,
+                nodeType=node.type,
+                status="completed",
+                inputs=dict(resolved_inputs or {}),
+                output=output,
+                metrics={"debugRun": True, "explain": self._build_explain_summary(output)},
+                startedAt=started_at.isoformat(),
+                finishedAt=finished_at.isoformat(),
+                durationMs=(finished_at - started_at).total_seconds() * 1000.0,
+            )
+        except Exception as exc:
+            finished_at = datetime.now(UTC)
+            return StrategyStudioWorkflowNodeRun(
+                nodeId=node.node_id,
+                nodeType=node.type,
+                status="failed",
+                inputs=dict(resolved_inputs or {}),
+                output=None,
+                metrics={"debugRun": True},
+                error=str(exc),
+                startedAt=started_at.isoformat(),
+                finishedAt=finished_at.isoformat(),
+                durationMs=(finished_at - started_at).total_seconds() * 1000.0,
+            )
+
     async def run(
         self,
         workflow: StrategyStudioWorkflowDefinition,
         *,
         inputs: Mapping[str, Any] | None = None,
         variables: Mapping[str, Any] | None = None,
+        run_id: str | None = None,
     ) -> StrategyStudioWorkflowRunState:
-        run_id = f"workflow-run-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
+        run_id = run_id or f"workflow-run-{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}-{uuid4().hex[:6]}"
         started_at = datetime.now(UTC).isoformat()
         issues = self.validate(workflow)
         hard_errors = [item for item in issues if item.severity == "error"]
@@ -487,11 +872,18 @@ class StrategyStudioWorkflowEngine:
                 error="Workflow validation failed.",
             )
 
+        runtime_variables = dict(variables or {})
+        workflow_stack = runtime_variables.get("__workflow_stack__")
+        normalized_stack = list(workflow_stack) if isinstance(workflow_stack, Sequence) and not isinstance(workflow_stack, (str, bytes)) else []
+        runtime_variables["__workflow_stack__"] = [*normalized_stack, workflow.workflow_id]
         context = WorkflowExecutionContext(
             workflow=workflow,
             inputs=dict(inputs or {}),
-            variables=dict(variables or {}),
+            variables=runtime_variables,
             market_data_client=self._market_data_client,
+            workflow_resolver=self._workflow_resolver,
+            run_recorder=self._run_recorder,
+            event_emitter=self._event_emitter,
         )
         outputs: dict[str, Any] = {}
         node_runs: list[StrategyStudioWorkflowNodeRun] = []
@@ -503,9 +895,15 @@ class StrategyStudioWorkflowEngine:
         nodes_by_id = {node.node_id: node for node in workflow.nodes}
         workflow_error: str | None = None
         status = "completed"
+        self._emit_event(context, {"runId": run_id, "workflowId": workflow.workflow_id, "kind": "run_started", "status": "running"})
         for node_id in order:
             node = nodes_by_id[node_id]
             if not node.enabled:
+                skipped_time = datetime.now(UTC).isoformat()
+                self._emit_event(
+                    context,
+                    {"runId": run_id, "workflowId": workflow.workflow_id, "nodeId": node.node_id, "nodeType": node.type, "kind": "node_skipped", "status": "skipped", "timestamp": skipped_time},
+                )
                 node_runs.append(
                     StrategyStudioWorkflowNodeRun(
                         nodeId=node.node_id,
@@ -513,8 +911,9 @@ class StrategyStudioWorkflowEngine:
                         status="skipped",
                         inputs={},
                         output=None,
-                        startedAt=datetime.now(UTC).isoformat(),
-                        finishedAt=datetime.now(UTC).isoformat(),
+                        metrics={"streamEvents": 1, "cacheHit": False},
+                        startedAt=skipped_time,
+                        finishedAt=skipped_time,
                     )
                 )
                 continue
@@ -523,9 +922,55 @@ class StrategyStudioWorkflowEngine:
             for edge in edges_by_target.get(node.node_id, []):
                 resolved_inputs[edge.to_input_key] = _json_path_get(outputs.get(edge.from_node_id), edge.from_path)
             node_started_at = datetime.now(UTC)
+            cache_key = self._build_cache_key(node, resolved_inputs)
+            cache_enabled = self._is_cache_enabled(node)
+            stream_events = 1
+            self._emit_event(
+                context,
+                {"runId": run_id, "workflowId": workflow.workflow_id, "nodeId": node.node_id, "nodeType": node.type, "kind": "node_started", "status": "running", "timestamp": node_started_at.isoformat()},
+            )
             try:
-                output = await executor(node, resolved_inputs, context)
+                cached = self._node_cache.get(cache_key) if cache_enabled and cache_key else None
+                cache_hit = cached is not None
+                if cache_hit:
+                    output = cached["output"]
+                    stream_events += 1
+                    self._emit_event(
+                        context,
+                        {"runId": run_id, "workflowId": workflow.workflow_id, "nodeId": node.node_id, "nodeType": node.type, "kind": "node_cache_hit", "status": "running", "timestamp": datetime.now(UTC).isoformat()},
+                    )
+                else:
+                    if node.type in self._framework_nodes:
+                        output = await self._framework_nodes[node.type].run(
+                            self._build_node_context(
+                                run_id=run_id,
+                                node=node,
+                                workflow=workflow,
+                                resolved_inputs=resolved_inputs,
+                                workflow_inputs=context.inputs,
+                                variables=context.variables,
+                            ),
+                            resolved_inputs,
+                        )
+                    else:
+                        output = await executor(node, resolved_inputs, context)
+                    if cache_enabled and cache_key:
+                        self._node_cache[cache_key] = {"output": output, "cachedAt": datetime.now(UTC).isoformat()}
                 outputs[node.node_id] = output
+                finished_at = datetime.now(UTC)
+                duration_ms = (finished_at - node_started_at).total_seconds() * 1000.0
+                stream_events += 1
+                metrics = {
+                    "cacheEnabled": cache_enabled,
+                    "cacheHit": cache_hit,
+                    "streamEvents": stream_events,
+                    "inputKeys": sorted(resolved_inputs.keys()),
+                    "explain": self._build_explain_summary(output),
+                }
+                self._emit_event(
+                    context,
+                    {"runId": run_id, "workflowId": workflow.workflow_id, "nodeId": node.node_id, "nodeType": node.type, "kind": "node_completed", "status": "completed", "timestamp": finished_at.isoformat(), "metrics": metrics},
+                )
                 node_runs.append(
                     StrategyStudioWorkflowNodeRun(
                         nodeId=node.node_id,
@@ -533,14 +978,22 @@ class StrategyStudioWorkflowEngine:
                         status="completed",
                         inputs=resolved_inputs,
                         output=output,
+                        metrics=metrics,
                         startedAt=node_started_at.isoformat(),
-                        finishedAt=datetime.now(UTC).isoformat(),
-                        durationMs=(datetime.now(UTC) - node_started_at).total_seconds() * 1000.0,
+                        finishedAt=finished_at.isoformat(),
+                        durationMs=duration_ms,
                     )
                 )
             except Exception as exc:
                 workflow_error = str(exc)
                 status = "failed"
+                finished_at = datetime.now(UTC)
+                duration_ms = (finished_at - node_started_at).total_seconds() * 1000.0
+                stream_events += 1
+                self._emit_event(
+                    context,
+                    {"runId": run_id, "workflowId": workflow.workflow_id, "nodeId": node.node_id, "nodeType": node.type, "kind": "node_failed", "status": "failed", "timestamp": finished_at.isoformat(), "error": workflow_error},
+                )
                 node_runs.append(
                     StrategyStudioWorkflowNodeRun(
                         nodeId=node.node_id,
@@ -548,15 +1001,27 @@ class StrategyStudioWorkflowEngine:
                         status="failed",
                         inputs=resolved_inputs,
                         output=None,
+                        metrics={"cacheEnabled": cache_enabled, "cacheHit": False, "streamEvents": stream_events},
                         error=workflow_error,
                         startedAt=node_started_at.isoformat(),
-                        finishedAt=datetime.now(UTC).isoformat(),
-                        durationMs=(datetime.now(UTC) - node_started_at).total_seconds() * 1000.0,
+                        finishedAt=finished_at.isoformat(),
+                        durationMs=duration_ms,
                     )
                 )
                 break
 
         output_node_id = workflow.output_node_id or (order[-1] if order else None)
+        self._emit_event(
+            context,
+            {
+                "runId": run_id,
+                "workflowId": workflow.workflow_id,
+                "kind": "run_completed" if status == "completed" else "run_failed",
+                "status": status,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "error": workflow_error,
+            },
+        )
         return StrategyStudioWorkflowRunState(
             runId=run_id,
             workflowId=workflow.workflow_id,
@@ -569,6 +1034,43 @@ class StrategyStudioWorkflowEngine:
             validationIssues=issues,
             error=workflow_error,
         )
+
+    def _emit_event(self, context: WorkflowExecutionContext, event: dict[str, Any]) -> None:
+        if context.event_emitter is not None:
+            context.event_emitter(event)
+
+    def _is_cache_enabled(self, node: StrategyStudioWorkflowNode) -> bool:
+        policy = node.config.get("cachePolicy")
+        if isinstance(policy, Mapping):
+            return _coerce_bool(policy.get("enabled"), default=False)
+        return _coerce_bool(node.config.get("useCache"), default=False)
+
+    def _build_cache_key(self, node: StrategyStudioWorkflowNode, inputs: Mapping[str, Any]) -> str | None:
+        if not self._is_cache_enabled(node):
+            return None
+        payload = {
+            "type": node.type,
+            "config": node.config,
+            "inputs": inputs,
+        }
+        digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        return f"{node.type}:{digest}"
+
+    def _build_explain_summary(self, output: Any) -> dict[str, Any]:
+        if isinstance(output, Mapping):
+            signals = output.get("signals")
+            latest_signal = output.get("latestSignal")
+            summary = output.get("summary")
+            return {
+                "shape": "object",
+                "keys": sorted(str(key) for key in output.keys()),
+                "signals": len(signals) if isinstance(signals, Sequence) and not isinstance(signals, (str, bytes)) else 0,
+                "latestSignalAction": latest_signal.get("action") if isinstance(latest_signal, Mapping) else None,
+                "summary": dict(summary) if isinstance(summary, Mapping) else None,
+            }
+        if isinstance(output, Sequence) and not isinstance(output, (str, bytes)):
+            return {"shape": "array", "rows": len(output)}
+        return {"shape": type(output).__name__}
 
     def _topological_order(self, workflow: StrategyStudioWorkflowDefinition) -> list[str] | None:
         indegree: dict[str, int] = {node.node_id: 0 for node in workflow.nodes}
@@ -690,6 +1192,450 @@ class StrategyStudioWorkflowEngine:
             "requestedBars": configured_lookback,
             "effectiveBars": lookback_bars,
             "minimumRequiredBars": required_lookback,
+        }
+
+    async def _execute_source_market_bars(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        payload = await self._execute_market_bars(node, inputs, context)
+        bars = [dict(item) for item in payload.get("bars", []) if isinstance(item, Mapping)]
+        return {
+            "type": "market_bars",
+            "data": {
+                "symbol": payload.get("symbol"),
+                "timeframe": payload.get("timeframe"),
+                "rows": bars,
+            },
+            "meta": {
+                "source": payload.get("source"),
+                "requestedBars": payload.get("requestedBars"),
+                "effectiveBars": payload.get("effectiveBars"),
+            },
+            "trace": {},
+            "artifacts": {},
+            "stats": {"rows": len(bars)},
+            "bars": bars,
+            "symbol": payload.get("symbol"),
+            "timeframe": payload.get("timeframe"),
+            "source": payload.get("source"),
+        }
+
+    async def _execute_market_quote(
+        self,
+        node: StrategyStudioWorkflowNode,
+        _: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        config = dict(node.config)
+        snapshot = context.inputs.get(node.node_id) or context.inputs.get("quote") or config.get("quote") or {}
+        if not isinstance(snapshot, Mapping):
+            snapshot = {}
+        symbol = _normalize_symbol(
+            snapshot.get("symbol")
+            or context.variables.get("symbol")
+            or config.get("symbol")
+            or context.workflow.execution_profile.symbol
+        )
+        last_price = _coerce_float(snapshot.get("last") or snapshot.get("price") or snapshot.get("markPrice")) or 0.0
+        return {
+            "type": "market_snapshot",
+            "data": {
+                "symbol": symbol,
+                "price": last_price,
+                "bid": _coerce_float(snapshot.get("bid")) or last_price,
+                "ask": _coerce_float(snapshot.get("ask")) or last_price,
+                "timestamp": _timestamp_to_iso(snapshot.get("timestamp")) or datetime.now(UTC).isoformat(),
+            },
+            "meta": {"snapshotType": "quote"},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"fields": 4},
+        }
+
+    async def _execute_option_chain(
+        self,
+        node: StrategyStudioWorkflowNode,
+        _: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        config = dict(node.config)
+        snapshot = context.inputs.get(node.node_id) or context.inputs.get("optionChain") or config.get("optionChain") or {}
+        contracts = snapshot.get("contracts") if isinstance(snapshot, Mapping) else None
+        rows = [dict(item) for item in contracts if isinstance(item, Mapping)] if isinstance(contracts, Sequence) and not isinstance(contracts, (str, bytes)) else []
+        return {
+            "type": "market_snapshot",
+            "data": {
+                "symbol": _normalize_symbol(
+                    (snapshot.get("symbol") if isinstance(snapshot, Mapping) else None)
+                    or context.variables.get("symbol")
+                    or config.get("symbol")
+                    or context.workflow.execution_profile.symbol
+                ),
+                "contracts": rows,
+            },
+            "meta": {"snapshotType": "option_chain"},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"contracts": len(rows)},
+        }
+
+    async def _execute_realtime_subscription(
+        self,
+        node: StrategyStudioWorkflowNode,
+        _: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        config = dict(node.config)
+        snapshot = context.inputs.get(node.node_id) or context.inputs.get("realtime") or config.get("snapshot") or {}
+        if not isinstance(snapshot, Mapping):
+            snapshot = {}
+        symbol = _normalize_symbol(
+            snapshot.get("symbol")
+            or context.variables.get("symbol")
+            or config.get("symbol")
+            or context.workflow.execution_profile.symbol
+        )
+        price = _coerce_float(snapshot.get("price") or snapshot.get("last") or snapshot.get("markPrice")) or 0.0
+        return {
+            "type": "market_snapshot",
+            "data": {
+                "symbol": symbol,
+                "price": price,
+                "timestamp": _timestamp_to_iso(snapshot.get("timestamp")) or datetime.now(UTC).isoformat(),
+                "stream": str(config.get("stream") or "market_realtime"),
+            },
+            "meta": {"snapshotType": "realtime"},
+            "trace": {"runtimeMode": context.workflow.execution_profile.mode},
+            "artifacts": {},
+            "stats": {"streaming": False},
+        }
+
+    async def _execute_news_fetch(
+        self,
+        node: StrategyStudioWorkflowNode,
+        _: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        config = dict(node.config)
+        raw_items = context.inputs.get(node.node_id) or context.inputs.get("news") or config.get("items") or []
+        items = [dict(item) for item in raw_items if isinstance(item, Mapping)] if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)) else []
+        return {
+            "type": "content_bundle",
+            "data": {
+                "items": items,
+                "symbol": _normalize_symbol(context.variables.get("symbol") or config.get("symbol") or context.workflow.execution_profile.symbol),
+            },
+            "meta": {"contentType": "news"},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"items": len(items)},
+        }
+
+    async def _execute_news_sentiment(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        content = inputs.get("content")
+        items = []
+        if isinstance(content, Mapping):
+            raw_items = content.get("data", {}).get("items") if isinstance(content.get("data"), Mapping) else content.get("items")
+            if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
+                items = [dict(item) for item in raw_items if isinstance(item, Mapping)]
+        positive_tokens = {"beat", "bullish", "surge", "growth", "upgrade", "strong"}
+        negative_tokens = {"miss", "bearish", "drop", "downgrade", "weak", "selloff"}
+        score = 0
+        for item in items:
+            text = f"{item.get('title', '')} {item.get('summary', '')}".lower()
+            score += sum(1 for token in positive_tokens if token in text)
+            score -= sum(1 for token in negative_tokens if token in text)
+        sentiment = "positive" if score > 0 else ("negative" if score < 0 else "neutral")
+        return {
+            "type": "analysis_result",
+            "data": {"sentiment": sentiment, "score": score, "items": len(items)},
+            "meta": {"model": "rules"},
+            "trace": {"reasons": [f"news_items={len(items)}", f"score={score}"]},
+            "artifacts": {},
+            "stats": {"items": len(items)},
+        }
+
+    async def _execute_market_regime(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        bars_payload = inputs.get("bars")
+        rows = self._extract_bars_rows(bars_payload)
+        closes = [_coerce_float(item.get("close")) for item in rows]
+        valid_closes = [item for item in closes if item is not None]
+        trend = 0.0
+        if len(valid_closes) >= 20:
+            trend = float(valid_closes[-1]) - float(valid_closes[-20])
+        content = inputs.get("content")
+        sentiment_score = 0
+        if isinstance(content, Mapping):
+            data = content.get("data")
+            if isinstance(data, Mapping):
+                sentiment_score = _coerce_int(data.get("score"), default=0)
+        regime = "bullish" if trend > 0 and sentiment_score >= 0 else ("bearish" if trend < 0 and sentiment_score <= 0 else "neutral")
+        return {
+            "type": "analysis_result",
+            "data": {"regime": regime, "trendDelta": trend, "sentimentScore": sentiment_score},
+            "meta": {"source": "bars+content"},
+            "trace": {"reasons": [f"trend_delta={trend}", f"sentiment_score={sentiment_score}"]},
+            "artifacts": {},
+            "stats": {"bars": len(rows)},
+        }
+
+    async def _execute_indicator_pack(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        bars_payload = inputs.get("bars")
+        rows = self._extract_bars_rows(bars_payload)
+        if not rows:
+            raise RuntimeError("Indicator pack requires market_bars input.")
+        closes = [_coerce_float(bar.get("close")) for bar in rows]
+        highs = [_coerce_float(bar.get("high")) for bar in rows]
+        lows = [_coerce_float(bar.get("low")) for bar in rows]
+        hma_len = max(_coerce_int(node.config.get("hmaLen"), default=30), 1)
+        rsi_len = max(_coerce_int(node.config.get("rsiLen"), default=14), 1)
+        adx_len = max(_coerce_int(node.config.get("adxLen"), default=14), 1)
+        adx_smooth = max(_coerce_int(node.config.get("adxSmooth"), default=14), 1)
+        hma = _hma_series(closes, hma_len)
+        rsi = _rsi_series(closes, rsi_len)
+        atr = _atr_series(highs, lows, closes, 14)
+        plus_di, minus_di, adx = _adx_series(highs, lows, closes, adx_len, adx_smooth)
+        latest_index = len(rows) - 1
+        latest = {
+            "hma": hma[latest_index],
+            "rsi": rsi[latest_index],
+            "atr": atr[latest_index],
+            "plusDi": plus_di[latest_index],
+            "minusDi": minus_di[latest_index],
+            "adx": adx[latest_index],
+            "close": closes[latest_index],
+        }
+        return {
+            "type": "feature_set",
+            "data": {"latest": latest, "rows": len(rows), "symbol": rows[-1].get("symbol")},
+            "meta": {"featureNames": sorted(latest.keys())},
+            "trace": {},
+            "artifacts": {"bars": rows},
+            "stats": {"rows": len(rows)},
+        }
+
+    async def _execute_symbol_ranker(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        features = inputs.get("features")
+        analysis = inputs.get("analysis")
+        latest = {}
+        if isinstance(features, Mapping):
+            data = features.get("data")
+            if isinstance(data, Mapping):
+                latest = dict(data.get("latest") or {})
+        regime_bonus = 0.0
+        if isinstance(analysis, Mapping):
+            data = analysis.get("data")
+            if isinstance(data, Mapping):
+                regime_bonus = 1.0 if data.get("regime") == "bullish" else (-1.0 if data.get("regime") == "bearish" else 0.0)
+        score = (_coerce_float(latest.get("rsi")) or 50.0) + regime_bonus * 10.0 + (_coerce_float(latest.get("adx")) or 0.0)
+        symbol = latest.get("symbol") or node.config.get("symbol") or "UNKNOWN"
+        return {
+            "type": "selection_result",
+            "data": {"candidates": [{"symbol": symbol, "score": score, "reason": "feature+analysis ranker"}]},
+            "meta": {},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"candidates": 1},
+        }
+
+    async def _execute_signal_rule_engine(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        features = inputs.get("features")
+        latest = self._extract_feature_latest(features)
+        action = "HOLD"
+        confidence = 0.4
+        if (_coerce_float(latest.get("close")) or 0.0) >= (_coerce_float(latest.get("hma")) or 0.0) and (_coerce_float(latest.get("rsi")) or 0.0) >= 50.0:
+            action = "BUY"
+            confidence = 0.72
+        elif (_coerce_float(latest.get("close")) or 0.0) < (_coerce_float(latest.get("hma")) or 0.0) and (_coerce_float(latest.get("rsi")) or 50.0) < 50.0:
+            action = "SELL"
+            confidence = 0.68
+        return self._decision_result(action=action, confidence=confidence, latest=latest, reason="signal_rule_engine")
+
+    async def _execute_ee_signal_engine(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        features = inputs.get("features")
+        analysis = inputs.get("analysis")
+        latest = self._extract_feature_latest(features)
+        base = await self._execute_signal_rule_engine(node, {"features": features}, _)
+        decision = dict(base["data"]) if isinstance(base.get("data"), Mapping) else {}
+        if isinstance(analysis, Mapping):
+            analysis_data = analysis.get("data")
+            if isinstance(analysis_data, Mapping):
+                sentiment = str(analysis_data.get("sentiment") or analysis_data.get("regime") or "neutral")
+                if sentiment in {"positive", "bullish"} and decision.get("action") == "BUY":
+                    decision["confidence"] = min(0.95, (_coerce_float(decision.get("confidence")) or 0.7) + 0.1)
+                if sentiment in {"negative", "bearish"} and decision.get("action") == "BUY":
+                    decision["action"] = "HOLD"
+                    decision["reason"] = "ee_signal_engine vetoed buy due to negative analysis"
+        return {
+            "type": "decision_result",
+            "data": decision or self._decision_result(action="HOLD", confidence=0.3, latest=latest, reason="ee_signal_engine")["data"],
+            "meta": {"engine": "ee"},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"signals": 1},
+        }
+
+    async def _execute_signal_guardrails(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        decision = inputs.get("decision")
+        market = inputs.get("market")
+        account = inputs.get("account")
+        if not isinstance(decision, Mapping) or not isinstance(decision.get("data"), Mapping):
+            raise RuntimeError("Signal guardrails requires decision_result input.")
+        data = dict(decision["data"])
+        market_price = None
+        if isinstance(market, Mapping):
+            snapshot = market.get("data")
+            if isinstance(snapshot, Mapping):
+                market_price = _coerce_float(snapshot.get("price"))
+        account_positions = []
+        if isinstance(account, Mapping):
+            snapshot = account.get("data")
+            if isinstance(snapshot, Mapping):
+                raw_positions = snapshot.get("positions")
+                if isinstance(raw_positions, Sequence) and not isinstance(raw_positions, (str, bytes)):
+                    account_positions = [dict(item) for item in raw_positions if isinstance(item, Mapping)]
+        max_positions = max(_coerce_int(node.config.get("maxPositions"), default=5), 1)
+        if len(account_positions) >= max_positions:
+            data["action"] = "HOLD"
+            data["reason"] = "signal_guardrails blocked due to max positions"
+        if market_price is not None:
+            data["marketPrice"] = market_price
+        return {
+            "type": "decision_result",
+            "data": data,
+            "meta": {"guardrailsApplied": True},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"positions": len(account_positions)},
+        }
+
+    async def _execute_trade_signal_batch(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        decision = inputs.get("decision")
+        if not isinstance(decision, Mapping):
+            raise RuntimeError("Trade signal batch requires decision_result input.")
+        data = decision.get("data")
+        if not isinstance(data, Mapping):
+            raise RuntimeError("Trade signal batch requires decision_result.data.")
+        action = str(data.get("action") or "HOLD").upper()
+        timestamp = _timestamp_to_iso(data.get("timestamp")) or datetime.now(UTC).isoformat()
+        signals = [] if action == "HOLD" else [{
+            "symbol": data.get("symbol"),
+            "action": action,
+            "timestamp": timestamp,
+            "entryPrice": data.get("entryPrice") or data.get("price"),
+            "reason": data.get("reason"),
+            "confidence": data.get("confidence"),
+        }]
+        return {
+            "type": "trade_signal_batch",
+            "data": {"signals": signals},
+            "meta": {"count": len(signals)},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"signals": len(signals)},
+            "signals": signals,
+        }
+
+    async def _execute_account_positions(
+        self,
+        node: StrategyStudioWorkflowNode,
+        _: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        config = dict(node.config)
+        raw_positions = context.inputs.get(node.node_id) or context.inputs.get("positions") or config.get("positions") or []
+        positions = [dict(item) for item in raw_positions if isinstance(item, Mapping)] if isinstance(raw_positions, Sequence) and not isinstance(raw_positions, (str, bytes)) else []
+        return {
+            "type": "market_snapshot",
+            "data": {"positions": positions, "accountId": config.get("accountId")},
+            "meta": {"snapshotType": "account_positions"},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"positions": len(positions)},
+        }
+
+    def _extract_bars_rows(self, payload: Any) -> list[dict[str, Any]]:
+        if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes)):
+            return [dict(item) for item in payload if isinstance(item, Mapping)]
+        if isinstance(payload, Mapping):
+            data = payload.get("data")
+            if isinstance(data, Mapping):
+                rows = data.get("rows")
+                if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+                    return [dict(item) for item in rows if isinstance(item, Mapping)]
+            rows = payload.get("bars")
+            if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+                return [dict(item) for item in rows if isinstance(item, Mapping)]
+        return []
+
+    def _extract_feature_latest(self, payload: Any) -> dict[str, Any]:
+        if isinstance(payload, Mapping):
+            data = payload.get("data")
+            if isinstance(data, Mapping):
+                latest = data.get("latest")
+                if isinstance(latest, Mapping):
+                    return dict(latest)
+        return {}
+
+    def _decision_result(self, *, action: str, confidence: float, latest: Mapping[str, Any], reason: str) -> dict[str, Any]:
+        return {
+            "type": "decision_result",
+            "data": {
+                "symbol": latest.get("symbol"),
+                "action": action,
+                "confidence": confidence,
+                "price": latest.get("close"),
+                "entryPrice": latest.get("close"),
+                "timestamp": datetime.now(UTC).isoformat(),
+                "reason": reason,
+            },
+            "meta": {"engine": "rules"},
+            "trace": {},
+            "artifacts": {},
+            "stats": {"signals": 0 if action == "HOLD" else 1},
         }
 
     async def _load_bars_from_api(
@@ -1150,3 +2096,67 @@ class StrategyStudioWorkflowEngine:
             "summary": strategy_payload.get("summary"),
             "signals": strategy_payload.get("signals"),
         }
+
+    async def _execute_subflow(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        workflow_id = str(node.config.get("workflowId") or "").strip()
+        if not workflow_id:
+            raise RuntimeError("Subflow node requires `workflowId` config.")
+        if context.workflow_resolver is None:
+            raise RuntimeError("Workflow resolver is not configured for subflow execution.")
+        workflow_stack = context.variables.get("__workflow_stack__")
+        normalized_stack = list(workflow_stack) if isinstance(workflow_stack, Sequence) and not isinstance(workflow_stack, (str, bytes)) else []
+        if workflow_id in normalized_stack:
+            raise RuntimeError(f"Subflow recursion is not allowed: `{workflow_id}` is already in the execution stack.")
+
+        child_workflow = await context.workflow_resolver(workflow_id)
+        input_mapping = node.config.get("inputMapping")
+        child_inputs = self._map_subflow_inputs(inputs, input_mapping)
+        child_run = await self.run(
+            child_workflow,
+            inputs=child_inputs,
+            variables=dict(context.variables),
+        )
+        if context.run_recorder is not None:
+            await context.run_recorder(child_run)
+        if child_run.status != "completed":
+            raise RuntimeError(
+                f"Subflow `{workflow_id}` failed with status `{child_run.status}`: {child_run.error or 'unknown error'}"
+            )
+        output_path = str(node.config.get("outputPath") or "$").strip() or "$"
+        return {
+            "subflowWorkflowId": workflow_id,
+            "subflowRunId": child_run.run_id,
+            "subflowStatus": child_run.status,
+            "result": _json_path_get(child_run.output, output_path),
+        }
+
+    def _map_subflow_inputs(
+        self,
+        inputs: dict[str, Any],
+        input_mapping: Any,
+    ) -> dict[str, Any]:
+        if not isinstance(input_mapping, Mapping) or not input_mapping:
+            return dict(inputs)
+        mapped: dict[str, Any] = {}
+        source_envelope = dict(inputs)
+        for target_key, source_spec in input_mapping.items():
+            if not isinstance(target_key, str) or not target_key.strip():
+                continue
+            if isinstance(source_spec, str):
+                if source_spec.startswith("$"):
+                    mapped[target_key] = _json_path_get(source_envelope, source_spec)
+                else:
+                    mapped[target_key] = inputs.get(source_spec)
+                continue
+            if not isinstance(source_spec, Mapping):
+                continue
+            source_key = source_spec.get("inputKey") or source_spec.get("fromInput")
+            source_path = str(source_spec.get("path") or source_spec.get("fromPath") or "$").strip() or "$"
+            source_payload = inputs.get(source_key) if isinstance(source_key, str) and source_key.strip() else source_envelope
+            mapped[target_key] = _json_path_get(source_payload, source_path)
+        return mapped

@@ -16,14 +16,24 @@ from src.common.audit import AuditEventReporter
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.llm import LlmService
 
-from .repository import StrategyStudioWorkspaceStore
+from .repository import (
+    StrategyStudioBindingStore,
+    StrategyStudioWorkflowTemplateStore,
+    StrategyStudioWorkflowDefinitionStore,
+    StrategyStudioWorkflowRunStore,
+    StrategyStudioWorkspaceStore,
+)
 from .schemas import (
+    StrategyStudioArtifactChartResponse,
+    StrategyStudioArtifactPageResponse,
+    StrategyStudioArtifactPreviewResponse,
     StrategyStudioBinding,
     StrategyStudioBlueprintResponse,
     StrategyStudioExecutionLogEntry,
     StrategyStudioWorkflowDetailResponse,
     StrategyStudioWorkflowListResponse,
     StrategyStudioNodeRegistryResponse,
+    StrategyStudioNodeDebugRunRequest,
     StrategyStudioNodeRunState,
     StrategyStudioOptionsCapabilityResponse,
     StrategyStudioSignalPublishRequest,
@@ -35,6 +45,15 @@ from .schemas import (
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftResponse,
     StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowNodeRun,
+    StrategyStudioWorkflowBindingResolutionResponse,
+    StrategyStudioWorkflowTemplate,
+    StrategyStudioWorkflowTemplateDetailResponse,
+    StrategyStudioWorkflowTemplateInstallRequest,
+    StrategyStudioWorkflowTemplateInstallResponse,
+    StrategyStudioWorkflowTemplateListResponse,
+    StrategyStudioWorkflowTemplateSummary,
+    StrategyStudioWorkflowNodeRunListResponse,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
@@ -61,6 +80,7 @@ _STAGE_TO_LLM_MODULE = {
 }
 
 _STAGE_JOB_TOPIC = "strategy_studio.job"
+_WORKFLOW_RUN_TOPIC = "strategy_studio.run"
 
 _WORKFLOW_SUMMARY = [
     "Step 1: 在候选股票池中做选标，先准备结构化市场数据，再由 AI 输出候选标的。",
@@ -138,6 +158,23 @@ def _coerce_non_empty_str(value: Any) -> str | None:
         return None
     text = value.strip()
     return text or None
+
+
+def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -> Any:
+    if isinstance(value, str):
+        result = value
+        for key, parameter_value in parameters.items():
+            placeholder = "{{" + str(key) + "}}"
+            if result == placeholder:
+                return parameter_value
+            if placeholder in result:
+                result = result.replace(placeholder, str(parameter_value))
+        return result
+    if isinstance(value, list):
+        return [_deep_apply_template_parameters(item, parameters) for item in value]
+    if isinstance(value, Mapping):
+        return {str(key): _deep_apply_template_parameters(item, parameters) for key, item in value.items()}
+    return value
 
 
 def _default_scanner_scan_code(instrument: str) -> str:
@@ -372,18 +409,28 @@ class StrategyStudioService:
         self,
         *,
         workspace_store: StrategyStudioWorkspaceStore,
+        workflow_store: StrategyStudioWorkflowDefinitionStore | None = None,
+        binding_store: StrategyStudioBindingStore | None = None,
+        run_store: StrategyStudioWorkflowRunStore | None = None,
+        template_store: StrategyStudioWorkflowTemplateStore | None = None,
         signal_channel: str,
         stage_job_channel: str,
-        market_data_service_url: str | None,
-        market_data_request_timeout: float,
+        workflow_run_channel: str = _WORKFLOW_RUN_TOPIC,
+        market_data_service_url: str | None = None,
+        market_data_request_timeout: float = 10.0,
         publisher: PubSubChannel | None = None,
         llm_service: LlmService | None = None,
         audit_reporter: AuditEventReporter | None = None,
         market_data_client: MarketDataServiceClient | None = None,
     ) -> None:
         self._workspace_store = workspace_store
+        self._workflow_store = workflow_store
+        self._binding_store = binding_store
+        self._run_store = run_store
+        self._template_store = template_store
         self._signal_channel = signal_channel.strip() or "strategy_studio.trade_signals"
         self._stage_job_channel = stage_job_channel.strip() or _STAGE_JOB_TOPIC
+        self._workflow_run_channel = workflow_run_channel.strip() or _WORKFLOW_RUN_TOPIC
         self._market_data_service_url = (
             market_data_service_url.strip().rstrip("/") if isinstance(market_data_service_url, str) else None
         )
@@ -394,12 +441,42 @@ class StrategyStudioService:
         self._market_data_client = market_data_client
         self._stage_jobs: dict[str, _StageJobState] = {}
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
-        self._workflow_engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+        self._workflow_run_tasks: dict[str, asyncio.Task[None]] = {}
+        self._workflow_run_events: dict[str, list[dict[str, Any]]] = {}
+        self._workflow_engine = StrategyStudioWorkflowEngine(
+            market_data_client=market_data_client,
+            workflow_resolver=self._load_workflow_definition_for_engine,
+            run_recorder=self._record_nested_workflow_run,
+            event_emitter=self._record_workflow_event,
+        )
 
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
 
     def list_workflows(self) -> StrategyStudioWorkflowListResponse:
+        if self._workflow_store is not None:
+            items = []
+            for workflow, source_workspace_id in self._workflow_store.list_items():
+                binding = self._binding_store.get_binding(workflow.workflow_id) if self._binding_store is not None else StrategyStudioBinding()
+                items.append(
+                    StrategyStudioWorkflowSummary(
+                        workflowId=workflow.workflow_id,
+                        name=workflow.name,
+                        category=workflow.category,
+                        description=workflow.description,
+                        tags=workflow.tags,
+                        status=workflow.status,
+                        publishable=workflow.output_contract.publishable,
+                        sourceWorkspaceId=source_workspace_id,
+                        boundStrategyId=binding.strategy_id,
+                        boundStrategyName=binding.strategy_name,
+                        online=bool(binding.online),
+                        updatedAt=self._workflow_store.updated_at,
+                    )
+                )
+            items.sort(key=lambda item: item.name.lower())
+            selected_workflow_id = self._workflow_store.selected_workflow_id or (items[0].workflow_id if items else None)
+            return StrategyStudioWorkflowListResponse(items=items, selectedWorkflowId=selected_workflow_id)
         items: list[StrategyStudioWorkflowSummary] = []
         selected_workflow_id: str | None = None
         selected_workspace_id = self._workspace_store.selected_workspace_id
@@ -430,7 +507,8 @@ class StrategyStudioService:
 
     def get_workflow(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
-        workflow_runs = {
+        binding = self._binding_store.get_binding(workflow.workflow_id) if self._binding_store is not None else workspace.binding
+        workflow_runs = self._run_store.list_runs(workflow.workflow_id) if self._run_store is not None else {
             run_id: run
             for run_id, run in workspace.workflow_runs.items()
             if run.workflow_id == workflow.workflow_id
@@ -438,9 +516,75 @@ class StrategyStudioService:
         return StrategyStudioWorkflowDetailResponse(
             workflow=workflow,
             sourceWorkspaceId=workspace.workspace_id,
-            binding=workspace.binding,
+            binding=binding,
             workflowRuns=workflow_runs,
-            updatedAt=self._workspace_store.updated_at,
+            updatedAt=(self._workflow_store.updated_at if self._workflow_store is not None else self._workspace_store.updated_at),
+        )
+
+    def get_workflow_binding(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
+        return self.get_workflow(workflow_id)
+
+    def list_workflow_templates(self) -> StrategyStudioWorkflowTemplateListResponse:
+        if self._template_store is None:
+            return StrategyStudioWorkflowTemplateListResponse(items=[])
+        items = [
+            StrategyStudioWorkflowTemplateSummary(
+                templateId=template.template_id,
+                name=template.name,
+                category=template.category,
+                description=template.description,
+                previewImage=template.preview_image,
+                author=template.author,
+                version=template.version,
+                installCount=template.install_count,
+                tags=template.tags,
+            )
+            for template in self._template_store.list_templates()
+        ]
+        items.sort(key=lambda item: (item.category.lower(), item.name.lower()))
+        return StrategyStudioWorkflowTemplateListResponse(items=items)
+
+    def get_workflow_template(self, template_id: str) -> StrategyStudioWorkflowTemplateDetailResponse:
+        if self._template_store is None:
+            raise KeyError(template_id)
+        return StrategyStudioWorkflowTemplateDetailResponse(
+            template=self._template_store.get_template(template_id),
+            updatedAt=self._template_store.updated_at,
+        )
+
+    async def install_workflow_template(
+        self,
+        template_id: str,
+        request: StrategyStudioWorkflowTemplateInstallRequest,
+    ) -> StrategyStudioWorkflowTemplateInstallResponse:
+        if self._template_store is None:
+            raise KeyError(template_id)
+        template = self._template_store.get_template(template_id)
+        workflow_payload = _deep_apply_template_parameters(
+            template.workflow_json.model_dump(by_alias=True),
+            request.parameters,
+        )
+        workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
+        workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
+        workflow.name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else f"{template.name} Workflow"
+        if isinstance(request.parameters.get("symbol"), str):
+            workflow.execution_profile.symbol = str(request.parameters["symbol"]).strip() or None
+        if isinstance(request.parameters.get("timeframe"), str):
+            workflow.execution_profile.timeframe = str(request.parameters["timeframe"]).strip() or None
+        if isinstance(request.parameters.get("duration"), str):
+            workflow.execution_profile.duration = str(request.parameters["duration"]).strip() or None
+        created = await self.create_workflow(
+            name=workflow.name,
+            description=workflow.description,
+            category=workflow.category,
+        )
+        saved = await self.save_workflow(workflow, source_workspace_id=created.source_workspace_id)
+        await self._template_store.increment_install_count(template_id)
+        return StrategyStudioWorkflowTemplateInstallResponse(
+            templateId=template_id,
+            workflow=saved.workflow,
+            sourceWorkspaceId=saved.source_workspace_id,
+            updatedAt=saved.updated_at,
         )
 
     def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspaceResponse:
@@ -480,7 +624,10 @@ class StrategyStudioService:
         workspace.workflow_definitions = [base_workflow]
         workspace.selected_workflow_id = base_workflow.workflow_id
         workspace.workflow_runs = {}
-        await self._workspace_store.save_workspace(workspace)
+        if self._workflow_store is not None:
+            await self._workflow_store.save_workflow(base_workflow, source_workspace_id=workspace.workspace_id)
+        else:
+            await self._workspace_store.save_workspace(workspace)
         self._emit_audit_event(
             "strategy_studio.workflow.created",
             strategy_id=base_workflow.workflow_id,
@@ -537,13 +684,16 @@ class StrategyStudioService:
             workspace = self._workspace_store.get_workspace(source_workspace_id)
         else:
             workspace, _ = self._find_workflow(workflow.workflow_id)
-        workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
-        workflow_definitions.append(workflow)
-        workspace.workflow_definitions = workflow_definitions
-        workspace.selected_workflow_id = workflow.workflow_id
-        workspace.name = workflow.name
-        workspace.strategy_name = workflow.name
-        await self._workspace_store.save_workspace(workspace)
+        if self._workflow_store is not None:
+            await self._workflow_store.save_workflow(workflow, source_workspace_id=workspace.workspace_id)
+        else:
+            workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
+            workflow_definitions.append(workflow)
+            workspace.workflow_definitions = workflow_definitions
+            workspace.selected_workflow_id = workflow.workflow_id
+            workspace.name = workflow.name
+            workspace.strategy_name = workflow.name
+            await self._workspace_store.save_workspace(workspace)
         self._emit_audit_event(
             "strategy_studio.workflow.saved",
             strategy_id=workflow.workflow_id,
@@ -563,7 +713,14 @@ class StrategyStudioService:
 
     async def delete_workflow(self, workflow_id: str) -> bool:
         workspace, _ = self._find_workflow(workflow_id)
-        deleted = await self._workspace_store.delete_workflow(workspace.workspace_id, workflow_id)
+        if self._binding_store is not None:
+            await self._binding_store.delete_binding(workflow_id)
+        if self._run_store is not None:
+            await self._run_store.delete_workflow_runs(workflow_id)
+        if self._workflow_store is not None:
+            deleted = await self._workflow_store.delete_workflow(workflow_id)
+        else:
+            deleted = await self._workspace_store.delete_workflow(workspace.workspace_id, workflow_id)
         if deleted:
             self._emit_audit_event(
                 "strategy_studio.workflow.deleted",
@@ -578,6 +735,9 @@ class StrategyStudioService:
         binding: StrategyStudioBinding,
     ) -> StrategyStudioWorkspaceResponse:
         workspace = self._workspace_store.get_workspace(workspace_id)
+        workflow = self._resolve_workflow_definition(workspace=workspace, workflow_id=None, inline_workflow=None)
+        if self._binding_store is not None:
+            await self._binding_store.save_binding(workflow.workflow_id, binding)
         workspace.binding = binding
         saved = await self._workspace_store.save_workspace(workspace)
         self._emit_audit_event(
@@ -590,6 +750,29 @@ class StrategyStudioService:
             },
         )
         return saved
+
+    async def update_workflow_binding(
+        self,
+        workflow_id: str,
+        binding: StrategyStudioBinding,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workspace, workflow = self._find_workflow(workflow_id)
+        if self._binding_store is not None:
+            await self._binding_store.save_binding(workflow.workflow_id, binding)
+        else:
+            workspace.binding = binding
+            await self._workspace_store.save_workspace(workspace)
+        self._emit_audit_event(
+            "strategy_studio.binding.updated",
+            strategy_id=workflow.workflow_id,
+            params={
+                "workflow_id": workflow.workflow_id,
+                "workspace_id": workspace.workspace_id,
+                "bound_strategy_id": binding.strategy_id,
+                "online": binding.online,
+            },
+        )
+        return self.get_workflow(workflow.workflow_id)
 
     def get_blueprint(self) -> StrategyStudioBlueprintResponse:
         return StrategyStudioBlueprintResponse(
@@ -658,6 +841,66 @@ class StrategyStudioService:
             normalizedWorkflow=workflow,
         )
 
+    def resolve_workflow_bindings(
+        self,
+        workflow_id: str,
+        *,
+        inline_workflow: StrategyStudioWorkflowDefinition | None = None,
+    ) -> StrategyStudioWorkflowBindingResolutionResponse:
+        workflow = inline_workflow or self.get_workflow(workflow_id).workflow
+        items: list[dict[str, Any]] = []
+        for node in workflow.nodes:
+            definition = self._workflow_engine.get_node_definition(node.type)
+            input_items = []
+            for input_key in definition.input_keys:
+                matching_edges = [
+                    edge
+                    for edge in workflow.edges
+                    if edge.to_node_id == node.node_id and edge.to_input_key == input_key
+                ]
+                if matching_edges:
+                    edge = matching_edges[0]
+                    input_items.append(
+                        {
+                            "inputKey": input_key,
+                            "sourceType": "edge",
+                            "sourceValue": f"{edge.from_node_id}.{edge.from_path}",
+                            "transform": None,
+                        }
+                    )
+                else:
+                    input_items.append(
+                        {
+                            "inputKey": input_key,
+                            "sourceType": "unbound",
+                            "sourceValue": None,
+                            "transform": None,
+                        }
+                    )
+            items.append(
+                {
+                    "nodeId": node.node_id,
+                    "nodeType": node.type,
+                    "inputs": input_items,
+                    "configKeys": sorted(node.config.keys()),
+                }
+            )
+        return StrategyStudioWorkflowBindingResolutionResponse(workflowId=workflow.workflow_id, items=items)
+
+    async def debug_run_node(
+        self,
+        node_type: str,
+        request: StrategyStudioNodeDebugRunRequest,
+    ) -> StrategyStudioWorkflowNodeRun:
+        return await self._workflow_engine.debug_node(
+            node_type=node_type,
+            config=request.config,
+            resolved_inputs=request.resolved_inputs,
+            runtime_mode=request.runtime_mode,
+            workflow_id=request.workflow_id,
+            variables=request.variables,
+        )
+
     async def run_workflow(
         self,
         request: StrategyStudioWorkflowRunRequest,
@@ -667,16 +910,138 @@ class StrategyStudioService:
             workflow_id=request.workflow_id,
             inline_workflow=request.workflow,
         )
-        owning_workspace, _ = self._find_workflow(workflow.workflow_id)
+        try:
+            owning_workspace, _ = self._find_workflow(workflow.workflow_id)
+        except KeyError:
+            if request.workspace is not None:
+                owning_workspace = request.workspace.model_copy(deep=True)
+            else:
+                owning_workspace = self._workspace_store.get_workspace()
+        if request.async_mode:
+            run_id = f"workflow-run-{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}-{uuid4().hex[:6]}"
+            placeholder_run = StrategyStudioWorkflowRunState(
+                runId=run_id,
+                workflowId=workflow.workflow_id,
+                status="queued",
+                startedAt=datetime.now(UTC).isoformat(),
+                finishedAt=None,
+                outputNodeId=workflow.output_node_id,
+                output=None,
+                nodeRuns=[],
+                validationIssues=[],
+                error=None,
+            )
+            await self._persist_workflow_run(workspace=owning_workspace, run=placeholder_run)
+            self._record_workflow_event(
+                {
+                    "runId": run_id,
+                    "workflowId": workflow.workflow_id,
+                    "kind": "run_queued",
+                    "status": "queued",
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+            self._workflow_run_tasks[run_id] = asyncio.create_task(
+                self._execute_workflow_run_task(
+                    run_id=run_id,
+                    workflow=workflow,
+                    owning_workspace=owning_workspace,
+                    inputs=request.inputs,
+                    variables=request.variables,
+                )
+            )
+            return StrategyStudioWorkflowRunResponse(run=placeholder_run)
         run = await self._workflow_engine.run(
             workflow,
             inputs=request.inputs,
             variables=request.variables,
         )
+        await self._finalize_workflow_run(owning_workspace=owning_workspace, run=run)
+        return StrategyStudioWorkflowRunResponse(run=run)
+
+    async def _load_workflow_definition_for_engine(self, workflow_id: str) -> StrategyStudioWorkflowDefinition:
+        return self.get_workflow(workflow_id).workflow
+
+    async def _record_nested_workflow_run(self, run: StrategyStudioWorkflowRunState) -> None:
+        owning_workspace, _ = self._find_workflow(run.workflow_id)
         await self._persist_workflow_run(workspace=owning_workspace, run=run)
+
+    async def _execute_workflow_run_task(
+        self,
+        *,
+        run_id: str,
+        workflow: StrategyStudioWorkflowDefinition,
+        owning_workspace: StrategyStudioWorkspace,
+        inputs: Mapping[str, Any],
+        variables: Mapping[str, Any],
+    ) -> None:
+        running_run = StrategyStudioWorkflowRunState(
+            runId=run_id,
+            workflowId=workflow.workflow_id,
+            status="running",
+            startedAt=datetime.now(UTC).isoformat(),
+            finishedAt=None,
+            outputNodeId=workflow.output_node_id,
+            output=None,
+            nodeRuns=[],
+            validationIssues=[],
+            error=None,
+        )
+        await self._persist_workflow_run(workspace=owning_workspace, run=running_run)
+        self._record_workflow_event(
+            {
+                "runId": run_id,
+                "workflowId": workflow.workflow_id,
+                "kind": "run_status",
+                "status": "running",
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        )
+        try:
+            run = await self._workflow_engine.run(
+                workflow,
+                inputs=inputs,
+                variables=variables,
+                run_id=run_id,
+            )
+        except Exception as exc:
+            failed_run = running_run.model_copy(deep=True)
+            failed_run.status = "failed"
+            failed_run.finished_at = datetime.now(UTC).isoformat()
+            failed_run.error = str(exc)
+            await self._finalize_workflow_run(owning_workspace=owning_workspace, run=failed_run)
+        else:
+            await self._finalize_workflow_run(owning_workspace=owning_workspace, run=run)
+        finally:
+            self._workflow_run_tasks.pop(run_id, None)
+
+    async def _finalize_workflow_run(
+        self,
+        *,
+        owning_workspace: StrategyStudioWorkspace,
+        run: StrategyStudioWorkflowRunState,
+    ) -> None:
+        await self._persist_workflow_run(workspace=owning_workspace, run=run)
+        for node_run in run.node_runs:
+            self._emit_audit_event(
+                "strategy_studio.workflow.node_run",
+                strategy_id=owning_workspace.workspace_id,
+                level="info" if node_run.status == "completed" else "error",
+                params={
+                    "workspace_id": owning_workspace.workspace_id,
+                    "workflow_id": run.workflow_id,
+                    "run_id": run.run_id,
+                    "node_id": node_run.node_id,
+                    "node_type": node_run.node_type,
+                    "status": node_run.status,
+                    "duration_ms": node_run.duration_ms,
+                    "cache_hit": bool((node_run.metrics or {}).get("cacheHit")),
+                    "explain": (node_run.metrics or {}).get("explain"),
+                },
+            )
         self._emit_audit_event(
             "strategy_studio.workflow.ran",
-            strategy_id=workflow.workflow_id,
+            strategy_id=owning_workspace.workspace_id,
             level="info" if run.status == "completed" else "error",
             params={
                 "workspace_id": owning_workspace.workspace_id,
@@ -687,7 +1052,16 @@ class StrategyStudioService:
                 "error": run.error,
             },
         )
-        return StrategyStudioWorkflowRunResponse(run=run)
+
+    def _record_workflow_event(self, event: dict[str, Any]) -> None:
+        run_id = str(event.get("runId") or "").strip()
+        if not run_id:
+            return
+        normalized_event = dict(event)
+        normalized_event.setdefault("timestamp", datetime.now(UTC).isoformat())
+        self._workflow_run_events.setdefault(run_id, []).append(normalized_event)
+        if self._publisher is not None:
+            asyncio.create_task(self._publisher.publish(self._workflow_run_channel, normalized_event))
 
     def get_workflow_run(
         self,
@@ -696,16 +1070,89 @@ class StrategyStudioService:
         workspace_id: str | None = None,
     ) -> StrategyStudioWorkflowRunState:
         if workspace_id is not None:
+            if self._run_store is not None:
+                run = self._run_store.get_run(run_id)
+                if run.workflow_id:
+                    workflow, source_workspace_id = self._workflow_store.get_workflow(run.workflow_id) if self._workflow_store is not None else (None, workspace_id)
+                    if source_workspace_id != workspace_id:
+                        raise KeyError(run_id)
+                return run
             workspace = self._workspace_store.get_workspace(workspace_id)
             run = workspace.workflow_runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
             return run
+        if self._run_store is not None:
+            return self._run_store.get_run(run_id)
         for workspace in self._workspace_store.list_workspace_models():
             run = workspace.workflow_runs.get(run_id)
             if run is not None:
                 return run
         raise KeyError(run_id)
+
+    def list_workflow_run_nodes(self, run_id: str) -> StrategyStudioWorkflowNodeRunListResponse:
+        run = self.get_workflow_run(run_id)
+        return StrategyStudioWorkflowNodeRunListResponse(runId=run.run_id, items=run.node_runs)
+
+    def list_workflow_run_events(self, run_id: str) -> dict[str, Any]:
+        return {"runId": run_id, "items": list(self._workflow_run_events.get(run_id, []))}
+
+    def get_workflow_run_node(
+        self,
+        run_id: str,
+        node_id: str,
+    ) -> StrategyStudioWorkflowNodeRun:
+        run = self.get_workflow_run(run_id)
+        for node_run in run.node_runs:
+            if node_run.node_id == node_id:
+                return node_run
+        raise KeyError(f"{run_id}:{node_id}")
+
+    def get_artifact_preview(self, artifact_id: str) -> StrategyStudioArtifactPreviewResponse:
+        artifact_type, payload, _run = self._resolve_artifact_payload(artifact_id)
+        return StrategyStudioArtifactPreviewResponse(
+            artifactId=artifact_id,
+            type=artifact_type,
+            preview=self._build_artifact_preview(artifact_type, payload),
+        )
+
+    def get_artifact_page(
+        self,
+        artifact_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> StrategyStudioArtifactPageResponse:
+        artifact_type, payload, _run = self._resolve_artifact_payload(artifact_id)
+        rows = self._artifact_rows(artifact_type, payload)
+        normalized_page_size = max(1, min(200, int(page_size or 20)))
+        normalized_page = max(1, int(page or 1))
+        start = (normalized_page - 1) * normalized_page_size
+        end = start + normalized_page_size
+        page_rows = rows[start:end]
+        columns = list(page_rows[0].keys()) if page_rows else (list(rows[0].keys()) if rows else [])
+        return StrategyStudioArtifactPageResponse(
+            artifactId=artifact_id,
+            type=artifact_type,
+            page=normalized_page,
+            pageSize=normalized_page_size,
+            total=len(rows),
+            columns=columns,
+            rows=page_rows,
+        )
+
+    def get_artifact_chart(self, artifact_id: str) -> StrategyStudioArtifactChartResponse:
+        artifact_type, payload, run = self._resolve_artifact_payload(artifact_id)
+        chart = self._build_artifact_chart(artifact_id, artifact_type, payload, run)
+        return StrategyStudioArtifactChartResponse(artifactId=artifact_id, chart=chart)
+
+    def download_artifact(self, artifact_id: str) -> dict[str, Any]:
+        artifact_type, payload, _run = self._resolve_artifact_payload(artifact_id)
+        return {
+            "artifactId": artifact_id,
+            "type": artifact_type,
+            "payload": payload,
+        }
 
     async def check_options_capability(self) -> StrategyStudioOptionsCapabilityResponse:
         base_url = self._market_data_service_url
@@ -1424,11 +1871,143 @@ class StrategyStudioService:
         self,
         workflow_id: str,
     ) -> tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition]:
+        if self._workflow_store is not None:
+            workflow, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
+            return self._workspace_store.get_workspace(source_workspace_id), workflow
         for workspace in self._workspace_store.list_workspace_models():
             for workflow in workspace.workflow_definitions:
                 if workflow.workflow_id == workflow_id:
                     return workspace, workflow.model_copy(deep=True)
         raise KeyError(workflow_id)
+
+    def _resolve_artifact_payload(
+        self,
+        artifact_id: str,
+    ) -> tuple[str, Any, StrategyStudioWorkflowRunState]:
+        parts = artifact_id.split(":")
+        if len(parts) < 3:
+            raise KeyError(artifact_id)
+        run_id, node_id, direction = parts[0], parts[1], parts[2]
+        run = self.get_workflow_run(run_id)
+        node_run = self.get_workflow_run_node(run_id, node_id)
+        if direction == "input":
+            payload = node_run.inputs
+        elif direction == "output":
+            payload = node_run.output
+        else:
+            raise KeyError(artifact_id)
+        artifact_type = self._detect_artifact_type(payload)
+        return artifact_type, payload, run
+
+    def _detect_artifact_type(self, payload: Any) -> str:
+        if isinstance(payload, Mapping):
+            if isinstance(payload.get("bars"), Sequence) and not isinstance(payload.get("bars"), (str, bytes)):
+                return "bars"
+            if isinstance(payload.get("signals"), Sequence) and not isinstance(payload.get("signals"), (str, bytes)):
+                return "signals"
+        if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes)):
+            first = payload[0] if payload else None
+            if isinstance(first, Mapping) and {"open", "high", "low", "close"} & set(first.keys()):
+                return "bars"
+            if isinstance(first, Mapping) and "action" in first:
+                return "signals"
+            return "table"
+        if isinstance(payload, str):
+            return "text"
+        return "object"
+
+    def _artifact_rows(self, artifact_type: str, payload: Any) -> list[dict[str, Any]]:
+        if artifact_type == "bars":
+            if isinstance(payload, Mapping):
+                items = payload.get("bars")
+            else:
+                items = payload
+            return [dict(item) for item in items if isinstance(item, Mapping)] if isinstance(items, Sequence) and not isinstance(items, (str, bytes)) else []
+        if artifact_type == "signals":
+            if isinstance(payload, Mapping):
+                items = payload.get("signals")
+            else:
+                items = payload
+            return [dict(item) for item in items if isinstance(item, Mapping)] if isinstance(items, Sequence) and not isinstance(items, (str, bytes)) else []
+        if artifact_type == "table" and isinstance(payload, Sequence) and not isinstance(payload, (str, bytes)):
+            return [dict(item) for item in payload if isinstance(item, Mapping)]
+        if artifact_type == "object" and isinstance(payload, Mapping):
+            return [{"key": key, "value": value} for key, value in payload.items()]
+        if artifact_type == "text":
+            return [{"text": payload}]
+        return []
+
+    def _build_artifact_preview(self, artifact_type: str, payload: Any) -> dict[str, Any]:
+        rows = self._artifact_rows(artifact_type, payload)
+        if artifact_type == "bars":
+            timestamps = [str(item.get("timestamp") or item.get("time")) for item in rows if item.get("timestamp") or item.get("time")]
+            return {
+                "type": "bars_preview",
+                "rows": len(rows),
+                "timeRange": {
+                    "start": timestamps[0] if timestamps else None,
+                    "end": timestamps[-1] if timestamps else None,
+                },
+                "head": rows[:20],
+            }
+        if artifact_type == "signals":
+            actions: dict[str, int] = {}
+            for row in rows:
+                action = str(row.get("action") or "UNKNOWN")
+                actions[action] = actions.get(action, 0) + 1
+            return {
+                "type": "signal_preview",
+                "rows": len(rows),
+                "counts": actions,
+                "head": rows[:20],
+            }
+        if artifact_type == "table":
+            return {"type": "table_preview", "rows": len(rows), "head": rows[:20]}
+        if artifact_type == "text":
+            text = str(payload or "")
+            return {"type": "markdown_preview", "length": len(text), "text": text[:1000]}
+        return {"type": "object_preview", "keys": list(payload.keys())[:20] if isinstance(payload, Mapping) else []}
+
+    def _build_artifact_chart(
+        self,
+        artifact_id: str,
+        artifact_type: str,
+        payload: Any,
+        run: StrategyStudioWorkflowRunState,
+    ) -> dict[str, Any]:
+        if artifact_type == "bars":
+            rows = self._artifact_rows("bars", payload)
+            return {
+                "chartType": "candles_with_markers",
+                "artifactId": artifact_id,
+                "bars": rows,
+                "markers": [],
+            }
+        if artifact_type == "signals":
+            signal_rows = self._artifact_rows("signals", payload)
+            bars: list[dict[str, Any]] = []
+            for node_run in run.node_runs:
+                candidate_type = self._detect_artifact_type(node_run.output)
+                if candidate_type == "bars":
+                    bars = self._artifact_rows("bars", node_run.output)
+                    break
+            markers = [
+                {
+                    "id": f"{index}",
+                    "timestamp": row.get("timestamp") or row.get("time"),
+                    "side": "sell" if str(row.get("action") or "").upper() == "SELL" else "buy",
+                    "price": row.get("price") or row.get("entryPrice") or row.get("entry_price"),
+                }
+                for index, row in enumerate(signal_rows)
+                if row.get("timestamp") or row.get("time")
+            ]
+            return {
+                "chartType": "candles_with_markers",
+                "artifactId": artifact_id,
+                "bars": bars,
+                "markers": markers,
+            }
+        return {"chartType": "unsupported", "artifactId": artifact_id}
 
     async def _persist_workflow_run(
         self,
@@ -1436,6 +2015,9 @@ class StrategyStudioService:
         workspace: StrategyStudioWorkspace,
         run: StrategyStudioWorkflowRunState,
     ) -> None:
+        if self._run_store is not None:
+            await self._run_store.save_run(run)
+            return
         updated_workspace = workspace.model_copy(deep=True)
         workflow_runs = dict(updated_workspace.workflow_runs)
         workflow_runs[run.run_id] = run

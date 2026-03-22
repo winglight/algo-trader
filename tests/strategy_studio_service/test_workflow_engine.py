@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
+from src.strategy_studio_service.repository import (
+    StrategyStudioBindingStore,
+    StrategyStudioWorkflowTemplateStore,
+    StrategyStudioWorkflowDefinitionStore,
+    StrategyStudioWorkflowRunStore,
+)
 from src.strategy_studio_service.schemas import (
+    StrategyStudioNodeDebugRunRequest,
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowEdge,
+    StrategyStudioWorkflowExecutionProfile,
+    StrategyStudioWorkflowNode,
+    StrategyStudioWorkflowOutputContract,
     StrategyStudioWorkflowRunRequest,
+    StrategyStudioWorkflowTemplateInstallRequest,
     StrategyStudioWorkflowValidateRequest,
 )
 from src.strategy_studio_service.service import StrategyStudioService
@@ -58,6 +72,17 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
     assert response.workflow_id == "trend-tracker-v1"
     assert response.ok is True
     assert not [item for item in response.issues if item.severity == "error"]
+    bindings = service.resolve_workflow_bindings("trend-tracker-v1")
+    assert bindings.items
+    trend_binding = next(item for item in bindings.items if item["nodeId"] == "trend-tracker")
+    assert trend_binding["inputs"][0]["sourceType"] == "edge"
+    registry = service.get_node_registry()
+    node_types = {item.node_type for item in registry.items}
+    assert "source.market_bars" in node_types
+    assert "feature.indicator_pack" in node_types
+    assert "decision.signal_rule_engine" in node_types
+    assert "execution.trade_signal_batch" in node_types
+    assert "source.account_positions" in node_types
 
 
 @pytest.mark.asyncio
@@ -102,13 +127,98 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
     persisted = service.get_workflow_run(response.run.run_id)
     assert persisted.run_id == response.run.run_id
+    node_runs = service.list_workflow_run_nodes(response.run.run_id)
+    assert len(node_runs.items) == 3
+    trend_tracker_node = service.get_workflow_run_node(response.run.run_id, "trend-tracker")
+    assert trend_tracker_node.node_id == "trend-tracker"
+    bars_preview = service.get_artifact_preview(f"{response.run.run_id}:bars-source:output")
+    assert bars_preview.type == "bars"
+    assert bars_preview.preview["type"] == "bars_preview"
+    bars_page = service.get_artifact_page(f"{response.run.run_id}:bars-source:output", page=1, page_size=25)
+    assert bars_page.total >= 25
+    assert len(bars_page.rows) == 25
+    signals_chart = service.get_artifact_chart(f"{response.run.run_id}:trade-plan:output")
+    assert signals_chart.chart["chartType"] == "candles_with_markers"
+    events = service.list_workflow_run_events(response.run.run_id)
+    assert events["items"]
+
+    second_response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(
+            workspace=workspace,
+            workflow=workflow,
+            inputs={"bars": _build_bars()},
+            variables={"symbol": "MNQ", "timeframe": "5m"},
+        )
+    )
+    second_node = service.get_workflow_run_node(second_response.run.run_id, "trend-tracker")
+    assert second_node.metrics["cacheEnabled"] is True
+    assert second_node.metrics["cacheHit"] is True
+
+    debug_run = await service.debug_run_node(
+        "signal.trade_plan",
+        StrategyStudioNodeDebugRunRequest(
+            config={},
+            resolvedInputs={
+                "strategy": {
+                    "latestSignal": {"symbol": "MNQ", "action": "BUY", "price": 123.0, "timestamp": "2026-01-01T00:00:00Z"},
+                    "summary": {"signals": 1},
+                    "signals": [],
+                }
+            },
+        ),
+    )
+    assert debug_run.status == "completed"
+    assert debug_run.output["status"] == "ready"
+
+    async_response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(
+            workspace=workspace,
+            workflow=workflow,
+            inputs={"bars": _build_bars()},
+            variables={"symbol": "MNQ", "timeframe": "5m"},
+            asyncMode=True,
+        )
+    )
+    assert async_response.run.status == "queued"
+    for _ in range(40):
+        refreshed_async_run = service.get_workflow_run(async_response.run.run_id)
+        if refreshed_async_run.status in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError("async workflow run did not finish in time")
+    assert refreshed_async_run.status == "completed"
 
 
 @pytest.mark.asyncio
 async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    template_store = StrategyStudioWorkflowTemplateStore(
+        tmp_path / "templates.json",
+        workflow_store=workflow_store,
+    )
+    binding_store = StrategyStudioBindingStore(
+        tmp_path / "bindings.json",
+        workspace_store=store,
+    )
+    run_store = StrategyStudioWorkflowRunStore(
+        tmp_path / "runs.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    await template_store.initialize()
+    await binding_store.initialize(workflow_store)
+    await run_store.initialize()
     service = StrategyStudioService(
         workspace_store=store,
+        workflow_store=workflow_store,
+        binding_store=binding_store,
+        run_store=run_store,
+        template_store=template_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -135,7 +245,313 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     )
     assert updated.workflow.description == "Workflow-first phase 1"
 
+    cloned = await service.create_workflow(
+        name="Momentum Flow Copy",
+        clone_from_workflow_id=updated.workflow.workflow_id,
+    )
+    assert cloned.workflow.name == "Momentum Flow Copy"
+    assert cloned.workflow.workflow_id != updated.workflow.workflow_id
+    assert cloned.workflow.nodes == updated.workflow.nodes
+
     deleted = await service.delete_workflow(created.workflow.workflow_id)
     assert deleted is True
     with pytest.raises(KeyError):
         service.get_workflow(created.workflow.workflow_id)
+
+    template_list = service.list_workflow_templates()
+    assert template_list.items
+    installed = await service.install_workflow_template(
+        "tpl_trend_tracker",
+        StrategyStudioWorkflowTemplateInstallRequest(
+            name="Installed Trend Tracker",
+            parameters={"symbol": "ES", "timeframe": "15m", "duration": "20d"},
+        ),
+    )
+    assert installed.workflow.name == "Installed Trend Tracker"
+    assert installed.workflow.execution_profile.symbol == "ES"
+
+
+@pytest.mark.asyncio
+async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    template_store = StrategyStudioWorkflowTemplateStore(
+        tmp_path / "templates.json",
+        workflow_store=workflow_store,
+    )
+    binding_store = StrategyStudioBindingStore(
+        tmp_path / "bindings.json",
+        workspace_store=store,
+    )
+    run_store = StrategyStudioWorkflowRunStore(
+        tmp_path / "runs.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    await template_store.initialize()
+    await binding_store.initialize(workflow_store)
+    await run_store.initialize()
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        binding_store=binding_store,
+        run_store=run_store,
+        template_store=template_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    child = service.get_workflow("trend-tracker-v1").workflow.model_copy(deep=True)
+    for node in child.nodes:
+        if node.node_id == "trend-tracker":
+            node.config.update(
+                {
+                    "useAdxFilter": False,
+                    "autoSlopeThresh": False,
+                    "capFloor": 1.0,
+                    "minBarsBetweenSig": 0,
+                    "cooldownBars": 0,
+                    "maxSignalsDay": 20,
+                }
+            )
+    await service.save_workflow(child, source_workspace_id=service.get_workflow("trend-tracker-v1").source_workspace_id)
+
+    created = await service.create_workflow(name="Parent Subflow Flow")
+    parent = StrategyStudioWorkflowDefinition(
+        workflowId=created.workflow.workflow_id,
+        name="Parent Subflow Flow",
+        category="signal",
+        description="Parent workflow that delegates to Trend Tracker.",
+        executionProfile=StrategyStudioWorkflowExecutionProfile(
+            mode="research",
+            symbol="MNQ",
+            timeframe="5m",
+            duration="10d",
+            timezone="America/New_York",
+        ),
+        outputContract=StrategyStudioWorkflowOutputContract(type="trade_signal_batch", publishable=True),
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars-source",
+                type="input.market_bars",
+                title="Market Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 720},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="trend-subflow",
+                type="workflow.subflow",
+                title="TrendTracker Subflow",
+                config={
+                    "workflowId": "trend-tracker-v1",
+                    "inputMapping": {"bars": "$.bars"},
+                    "outputPath": "$",
+                },
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars-source",
+                toNodeId="trend-subflow",
+                toInputKey="bars",
+                fromPath="$.bars",
+            )
+        ],
+        outputNodeId="trend-subflow",
+    )
+    await service.save_workflow(parent, source_workspace_id=created.source_workspace_id)
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(
+            workflowId=parent.workflow_id,
+            inputs={"bars": _build_bars()},
+            variables={"symbol": "MNQ", "timeframe": "5m"},
+        )
+    )
+
+    assert response.run.status == "completed"
+    assert response.run.output is not None
+    assert response.run.output["subflowWorkflowId"] == "trend-tracker-v1"
+    assert response.run.output["result"]["status"] == "ready"
+    child_run_id = response.run.output["subflowRunId"]
+    child_run = service.get_workflow_run(child_run_id)
+    assert child_run.workflow_id == "trend-tracker-v1"
+    assert child_run.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    binding_store = StrategyStudioBindingStore(
+        tmp_path / "bindings.json",
+        workspace_store=store,
+    )
+    run_store = StrategyStudioWorkflowRunStore(
+        tmp_path / "runs.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    await binding_store.initialize(workflow_store)
+    await run_store.initialize()
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        binding_store=binding_store,
+        run_store=run_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    created = await service.create_workflow(name="Phase2 Signal Pipeline")
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId=created.workflow.workflow_id,
+        name="Phase2 Signal Pipeline",
+        category="signal",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 720},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config={},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="signals",
+                type="execution.trade_signal_batch",
+                title="Signals",
+                config={},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.rows"),
+            StrategyStudioWorkflowEdge(fromNodeId="features", toNodeId="decision", toInputKey="features", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="decision", toNodeId="signals", toInputKey="decision", fromPath="$"),
+        ],
+        outputNodeId="signals",
+    )
+    await service.save_workflow(workflow, source_workspace_id=created.source_workspace_id)
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(
+            workflowId=workflow.workflow_id,
+            inputs={"bars": _build_bars()},
+            variables={"symbol": "MNQ", "timeframe": "5m"},
+        )
+    )
+
+    assert response.run.status == "completed"
+    assert response.run.output["type"] == "trade_signal_batch"
+    assert len(response.run.node_runs) == 4
+
+
+@pytest.mark.asyncio
+async def test_second_phase_nodes_can_run_news_sentiment_workflow(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-news-sentiment",
+        name="News Sentiment Workflow",
+        category="analysis",
+        nodes=[
+            StrategyStudioWorkflowNode(nodeId="news", type="content.news_fetch", title="News", config={}),
+            StrategyStudioWorkflowNode(nodeId="sentiment", type="analysis.news_sentiment", title="Sentiment", config={}),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="news", toNodeId="sentiment", toInputKey="content", fromPath="$"),
+        ],
+        outputNodeId="sentiment",
+    )
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(
+            workflow=workflow,
+            inputs={
+                "news": [
+                    {"title": "Strong growth beat expectations", "summary": "Bullish demand and upgrade cycle"},
+                    {"title": "Market surge continues", "summary": "Momentum stays strong"},
+                ]
+            },
+        )
+    )
+
+    assert response.run.status == "completed"
+    assert response.run.output["type"] == "analysis_result"
+    assert response.run.output["data"]["sentiment"] == "positive"
+
+
+@pytest.mark.asyncio
+async def test_second_phase_nodes_can_run_symbol_screener_workflow(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-symbol-screener",
+        name="Symbol Screener Workflow",
+        category="selection",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 720},
+            ),
+            StrategyStudioWorkflowNode(nodeId="features", type="feature.indicator_pack", title="Features", config={}),
+            StrategyStudioWorkflowNode(nodeId="news", type="content.news_fetch", title="News", config={}),
+            StrategyStudioWorkflowNode(nodeId="analysis", type="analysis.market_regime", title="Regime", config={}),
+            StrategyStudioWorkflowNode(nodeId="ranker", type="selector.symbol_ranker", title="Ranker", config={}),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.rows"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="analysis", toInputKey="bars", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="news", toNodeId="analysis", toInputKey="content", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="features", toNodeId="ranker", toInputKey="features", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="analysis", toNodeId="ranker", toInputKey="analysis", fromPath="$"),
+        ],
+        outputNodeId="ranker",
+    )
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(
+            workflow=workflow,
+            inputs={
+                "bars": _build_bars(),
+                "news": [{"title": "Momentum stays strong", "summary": "Bullish breadth and growth remain intact"}],
+            },
+            variables={"symbol": "MNQ", "timeframe": "5m"},
+        )
+    )
+
+    assert response.run.status == "completed"
+    assert response.run.output["type"] == "selection_result"
+    assert response.run.output["data"]["candidates"]

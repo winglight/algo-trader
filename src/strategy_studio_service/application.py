@@ -42,8 +42,20 @@ from .config import (
     load_strategy_studio_service_settings,
 )
 from .repository import (
+    StrategyStudioBindingStore,
+    StrategyStudioBindingRepository,
+    StrategyStudioWorkflowTemplateStore,
+    StrategyStudioWorkflowTemplateRepository,
+    StrategyStudioWorkflowDefinitionStore,
+    StrategyStudioWorkflowDefinitionRepository,
+    StrategyStudioWorkflowRunStore,
+    StrategyStudioWorkflowRunRepository,
     StrategyStudioWorkspaceRepository,
     StrategyStudioWorkspaceStore,
+    resolve_strategy_studio_binding_path,
+    resolve_strategy_studio_run_path,
+    resolve_strategy_studio_template_path,
+    resolve_strategy_studio_workflow_path,
     resolve_strategy_studio_workspace_path,
 )
 from .service import StrategyStudioService
@@ -127,7 +139,15 @@ def create_app(
 
         database_engine: AsyncEngine | None = None
         workspace_repository: StrategyStudioWorkspaceRepository | None = None
+        workflow_repository: StrategyStudioWorkflowDefinitionRepository | None = None
+        binding_repository: StrategyStudioBindingRepository | None = None
+        run_repository: StrategyStudioWorkflowRunRepository | None = None
+        template_repository: StrategyStudioWorkflowTemplateRepository | None = None
         workspace_store: StrategyStudioWorkspaceStore | None = None
+        workflow_store: StrategyStudioWorkflowDefinitionStore | None = None
+        binding_store: StrategyStudioBindingStore | None = None
+        run_store: StrategyStudioWorkflowRunStore | None = None
+        template_store: StrategyStudioWorkflowTemplateStore | None = None
         redis_manager: RedisClientManager | None = None
         publisher: PubSubChannel | None = None
         llm_service: LlmService | None = None
@@ -143,6 +163,18 @@ def create_app(
                     workspace_repository = StrategyStudioWorkspaceRepository(
                         database_engine.session_factory()
                     )
+                    workflow_repository = StrategyStudioWorkflowDefinitionRepository(
+                        database_engine.session_factory()
+                    )
+                    binding_repository = StrategyStudioBindingRepository(
+                        database_engine.session_factory()
+                    )
+                    run_repository = StrategyStudioWorkflowRunRepository(
+                        database_engine.session_factory()
+                    )
+                    template_repository = StrategyStudioWorkflowTemplateRepository(
+                        database_engine.session_factory()
+                    )
                 except Exception:
                     LOGGER.exception("Failed to initialize Strategy Studio database")
 
@@ -151,6 +183,30 @@ def create_app(
                 repository=workspace_repository,
             )
             await workspace_store.initialize()
+            workflow_store = StrategyStudioWorkflowDefinitionStore(
+                resolve_strategy_studio_workflow_path(),
+                repository=workflow_repository,
+                workspace_store=workspace_store,
+            )
+            await workflow_store.initialize()
+            binding_store = StrategyStudioBindingStore(
+                resolve_strategy_studio_binding_path(),
+                repository=binding_repository,
+                workspace_store=workspace_store,
+            )
+            await binding_store.initialize(workflow_store)
+            run_store = StrategyStudioWorkflowRunStore(
+                resolve_strategy_studio_run_path(),
+                repository=run_repository,
+                workspace_store=workspace_store,
+            )
+            await run_store.initialize()
+            template_store = StrategyStudioWorkflowTemplateStore(
+                resolve_strategy_studio_template_path(settings.template_path),
+                repository=template_repository,
+                workflow_store=workflow_store,
+            )
+            await template_store.initialize()
 
             try:
                 llm_config_repository = (
@@ -206,8 +262,13 @@ def create_app(
 
             service = StrategyStudioService(
                 workspace_store=workspace_store,
+                workflow_store=workflow_store,
+                binding_store=binding_store,
+                run_store=run_store,
+                template_store=template_store,
                 signal_channel=settings.signal_channel,
                 stage_job_channel=settings.stage_job_channel,
+                workflow_run_channel=settings.workflow_run_channel,
                 market_data_service_url=settings.market_data_service_url,
                 market_data_request_timeout=settings.market_data_request_timeout,
                 publisher=publisher,

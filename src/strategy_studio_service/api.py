@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
     StrategyStudioBlueprintResponse,
     StrategyStudioNodeRegistryResponse,
+    StrategyStudioNodeDebugRunRequest,
     StrategyStudioStageJobRequest,
     StrategyStudioStageJobStatusResponse,
     StrategyStudioWorkflowCreateRequest,
     StrategyStudioWorkflowDetailResponse,
     StrategyStudioWorkflowListResponse,
+    StrategyStudioWorkflowBindingResolutionResponse,
     StrategyStudioWorkspaceCreateRequest,
     StrategyStudioWorkspaceListResponse,
     StrategyStudioOptionsCapabilityResponse,
@@ -25,9 +29,18 @@ from .schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowNodeRun,
+    StrategyStudioWorkflowNodeRunListResponse,
+    StrategyStudioArtifactPreviewResponse,
+    StrategyStudioArtifactPageResponse,
+    StrategyStudioArtifactChartResponse,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
+    StrategyStudioWorkflowTemplateDetailResponse,
+    StrategyStudioWorkflowTemplateInstallRequest,
+    StrategyStudioWorkflowTemplateInstallResponse,
+    StrategyStudioWorkflowTemplateListResponse,
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
 )
@@ -86,6 +99,17 @@ async def get_workflow(
     return _get_service(request).get_workflow(workflow_id)
 
 
+@router.get(
+    "/strategy-studio/workflows/{workflow_id}/binding",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def get_workflow_binding(
+    workflow_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowDetailResponse:
+    return _get_service(request).get_workflow_binding(workflow_id)
+
+
 @router.put(
     "/strategy-studio/workflows/{workflow_id}",
     response_model=StrategyStudioWorkflowDetailResponse,
@@ -101,6 +125,61 @@ async def save_workflow(
         workflow,
         source_workspace_id=payload.source_workspace_id,
     )
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/binding",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def update_workflow_binding(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioBindingUpdateRequest,
+) -> StrategyStudioWorkflowDetailResponse:
+    return await _get_service(request).update_workflow_binding(workflow_id, payload.binding)
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/validate",
+    response_model=StrategyStudioWorkflowValidateResponse,
+)
+async def validate_workflow_by_id(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowValidateRequest,
+) -> StrategyStudioWorkflowValidateResponse:
+    scoped_payload = payload.model_copy(deep=True)
+    scoped_payload.workflow_id = workflow_id
+    return _get_service(request).validate_workflow(scoped_payload)
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/run",
+    response_model=StrategyStudioWorkflowRunResponse,
+)
+async def run_workflow_by_id(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowRunRequest,
+) -> StrategyStudioWorkflowRunResponse:
+    scoped_payload = payload.model_copy(deep=True)
+    scoped_payload.workflow_id = workflow_id
+    return await _get_service(request).run_workflow(scoped_payload)
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/run-async",
+    response_model=StrategyStudioWorkflowRunResponse,
+)
+async def run_workflow_by_id_async(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowRunRequest,
+) -> StrategyStudioWorkflowRunResponse:
+    scoped_payload = payload.model_copy(deep=True)
+    scoped_payload.workflow_id = workflow_id
+    scoped_payload.async_mode = True
+    return await _get_service(request).run_workflow(scoped_payload)
 
 
 @router.delete("/strategy-studio/workflows/{workflow_id}")
@@ -317,6 +396,49 @@ async def run_workflow(
     return await _get_service(request).run_workflow(payload)
 
 
+@router.post(
+    "/strategy-studio/workflows/run-async",
+    response_model=StrategyStudioWorkflowRunResponse,
+)
+async def run_workflow_async(
+    request: Request,
+    payload: StrategyStudioWorkflowRunRequest,
+) -> StrategyStudioWorkflowRunResponse:
+    scoped_payload = payload.model_copy(deep=True)
+    scoped_payload.async_mode = True
+    return await _get_service(request).run_workflow(scoped_payload)
+
+
+@router.post(
+    "/strategy-studio/nodes/{node_type}/debug-run",
+    response_model=StrategyStudioWorkflowNodeRun,
+)
+async def debug_run_node(
+    node_type: str,
+    payload: StrategyStudioNodeDebugRunRequest,
+    request: Request,
+) -> StrategyStudioWorkflowNodeRun:
+    try:
+        return await _get_service(request).debug_run_node(node_type, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node type not found") from exc
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/resolve-bindings",
+    response_model=StrategyStudioWorkflowBindingResolutionResponse,
+)
+async def resolve_workflow_bindings(
+    workflow_id: str,
+    payload: StrategyStudioWorkflowUpdateRequest,
+    request: Request,
+) -> StrategyStudioWorkflowBindingResolutionResponse:
+    try:
+        return _get_service(request).resolve_workflow_bindings(workflow_id, inline_workflow=payload.workflow)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
 @router.get(
     "/strategy-studio/runs/{run_id}",
     response_model=StrategyStudioWorkflowRunState,
@@ -329,3 +451,132 @@ async def get_workflow_run(
         return _get_service(request).get_workflow_run(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found") from exc
+
+
+@router.get(
+    "/strategy-studio/runs/{run_id}/nodes",
+    response_model=StrategyStudioWorkflowNodeRunListResponse,
+)
+async def list_workflow_run_nodes(
+    run_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowNodeRunListResponse:
+    try:
+        return _get_service(request).list_workflow_run_nodes(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run not found") from exc
+
+
+@router.get(
+    "/strategy-studio/runs/{run_id}/nodes/{node_id}",
+    response_model=StrategyStudioWorkflowNodeRun,
+)
+async def get_workflow_run_node(
+    run_id: str,
+    node_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowNodeRun:
+    try:
+        return _get_service(request).get_workflow_run_node(run_id, node_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow run node not found") from exc
+
+
+@router.get("/strategy-studio/runs/{run_id}/events")
+async def list_workflow_run_events(
+    run_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    return _get_service(request).list_workflow_run_events(run_id)
+
+
+@router.get(
+    "/strategy-studio/templates",
+    response_model=StrategyStudioWorkflowTemplateListResponse,
+)
+async def list_workflow_templates(request: Request) -> StrategyStudioWorkflowTemplateListResponse:
+    return _get_service(request).list_workflow_templates()
+
+
+@router.get(
+    "/strategy-studio/templates/{template_id}",
+    response_model=StrategyStudioWorkflowTemplateDetailResponse,
+)
+async def get_workflow_template(
+    template_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowTemplateDetailResponse:
+    try:
+        return _get_service(request).get_workflow_template(template_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow template not found") from exc
+
+
+@router.post(
+    "/strategy-studio/templates/{template_id}/install",
+    response_model=StrategyStudioWorkflowTemplateInstallResponse,
+)
+async def install_workflow_template(
+    template_id: str,
+    payload: StrategyStudioWorkflowTemplateInstallRequest,
+    request: Request,
+) -> StrategyStudioWorkflowTemplateInstallResponse:
+    try:
+        return await _get_service(request).install_workflow_template(template_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow template not found") from exc
+
+
+@router.get(
+    "/strategy-studio/artifacts/{artifact_id}/preview",
+    response_model=StrategyStudioArtifactPreviewResponse,
+)
+async def get_artifact_preview(
+    artifact_id: str,
+    request: Request,
+) -> StrategyStudioArtifactPreviewResponse:
+    try:
+        return _get_service(request).get_artifact_preview(artifact_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found") from exc
+
+
+@router.get(
+    "/strategy-studio/artifacts/{artifact_id}/page",
+    response_model=StrategyStudioArtifactPageResponse,
+)
+async def get_artifact_page(
+    artifact_id: str,
+    request: Request,
+    page: int = 1,
+    page_size: int = 20,
+) -> StrategyStudioArtifactPageResponse:
+    try:
+        return _get_service(request).get_artifact_page(artifact_id, page=page, page_size=page_size)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found") from exc
+
+
+@router.get(
+    "/strategy-studio/artifacts/{artifact_id}/chart",
+    response_model=StrategyStudioArtifactChartResponse,
+)
+async def get_artifact_chart(
+    artifact_id: str,
+    request: Request,
+) -> StrategyStudioArtifactChartResponse:
+    try:
+        return _get_service(request).get_artifact_chart(artifact_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found") from exc
+
+
+@router.get("/strategy-studio/artifacts/{artifact_id}/download")
+async def download_artifact(
+    artifact_id: str,
+    request: Request,
+) -> dict[str, object]:
+    try:
+        return _get_service(request).download_artifact(artifact_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found") from exc

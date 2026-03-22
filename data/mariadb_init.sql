@@ -13,6 +13,119 @@ CREATE TABLE IF NOT EXISTS config (
     CONSTRAINT uq_config_config_key UNIQUE KEY (config_key)
 );
 
+CREATE TABLE IF NOT EXISTS studio_workflow_definitions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    workflow_id VARCHAR(191) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(64) NOT NULL DEFAULT 'general',
+    description TEXT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'draft',
+    entry_workflow TINYINT(1) NOT NULL DEFAULT 1,
+    current_version INT NOT NULL DEFAULT 1,
+    source_workspace_id VARCHAR(191) NULL,
+    workflow_json LONGTEXT NOT NULL,
+    layout_json LONGTEXT NULL,
+    settings_json LONGTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_by VARCHAR(191) NULL,
+    updated_by VARCHAR(191) NULL,
+    CONSTRAINT uq_studio_workflow_definitions_workflow_id UNIQUE KEY (workflow_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_workflow_versions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    workflow_id VARCHAR(191) NOT NULL,
+    version INT NOT NULL,
+    workflow_json LONGTEXT NOT NULL,
+    change_note TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by VARCHAR(191) NULL,
+    CONSTRAINT uq_studio_workflow_versions_workflow_version UNIQUE KEY (workflow_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS studio_workflow_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    workflow_id VARCHAR(191) NOT NULL,
+    workflow_version INT NULL,
+    status VARCHAR(32) NOT NULL,
+    trigger_type VARCHAR(64) NULL,
+    runtime_context_json LONGTEXT NULL,
+    summary_json LONGTEXT NULL,
+    output_artifact_id VARCHAR(191) NULL,
+    error_text TEXT NULL,
+    started_at DATETIME NOT NULL,
+    finished_at DATETIME NULL,
+    created_by VARCHAR(191) NULL,
+    CONSTRAINT uq_studio_workflow_runs_run_id UNIQUE KEY (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_workflow_run_nodes (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    node_run_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    node_id VARCHAR(191) NOT NULL,
+    node_type VARCHAR(191) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    attempt INT NOT NULL DEFAULT 1,
+    input_preview_json LONGTEXT NULL,
+    output_preview_json LONGTEXT NULL,
+    input_artifact_id VARCHAR(191) NULL,
+    output_artifact_id VARCHAR(191) NULL,
+    metrics_json LONGTEXT NULL,
+    error_text TEXT NULL,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    CONSTRAINT uq_studio_workflow_run_nodes_node_run_id UNIQUE KEY (node_run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_workflow_publish_bindings (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    binding_id VARCHAR(191) NOT NULL,
+    workflow_id VARCHAR(191) NOT NULL,
+    strategy_id VARCHAR(191) NULL,
+    strategy_template VARCHAR(191) NULL,
+    signal_contract_json LONGTEXT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'offline',
+    published_at DATETIME NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_workflow_publish_bindings_binding_id UNIQUE KEY (binding_id),
+    CONSTRAINT uq_studio_workflow_publish_bindings_workflow_id UNIQUE KEY (workflow_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_artifacts (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    artifact_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NULL,
+    node_id VARCHAR(191) NULL,
+    artifact_type VARCHAR(64) NOT NULL,
+    storage_type VARCHAR(64) NOT NULL,
+    storage_path TEXT NULL,
+    preview_json LONGTEXT NULL,
+    metadata_json LONGTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_artifacts_artifact_id UNIQUE KEY (artifact_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_workflow_templates (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    template_id VARCHAR(191) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(64) NOT NULL DEFAULT 'general',
+    description TEXT NULL,
+    workflow_json LONGTEXT NOT NULL,
+    parameter_schema_json LONGTEXT NULL,
+    preview_image TEXT NULL,
+    author_name VARCHAR(191) NULL,
+    version VARCHAR(64) NOT NULL DEFAULT '1.0.0',
+    installed_count INT NOT NULL DEFAULT 0,
+    tags_json LONGTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_workflow_templates_template_id UNIQUE KEY (template_id)
+);
+
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     command_id VARCHAR(191) NULL,
