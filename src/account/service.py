@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -150,6 +151,12 @@ def _parse_float(value: Any) -> float | None:
         return float(text)
     except (TypeError, ValueError):
         return None
+
+
+def _is_usable_price(value: float | None) -> bool:
+    if value is None:
+        return False
+    return math.isfinite(value) and value > 0.0
 
 
 def _coerce_str(value: Any) -> str | None:
@@ -1803,18 +1810,18 @@ class AccountDataService:
         )
         for key in candidates:
             numeric = _parse_float(payload.get(key))
-            if numeric is None:
+            if not _is_usable_price(numeric):
                 continue
             return context.apply(numeric) if apply_scale else numeric
         best_bid = payload.get("best_bid")
         if isinstance(best_bid, Mapping):
             numeric = _parse_float(best_bid.get("price"))
-            if numeric is not None:
+            if _is_usable_price(numeric):
                 return context.apply(numeric) if apply_scale else numeric
         best_ask = payload.get("best_ask")
         if isinstance(best_ask, Mapping):
             numeric = _parse_float(best_ask.get("price"))
-            if numeric is not None:
+            if _is_usable_price(numeric):
                 return context.apply(numeric) if apply_scale else numeric
         return None
 

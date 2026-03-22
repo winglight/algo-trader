@@ -326,3 +326,44 @@ def test_market_data_subscription_retries_after_rejection() -> None:
         await service.shutdown()
 
     asyncio.run(_run())
+
+
+def test_ticker_update_ignores_non_positive_mark_and_uses_last_price() -> None:
+    async def _run() -> None:
+        settings = AccountServiceSettings(
+            market_data_ticker_throttle_seconds=0.0,
+        )
+        service = AccountDataService(settings, ib_client_factory=None)
+
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"UnrealizedPnL": 0.0},
+            updated_at=AccountSnapshot.from_summary([]).updated_at,
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MES",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=1.0,
+            avg_cost=5000.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        await service._cache.update(account, (position,))
+        async with service._price_state_lock:
+            service._positions_by_symbol = {"MES": (position,)}
+
+        await service._apply_price_update("MES", {"mark": 0, "last": 5003.0})
+
+        cached_account, cached_positions = await service._cache.get()
+        assert cached_account is not None
+        assert cached_positions[0].mark_price == 5003.0
+        assert cached_positions[0].market_price == 5003.0
+        assert cached_positions[0].unrealized_pnl == 15.0
+
+    asyncio.run(_run())

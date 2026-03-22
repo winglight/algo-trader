@@ -24,6 +24,7 @@ from typing import (
 )
 
 from src.common.market_data.aggregation import normalize_interval_token
+from src.common.market_hours import is_market_open, next_market_open
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from src.common.orders import OrderSide
@@ -347,6 +348,7 @@ class RiskService:
         self._strategy_entry_seen_at: dict[str, datetime] = {}
         self._reduce_order_guards: dict[str, _ReduceOrderGuard] = {}
         self._close_order_guards: dict[str, _CloseOrderGuard] = {}
+        self._market_closed_until: dict[str, datetime] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -4186,6 +4188,29 @@ class RiskService:
         candidate = prefix.split(":", 1)[0].strip()
         return candidate or None
 
+    @staticmethod
+    def _is_submission_market_open(submission: "OrderSubmissionRequest") -> tuple[bool, datetime | None]:
+        now = datetime.now(timezone.utc)
+        market_open = is_market_open(
+            now,
+            symbol=submission.symbol,
+            exchange=submission.exchange,
+            sec_type=submission.sec_type,
+        )
+        if market_open:
+            return True, None
+        next_open = next_market_open(
+            now,
+            symbol=submission.symbol,
+            exchange=submission.exchange,
+            sec_type=submission.sec_type,
+        )
+        if next_open.tzinfo is None:
+            next_open = next_open.replace(tzinfo=timezone.utc)
+        else:
+            next_open = next_open.astimezone(timezone.utc)
+        return False, next_open
+
     async def _process_order_queue(self, client: OrdersClient) -> None:
         async with self._order_queue_lock:
             while True:
@@ -4238,6 +4263,57 @@ class RiskService:
                 elif pending.action.action is RiskActionType.REDUCE_POSITION:
                     allowed, _reason = await self._prepare_reduce_order(pending)
                     if not allowed:
+                        continue
+                if pending.action.action in {
+                    RiskActionType.CLOSE_POSITION,
+                    RiskActionType.REDUCE_POSITION,
+                }:
+                    market_open, next_open = self._is_submission_market_open(pending.submission)
+                    if not market_open:
+                        symbol_key = (pending.submission.symbol or "").strip().upper()
+                        now = datetime.now(timezone.utc)
+                        should_log = True
+                        cached_until = self._market_closed_until.get(symbol_key)
+                        if (
+                            cached_until is not None
+                            and cached_until > now
+                            and next_open is not None
+                            and abs((cached_until - next_open).total_seconds()) < 1.0
+                        ):
+                            should_log = False
+                        if next_open is not None:
+                            self._market_closed_until[symbol_key] = next_open
+                        stats = self._stats_for_symbol(pending.submission.symbol)
+                        stats.blocked_orders += 1
+                        stats.intercepted_orders += 1
+                        details: dict[str, Any] = {
+                            "rule_id": pending.event.rule_id,
+                            "reason": "market_closed",
+                            "action": pending.action.action.value,
+                        }
+                        if next_open is not None:
+                            details["next_open_at"] = next_open.isoformat()
+                        self._append_exit_log(
+                            symbol=pending.submission.symbol,
+                            event="exit.order.blocked",
+                            level="WARN",
+                            details=details,
+                        )
+                        if should_log:
+                            LOGGER.warning(
+                                "Skipping risk order for %s; market is closed",
+                                pending.submission.symbol,
+                                extra={
+                                    "event": "risk.exit.blocked",
+                                    "rule_id": pending.event.rule_id,
+                                    "symbol": pending.submission.symbol,
+                                    "reason": "market_closed",
+                                    "action": pending.action.action.value,
+                                    "next_open_at": next_open.isoformat()
+                                    if next_open is not None
+                                    else None,
+                                },
+                            )
                         continue
                 try:
                     response = await client.submit_order(pending.submission)
