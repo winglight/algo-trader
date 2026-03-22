@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import ValidationError
 
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
@@ -78,13 +80,38 @@ async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse
 )
 async def create_workflow(
     request: Request,
-    payload: StrategyStudioWorkflowCreateRequest,
+    payload: Any = None,
 ) -> StrategyStudioWorkflowDetailResponse:
+    candidate_payload = payload
+    if candidate_payload is None:
+        try:
+            candidate_payload = await request.json()
+        except Exception:
+            candidate_payload = {}
+    if isinstance(candidate_payload, str):
+        text = candidate_payload.strip()
+        if not text:
+            candidate_payload = {}
+        else:
+            try:
+                candidate_payload = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid JSON payload for workflow creation",
+                ) from exc
+    try:
+        normalized = StrategyStudioWorkflowCreateRequest.model_validate(candidate_payload or {})
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_url=False),
+        ) from exc
     return await _get_service(request).create_workflow(
-        name=payload.name,
-        description=payload.description,
-        category=payload.category,
-        clone_from_workflow_id=payload.clone_from_workflow_id,
+        name=normalized.name,
+        description=normalized.description,
+        category=normalized.category,
+        clone_from_workflow_id=normalized.clone_from_workflow_id,
     )
 
 
