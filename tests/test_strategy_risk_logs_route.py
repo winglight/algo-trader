@@ -1,7 +1,9 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from src.server.logs import LogReader
 from src.common.log_files import LogFileTool
@@ -82,3 +84,52 @@ async def test_get_strategy_risk_logs_uses_reverse_scan(tmp_path, monkeypatch) -
         "risk event 5",
         "risk event 4",
     ]
+
+
+@pytest.mark.asyncio
+async def test_list_llm_logs_initializes_log_store_lazily(tmp_path, monkeypatch) -> None:
+    request = MagicMock()
+    request.app = MagicMock()
+    request.app.state = SimpleNamespace()
+
+    log_path = tmp_path / "llm_requests.log"
+    monkeypatch.setattr(strategy_routes, "resolve_llm_log_path", lambda: log_path)
+
+    response = await strategy_routes.list_llm_logs(
+        request,
+        limit=80,
+        day=None,
+        module=None,
+        group=None,
+        template_id=None,
+    )
+
+    assert response["total"] == 0
+    assert response["items"] == []
+    assert getattr(request.app.state, "llm_log_store", None) is not None
+
+
+@pytest.mark.asyncio
+async def test_list_llm_logs_returns_503_when_lazy_init_fails(monkeypatch) -> None:
+    request = MagicMock()
+    request.app = MagicMock()
+    request.app.state = SimpleNamespace()
+
+    class _BrokenLogStore:
+        def __init__(self, *args, **kwargs) -> None:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(strategy_routes, "LlmLogStore", _BrokenLogStore)
+
+    with pytest.raises(HTTPException) as exc:
+        await strategy_routes.list_llm_logs(
+            request,
+            limit=80,
+            day=None,
+            module=None,
+            group=None,
+            template_id=None,
+        )
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "LLM log store unavailable"

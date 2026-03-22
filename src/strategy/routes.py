@@ -56,10 +56,12 @@ from .types import normalize_strategy_identifier
 from src.strategy_service.strategy_command_service import StrategyCommandService
 from src.llm import (
     LlmProviderConfig,
+    LlmLogStore,
     LlmPromptTemplate,
     LlmService,
     LlmLogEntry,
     default_prompt_templates,
+    resolve_llm_log_path,
 )
 from src.common.market_data.api import (
     MarketDataServiceResponseError,
@@ -1611,12 +1613,21 @@ def _get_llm_template_store(request: Request, *, required: bool = False):
     return store
 
 
-def _get_llm_log_store(request: Request, *, required: bool = False):
+def _get_llm_log_store(
+    request: Request, *, required: bool = False
+) -> LlmLogStore | None:
     store = getattr(request.app.state, "llm_log_store", None)
-    if store is None and required:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "LLM log store unavailable"
-        )
+    if store is None:
+        try:
+            store = LlmLogStore(resolve_llm_log_path())
+        except Exception:
+            LOGGER.exception("Failed to initialize LLM log store lazily")
+            if required:
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, "LLM log store unavailable"
+                ) from None
+            return None
+        setattr(request.app.state, "llm_log_store", store)
     return store
 
 
