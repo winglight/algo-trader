@@ -134,6 +134,9 @@ class StrategyStudioWorkspaceStore:
             selectedWorkspaceId=self._selected_workspace_id,
         )
 
+    def list_workspace_models(self) -> list[StrategyStudioWorkspace]:
+        return [workspace.model_copy(deep=True) for workspace in self._workspaces.values()]
+
     def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspace:
         resolved_id = self._resolve_workspace_id(workspace_id)
         workspace = self._workspaces.get(resolved_id)
@@ -187,6 +190,25 @@ class StrategyStudioWorkspaceStore:
             workspace=self.get_workspace(self._selected_workspace_id),
             updatedAt=self._updated_at,
         )
+
+    async def delete_workflow(self, workspace_id: str, workflow_id: str) -> bool:
+        workspace = self.get_workspace(workspace_id)
+        remaining = [item for item in workspace.workflow_definitions if item.workflow_id != workflow_id]
+        if len(remaining) == len(workspace.workflow_definitions):
+            return False
+        if not remaining:
+            return await self.delete_workspace(workspace_id)
+        workflow_runs = {
+            run_id: run
+            for run_id, run in workspace.workflow_runs.items()
+            if run.workflow_id != workflow_id
+        }
+        workspace.workflow_definitions = remaining
+        workspace.workflow_runs = workflow_runs
+        if workspace.selected_workflow_id == workflow_id:
+            workspace.selected_workflow_id = remaining[0].workflow_id
+        await self.save_workspace(workspace)
+        return True
 
     async def update_stage_run(
         self,

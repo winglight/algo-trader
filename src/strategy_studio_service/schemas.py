@@ -13,7 +13,16 @@ class StrategyStudioWorkflowExecutionProfile(BaseModel):
     mode: Literal["research", "backtest", "paper", "live", "replay"] = "research"
     symbol: str | None = None
     timeframe: str | None = None
+    duration: str | None = None
+    timezone: str | None = None
     max_concurrency: int = Field(default=1, alias="maxConcurrency")
+
+
+class StrategyStudioWorkflowOutputContract(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    type: str = "generic_object"
+    publishable: bool = False
 
 
 class StrategyStudioWorkflowEdge(BaseModel):
@@ -41,15 +50,24 @@ class StrategyStudioWorkflowDefinition(BaseModel):
 
     workflow_id: str = Field(alias="workflowId")
     name: str
+    category: str = "general"
     description: str | None = None
     tags: list[str] = Field(default_factory=list)
+    status: Literal["draft", "active", "archived"] = "draft"
+    entry_workflow: bool = Field(default=True, alias="entryWorkflow")
     execution_profile: StrategyStudioWorkflowExecutionProfile = Field(
         default_factory=StrategyStudioWorkflowExecutionProfile,
         alias="executionProfile",
     )
+    output_contract: StrategyStudioWorkflowOutputContract = Field(
+        default_factory=StrategyStudioWorkflowOutputContract,
+        alias="outputContract",
+    )
     nodes: list[StrategyStudioWorkflowNode] = Field(default_factory=list)
     edges: list[StrategyStudioWorkflowEdge] = Field(default_factory=list)
     output_node_id: str | None = Field(default=None, alias="outputNodeId")
+    layout: dict[str, Any] = Field(default_factory=dict)
+    settings: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -91,6 +109,56 @@ class StrategyStudioWorkflowRunState(BaseModel):
         alias="validationIssues",
     )
     error: str | None = None
+
+
+class StrategyStudioWorkflowSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    name: str
+    category: str = "general"
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    status: Literal["draft", "active", "archived"] = "draft"
+    publishable: bool = False
+    source_workspace_id: str = Field(alias="sourceWorkspaceId")
+    bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")
+    bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
+    online: bool = False
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioWorkflowListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioWorkflowSummary]
+    selected_workflow_id: str | None = Field(default=None, alias="selectedWorkflowId")
+
+
+class StrategyStudioWorkflowDetailResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow: StrategyStudioWorkflowDefinition
+    source_workspace_id: str = Field(alias="sourceWorkspaceId")
+    binding: "StrategyStudioBinding" = Field(default_factory=lambda: StrategyStudioBinding())
+    workflow_runs: dict[str, StrategyStudioWorkflowRunState] = Field(default_factory=dict, alias="workflowRuns")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioWorkflowCreateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str | None = None
+    description: str | None = None
+    category: str | None = None
+    clone_from_workflow_id: str | None = Field(default=None, alias="cloneFromWorkflowId")
+
+
+class StrategyStudioWorkflowUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow: StrategyStudioWorkflowDefinition
+    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
 
 
 class StrategyStudioNodeDefinition(BaseModel):
@@ -265,13 +333,22 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
         StrategyStudioWorkflowDefinition(
             workflowId="trend-tracker-v1",
             name="TrendTracker Strategy Workflow",
+            category="signal",
             description="基于 TrendTracker Pine Script 的 Strategy Studio DAG 工作流。",
             tags=["strategy-studio", "trend-tracker", "pinescript"],
+            status="draft",
+            entryWorkflow=True,
             executionProfile=StrategyStudioWorkflowExecutionProfile(
                 mode="research",
                 symbol="MNQ",
                 timeframe="5m",
+                duration="10d",
+                timezone="America/New_York",
                 maxConcurrency=1,
+            ),
+            outputContract=StrategyStudioWorkflowOutputContract(
+                type="trade_signal_batch",
+                publishable=True,
             ),
             nodes=[
                 StrategyStudioWorkflowNode(
@@ -356,6 +433,8 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                 ),
             ],
             outputNodeId="trade-plan",
+            layout={},
+            settings={},
             metadata={
                 "strategySourcePath": "docs/strategy/strategy_idea/trend_tracker_strategy.pinescript",
                 "strategySourceType": "pinescript",
@@ -591,3 +670,4 @@ class StrategyStudioStageJobStatusResponse(BaseModel):
 
 
 StrategyStudioNodeRunState.model_rebuild()
+StrategyStudioWorkflowDetailResponse.model_rebuild()

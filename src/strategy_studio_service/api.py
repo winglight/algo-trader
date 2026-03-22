@@ -10,6 +10,9 @@ from .schemas import (
     StrategyStudioNodeRegistryResponse,
     StrategyStudioStageJobRequest,
     StrategyStudioStageJobStatusResponse,
+    StrategyStudioWorkflowCreateRequest,
+    StrategyStudioWorkflowDetailResponse,
+    StrategyStudioWorkflowListResponse,
     StrategyStudioWorkspaceCreateRequest,
     StrategyStudioWorkspaceListResponse,
     StrategyStudioOptionsCapabilityResponse,
@@ -22,6 +25,7 @@ from .schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
     StrategyStudioWorkspaceResponse,
@@ -45,6 +49,67 @@ def _get_service(request: Request) -> StrategyStudioService:
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get(
+    "/strategy-studio/workflows",
+    response_model=StrategyStudioWorkflowListResponse,
+)
+async def list_workflows(request: Request) -> StrategyStudioWorkflowListResponse:
+    return _get_service(request).list_workflows()
+
+
+@router.post(
+    "/strategy-studio/workflows",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def create_workflow(
+    request: Request,
+    payload: StrategyStudioWorkflowCreateRequest,
+) -> StrategyStudioWorkflowDetailResponse:
+    return await _get_service(request).create_workflow(
+        name=payload.name,
+        description=payload.description,
+        category=payload.category,
+        clone_from_workflow_id=payload.clone_from_workflow_id,
+    )
+
+
+@router.get(
+    "/strategy-studio/workflows/{workflow_id}",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def get_workflow(
+    workflow_id: str,
+    request: Request,
+) -> StrategyStudioWorkflowDetailResponse:
+    return _get_service(request).get_workflow(workflow_id)
+
+
+@router.put(
+    "/strategy-studio/workflows/{workflow_id}",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def save_workflow(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowUpdateRequest,
+) -> StrategyStudioWorkflowDetailResponse:
+    workflow = payload.workflow.model_copy(deep=True)
+    workflow.workflow_id = workflow_id
+    return await _get_service(request).save_workflow(
+        workflow,
+        source_workspace_id=payload.source_workspace_id,
+    )
+
+
+@router.delete("/strategy-studio/workflows/{workflow_id}")
+async def delete_workflow(
+    workflow_id: str,
+    request: Request,
+) -> dict[str, bool]:
+    deleted = await _get_service(request).delete_workflow(workflow_id)
+    return {"deleted": deleted}
 
 
 @router.get(

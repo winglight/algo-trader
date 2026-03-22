@@ -21,6 +21,8 @@ from .schemas import (
     StrategyStudioBinding,
     StrategyStudioBlueprintResponse,
     StrategyStudioExecutionLogEntry,
+    StrategyStudioWorkflowDetailResponse,
+    StrategyStudioWorkflowListResponse,
     StrategyStudioNodeRegistryResponse,
     StrategyStudioNodeRunState,
     StrategyStudioOptionsCapabilityResponse,
@@ -36,6 +38,7 @@ from .schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
     StrategyStudioLegacyWorkflowNode,
@@ -396,11 +399,94 @@ class StrategyStudioService:
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
 
+    def list_workflows(self) -> StrategyStudioWorkflowListResponse:
+        items: list[StrategyStudioWorkflowSummary] = []
+        selected_workflow_id: str | None = None
+        selected_workspace_id = self._workspace_store.selected_workspace_id
+        for workspace in self._workspace_store.list_workspace_models():
+            for workflow in workspace.workflow_definitions:
+                items.append(
+                    StrategyStudioWorkflowSummary(
+                        workflowId=workflow.workflow_id,
+                        name=workflow.name,
+                        category=workflow.category,
+                        description=workflow.description,
+                        tags=workflow.tags,
+                        status=workflow.status,
+                        publishable=workflow.output_contract.publishable,
+                        sourceWorkspaceId=workspace.workspace_id,
+                        boundStrategyId=workspace.binding.strategy_id,
+                        boundStrategyName=workspace.binding.strategy_name,
+                        online=bool(workspace.binding.online),
+                        updatedAt=self._workspace_store.updated_at,
+                    )
+                )
+                if workspace.workspace_id == selected_workspace_id and workflow.workflow_id == workspace.selected_workflow_id:
+                    selected_workflow_id = workflow.workflow_id
+        items.sort(key=lambda item: item.name.lower())
+        if selected_workflow_id is None and items:
+            selected_workflow_id = items[0].workflow_id
+        return StrategyStudioWorkflowListResponse(items=items, selectedWorkflowId=selected_workflow_id)
+
+    def get_workflow(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
+        workspace, workflow = self._find_workflow(workflow_id)
+        workflow_runs = {
+            run_id: run
+            for run_id, run in workspace.workflow_runs.items()
+            if run.workflow_id == workflow.workflow_id
+        }
+        return StrategyStudioWorkflowDetailResponse(
+            workflow=workflow,
+            sourceWorkspaceId=workspace.workspace_id,
+            binding=workspace.binding,
+            workflowRuns=workflow_runs,
+            updatedAt=self._workspace_store.updated_at,
+        )
+
     def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspaceResponse:
         return StrategyStudioWorkspaceResponse(
             workspace=self._workspace_store.get_workspace(workspace_id),
             updated_at=self._workspace_store.updated_at,
         )
+
+    async def create_workflow(
+        self,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        category: str | None = None,
+        clone_from_workflow_id: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        created = await self._workspace_store.create_workspace(name=name, strategy_name=name)
+        workspace = created.workspace.model_copy(deep=True)
+        base_workflow = workspace.workflow_definitions[0] if workspace.workflow_definitions else StrategyStudioWorkflowDefinition(
+            workflowId=f"workflow-{uuid4().hex[:10]}",
+            name=name.strip() if isinstance(name, str) and name.strip() else "Untitled Workflow",
+        )
+        if clone_from_workflow_id:
+            _, cloned_workflow = self._find_workflow(clone_from_workflow_id)
+            base_workflow = cloned_workflow.model_copy(deep=True)
+            base_workflow.workflow_id = f"{base_workflow.workflow_id}-{uuid4().hex[:6]}"
+        else:
+            base_workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
+        if isinstance(name, str) and name.strip():
+            base_workflow.name = name.strip()
+        if description is not None:
+            base_workflow.description = description.strip() or None
+        if isinstance(category, str) and category.strip():
+            base_workflow.category = category.strip()
+        workspace.name = base_workflow.name
+        workspace.strategy_name = base_workflow.name
+        workspace.workflow_definitions = [base_workflow]
+        workspace.selected_workflow_id = base_workflow.workflow_id
+        workspace.workflow_runs = {}
+        await self._workspace_store.save_workspace(workspace)
+        self._emit_audit_event(
+            "strategy_studio.workflow.created",
+            strategy_id=base_workflow.workflow_id,
+            params={"workflow_id": base_workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
+        )
+        return self.get_workflow(base_workflow.workflow_id)
 
     async def create_workspace(
         self,
@@ -441,6 +527,30 @@ class StrategyStudioService:
         )
         return saved
 
+    async def save_workflow(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        *,
+        source_workspace_id: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        if source_workspace_id:
+            workspace = self._workspace_store.get_workspace(source_workspace_id)
+        else:
+            workspace, _ = self._find_workflow(workflow.workflow_id)
+        workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
+        workflow_definitions.append(workflow)
+        workspace.workflow_definitions = workflow_definitions
+        workspace.selected_workflow_id = workflow.workflow_id
+        workspace.name = workflow.name
+        workspace.strategy_name = workflow.name
+        await self._workspace_store.save_workspace(workspace)
+        self._emit_audit_event(
+            "strategy_studio.workflow.saved",
+            strategy_id=workflow.workflow_id,
+            params={"workflow_id": workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
+        )
+        return self.get_workflow(workflow.workflow_id)
+
     async def delete_workspace(self, workspace_id: str) -> bool:
         deleted = await self._workspace_store.delete_workspace(workspace_id)
         if deleted:
@@ -448,6 +558,17 @@ class StrategyStudioService:
                 "strategy_studio.workspace.deleted",
                 strategy_id=workspace_id,
                 params={"workspace_id": workspace_id},
+            )
+        return deleted
+
+    async def delete_workflow(self, workflow_id: str) -> bool:
+        workspace, _ = self._find_workflow(workflow_id)
+        deleted = await self._workspace_store.delete_workflow(workspace.workspace_id, workflow_id)
+        if deleted:
+            self._emit_audit_event(
+                "strategy_studio.workflow.deleted",
+                strategy_id=workflow_id,
+                params={"workflow_id": workflow_id, "source_workspace_id": workspace.workspace_id},
             )
         return deleted
 
@@ -524,9 +645,8 @@ class StrategyStudioService:
         self,
         request: StrategyStudioWorkflowValidateRequest,
     ) -> StrategyStudioWorkflowValidateResponse:
-        workspace = self._normalize_workspace_request(request.workspace)
         workflow = self._resolve_workflow_definition(
-            workspace=workspace,
+            workspace=request.workspace,
             workflow_id=request.workflow_id,
             inline_workflow=request.workflow,
         )
@@ -542,24 +662,24 @@ class StrategyStudioService:
         self,
         request: StrategyStudioWorkflowRunRequest,
     ) -> StrategyStudioWorkflowRunResponse:
-        workspace = self._normalize_workspace_request(request.workspace)
         workflow = self._resolve_workflow_definition(
-            workspace=workspace,
+            workspace=request.workspace,
             workflow_id=request.workflow_id,
             inline_workflow=request.workflow,
         )
+        owning_workspace, _ = self._find_workflow(workflow.workflow_id)
         run = await self._workflow_engine.run(
             workflow,
             inputs=request.inputs,
             variables=request.variables,
         )
-        await self._persist_workflow_run(workspace=workspace, run=run)
+        await self._persist_workflow_run(workspace=owning_workspace, run=run)
         self._emit_audit_event(
             "strategy_studio.workflow.ran",
-            strategy_id=workspace.workspace_id,
+            strategy_id=workflow.workflow_id,
             level="info" if run.status == "completed" else "error",
             params={
-                "workspace_id": workspace.workspace_id,
+                "workspace_id": owning_workspace.workspace_id,
                 "workflow_id": run.workflow_id,
                 "run_id": run.run_id,
                 "status": run.status,
@@ -575,11 +695,17 @@ class StrategyStudioService:
         *,
         workspace_id: str | None = None,
     ) -> StrategyStudioWorkflowRunState:
-        workspace = self._workspace_store.get_workspace(workspace_id)
-        run = workspace.workflow_runs.get(run_id)
-        if run is None:
-            raise KeyError(run_id)
-        return run
+        if workspace_id is not None:
+            workspace = self._workspace_store.get_workspace(workspace_id)
+            run = workspace.workflow_runs.get(run_id)
+            if run is None:
+                raise KeyError(run_id)
+            return run
+        for workspace in self._workspace_store.list_workspace_models():
+            run = workspace.workflow_runs.get(run_id)
+            if run is not None:
+                return run
+        raise KeyError(run_id)
 
     async def check_options_capability(self) -> StrategyStudioOptionsCapabilityResponse:
         base_url = self._market_data_service_url
@@ -1271,19 +1397,38 @@ class StrategyStudioService:
     def _resolve_workflow_definition(
         self,
         *,
-        workspace: StrategyStudioWorkspace,
+        workspace: StrategyStudioWorkspace | None,
         workflow_id: str | None,
         inline_workflow: StrategyStudioWorkflowDefinition | None,
     ) -> StrategyStudioWorkflowDefinition:
         if inline_workflow is not None:
             return inline_workflow.model_copy(deep=True)
-        selected_id = workflow_id or workspace.selected_workflow_id
-        for workflow in workspace.workflow_definitions:
-            if workflow.workflow_id == selected_id:
-                return workflow.model_copy(deep=True)
-        if workspace.workflow_definitions:
-            return workspace.workflow_definitions[0].model_copy(deep=True)
-        raise KeyError(selected_id or "workflow")
+        if workflow_id:
+            _, workflow = self._find_workflow(workflow_id)
+            return workflow
+        if workspace is not None:
+            normalized_workspace = self._normalize_workspace_request(workspace)
+            selected_id = normalized_workspace.selected_workflow_id
+            for workflow in normalized_workspace.workflow_definitions:
+                if workflow.workflow_id == selected_id:
+                    return workflow.model_copy(deep=True)
+            if normalized_workspace.workflow_definitions:
+                return normalized_workspace.workflow_definitions[0].model_copy(deep=True)
+        list_response = self.list_workflows()
+        if list_response.selected_workflow_id:
+            _, workflow = self._find_workflow(list_response.selected_workflow_id)
+            return workflow
+        raise KeyError(workflow_id or "workflow")
+
+    def _find_workflow(
+        self,
+        workflow_id: str,
+    ) -> tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition]:
+        for workspace in self._workspace_store.list_workspace_models():
+            for workflow in workspace.workflow_definitions:
+                if workflow.workflow_id == workflow_id:
+                    return workspace, workflow.model_copy(deep=True)
+        raise KeyError(workflow_id)
 
     async def _persist_workflow_run(
         self,

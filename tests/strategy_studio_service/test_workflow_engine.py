@@ -102,3 +102,40 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
     persisted = service.get_workflow_run(response.run.run_id)
     assert persisted.run_id == response.run.run_id
+
+
+@pytest.mark.asyncio
+async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    catalog = service.list_workflows()
+    assert catalog.items
+    assert catalog.selected_workflow_id == "trend-tracker-v1"
+
+    created = await service.create_workflow(name="Momentum Flow")
+    assert created.workflow.name == "Momentum Flow"
+    assert created.workflow.workflow_id.startswith("wf-")
+
+    loaded = service.get_workflow(created.workflow.workflow_id)
+    assert loaded.workflow.workflow_id == created.workflow.workflow_id
+    assert loaded.binding.strategy_id is None
+
+    updated_workflow = loaded.workflow.model_copy(deep=True)
+    updated_workflow.description = "Workflow-first phase 1"
+    updated = await service.save_workflow(
+        updated_workflow,
+        source_workspace_id=loaded.source_workspace_id,
+    )
+    assert updated.workflow.description == "Workflow-first phase 1"
+
+    deleted = await service.delete_workflow(created.workflow.workflow_id)
+    assert deleted is True
+    with pytest.raises(KeyError):
+        service.get_workflow(created.workflow.workflow_id)
