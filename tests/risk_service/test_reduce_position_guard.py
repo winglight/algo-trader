@@ -18,6 +18,15 @@ from src.risk_service.state import RiskStateStore
 from src.strategy.orders_client import OrderSubmissionRequest
 
 
+@pytest.fixture(autouse=True)
+def _force_market_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        RiskService,
+        "_is_submission_market_open",
+        staticmethod(lambda _submission: (True, None)),
+    )
+
+
 class _DummyOrdersClient:
     def __init__(self) -> None:
         self.submissions: list[OrderSubmissionRequest] = []
@@ -497,3 +506,41 @@ async def test_close_position_skips_duplicate_with_redis_persisted_guard() -> No
     await service._process_order_queue(orders)
 
     assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_close_position_is_blocked_while_market_closed() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=1.0))
+
+    next_open = datetime.now(timezone.utc) + timedelta(hours=6)
+    service._is_submission_market_open = lambda _submission: (False, next_open)  # type: ignore[method-assign]
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+    summary = await service.exit_engine_summary(symbol="M2K", limit=10)
+    stats = summary["items"][0]["stats"]
+    assert stats["blocked_orders"] == 1
+    assert stats["intercepted_orders"] == 1

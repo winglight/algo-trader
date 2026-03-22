@@ -699,6 +699,8 @@ def _normalize_price(
     numeric = _coerce_float(value)
     if numeric is None:
         return None
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        return None
     return _apply_normalization(numeric, normalization)
 
 
