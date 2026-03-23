@@ -32,6 +32,18 @@ class BacktestServiceSettings:
     feature_cache_root: str = "data/backtest-cache"
     log_dir: str = "logs/backtest_service"
     log_retention_days: int = 7
+    service_registry_enabled: bool = True
+    service_registry_name: str = "backtest"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8108
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
 
 
 
@@ -77,7 +89,7 @@ def _parse_mariadb_database(url: str | None, default: str) -> str:
 
 
 def _normalize_market_data_service_url(
-    value: str | None, *, host: str, port: int
+    value: str | None, *, host: str = "127.0.0.1", port: int = 8102
 ) -> str:
     if value is not None:
         normalized = value.strip().rstrip("/")
@@ -117,9 +129,9 @@ def load_settings() -> BacktestServiceSettings:
     redis_url = (env.get("BACKTEST_REDIS_URL") or env.get("REDIS_URL") or "").strip() or None
     mariadb_url = (env.get("BACKTEST_MARIADB_URL") or env.get("MARIADB_URL") or "").strip() or None
     market_data_service_url = _normalize_market_data_service_url(
-        env.get("MARKET_DATA_SERVICE_URL") or env.get("MARKET_DATA_BASE_URL"),
-        host=host,
-        port=port,
+        env.get("BACKTEST_MARKET_DATA_SERVICE_URL")
+        or env.get("MARKET_DATA_SERVICE_URL")
+        or env.get("MARKET_DATA_BASE_URL"),
     )
     return BacktestServiceSettings(
         service_name=(env.get("BACKTEST_SERVICE_NAME") or "backtest-service").strip()
@@ -155,6 +167,54 @@ def load_settings() -> BacktestServiceSettings:
         ),
         log_dir=_coerce_path(env.get("BACKTEST_LOG_DIR"), "logs/backtest_service"),
         log_retention_days=max(1, _coerce_int(env.get("BACKTEST_LOG_RETENTION_DAYS"), 7)),
+        service_registry_enabled=_coerce_bool(
+            env.get("BACKTEST_SERVICE_REGISTRY_ENABLED"),
+            True,
+        ),
+        service_registry_name=(
+            env.get("BACKTEST_SERVICE_REGISTRY_NAME") or "backtest"
+        ).strip()
+        or "backtest",
+        service_registry_scheme=(
+            env.get("BACKTEST_SERVICE_REGISTRY_SCHEME") or "http"
+        ).strip()
+        or "http",
+        service_registry_host=(
+            env.get("BACKTEST_SERVICE_REGISTRY_HOST") or "127.0.0.1"
+        ).strip()
+        or "127.0.0.1",
+        service_registry_port=_coerce_int(
+            env.get("BACKTEST_SERVICE_REGISTRY_PORT"),
+            8108,
+        ),
+        service_registry_url=(
+            (env.get("BACKTEST_SERVICE_REGISTRY_URL") or "").strip() or None
+        ),
+        service_registry_key=(
+            env.get("BACKTEST_SERVICE_REGISTRY_KEY") or "services:registry"
+        ).strip()
+        or "services:registry",
+        service_registry_heartbeat=max(
+            1.0,
+            _coerce_float(env.get("BACKTEST_SERVICE_REGISTRY_HEARTBEAT"), 30.0),
+        ),
+        service_registry_registration_attempts=max(
+            1,
+            _coerce_int(
+                env.get("BACKTEST_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+                10,
+            ),
+        ),
+        service_registry_restart_mode=(
+            (env.get("BACKTEST_SERVICE_REGISTRY_RESTART_MODE") or "").strip() or None
+        ),
+        service_registry_docker_container=(
+            (env.get("BACKTEST_SERVICE_REGISTRY_DOCKER_CONTAINER") or "").strip()
+            or None
+        ),
+        service_registry_docker_host=(
+            (env.get("BACKTEST_SERVICE_REGISTRY_DOCKER_HOST") or "").strip() or None
+        ),
     )
 
 
