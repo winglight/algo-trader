@@ -1720,6 +1720,7 @@ class MarketDataService:
         )
         self._stream_watchdog_task: asyncio.Task[None] | None = None
         self._ib_health_task: asyncio.Task[None] | None = None
+        self._ib_startup_task: asyncio.Task[None] | None = None
         self._ib_health_failures: int = 0
         self._last_ib_alert_at: datetime | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
@@ -1742,7 +1743,7 @@ class MarketDataService:
         )
 
     async def startup(self) -> None:
-        """Optionally warm up the IB connection."""
+        """Start persistence and kick off IB warmup without blocking HTTP startup."""
 
         await self._ensure_persistence_started()
         supervisor = self._ib_supervisor
@@ -1750,10 +1751,10 @@ class MarketDataService:
             if not self._resubscription_registered:
                 supervisor.add_resub_task(self._resubscribe_active_streams)
                 self._resubscription_registered = True
-            await supervisor.start()
-            await self._ensure_ib_client()
         elif self._ib_client_factory is not None:
-            await self._ensure_ib_client()
+            self._ensure_ib_startup_task()
+        if supervisor is not None:
+            self._ensure_ib_startup_task()
         self._ensure_stream_watchdog()
         self._ensure_ib_health_monitor()
 
@@ -1769,6 +1770,12 @@ class MarketDataService:
         supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
+        startup_task = self._ib_startup_task
+        self._ib_startup_task = None
+        if startup_task is not None and not startup_task.done():
+            startup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await startup_task
         if supervisor is not None:
             try:
                 await supervisor.stop()
@@ -1800,6 +1807,32 @@ class MarketDataService:
             with suppress(asyncio.CancelledError):
                 await health_task
             self._ib_health_task = None
+
+    def _ensure_ib_startup_task(self) -> None:
+        task = self._ib_startup_task
+        if task is not None and not task.done():
+            return
+        self._ib_startup_task = asyncio.create_task(
+            self._warmup_ib_client(),
+            name="market_data.ib_startup",
+        )
+
+    async def _warmup_ib_client(self) -> None:
+        try:
+            supervisor = self._ib_supervisor
+            if supervisor is not None:
+                await supervisor.start()
+            elif self._ib_client_factory is None:
+                return
+            await self._ensure_ib_client()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Failed to warm up IB client during market data startup")
+        finally:
+            current_task = asyncio.current_task()
+            if self._ib_startup_task is current_task:
+                self._ib_startup_task = None
 
     async def get_scanner_parameters(self) -> str:
         """Fetch scanner parameters from IB."""

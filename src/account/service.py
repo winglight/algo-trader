@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import logging
 import math
 import time
@@ -470,6 +471,7 @@ class AccountDataService:
         self._subscription_lock = asyncio.Lock()
         self._subscription_count = 0
         self._publisher_task: asyncio.Task[None] | None = None
+        self._ib_startup_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
         self._latest_pnl: dict[str, float] = {}
         self._latest_prices: dict[str, float] = {}
@@ -682,68 +684,28 @@ class AccountDataService:
             if not self._resubscription_registered:
                 supervisor.add_resub_task(self._republish_after_reconnect)
                 self._resubscription_registered = True
-            if self._settings.allow_degraded_mode and not self._settings.ib_connection_required:
-                async def _start_supervisor() -> None:
-                    try:
-                        await supervisor.start()
-                    except Exception as exc:
-                        LOGGER.error(
-                            "IB supervisor startup failed in background: %s", exc
-                        )
-
-                asyncio.create_task(_start_supervisor())
-            else:
-                try:
-                    await supervisor.start()
-                except Exception as exc:
-                    LOGGER.error("Failed to start IB supervisor during startup: %s", exc)
-                    if self._settings.ib_connection_required and not self._settings.allow_degraded_mode:
-                        raise AccountServiceError("Failed to connect to IB Gateway") from exc
-                    LOGGER.warning("Continuing in degraded mode without IB connection")
-                    return
-            if not self._settings.publish_on_startup:
-                return
-            try:
-                account, positions = await self.refresh()
-            except AccountServiceError:
-                LOGGER.exception("Initial account refresh failed during startup")
-            else:
-                await self._publish(account, positions)
-            return
-
-        if not self._settings.publish_on_startup:
+            self._ensure_ib_startup_task()
             return
 
         if self._ib_factory is None:
-            LOGGER.warning(
-                "Skipping initial account refresh because IB client factory is not configured"
-            )
+            if self._settings.publish_on_startup:
+                LOGGER.warning(
+                    "Skipping initial account refresh because IB client factory is not configured"
+                )
             return
-
-        # Try to connect to IB with retry logic
-        ib_connected = await self._try_connect_ib()
-        if not ib_connected and self._settings.ib_connection_required:
-            LOGGER.error("Failed to connect to IB and IB connection is required")
-            if not self._settings.allow_degraded_mode:
-                raise AccountServiceError("Failed to connect to IB Gateway")
-            LOGGER.warning("Continuing in degraded mode without IB connection")
-            return
-        elif not ib_connected:
-            LOGGER.warning("Failed to connect to IB but continuing without it")
-            return
-
-        try:
-            account, positions = await self.refresh()
-        except AccountServiceError:
-            LOGGER.exception("Initial account refresh failed during startup")
-        else:
-            await self._publish(account, positions)
+        self._ensure_ib_startup_task()
 
     async def shutdown(self) -> None:
         await self._sync_market_data_subscriptions({})
         await self._stop_market_subscription_retries()
         await self._stop_price_listeners()
         await self._stop_publisher()
+        startup_task = self._ib_startup_task
+        self._ib_startup_task = None
+        if startup_task is not None and not startup_task.done():
+            startup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await startup_task
         supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
@@ -757,6 +719,41 @@ class AccountDataService:
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
+
+    def _ensure_ib_startup_task(self) -> None:
+        task = self._ib_startup_task
+        if task is not None and not task.done():
+            return
+        self._ib_startup_task = asyncio.create_task(
+            self._warmup_ib_startup(),
+            name="account.ib_startup",
+        )
+
+    async def _warmup_ib_startup(self) -> None:
+        try:
+            ib_connected = await self._try_connect_ib()
+            if not ib_connected:
+                if self._settings.ib_connection_required and not self._settings.allow_degraded_mode:
+                    LOGGER.error("Failed to connect to IB and IB connection is required")
+                else:
+                    LOGGER.warning("Failed to connect to IB but continuing without it")
+                return
+            if not self._settings.publish_on_startup:
+                return
+            try:
+                account, positions = await self.refresh()
+            except AccountServiceError:
+                LOGGER.exception("Initial account refresh failed during startup")
+            else:
+                await self._publish(account, positions)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Account IB startup warmup failed")
+        finally:
+            current_task = asyncio.current_task()
+            if self._ib_startup_task is current_task:
+                self._ib_startup_task = None
 
     async def _republish_after_reconnect(self) -> None:
         """Refresh and publish account data after an IB reconnect."""

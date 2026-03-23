@@ -1,3 +1,4 @@
+import asyncio
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -110,3 +111,39 @@ async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval()
     await service._check_stream_activity(timeout_seconds=30.0)
 
     restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_startup_does_not_block_on_ib_warmup() -> None:
+    supervisor = SimpleNamespace(start=AsyncMock(), add_resub_task=Mock())
+    service = MarketDataService(
+        MarketDataServiceSettings(),
+        ib_client_supervisor=supervisor,
+    )
+    service._ensure_persistence_started = AsyncMock()  # type: ignore[method-assign]
+    service._ensure_stream_watchdog = Mock()  # type: ignore[method-assign]
+    service._ensure_ib_health_monitor = Mock()  # type: ignore[method-assign]
+
+    warmup_started = asyncio.Event()
+    release_warmup = asyncio.Event()
+
+    async def _fake_ensure_ib_client() -> None:
+        warmup_started.set()
+        await release_warmup.wait()
+
+    service._ensure_ib_client = _fake_ensure_ib_client  # type: ignore[method-assign]
+
+    await asyncio.wait_for(service.startup(), timeout=0.2)
+
+    assert warmup_started.is_set()
+    service._ensure_stream_watchdog.assert_called_once_with()
+    service._ensure_ib_health_monitor.assert_called_once_with()
+    startup_task = service._ib_startup_task
+    assert startup_task is not None
+    assert not startup_task.done()
+
+    release_warmup.set()
+    await asyncio.wait_for(startup_task, timeout=0.2)
+    supervisor.add_resub_task.assert_called_once_with(service._resubscribe_active_streams)
+    supervisor.start.assert_awaited_once()
+    assert service._ib_startup_task is None
