@@ -6,11 +6,16 @@ services:
     image: algo-trader/backtest-service:latest
     container_name: algo-trader-backtest-service
     command: ["bash", "/app/docker/start_backtest_service.sh"]
+    environment:
+      BACKTEST_SERVICE_REGISTRY_RESTART_MODE: docker
+      BACKTEST_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-backtest-service
+      BACKTEST_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     ports:
       - "${BACKTEST_SERVICE_PORT:-8108}:8108"
     volumes:
       - ../:/app
       - ../logs:/app/logs
+      - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - default
       - stack

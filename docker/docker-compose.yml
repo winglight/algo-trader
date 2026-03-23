@@ -14,7 +14,7 @@ services:
       APP_MANAGED_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock;simulation|http://simulation-service:8111/healthz||restart_mode=docker,docker_container=algo-trader-sim,docker_host=unix:///var/run/docker.sock;audit|http://audit-service:8109/healthz||restart_mode=docker,docker_container=algo-trader-audit,docker_host=unix:///var/run/docker.sock;strategy-studio|http://strategy-studio-service:8112/healthz||restart_mode=docker,docker_container=algo-trader-strategy-studio,docker_host=unix:///var/run/docker.sock"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       STRATEGY_STUDIO_SERVICE_URL: http://strategy-studio-service:8112
-      OPTIONAL_DISCOVERY_SERVICES: audit,simulation
+      OPTIONAL_DISCOVERY_SERVICES: audit,simulation,strategy-studio
     command: ["./scripts/run/backend.sh", "--no-reload", "api"]
     restart: unless-stopped
     networks:

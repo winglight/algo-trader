@@ -110,6 +110,100 @@ def resolve_ib_gateway_host(
     return resolved
 
 
+def normalize_redis_url(
+    url: str | None,
+    *,
+    docker_service_name: str = "redis",
+    default_port: int = 6379,
+    default_db_path: str = "/0",
+) -> str | None:
+    if not url:
+        return None
+    cleaned = _strip_surrounding_quotes(str(url).strip())
+    if not cleaned:
+        return None
+    parsed = urlparse(cleaned)
+    if not parsed.scheme:
+        return cleaned
+    userinfo = ""
+    if parsed.username:
+        userinfo = parsed.username
+    if parsed.password:
+        userinfo = f"{userinfo}:{parsed.password}" if userinfo else f":{parsed.password}"
+    netloc = (
+        f"{userinfo}@{docker_service_name}:{default_port}"
+        if userinfo
+        else f"{docker_service_name}:{default_port}"
+    )
+    path = parsed.path or default_db_path
+    updated = parsed._replace(netloc=netloc, path=path)
+    return urlunparse(updated)
+
+
+def normalize_mariadb_url(
+    url: str | None,
+    *,
+    docker_service_name: str = "mariadb",
+    default_port: int = 3306,
+    default_database_path: str = "/algo_trader",
+) -> str | None:
+    if not url:
+        return None
+    cleaned = _strip_surrounding_quotes(str(url).strip())
+    if not cleaned:
+        return None
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme or "mysql"
+    userinfo = ""
+    if parsed.username:
+        userinfo = parsed.username
+    if parsed.password:
+        userinfo = f"{userinfo}:{parsed.password}" if userinfo else f":{parsed.password}"
+    netloc = (
+        f"{userinfo}@{docker_service_name}:{default_port}"
+        if userinfo
+        else f"{docker_service_name}:{default_port}"
+    )
+    path = parsed.path or default_database_path
+    updated = parsed._replace(scheme=scheme, netloc=netloc, path=path)
+    return urlunparse(updated)
+
+
+def apply_docker_connection_overrides(
+    target: dict[str, str],
+    template_values: Mapping[str, str],
+    *,
+    redis_keys: Sequence[str] = (),
+    mariadb_keys: Sequence[str] = (),
+    service_url_map: Mapping[str, tuple[str, int | None]] = {},
+) -> None:
+    root_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+
+    for key in redis_keys:
+        source = _value_from_environ(key) or root_env.get(key) or target.get(key)
+        normalized = normalize_redis_url(source)
+        if normalized:
+            set_value_from_template(target, template_values, key, normalized)
+
+    for key in mariadb_keys:
+        source = _value_from_environ(key) or root_env.get(key) or target.get(key)
+        normalized = normalize_mariadb_url(source)
+        if normalized:
+            set_value_from_template(target, template_values, key, normalized)
+
+    for key, (docker_service_name, default_port) in service_url_map.items():
+        source = _value_from_environ(key) or root_env.get(key) or target.get(key)
+        if isinstance(source, str):
+            source = _strip_surrounding_quotes(source)
+        normalized = resolve_service_base_url(
+            source,
+            docker_service_name,
+            default_port,
+        )
+        if normalized:
+            set_value_from_template(target, template_values, key, normalized)
+
+
 class RegistryResolutionError(RuntimeError):
     """Raised when the service registry cannot be queried for shared values."""
 

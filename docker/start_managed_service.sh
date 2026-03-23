@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 5 ]]; then
+  echo "usage: $0 <service-label> <env-path> <generator-script> <port> <uvicorn-app> [extra-uvicorn-args...]" >&2
+  exit 1
+fi
+
+SERVICE_LABEL="$1"
+ENV_PATH="$2"
+GENERATOR_SCRIPT="$3"
+PORT="$4"
+UVICORN_APP="$5"
+shift 5
+
+cd /app
+
+if [[ ! -f ".env" && -f ".env.example" ]]; then
+  echo "[${SERVICE_LABEL}] .env not found; creating from .env.example"
+  cp .env.example .env
+fi
+
+if [[ ! -f "${ENV_PATH}" ]]; then
+  echo "[${SERVICE_LABEL}] ${ENV_PATH} not found; generating..."
+  if ! python "${GENERATOR_SCRIPT}" --output "${ENV_PATH}"; then
+    echo "[${SERVICE_LABEL}] env generation failed; falling back to ${ENV_PATH}.example"
+    cp "${ENV_PATH}.example" "${ENV_PATH}"
+  fi
+fi
+
+if [[ -f "/app/docker/replace_localhost.sh" ]]; then
+  /app/docker/replace_localhost.sh /app || true
+fi
+
+if [[ -f "${ENV_PATH}" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "${ENV_PATH}"
+  set +a
+fi
+
+exec uvicorn "${UVICORN_APP}" --host 0.0.0.0 --port "${PORT}" "$@"

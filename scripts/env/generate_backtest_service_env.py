@@ -15,11 +15,16 @@ if str(ROOT_DIR) not in sys.path:
 TEMPLATE_PATH = ROOT_DIR / "config/backtest_service.env.example"
 from scripts.env._env_shared import (  # noqa: E402
     _strip_surrounding_quotes,
+    apply_docker_connection_overrides,
     apply_root_env_overrides,
     load_env_file,
     render_env_template,
     resolve_ib_gateway_host,
+    resolve_service_base_url,
+    resolve_service_registry_host,
+    set_value_from_template,
 )
+from src.backtest_service.config import load_settings  # noqa: E402
 
 
 def _merge_url(base_url: str | None, template_url: str | None) -> str | None:
@@ -65,6 +70,111 @@ def generate_backtest_service_env(path: Path, *, overwrite: bool = False) -> Pat
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config = dict(template_values)
     apply_root_env_overrides(config)
+    settings = load_settings()
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_NAME",
+        settings.service_name,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_HOST",
+        settings.host,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_PORT",
+        settings.port,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_MARKET_DATA_SERVICE_URL",
+        resolve_service_base_url(
+            settings.market_data_service_url or "",
+            "market-data-service",
+            8102,
+        )
+        or "",
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_ENABLED",
+        settings.service_registry_enabled,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_NAME",
+        settings.service_registry_name,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_SCHEME",
+        settings.service_registry_scheme,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_HOST",
+        resolve_service_registry_host(
+            settings.service_registry_host,
+            "backtest-service",
+        ),
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_PORT",
+        settings.service_registry_port,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_URL",
+        settings.service_registry_url or "",
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_KEY",
+        settings.service_registry_key,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_HEARTBEAT",
+        settings.service_registry_heartbeat,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS",
+        settings.service_registry_registration_attempts,
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_RESTART_MODE",
+        settings.service_registry_restart_mode or "",
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_DOCKER_CONTAINER",
+        settings.service_registry_docker_container or "",
+    )
+    set_value_from_template(
+        config,
+        template_values,
+        "BACKTEST_SERVICE_REGISTRY_DOCKER_HOST",
+        settings.service_registry_docker_host or "",
+    )
     project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
     backtest_redis_source = (
         os.environ.get("BACKTEST_REDIS_URL")
@@ -100,6 +210,15 @@ def generate_backtest_service_env(path: Path, *, overwrite: bool = False) -> Pat
     ib_port = project_env.get("IB_GATEWAY_PORT")
     if ib_port:
         config["IB_GATEWAY_PORT"] = ib_port
+    apply_docker_connection_overrides(
+        config,
+        template_values,
+        redis_keys=("BACKTEST_REDIS_URL",),
+        mariadb_keys=("BACKTEST_MARIADB_URL",),
+        service_url_map={
+            "BACKTEST_MARKET_DATA_SERVICE_URL": ("market-data-service", 8102),
+        },
+    )
     rendered = render_env_template(TEMPLATE_PATH, config)
     path.write_text(rendered, encoding="utf-8")
     return path

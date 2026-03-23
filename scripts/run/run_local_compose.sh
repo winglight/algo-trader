@@ -81,31 +81,33 @@ build_local_env() {
 }
 
 generate_service_envs() {
+  local generators=(
+    generate_audit_service_env.py
+    generate_account_env.py
+    generate_orders_env.py
+    generate_market_data_env.py
+    generate_risk_env.py
+    generate_sim_env.py
+    generate_strategy_env.py
+    generate_strategy_studio_service_env.py
+    generate_backtest_service_env.py
+    generate_ai_model_ops_env.py
+    generate_news_service_env.py
+    generate_optimizer_env.py
+  )
   if command -v conda >/dev/null 2>&1; then
     conda run -n py311 python "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
-      generate_audit_service_env.py \
-      generate_account_env.py \
-      generate_orders_env.py \
-      generate_market_data_env.py \
-      generate_risk_env.py \
-      generate_sim_env.py \
-      generate_strategy_env.py \
-      generate_optimizer_env.py || true
+      "${generators[@]}" || true
   else
     local pybin="python3"
     command -v "$pybin" >/dev/null 2>&1 || pybin=python
     "$pybin" "${PROJECT_ROOT}/scripts/env/generate_all_envs.sh" --output-dir "${TMP_DIR}" \
-      generate_audit_service_env.py \
-      generate_account_env.py \
-      generate_orders_env.py \
-      generate_market_data_env.py \
-      generate_risk_env.py \
-      generate_sim_env.py \
-      generate_strategy_env.py \
-      generate_optimizer_env.py || true
+      "${generators[@]}" || true
   fi
   mkdir -p "${LOCAL_CONFIG_DIR}"
   local examples=(
+    ai_model_ops_service.env
+    news_service.env
     audit_service.env
     account_service.env
     orders_service.env
@@ -113,6 +115,8 @@ generate_service_envs() {
     risk_service.env
     sim_service.env
     strategy_service.env
+    strategy_studio_service.env
+    backtest_service.env
     optimizer_service.env
   )
   for name in "${examples[@]}"; do
@@ -198,6 +202,9 @@ copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_service.env" "algo-trader-strategy" "
 wait_container "algo-trader-audit" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-audit" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/audit_service.env" "algo-trader-audit" "/app/config/audit_service.env"
+wait_container "algo-trader-strategy-studio" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-studio" "/app/.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_studio_service.env" "algo-trader-strategy-studio" "/app/config/strategy_studio_service.env"
 
 echo "Starting containers"
 docker compose -f "$COMPOSE_BASE" start
