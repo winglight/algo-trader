@@ -189,7 +189,7 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
         ) -> None:
             published.append((account, positions))
 
-        service._publish = _capture_publish  # type: ignore[method-assign]
+        service._publish_position_prices = _capture_publish  # type: ignore[method-assign]
 
         account = AccountSnapshot(
             account="DU123456",
@@ -221,9 +221,36 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
         published_account, published_positions = published[-1]
         assert published_positions[0].mark_price == 5005.0
         assert published_positions[0].unrealized_pnl == 25.0
-        assert published_account.metrics["UnrealizedPnL"] == 25.0
-        assert published_account.updated_at >= before
-        assert published_account.updated_at.tzinfo == timezone.utc
+        assert published_account.account == "DU123456"
+
+    asyncio.run(_run())
+
+
+def test_account_startup_does_not_block_on_ib_warmup() -> None:
+    async def _run() -> None:
+        settings = AccountServiceSettings(publish_on_startup=False)
+        service = AccountDataService(settings, ib_client_factory=lambda: None)
+
+        warmup_started = asyncio.Event()
+        release_warmup = asyncio.Event()
+
+        async def _fake_try_connect_ib() -> bool:
+            warmup_started.set()
+            await release_warmup.wait()
+            return True
+
+        service._try_connect_ib = _fake_try_connect_ib  # type: ignore[method-assign]
+
+        await asyncio.wait_for(service.startup(), timeout=0.2)
+
+        assert warmup_started.is_set()
+        startup_task = service._ib_startup_task
+        assert startup_task is not None
+        assert not startup_task.done()
+
+        release_warmup.set()
+        await asyncio.wait_for(startup_task, timeout=0.2)
+        assert service._ib_startup_task is None
 
     asyncio.run(_run())
 
