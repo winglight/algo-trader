@@ -139,6 +139,8 @@ __all__ = [
     "OrderExecutionService",
 ]
 
+_TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS = 1.0
+
 
 class OrderExecutionError(RuntimeError):
     """Base exception raised when submitting or updating orders fails."""
@@ -209,6 +211,13 @@ class _BufferedOrderUpdate:
 
 
 @dataclass(slots=True)
+class _DeferredTerminalUpdate:
+    order: OrderRecord
+    buffered: list[_BufferedOrderUpdate]
+    ready_at: datetime
+
+
+@dataclass(slots=True)
 class _TradeMatchContext:
     """Fingerprint extracted from an IB update used for fallback matching."""
 
@@ -266,6 +275,8 @@ class OrderExecutionService:
         self._pending_updates_lock = asyncio.Lock()
         self._pending_order_updates: dict[int, list[_BufferedOrderUpdate]] = {}
         self._pending_order_updates_lock = asyncio.Lock()
+        self._deferred_terminal_updates: dict[int, _DeferredTerminalUpdate] = {}
+        self._deferred_terminal_flush_tasks: dict[int, asyncio.Task[None]] = {}
         self._buffered_order_state: dict[int, OrderRecord] = {}
         self._flush_interval = max(float(flush_interval), 0.05)
         self._flush_event = asyncio.Event()
@@ -305,6 +316,9 @@ class OrderExecutionService:
         )
         self._max_unmatched_update_window = (
             timedelta(seconds=max_age_seconds) if max_age_seconds > 0 else None
+        )
+        self._transient_terminal_status_grace = timedelta(
+            seconds=_TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS
         )
 
     @staticmethod
@@ -4410,6 +4424,13 @@ class OrderExecutionService:
             return
         async with self._pending_order_updates_lock:
             bucket = self._pending_order_updates.setdefault(order.id, [])
+            deferred = self._deferred_terminal_updates.pop(order.id, None)
+            if deferred is not None:
+                wake_task = self._deferred_terminal_flush_tasks.pop(order.id, None)
+                if wake_task is not None and not wake_task.done():
+                    wake_task.cancel()
+                if not bucket:
+                    bucket.extend(deferred.buffered)
             base_snapshot = self._snapshot_order(order) if not bucket else None
             entry = _BufferedOrderUpdate(
                 order=base_snapshot,
@@ -4442,6 +4463,128 @@ class OrderExecutionService:
                 setattr(clone, key, value)
             return clone
 
+    def _trade_update_source(self, update: TradeUpdate | None) -> str:
+        if update is None:
+            return ""
+        message = update.message if isinstance(update.message, Mapping) else None
+        source = message.get("source") if isinstance(message, Mapping) else None
+        return str(source or "").strip()
+
+    def _has_fill_signal(
+        self,
+        *,
+        update: TradeUpdate | None,
+        merged_updates: Mapping[str, Any] | None = None,
+        order: OrderRecord | None = None,
+    ) -> bool:
+        candidates: list[float | None] = []
+        if merged_updates is not None:
+            candidates.extend(
+                [
+                    self._safe_float(merged_updates.get("filled_quantity")),
+                    self._safe_float(merged_updates.get("remaining_quantity")),
+                ]
+            )
+        if update is not None:
+            candidates.extend(
+                [
+                    self._safe_float(update.filled),
+                    self._safe_float(update.last_fill_quantity),
+                ]
+            )
+            message = update.message if isinstance(update.message, Mapping) else None
+            if isinstance(message, Mapping):
+                if isinstance(message.get("fill"), Mapping) or isinstance(message.get("execution"), Mapping):
+                    return True
+        if order is not None:
+            candidates.append(self._safe_float(order.filled_quantity))
+        for value in candidates:
+            if value is None:
+                continue
+            if value > 1e-9:
+                return True
+        return False
+
+    def _status_priority(self, status: OrderStatus | None) -> int:
+        priorities = {
+            OrderStatus.UNKNOWN: 0,
+            OrderStatus.PENDING_SUBMIT: 10,
+            OrderStatus.PRESUBMITTED: 20,
+            OrderStatus.SUBMITTED: 30,
+            OrderStatus.INACTIVE: 40,
+            OrderStatus.API_CANCELLED: 45,
+            OrderStatus.CANCELLED: 50,
+            OrderStatus.REJECTED: 60,
+            OrderStatus.FILLED: 100,
+        }
+        return priorities.get(status, 0)
+
+    def _merge_status_values(self, current: Any, incoming: Any) -> Any:
+        current_status = self._coerce_status(current) if current is not None else None
+        incoming_status = self._coerce_status(incoming) if incoming is not None else None
+        if incoming_status is None:
+            return current
+        if current_status is None:
+            return incoming_status
+        if current_status is OrderStatus.FILLED or incoming_status is OrderStatus.FILLED:
+            return OrderStatus.FILLED
+        if self._is_terminal_order_status(current_status) and not self._is_terminal_order_status(incoming_status):
+            return current_status
+        if self._is_terminal_order_status(incoming_status) and not self._is_terminal_order_status(current_status):
+            return incoming_status
+        if self._status_priority(incoming_status) >= self._status_priority(current_status):
+            return incoming_status
+        return current_status
+
+    def _should_defer_terminal_status(
+        self,
+        *,
+        order: OrderRecord,
+        merged_updates: Mapping[str, Any],
+        latest_update: TradeUpdate | None,
+        latest_event_time: datetime,
+    ) -> bool:
+        candidate = self._coerce_status(merged_updates.get("status"))
+        if candidate not in {
+            OrderStatus.INACTIVE,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+        }:
+            return False
+        if self._has_fill_signal(update=latest_update, merged_updates=merged_updates, order=order):
+            return False
+        rejection_reason = merged_updates.get("rejection_reason")
+        if rejection_reason not in (None, ""):
+            return False
+        source = self._trade_update_source(latest_update)
+        if source != "orderStatusEvent":
+            return False
+        if self._is_terminal_order_status(order.status):
+            return False
+        return datetime.now(timezone.utc) < (latest_event_time + self._transient_terminal_status_grace)
+
+    def _schedule_deferred_terminal_flush(self, order_id: int, ready_at: datetime) -> None:
+        existing = self._deferred_terminal_flush_tasks.pop(order_id, None)
+        if existing is not None and not existing.done():
+            existing.cancel()
+
+        async def _wake() -> None:
+            try:
+                delay = max((ready_at - datetime.now(timezone.utc)).total_seconds(), 0.0)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                self._flush_event.set()
+                self._ensure_flush_task()
+            except asyncio.CancelledError:
+                raise
+            finally:
+                self._deferred_terminal_flush_tasks.pop(order_id, None)
+
+        self._deferred_terminal_flush_tasks[order_id] = asyncio.create_task(
+            _wake(),
+            name=f"orders.service.deferred-terminal-flush.{order_id}",
+        )
+
     def _merge_buffered_updates(
         self, current: dict[str, Any], incoming: Mapping[str, Any]
     ) -> None:
@@ -4453,6 +4596,9 @@ class OrderExecutionService:
         }
         tolerance = 1e-9
         for key, value in incoming.items():
+            if key == "status":
+                current[key] = self._merge_status_values(current.get(key), value)
+                continue
             existing = current.get(key)
             if value is None:
                 if existing is None:
@@ -4491,6 +4637,25 @@ class OrderExecutionService:
         async with self._pending_order_updates_lock:
             pending = self._pending_order_updates
             if not pending:
+                due_now = {
+                    order_id: deferred
+                    for order_id, deferred in list(self._deferred_terminal_updates.items())
+                    if deferred.ready_at <= datetime.now(timezone.utc)
+                }
+                if not due_now:
+                    return
+                pending = {
+                    order_id: deferred.buffered
+                    for order_id, deferred in due_now.items()
+                }
+                for order_id in due_now:
+                    self._deferred_terminal_updates.pop(order_id, None)
+                    wake_task = self._deferred_terminal_flush_tasks.pop(order_id, None)
+                    if wake_task is not None and not wake_task.done():
+                        wake_task.cancel()
+            else:
+                due_now = {}
+            if not pending:
                 return
             self._pending_order_updates = {}
 
@@ -4513,6 +4678,21 @@ class OrderExecutionService:
                 self._merge_buffered_updates(merged, item.updates)
 
             if not merged:
+                continue
+
+            if self._should_defer_terminal_status(
+                order=base_order,
+                merged_updates=merged,
+                latest_update=latest_update,
+                latest_event_time=latest_event_time,
+            ):
+                ready_at = latest_event_time + self._transient_terminal_status_grace
+                self._deferred_terminal_updates[order_id] = _DeferredTerminalUpdate(
+                    order=self._snapshot_order(base_order),
+                    buffered=buffered,
+                    ready_at=ready_at,
+                )
+                self._schedule_deferred_terminal_flush(order_id, ready_at)
                 continue
 
             previous_filled = base_order.filled_quantity or 0.0
