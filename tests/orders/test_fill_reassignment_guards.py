@@ -126,6 +126,34 @@ class _ContextMatchRepository:
         return []
 
 
+class _FlushRepository:
+    def __init__(self, record: OrderRecord) -> None:
+        self.record = record
+        self.updated_payloads: list[dict[str, object]] = []
+
+    async def update_fields(self, order_id: int, fields: dict[str, object]) -> OrderRecord | None:
+        if self.record.id != order_id:
+            return None
+        self.updated_payloads.append(dict(fields))
+        for key, value in fields.items():
+            setattr(self.record, key, value)
+        return self.record
+
+    async def get_by_id(self, order_id: int) -> OrderRecord | None:
+        if self.record.id == order_id:
+            return self.record
+        return None
+
+
+class _Publisher:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, message: dict[str, object]) -> int:
+        self.messages.append((channel, dict(message)))
+        return 1
+
+
 @pytest.mark.asyncio
 async def test_record_order_fill_does_not_move_existing_exec_between_orders() -> None:
     existing_fill = OrderFillRecord(
@@ -694,6 +722,109 @@ async def test_apply_trade_update_recovers_from_cancelled_when_fill_signal_prese
     assert updated.status == OrderStatus.FILLED
     assert updated.filled_quantity == 1.0
     assert updated.remaining_quantity == 0.0
+
+
+@pytest.mark.asyncio
+async def test_flush_defers_transient_inactive_until_grace_window() -> None:
+    record = OrderRecord(
+        id=3001,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+    )
+    repository = _FlushRepository(record)
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    service._schedule_deferred_terminal_flush = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+
+    inactive_update = TradeUpdate(
+        ib_order_id="3001",
+        status="Inactive",
+        event_time=datetime.now(timezone.utc),
+        message={"source": "orderStatusEvent"},
+    )
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {"status": OrderStatus.INACTIVE},
+        inactive_update.event_time or datetime.now(timezone.utc),
+        inactive_update,
+    )
+
+    await service._flush_order_updates()  # noqa: SLF001
+
+    assert repository.updated_payloads == []
+    assert publisher.messages == []
+    assert 3001 in service._deferred_terminal_updates  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_flush_merges_inactive_then_fill_into_single_filled_publication() -> None:
+    record = OrderRecord(
+        id=3002,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+    )
+    repository = _FlushRepository(record)
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    service._schedule_deferred_terminal_flush = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+
+    inactive_time = datetime.now(timezone.utc)
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {"status": OrderStatus.INACTIVE},
+        inactive_time,
+        TradeUpdate(
+            ib_order_id="3002",
+            status="Inactive",
+            event_time=inactive_time,
+            message={"source": "orderStatusEvent"},
+        ),
+    )
+    await service._flush_order_updates()  # noqa: SLF001
+
+    fill_time = inactive_time + timedelta(milliseconds=300)
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {
+            "status": OrderStatus.FILLED,
+            "filled_quantity": 1.0,
+            "remaining_quantity": 0.0,
+        },
+        fill_time,
+        TradeUpdate(
+            ib_order_id="3002",
+            filled=1.0,
+            remaining=0.0,
+            last_fill_quantity=1.0,
+            event_time=fill_time,
+            message={"source": "execDetailsEvent", "execution": {"shares": 1}},
+        ),
+    )
+    await service._flush_order_updates()  # noqa: SLF001
+
+    assert repository.record.status == OrderStatus.FILLED
+    assert [payload.get("status") for payload in repository.updated_payloads] == [OrderStatus.FILLED]
+    status_events = [message for channel, message in publisher.messages if channel == "orders.status"]
+    assert len(status_events) == 1
+    assert status_events[0]["status"] == OrderStatus.FILLED.value
 
 
 @pytest.mark.asyncio

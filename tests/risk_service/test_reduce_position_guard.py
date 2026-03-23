@@ -544,3 +544,122 @@ async def test_close_position_is_blocked_while_market_closed() -> None:
     stats = summary["items"][0]["stats"]
     assert stats["blocked_orders"] == 1
     assert stats["intercepted_orders"] == 1
+
+
+@pytest.mark.asyncio
+async def test_dispatch_order_actions_prioritizes_close_over_reduce_for_same_symbol() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 14,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+
+    await service._dispatch_order_actions(  # noqa: SLF001
+        (
+            _reduce_pending_order(side=OrderSide.SELL, quantity=12.0).event,
+            _close_pending_order(side=OrderSide.SELL, quantity=14.0).event,
+        )
+    )
+
+    assert len(orders.submissions) == 1
+    submission = orders.submissions[0]
+    assert submission.side is OrderSide.SELL
+    assert submission.quantity == 14.0
+
+
+@pytest.mark.asyncio
+async def test_close_position_blocks_while_recent_reduce_guard_waits_for_position_sync() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 14,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=300.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._reduce_order_guards[service._reduce_order_guard_key("M2K", "DU123")] = _ReduceOrderGuard(
+        observed_position=14.0,
+        target_abs=2.0,
+        submitted_at=datetime.now(timezone.utc),
+        account="DU123",
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=14.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_reduce_position_blocks_while_recent_close_guard_exists() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 14,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=300.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
+        observed_position=14.0,
+        side=OrderSide.SELL,
+        submitted_at=datetime.now(timezone.utc),
+        submitted_quantity=14.0,
+        account="DU123",
+    )
+    service._order_queue.append(_reduce_pending_order(side=OrderSide.SELL, quantity=12.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
