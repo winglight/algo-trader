@@ -26,6 +26,18 @@ class AuditServiceSettings:
     llm_api_timeout_seconds: float = 120.0
     orders_service_url: str | None = None
     account_service_url: str | None = None
+    service_registry_enabled: bool = True
+    service_registry_name: str = "audit"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8109
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
 
 
 def _coerce_int(value: str | None, default: int) -> int:
@@ -52,6 +64,17 @@ def _coerce_float(value: str | None, default: float) -> float:
     except ValueError:
         return default
     return parsed if parsed > 0 else default
+
+
+def _coerce_bool(value: str | None, default: bool) -> bool:
+    if value is None:
+        return default
+    text = value.strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
 
 
 def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditServiceSettings:
@@ -116,4 +139,51 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         ),
         orders_service_url=orders_service_url or None,
         account_service_url=account_service_url or None,
+        service_registry_enabled=_coerce_bool(
+            env_map.get("AUDIT_SERVICE_REGISTRY_ENABLED"),
+            defaults.service_registry_enabled,
+        ),
+        service_registry_name=(
+            env_map.get("AUDIT_SERVICE_REGISTRY_NAME", defaults.service_registry_name)
+            or defaults.service_registry_name
+        ),
+        service_registry_scheme=(
+            env_map.get(
+                "AUDIT_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
+            )
+            or defaults.service_registry_scheme
+        ),
+        service_registry_host=(
+            env_map.get("AUDIT_SERVICE_REGISTRY_HOST", defaults.service_registry_host)
+            or defaults.service_registry_host
+        ),
+        service_registry_port=_coerce_int(
+            env_map.get("AUDIT_SERVICE_REGISTRY_PORT"),
+            defaults.service_registry_port,
+        ),
+        service_registry_url=(
+            (env_map.get("AUDIT_SERVICE_REGISTRY_URL") or "").strip() or None
+        ),
+        service_registry_key=(
+            env_map.get("AUDIT_SERVICE_REGISTRY_KEY", defaults.service_registry_key)
+            or defaults.service_registry_key
+        ),
+        service_registry_heartbeat=_coerce_float(
+            env_map.get("AUDIT_SERVICE_REGISTRY_HEARTBEAT"),
+            defaults.service_registry_heartbeat,
+        ),
+        service_registry_registration_attempts=_coerce_int(
+            env_map.get("AUDIT_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+            defaults.service_registry_registration_attempts,
+        ),
+        service_registry_restart_mode=(
+            (env_map.get("AUDIT_SERVICE_REGISTRY_RESTART_MODE") or "").strip() or None
+        ),
+        service_registry_docker_container=(
+            (env_map.get("AUDIT_SERVICE_REGISTRY_DOCKER_CONTAINER") or "").strip()
+            or None
+        ),
+        service_registry_docker_host=(
+            (env_map.get("AUDIT_SERVICE_REGISTRY_DOCKER_HOST") or "").strip() or None
+        ),
     )
