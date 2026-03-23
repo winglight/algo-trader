@@ -5148,34 +5148,16 @@ class MarketDataService:
         reason: str,
         details: Mapping[str, Any] | None = None,
     ) -> bool:
-        if not self.settings.service_self_restart_enabled:
-            return False
-        cooldown = max(
-            0.0, float(self.settings.service_self_restart_cooldown_seconds or 0.0)
+        payload: dict[str, Any] = {
+            "event": "market.service.restart.suppressed",
+            "reason": reason,
+        }
+        if details:
+            payload["details"] = dict(details)
+        LOGGER.error(
+            "market.service.restart_suppressed",
+            extra=payload,
         )
-        now = monotonic()
-        last = self._last_service_restart_at
-        if last is not None and cooldown > 0.0 and (now - last) < cooldown:
-            return False
-        if self._service_restart_lock.locked():
-            return False
-        async with self._service_restart_lock:
-            now = monotonic()
-            last = self._last_service_restart_at
-            if last is not None and cooldown > 0.0 and (now - last) < cooldown:
-                return False
-            self._last_service_restart_at = now
-            payload: dict[str, Any] = {
-                "event": "market.service.restart",
-                "reason": reason,
-            }
-            if details:
-                payload["details"] = dict(details)
-            LOGGER.error("market.service.restart_requested", extra=payload)
-            try:
-                os.kill(os.getpid(), signal.SIGTERM)
-            except Exception:
-                os._exit(1)
         return True
 
     async def _invoke_ib_restart(self, restart_url: str) -> None:

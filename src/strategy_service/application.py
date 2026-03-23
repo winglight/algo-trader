@@ -1997,6 +1997,11 @@ def create_app(
                     "market_data_recovery_max_attempts",
                     3,
                 ),
+                auto_restart_enabled=getattr(
+                    settings,
+                    "market_data_service_auto_restart_enabled",
+                    False,
+                ),
             )
             app.state.strategy_stream_supervisor = stream_supervisor
             supervisor_task = asyncio.create_task(

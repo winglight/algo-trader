@@ -166,6 +166,9 @@ services:
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       API_SERVICE_URL: http://backend:8000
+      AUDIT_SERVICE_REGISTRY_RESTART_MODE: docker
+      AUDIT_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-audit
+      AUDIT_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
     networks:
@@ -186,6 +189,9 @@ services:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL: http://market-data-service:8102
       STRATEGY_STUDIO_SIGNAL_CHANNEL: strategy_studio.trade_signals
+      STRATEGY_STUDIO_SERVICE_REGISTRY_RESTART_MODE: docker
+      STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy-studio
+      STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./docker/start_strategy_studio_service.sh"]
     restart: unless-stopped
     networks:

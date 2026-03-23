@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Mapping
 from urllib.parse import parse_qs, urlparse
 
@@ -16,6 +17,14 @@ from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
+from src.common.env_shared import parse_env_file
+from src.common.service_config import (
+    ServiceConfigMetadata,
+    ServiceRedisConfig,
+    ServiceRestConfig,
+    build_service_metadata,
+    resolve_service_base_url,
+)
 from src.common.market_data.api import MarketDataServiceClient
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
@@ -33,6 +42,10 @@ from src.llm import (
 )
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.pubsub import PubSubChannel
+from src.redis_client.service_registry import (
+    ServiceRegistrar,
+    ServiceRegistrationConfig,
+)
 from src.redis_client.settings import RedisSettings
 from src.server.middleware import RequestIdMiddleware
 
@@ -111,14 +124,95 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
         if lowered in {"ssl", "tls"} and bool_value is not None:
             settings.use_ssl = bool_value
             continue
+        if lowered == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if lowered == "socket_connect_timeout":
+            try:
+                settings.socket_connect_timeout = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid socket_connect_timeout value in REDIS_URL: %s", value
+                )
+            continue
+        if lowered == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid health_check_interval value in REDIS_URL: %s", value
+                )
+            continue
+        if lowered == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
         settings.extra_options[key] = value
     return settings
+
+
+def _build_registration_metadata(
+    settings: StrategyStudioServiceSettings,
+) -> dict[str, str]:
+    config_metadata = ServiceConfigMetadata(
+        rest=ServiceRestConfig(
+            base_url=resolve_service_base_url(
+                settings.service_registry_url,
+                settings.service_registry_scheme,
+                settings.service_registry_host,
+                settings.service_registry_port,
+            )
+        ),
+        redis=ServiceRedisConfig(
+            channels={
+                "signal": settings.signal_channel,
+                "stage_job": settings.stage_job_channel,
+                "workflow_run": settings.workflow_run_channel,
+            }
+        ),
+    )
+    extra_metadata: dict[str, str] = {}
+    if settings.service_registry_restart_mode:
+        extra_metadata["restart_mode"] = settings.service_registry_restart_mode
+    if settings.service_registry_docker_container:
+        extra_metadata["docker_container"] = settings.service_registry_docker_container
+    if settings.service_registry_docker_host:
+        extra_metadata["docker_host"] = settings.service_registry_docker_host
+    return build_service_metadata(
+        version=settings.version,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        config=config_metadata,
+        extra_metadata=extra_metadata or None,
+    )
+
+
+def _load_strategy_studio_env() -> dict[str, str]:
+    env_map: dict[str, str] = dict(os.environ)
+    if env_map.get("REDIS_URL"):
+        return env_map
+    root_env = Path(__file__).resolve().parents[2] / ".env"
+    if root_env.exists():
+        try:
+            parsed = parse_env_file(root_env)
+        except Exception:
+            LOGGER.exception("Failed to parse project .env for Strategy Studio")
+        else:
+            redis_url = (parsed.get("REDIS_URL") or "").strip()
+            if redis_url:
+                env_map["REDIS_URL"] = redis_url
+    return env_map
 
 
 def create_app(
     settings: StrategyStudioServiceSettings | None = None,
 ) -> FastAPI:
-    env_map: dict[str, str] = dict(os.environ)
+    env_map = _load_strategy_studio_env()
     settings = settings or load_strategy_studio_service_settings(env_map)
     logging_config = build_logging_config(
         module_name="strategy_studio_service",
@@ -155,6 +249,7 @@ def create_app(
         llm_template_store: LlmPromptTemplateStore | None = None
         llm_log_store: LlmLogStore | None = None
         market_data_client: MarketDataServiceClient | None = None
+        registrar: ServiceRegistrar | None = None
         try:
             if _should_auto_configure_database(env_map):
                 try:
@@ -246,6 +341,23 @@ def create_app(
                         redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
                         await redis_manager.init_pool()
                         publisher = PubSubChannel(redis_manager)
+                        if settings.service_registry_enabled:
+                            registrar = ServiceRegistrar(
+                                redis_manager,
+                                ServiceRegistrationConfig(
+                                    name=settings.service_registry_name,
+                                    registry_key=settings.service_registry_key,
+                                    url=settings.service_registry_url,
+                                    scheme=settings.service_registry_scheme,
+                                    host=settings.service_registry_host,
+                                    port=settings.service_registry_port,
+                                    metadata=_build_registration_metadata(settings),
+                                    heartbeat_interval=settings.service_registry_heartbeat,
+                                ),
+                                retry_attempts=settings.service_registry_registration_attempts,
+                            )
+                            await registrar.start()
+                            app.state.service_registrar = registrar
                     except RedisDependencyError as exc:
                         raise RuntimeError("Redis dependency is unavailable for Strategy Studio") from exc
                     except Exception:
@@ -282,6 +394,8 @@ def create_app(
             app.state.llm_log_store = llm_log_store
             yield
         finally:
+            if registrar is not None:
+                await registrar.stop()
             if market_data_client is not None:
                 await market_data_client.aclose()
             if redis_manager is not None:

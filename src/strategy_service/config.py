@@ -101,6 +101,7 @@ class StrategyServiceSettings:
     market_data_stream_supervisor_interval_seconds: float | None = 30.0
     market_data_inactivity_threshold_seconds: float | None = 180.0
     market_data_recovery_max_attempts: int = 3
+    market_data_service_auto_restart_enabled: bool = False
     pubsub_heartbeat_interval_seconds: float | None = 15.0
     pubsub_idle_timeout_seconds: float | None = 0.0
     orders_service_base_url: str | None = None
@@ -374,6 +375,9 @@ def load_strategy_example_defaults() -> dict[str, str]:
         ),
         "STRATEGY_MARKET_DATA_RECOVERY_MAX_ATTEMPTS": (
             defaults.market_data_recovery_max_attempts
+        ),
+        "STRATEGY_MARKET_DATA_SERVICE_AUTO_RESTART_ENABLED": (
+            defaults.market_data_service_auto_restart_enabled
         ),
         "STRATEGY_PUBSUB_HEARTBEAT_INTERVAL_SECONDS": (
             defaults.pubsub_heartbeat_interval_seconds
@@ -690,6 +694,10 @@ def load_strategy_service_settings(
     recovery_max_attempts = _coerce_int(
         env_map.get("STRATEGY_MARKET_DATA_RECOVERY_MAX_ATTEMPTS"),
         default=defaults.market_data_recovery_max_attempts,
+    )
+    market_data_service_auto_restart_enabled = _coerce_bool(
+        env_map.get("STRATEGY_MARKET_DATA_SERVICE_AUTO_RESTART_ENABLED"),
+        default=defaults.market_data_service_auto_restart_enabled,
     )
     pubsub_heartbeat = _coerce_optional_float(
         env_map.get("STRATEGY_PUBSUB_HEARTBEAT_INTERVAL_SECONDS"),
@@ -1013,6 +1021,7 @@ def load_strategy_service_settings(
         market_data_stream_supervisor_interval_seconds=supervisor_interval,
         market_data_inactivity_threshold_seconds=inactivity_threshold,
         market_data_recovery_max_attempts=recovery_max_attempts,
+        market_data_service_auto_restart_enabled=market_data_service_auto_restart_enabled,
         pubsub_heartbeat_interval_seconds=pubsub_heartbeat,
         pubsub_idle_timeout_seconds=pubsub_idle_timeout,
         orders_service_base_url=orders_service_base_url,

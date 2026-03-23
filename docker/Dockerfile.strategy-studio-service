@@ -20,7 +20,10 @@ COPY docker/start_strategy_studio_service.sh ./docker/start_strategy_studio_serv
 RUN chmod +x ./docker/start_strategy_studio_service.sh
 
 ENV PYTHONPATH=/app/src \
-    LOG_DIR=/app/logs
+    LOG_DIR=/app/logs \
+    STRATEGY_STUDIO_SERVICE_REGISTRY_RESTART_MODE=docker \
+    STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-strategy-studio \
+    STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
 
 EXPOSE 8112
 

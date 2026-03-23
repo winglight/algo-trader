@@ -22,6 +22,29 @@ class StrategyStudioServiceSettings:
     signal_channel: str = "strategy_studio.trade_signals"
     stage_job_channel: str = "strategy_studio.job"
     workflow_run_channel: str = "strategy_studio.run"
+    service_registry_enabled: bool = True
+    service_registry_name: str = "strategy-studio"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8112
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
+
+
+def _parse_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    lowered = value.strip().lower()
+    if lowered in {"1", "true", "yes", "on"}:
+        return True
+    if lowered in {"0", "false", "no", "off"}:
+        return False
+    return None
 
 
 def _coerce_float(value: str | None, default: float) -> float:
@@ -32,6 +55,19 @@ def _coerce_float(value: str | None, default: float) -> float:
         return default
     try:
         parsed = float(text)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _coerce_int(value: str | None, default: int) -> int:
+    if value is None:
+        return default
+    text = value.strip()
+    if not text:
+        return default
+    try:
+        parsed = int(text)
     except ValueError:
         return default
     return parsed if parsed > 0 else default
@@ -80,5 +116,62 @@ def load_strategy_studio_service_settings(
         workflow_run_channel=(
             env_map.get("STRATEGY_STUDIO_WORKFLOW_RUN_CHANNEL", defaults.workflow_run_channel)
             or defaults.workflow_run_channel
+        ),
+        service_registry_enabled=bool(
+            _parse_bool(env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED"))
+            if env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED") is not None
+            else defaults.service_registry_enabled
+        ),
+        service_registry_name=(
+            env_map.get(
+                "STRATEGY_STUDIO_SERVICE_REGISTRY_NAME", defaults.service_registry_name
+            )
+            or defaults.service_registry_name
+        ),
+        service_registry_scheme=(
+            env_map.get(
+                "STRATEGY_STUDIO_SERVICE_REGISTRY_SCHEME",
+                defaults.service_registry_scheme,
+            )
+            or defaults.service_registry_scheme
+        ),
+        service_registry_host=(
+            env_map.get(
+                "STRATEGY_STUDIO_SERVICE_REGISTRY_HOST", defaults.service_registry_host
+            )
+            or defaults.service_registry_host
+        ),
+        service_registry_port=_coerce_int(
+            env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_PORT"),
+            defaults.service_registry_port,
+        ),
+        service_registry_url=(
+            (env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_URL") or "").strip() or None
+        ),
+        service_registry_key=(
+            env_map.get(
+                "STRATEGY_STUDIO_SERVICE_REGISTRY_KEY", defaults.service_registry_key
+            )
+            or defaults.service_registry_key
+        ),
+        service_registry_heartbeat=_coerce_float(
+            env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_HEARTBEAT"),
+            defaults.service_registry_heartbeat,
+        ),
+        service_registry_registration_attempts=_coerce_int(
+            env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+            defaults.service_registry_registration_attempts,
+        ),
+        service_registry_restart_mode=(
+            (env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_RESTART_MODE") or "").strip()
+            or None
+        ),
+        service_registry_docker_container=(
+            (env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_CONTAINER") or "").strip()
+            or None
+        ),
+        service_registry_docker_host=(
+            (env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST") or "").strip()
+            or None
         ),
     )

@@ -20,7 +20,10 @@ COPY docker/start_audit_service.sh ./docker/start_audit_service.sh
 RUN chmod +x ./docker/start_audit_service.sh
 
 ENV PYTHONPATH=/app/src \
-    LOG_DIR=/app/logs
+    LOG_DIR=/app/logs \
+    AUDIT_SERVICE_REGISTRY_RESTART_MODE=docker \
+    AUDIT_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-audit \
+    AUDIT_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
 
 EXPOSE 8109
 

@@ -12,9 +12,9 @@ services:
       - ../.env:/app/.env:ro
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock;audit|http://audit-service:8109/healthz||restart_mode=docker,docker_container=algo-trader-audit,docker_host=unix:///var/run/docker.sock"
+      APP_MANAGED_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock;audit|http://audit-service:8109/healthz||restart_mode=docker,docker_container=algo-trader-audit,docker_host=unix:///var/run/docker.sock;strategy-studio|http://strategy-studio-service:8112/healthz||restart_mode=docker,docker_container=algo-trader-strategy-studio,docker_host=unix:///var/run/docker.sock"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      OPTIONAL_DISCOVERY_SERVICES: audit
+      OPTIONAL_DISCOVERY_SERVICES: audit,strategy-studio
     restart: unless-stopped
     networks:
       default:
@@ -77,6 +77,8 @@ services:
       MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE: docker
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-market-data
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+      MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "0"
+      MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "false"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     restart: unless-stopped
     networks:
@@ -142,11 +144,37 @@ services:
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
       API_SERVICE_URL: http://backend:8000
+      AUDIT_SERVICE_REGISTRY_RESTART_MODE: docker
+      AUDIT_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-audit
+      AUDIT_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./docker/start_audit_service.sh"]
     restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.16
+
+  strategy-studio-service:
+    image: ghcr.io/${GHCR_USERNAME}/algo-trader/strategy-studio-service:latest
+    container_name: algo-trader-strategy-studio
+    ports:
+      - "8112:8112"
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../config:/app/config
+      - ../.env:/app/.env:ro
+    environment:
+      AUDIT_COLLECTOR_URL: http://service-watchdog:8110
+      STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL: http://market-data-service:8102
+      STRATEGY_STUDIO_SIGNAL_CHANNEL: strategy_studio.trade_signals
+      STRATEGY_STUDIO_SERVICE_REGISTRY_RESTART_MODE: docker
+      STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy-studio
+      STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+    command: ["./docker/start_strategy_studio_service.sh"]
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.21.0.18
 
   service-watchdog:
     image: ghcr.io/${GHCR_USERNAME}/algo-trader/backend:latest
@@ -173,7 +201,7 @@ services:
         "600",
       ]
     environment:
-      SERVICE_WATCHDOG_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock;audit|http://audit-service:8109/healthz||restart_mode=docker,docker_container=algo-trader-audit,docker_host=unix:///var/run/docker.sock"
+      SERVICE_WATCHDOG_SERVICES: "api|http://backend:8000/healthz||restart_mode=docker,docker_container=algo-trader-backend,docker_host=unix:///var/run/docker.sock;account|http://account-service:8100/healthz||restart_mode=docker,docker_container=algo-trader-account,docker_host=unix:///var/run/docker.sock;orders|http://orders-service:8101/healthz||restart_mode=docker,docker_container=algo-trader-orders,docker_host=unix:///var/run/docker.sock;market-data|http://market-data-service:8102/healthz||restart_mode=docker,docker_container=algo-trader-market-data,docker_host=unix:///var/run/docker.sock;risk|http://risk-service:8103/healthz||restart_mode=docker,docker_container=algo-trader-risk,docker_host=unix:///var/run/docker.sock;strategy|http://strategy-service:8104/healthz||restart_mode=docker,docker_container=algo-trader-strategy,docker_host=unix:///var/run/docker.sock;audit|http://audit-service:8109/healthz||restart_mode=docker,docker_container=algo-trader-audit,docker_host=unix:///var/run/docker.sock;strategy-studio|http://strategy-studio-service:8112/healthz||restart_mode=docker,docker_container=algo-trader-strategy-studio,docker_host=unix:///var/run/docker.sock"
       API_SERVICE_URL: "http://backend:8000"
       SERVICE_WATCHDOG_STRATEGY_STREAM_ENABLED: "1"
       SERVICE_WATCHDOG_COLLECTOR_ENABLED: "1"
@@ -200,6 +228,8 @@ services:
       strategy-service:
         condition: service_started
       audit-service:
+        condition: service_started
+      strategy-studio-service:
         condition: service_started
 
   frontend:

@@ -142,6 +142,7 @@ class StrategyStreamSupervisor:
         recovery_max_attempts: int = 3,
         restart_url: str | None = None,
         restart_timeout: float = 5.0,
+        auto_restart_enabled: bool = False,
     ) -> None:
         self._resources = resources
         self._runner = runner
@@ -150,6 +151,7 @@ class StrategyStreamSupervisor:
         self._recovery_max_attempts = max(1, int(recovery_max_attempts))
         self._restart_url = restart_url
         self._restart_timeout = max(1.0, float(restart_timeout))
+        self._auto_restart_enabled = bool(auto_restart_enabled)
         self._states: dict[str, RecoveryState] = {}
         self._last_stream_health: dict[str, tuple[bool, tuple[str, ...]]] = {}
         self._recovery_correlation_ids: dict[str, str] = {}
@@ -659,66 +661,14 @@ class StrategyStreamSupervisor:
         return elapsed >= restart_after
 
     async def _request_restart(self, strategy: BaseStrategy, state: RecoveryState) -> bool:
-        now = datetime.now(timezone.utc)
-        coordinator = self._resources.subscription_coordinator
-        if coordinator is not None:
-            try:
-                ready, reason = await coordinator.market_data_ready(strategy.name)
-            except Exception:
-                ready = True
-                reason = None
-            if not ready:
-                state.restart_request_failed_at = now
-                self._log_recovery_event(
-                    strategy,
-                    "restart_skipped",
-                    set(),
-                    reason or "market_data_unavailable",
-                )
-                return False
-        if state.restart_requested_at is not None:
-            if (now - state.restart_requested_at).total_seconds() < 300:
-                return True
-        if state.restart_request_failed_at is not None:
-            retry_after = max(self._interval, 30.0)
-            if (now - state.restart_request_failed_at).total_seconds() < retry_after:
-                return False
-        url = self._restart_url or os.getenv("API_SERVICE_URL") or _DEFAULT_API_BASE_URL
-        target = f"{url.rstrip('/')}/services/strategy/restart"
-        payload = {
-            "reason": "stream_recovery_failed",
-            "source": "strategy:auto-recovery",
-            "strategy": strategy.name,
-        }
-        try:
-            async with httpx.AsyncClient(timeout=self._restart_timeout) as client:
-                response = await client.post(target, json=payload)
-                if response.status_code // 100 != 2:
-                    LOGGER.warning(
-                        "Restart request failed for strategy service: %s", response.text
-                    )
-                    state.restart_request_failed_at = now
-                    self._log_recovery_event(
-                        strategy,
-                        "restart_request_failed",
-                        set(),
-                        f"http_status_{response.status_code}",
-                    )
-                    return False
-        except Exception:
-            LOGGER.exception("Failed to request strategy service restart")
-            state.restart_request_failed_at = now
-            self._log_recovery_event(
-                strategy,
-                "restart_request_failed",
-                set(),
-                "request_error",
-            )
-            return False
-        state.restart_requested_at = now
-        state.restart_request_failed_at = None
-        self._log_recovery_event(strategy, "restart_requested", set(), None)
-        return True
+        state.restart_request_failed_at = datetime.now(timezone.utc)
+        self._log_recovery_event(
+            strategy,
+            "restart_disabled",
+            set(),
+            "auto_restart_disabled",
+        )
+        return False
 
     def _log_recovery_event(
         self,

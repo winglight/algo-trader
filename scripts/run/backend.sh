@@ -1407,9 +1407,6 @@ run_service() {
     --host "$host"
     --port "$port"
   )
-  if [ -n "$env_file" ]; then
-    uvicorn_cmd+=(--env-file "$env_file")
-  fi
   if [ "$RELOAD_ENABLED" -eq 1 ]; then
     uvicorn_cmd+=(--reload --reload-dir src)
   fi
