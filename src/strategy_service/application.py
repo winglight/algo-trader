@@ -150,6 +150,12 @@ async def _configure_risk_client(
     risk_config_resolver: ServiceConfigResolver | None,
     resolve_endpoint_url: Callable[[object | None, str | None], Awaitable[str | None]],
 ) -> bool:
+    async def _record_exit_intent(payload: Mapping[str, Any]) -> None:
+        if resources.risk_client is None:
+            raise RuntimeError("risk client unavailable")
+        data = ExitIntentPayload.model_validate(payload)
+        await resources.risk_client.create_exit_intent(data)
+
     risk_client = resources.risk_client
     risk_url = await resolve_endpoint_url(risk_endpoint, settings.risk_service_base_url)
     risk_resolver = (
@@ -183,15 +189,11 @@ async def _configure_risk_client(
     resources.risk_config_resolver = risk_config_resolver
     app.state.risk_client = risk_client
 
+    if resources.order_executor is not None:
+        resources.order_executor._exit_intent_recorder = _record_exit_intent
+
     if resources.stop_handler is not None:
-
-        async def _record_protective_stop_exit_intent(
-            payload: Mapping[str, Any]
-        ) -> None:
-            data = ExitIntentPayload.model_validate(payload)
-            await risk_client.create_exit_intent(data)
-
-        resources.stop_handler._exit_intent_recorder = _record_protective_stop_exit_intent
+        resources.stop_handler._exit_intent_recorder = _record_exit_intent
 
     async def _risk_evaluator(
         strategy_id: str, submission: OrderSubmissionRequest

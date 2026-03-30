@@ -2973,6 +2973,7 @@ class MarketDataService:
                 currency=currency,
                 local_symbol=local_symbol,
                 require_active=False,
+                required_capability="ticker",
             )
         except SymbolSubscriptionNotFoundError:
             pass
@@ -3632,6 +3633,7 @@ class MarketDataService:
         currency: str | None = None,
         local_symbol: str | None = None,
         require_active: bool,
+        required_capability: str | None = None,
     ) -> tuple[MarketDataSubscription, bool]:
         symbol_key = symbol.strip().upper()
         if not symbol_key:
@@ -3677,6 +3679,24 @@ class MarketDataService:
                         passive_matches.append(config)
                 matches = [*active_matches, *passive_matches]
                 active_flags = [True] * len(active_matches) + [False] * len(passive_matches)
+
+        if required_capability:
+            capability_key = required_capability.strip().lower()
+            capability_map = {
+                "bars": "enable_bars",
+                "dom": "enable_dom",
+                "ticker": "enable_ticker",
+            }
+            capability_attr = capability_map.get(capability_key)
+            if capability_attr is None:
+                raise ValueError(f"Unsupported subscription capability '{required_capability}'")
+            filtered = [
+                (config, is_active)
+                for config, is_active in zip(matches, active_flags, strict=False)
+                if bool(getattr(config, capability_attr, False))
+            ]
+            matches = [config for config, _ in filtered]
+            active_flags = [is_active for _, is_active in filtered]
 
         if not matches:
             raise SymbolSubscriptionNotFoundError(

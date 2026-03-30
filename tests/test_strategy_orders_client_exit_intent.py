@@ -238,7 +238,7 @@ async def test_exit_intent_delegates_without_strategy_exit_switch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_exit_intent_falls_back_to_direct_submit_when_delegate_fails() -> None:
+async def test_exit_intent_is_rejected_when_delegate_fails() -> None:
     strategy = _DummyStrategy(name="dom1")
 
     async def _recorder(_payload):
@@ -269,11 +269,11 @@ async def test_exit_intent_falls_back_to_direct_submit_when_delegate_fails() -> 
         ],
     )
 
-    assert len(client.calls) == 1
+    assert client.calls == []
 
 
 @pytest.mark.asyncio
-async def test_exit_intent_falls_back_to_direct_submit_when_recorder_is_unavailable() -> None:
+async def test_exit_intent_is_rejected_when_recorder_is_unavailable() -> None:
     strategy = _DummyStrategy(name="dom1")
     client = _DummyClient()
 
@@ -299,7 +299,7 @@ async def test_exit_intent_falls_back_to_direct_submit_when_recorder_is_unavaila
         ],
     )
 
-    assert len(client.calls) == 1
+    assert client.calls == []
 
 
 @pytest.mark.asyncio
