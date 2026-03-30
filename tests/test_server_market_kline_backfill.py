@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.server.market_data import BackfillManager, MarketDataBarPayload, MarketDataKlineResponse
+from src.server.market_data import (
+    BackfillManager,
+    MarketDataBarPayload,
+    MarketDataKlineResponse,
+    MarketDataServiceUnavailable,
+)
 from src.server.routes.market import get_kline_market_data
 
 
@@ -93,3 +98,43 @@ async def test_get_kline_market_data_enqueues_gap_and_trailing_backfills() -> No
         datetime(2026, 3, 9, 6, 31, tzinfo=timezone.utc),
         end,
     )
+
+
+@pytest.mark.asyncio
+async def test_get_kline_market_data_returns_empty_payload_when_service_unavailable() -> None:
+    end = datetime(2026, 3, 30, 13, 50, tzinfo=timezone.utc)
+    client = SimpleNamespace(
+        fetch_kline=AsyncMock(
+            side_effect=MarketDataServiceUnavailable("Market data service request failed")
+        )
+    )
+    manager = BackfillManager()
+    manager.find_job = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    manager.enqueue_backfill = AsyncMock()  # type: ignore[method-assign]
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                market_data_client=client,
+                backfill_manager=manager,
+            )
+        )
+    )
+
+    payload = await get_kline_market_data(
+        request,
+        symbol="GNLN",
+        interval_seconds=60,
+        duration_seconds=int(timedelta(hours=1).total_seconds()),
+        timeframe="bar_1m",
+        end=end,
+        user=SimpleNamespace(),
+    )
+
+    assert payload.symbol == "GNLN"
+    assert payload.timeframe == "bar_1m"
+    assert payload.interval_seconds == 60
+    assert payload.duration_seconds == int(timedelta(hours=1).total_seconds())
+    assert payload.count == 0
+    assert payload.items == []
+    assert payload.end == end
+    manager.enqueue_backfill.assert_not_awaited()

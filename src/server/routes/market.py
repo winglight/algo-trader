@@ -63,6 +63,27 @@ def _handle_response_error(exc: MarketDataServiceResponseError) -> HTTPException
     )
 
 
+def _build_empty_kline_response(
+    *,
+    symbol: str,
+    timeframe: str | None,
+    interval_seconds: int,
+    duration_seconds: int,
+    end: datetime | None,
+) -> MarketDataKlineResponse:
+    timeframe_value = _coerce_supported_bar_timeframe(timeframe or "bar_1s")
+    end_value = end.astimezone(UTC) if isinstance(end, datetime) else datetime.now(UTC)
+    return MarketDataKlineResponse(
+        symbol=symbol,
+        timeframe=timeframe_value,
+        interval_seconds=interval_seconds,
+        duration_seconds=duration_seconds,
+        count=0,
+        items=[],
+        end=end_value,
+    )
+
+
 def _get_backfill_manager(request: Request) -> BackfillManager | None:
     manager = getattr(request.app.state, "backfill_manager", None)
     if isinstance(manager, BackfillManager):
@@ -1200,10 +1221,24 @@ async def get_kline_market_data(
         )
         return response
     except MarketDataServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        LOGGER.warning(
+            "Market data kline request degraded to empty response",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "interval_seconds": interval_seconds,
+                "duration_seconds": duration_seconds,
+                "end": end.isoformat() if isinstance(end, datetime) else None,
+                "error": str(exc),
+            },
+        )
+        return _build_empty_kline_response(
+            symbol=symbol,
+            timeframe=timeframe,
+            interval_seconds=interval_seconds,
+            duration_seconds=duration_seconds,
+            end=end,
+        )
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
