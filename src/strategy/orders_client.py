@@ -766,8 +766,8 @@ class StrategyOrderExecutor:
             runtime_mode = str(getattr(strategy, "runtime_mode", "") or "").strip().lower()
             if close_position_flag:
                 if self._exit_intent_recorder is None:
-                    self.logger.info(
-                        "Risk exit intent recorder is unavailable, fallback to direct order submit",
+                    self.logger.error(
+                        "Risk exit intent recorder is unavailable; rejecting direct strategy exit order",
                         extra={
                             "event": "strategy.exit_intent.unavailable",
                             "strategy": strategy.name,
@@ -775,9 +775,23 @@ class StrategyOrderExecutor:
                             "side": submission.side.value,
                             "quantity": submission.quantity,
                             "runtime_mode": runtime_mode,
-                            "fallback": "direct_order_submit",
+                            "fallback": "reject",
                         },
                     )
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="rejected",
+                        reason="risk_exit_intent_unavailable",
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="rejected",
+                        order_id=None,
+                        reason="risk_exit_intent_unavailable",
+                    )
+                    continue
                 else:
                     delegated = await self._delegate_exit_intent(
                         strategy,
@@ -812,8 +826,8 @@ class StrategyOrderExecutor:
                             reason="risk_exit_intent",
                         )
                         continue
-                    self.logger.warning(
-                        "Failed to delegate exit intent to risk service, fallback to direct order submit",
+                    self.logger.error(
+                        "Failed to delegate exit intent to risk service; rejecting direct strategy exit order",
                         extra={
                             "event": "strategy.exit_intent.delegate_fallback",
                             "strategy": strategy.name,
@@ -821,8 +835,23 @@ class StrategyOrderExecutor:
                             "side": submission.side.value,
                             "quantity": submission.quantity,
                             "runtime_mode": runtime_mode,
+                            "fallback": "reject",
                         },
                     )
+                    await self._record_execution_result(
+                        strategy,
+                        order=order,
+                        submission=submission,
+                        status="rejected",
+                        reason="risk_exit_intent_delegate_failed",
+                    )
+                    await self._record_news_trade_execution(
+                        order,
+                        status="rejected",
+                        order_id=None,
+                        reason="risk_exit_intent_delegate_failed",
+                    )
+                    continue
 
             # Ensure strategy-origin notes are informative for UI rendering
             try:

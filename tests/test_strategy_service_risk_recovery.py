@@ -58,7 +58,7 @@ async def test_configure_risk_client_recovers_binding_when_endpoint_appears(
     resources = SimpleNamespace(
         risk_client=None,
         shared_dependencies={"existing": "value", "risk_evaluator": object()},
-        order_executor=SimpleNamespace(_risk_evaluator="stale"),
+        order_executor=SimpleNamespace(_risk_evaluator="stale", _exit_intent_recorder=None),
         manager=manager,
         stop_handler=SimpleNamespace(_exit_intent_recorder=None),
         risk_config_resolver=None,
@@ -104,6 +104,7 @@ async def test_configure_risk_client_recovers_binding_when_endpoint_appears(
     assert resources.risk_config_resolver is resolver_marker
     assert callable(resources.shared_dependencies["risk_evaluator"])
     assert resources.order_executor._risk_evaluator is resources.shared_dependencies["risk_evaluator"]
+    assert callable(resources.order_executor._exit_intent_recorder)
     assert callable(resources.stop_handler._exit_intent_recorder)
 
     submission = SimpleNamespace(
