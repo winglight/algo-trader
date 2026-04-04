@@ -11,6 +11,7 @@ from .aggregation import (
     MinuteBarAggregator,
     merge_partial_bucket,
     normalize_interval_token,
+    resolve_interval_spec,
     SUPPORTED_INTERVAL_TOKENS,
     start_bucket,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "MarketDataSubscriptionBootstrapper",
     "MinuteBarAggregator",
     "normalize_interval_token",
+    "resolve_interval_spec",
     "RetryPolicy",
     "SUPPORTED_INTERVAL_TOKENS",
     "SubscriptionEnsureResult",
