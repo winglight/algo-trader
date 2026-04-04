@@ -63,8 +63,18 @@ from .schemas import (
     StrategyStudioStageRunRequest,
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftResponse,
+    StrategyStudioStrategySpecDeployRequest,
+    StrategyStudioStrategySpecDeployResponse,
+    StrategyStudioSpecDeploymentListResponse,
+    StrategyStudioSpecDeploymentRecord,
+    StrategyStudioSpecNodeSummary,
+    StrategyStudioSpecSubscriptionSummary,
+    StrategyStudioSpecSummaryResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
+    StrategyStudioMountedRiskSummary,
+    StrategyStudioRuntimeObjectSummary,
+    StrategyStudioRuntimeSummaryResponse,
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
@@ -1136,6 +1146,275 @@ class StrategyStudioService:
         hydrated.strategy_spec_updated_at = datetime.now(UTC).isoformat()
         return hydrated
 
+    def _prepare_workspace_for_strategy_spec(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace | None = None,
+        workflow_id: str | None = None,
+    ) -> StrategyStudioWorkspace:
+        hydrated = self._hydrate_workspace_strategy_spec(
+            self._normalize_workspace_request(workspace)
+            if workspace is not None
+            else self._workspace_store.get_workspace()
+        )
+        if workflow_id:
+            matched = next(
+                (item for item in hydrated.workflow_definitions if item.workflow_id == workflow_id),
+                None,
+            )
+            if matched is None:
+                raise KeyError(workflow_id)
+            if hydrated.selected_workflow_id != workflow_id:
+                hydrated.selected_workflow_id = workflow_id
+                hydrated = self._hydrate_workspace_strategy_spec(hydrated)
+        return hydrated
+
+    @staticmethod
+    def _latest_spec_deployment(
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategyStudioSpecDeploymentRecord | None:
+        if not workspace.spec_deployments:
+            return None
+        return max(workspace.spec_deployments, key=lambda item: item.deploy_version)
+
+    @staticmethod
+    def _summarize_runtime_value(value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            keys = sorted(str(key) for key in value.keys())
+            preview: dict[str, Any] = {"keys": keys[:12]}
+            for field_name in (
+                "eventId",
+                "bundleId",
+                "gateId",
+                "signalId",
+                "riskId",
+                "intentId",
+                "exitId",
+                "executionId",
+                "symbol",
+                "timeframe",
+                "action",
+                "status",
+                "accepted",
+                "score",
+                "reasonCode",
+                "reason",
+                "ts",
+            ):
+                if field_name in value and value[field_name] is not None:
+                    preview[field_name] = value[field_name]
+            trace = value.get("trace")
+            if isinstance(trace, Mapping):
+                for field_name in ("decisionTraceId", "strategyId", "workflowId", "runId", "nodeId"):
+                    if field_name in trace and trace[field_name] is not None:
+                        preview[field_name] = trace[field_name]
+            metadata = value.get("metadata")
+            if isinstance(metadata, Mapping):
+                for field_name in (
+                    "simRunId",
+                    "execPlanId",
+                    "executionKind",
+                    "intentId",
+                    "exitId",
+                ):
+                    if field_name in metadata and metadata[field_name] is not None:
+                        preview[field_name] = metadata[field_name]
+            return preview
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            preview: dict[str, Any] = {"kind": "list", "count": len(value)}
+            if value and isinstance(value[0], Mapping):
+                preview["firstKeys"] = sorted(str(key) for key in value[0].keys())[:12]
+            return preview
+        if value is None:
+            return {}
+        return {"value": value}
+
+    @staticmethod
+    def _extract_runtime_trace_ids(value: Any) -> tuple[str | None, str | None, str | None]:
+        if not isinstance(value, Mapping):
+            return None, None, None
+        trace = value.get("trace")
+        metadata = value.get("metadata")
+        decision_trace_id = None
+        if isinstance(trace, Mapping):
+            decision_trace_id = _coerce_non_empty_str(trace.get("decisionTraceId") or trace.get("decision_trace_id"))
+        sim_run_id = None
+        exec_plan_id = None
+        if isinstance(metadata, Mapping):
+            sim_run_id = _coerce_non_empty_str(metadata.get("simRunId") or metadata.get("sim_run_id"))
+            exec_plan_id = _coerce_non_empty_str(metadata.get("execPlanId") or metadata.get("exec_plan_id"))
+        return decision_trace_id, sim_run_id, exec_plan_id
+
+    def _select_latest_workflow_run(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace,
+        workflow_id: str,
+    ) -> StrategyStudioWorkflowRunState | None:
+        runs = (
+            self._run_store.list_runs(workflow_id)
+            if self._run_store is not None
+            else {
+                run_id: run
+                for run_id, run in workspace.workflow_runs.items()
+                if run.workflow_id == workflow_id
+            }
+        )
+        if not runs:
+            return None
+        return max(
+            runs.values(),
+            key=lambda item: item.finished_at or item.started_at or "",
+        )
+
+    def _build_spec_summary(
+        self,
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategyStudioSpecSummaryResponse:
+        hydrated = self._prepare_workspace_for_strategy_spec(workspace=workspace)
+        workflow = self._resolve_selected_workflow(hydrated)
+        spec = hydrated.strategy_spec
+        if spec is None:
+            raise ValueError("strategy spec unavailable")
+        return StrategyStudioSpecSummaryResponse(
+            workspaceId=hydrated.workspace_id,
+            workflowId=workflow.workflow_id,
+            workflowName=workflow.name,
+            schemaVersion=spec.metadata.schema_version,
+            specHash=spec.spec_hash or compute_strategy_spec_hash(spec),
+            generatedAt=spec.metadata.generated_at,
+            mappings={
+                "selectedWorkflowId": hydrated.selected_workflow_id,
+                "selectedWorkflowName": workflow.name,
+                "workflowNodeCount": len(workflow.nodes),
+                "specNodeCount": len(spec.stage_graph_spec.nodes),
+                "specEdgeCount": len(spec.stage_graph_spec.edges),
+                "workflowToSpecNodeMap": [
+                    {
+                        "workflowNodeId": node.node_id,
+                        "workflowNodeType": node.type,
+                        "outputObjectType": _node_output_object_type(node.type),
+                    }
+                    for node in workflow.nodes
+                ],
+            },
+            subscriptions=[
+                StrategyStudioSpecSubscriptionSummary(
+                    subscriptionId=item.subscription_id,
+                    symbol=item.symbol,
+                    stream=item.stream,
+                    timeframe=item.timeframe,
+                    historyLookback=item.history_lookback,
+                    realtimeRequired=item.realtime_required,
+                    source=_coerce_non_empty_str(item.metadata.get("source"))
+                    if isinstance(item.metadata, Mapping)
+                    else None,
+                )
+                for item in spec.data_subscription_spec.subscriptions
+            ],
+            nodes=[
+                StrategyStudioSpecNodeSummary(
+                    nodeId=item.node_id,
+                    nodeType=item.type,
+                    title=item.title,
+                    inputKeys=item.input_keys,
+                    outputObjectType=item.output_object_type,
+                    enabled=item.enabled,
+                )
+                for item in spec.stage_graph_spec.nodes
+            ],
+            mountedRisk=StrategyStudioMountedRiskSummary(
+                strategyRuleCount=len(spec.risk_management_spec.strategy_rules),
+                assetRuleCount=len(spec.risk_management_spec.asset_rules),
+                globalRuleCount=len(spec.risk_management_spec.global_rules),
+                strategyRules=[
+                    item.model_dump(by_alias=True, mode="json")
+                    for item in spec.risk_management_spec.strategy_rules
+                ],
+                assetRules=[
+                    item.model_dump(by_alias=True, mode="json")
+                    for item in spec.risk_management_spec.asset_rules
+                ],
+                globalRules=[
+                    item.model_dump(by_alias=True, mode="json")
+                    for item in spec.risk_management_spec.global_rules
+                ],
+            ),
+            executionWiring=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
+        )
+
+    def _build_runtime_summary(
+        self,
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategyStudioRuntimeSummaryResponse:
+        hydrated = self._prepare_workspace_for_strategy_spec(workspace=workspace)
+        workflow = self._resolve_selected_workflow(hydrated)
+        spec = hydrated.strategy_spec
+        if spec is None:
+            raise ValueError("strategy spec unavailable")
+        latest_run = self._select_latest_workflow_run(
+            workspace=hydrated,
+            workflow_id=workflow.workflow_id,
+        )
+        latest_deployment = self._latest_spec_deployment(hydrated)
+        if latest_run is None:
+            object_summaries = [
+                StrategyStudioRuntimeObjectSummary(
+                    nodeId=node.node_id,
+                    nodeType=node.type,
+                    objectType=_node_output_object_type(node.type),
+                    status="configured",
+                    preview={},
+                )
+                for node in workflow.nodes
+            ]
+            status_value = "idle"
+            run_id = None
+        else:
+            object_summaries = []
+            for node_run in latest_run.node_runs:
+                object_type = _node_output_object_type(node_run.node_type)
+                decision_trace_id, sim_run_id, exec_plan_id = self._extract_runtime_trace_ids(node_run.output)
+                preview = self._summarize_runtime_value(node_run.output)
+                object_summaries.append(
+                    StrategyStudioRuntimeObjectSummary(
+                        nodeId=node_run.node_id,
+                        nodeType=node_run.node_type,
+                        objectType=object_type,
+                        status=node_run.status,
+                        preview=preview,
+                        decisionTraceId=decision_trace_id,
+                        simRunId=sim_run_id,
+                        execPlanId=exec_plan_id,
+                        intentId=_coerce_non_empty_str(preview.get("intentId")),
+                        exitId=_coerce_non_empty_str(preview.get("exitId")),
+                        executionKind=_coerce_non_empty_str(preview.get("executionKind")),
+                    )
+                )
+            status_value = latest_run.status
+            run_id = latest_run.run_id
+        return StrategyStudioRuntimeSummaryResponse(
+            workspaceId=hydrated.workspace_id,
+            workflowId=workflow.workflow_id,
+            runId=run_id,
+            status=status_value,
+            dataStatus={
+                "subscriptionCount": len(spec.data_subscription_spec.subscriptions),
+                "realtimeRequiredCount": sum(
+                    1
+                    for item in spec.data_subscription_spec.subscriptions
+                    if item.realtime_required
+                ),
+                "subscriptionIds": [
+                    item.subscription_id
+                    for item in spec.data_subscription_spec.subscriptions
+                ],
+                "latestRunAt": latest_run.finished_at if latest_run is not None else None,
+            },
+            latestDeployment=latest_deployment,
+            objectSummaries=object_summaries,
+        )
+
     def _validate_strategy_spec_document(
         self,
         spec: StrategySpecDocument,
@@ -1210,6 +1489,127 @@ class StrategyStudioService:
             schemaVersion=spec.metadata.schema_version,
             issues=issues,
             normalizedSpec=spec,
+        )
+
+    def get_strategy_spec_document(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str | None = None,
+    ) -> StrategySpecDocument:
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=self._workspace_store.get_workspace(workspace_id),
+            workflow_id=workflow_id,
+        )
+        if workspace.strategy_spec is None:
+            raise ValueError("strategy spec unavailable")
+        return workspace.strategy_spec
+
+    def get_strategy_spec_summary(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str | None = None,
+    ) -> StrategyStudioSpecSummaryResponse:
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=self._workspace_store.get_workspace(workspace_id),
+            workflow_id=workflow_id,
+        )
+        return self._build_spec_summary(workspace)
+
+    def get_runtime_summary(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str | None = None,
+    ) -> StrategyStudioRuntimeSummaryResponse:
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=self._workspace_store.get_workspace(workspace_id),
+            workflow_id=workflow_id,
+        )
+        return self._build_runtime_summary(workspace)
+
+    def list_spec_deployments(
+        self,
+        *,
+        workspace_id: str | None = None,
+    ) -> StrategyStudioSpecDeploymentListResponse:
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=self._workspace_store.get_workspace(workspace_id)
+        )
+        items = sorted(
+            workspace.spec_deployments,
+            key=lambda item: (item.deploy_version, item.deployed_at),
+            reverse=True,
+        )
+        return StrategyStudioSpecDeploymentListResponse(items=items)
+
+    async def deploy_strategy_spec(
+        self,
+        request: StrategyStudioStrategySpecDeployRequest,
+    ) -> StrategyStudioStrategySpecDeployResponse:
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=request.workspace
+            if request.workspace is not None
+            else self._workspace_store.get_workspace(),
+            workflow_id=request.workflow_id,
+        )
+        spec = workspace.strategy_spec
+        if spec is None:
+            raise ValueError("strategy spec unavailable")
+        spec.spec_hash = compute_strategy_spec_hash(spec)
+        issues = self._validate_strategy_spec_document(spec)
+        blocking_issues = [item for item in issues if item.severity == "error"]
+        if blocking_issues:
+            message = "; ".join(item.message for item in blocking_issues)
+            raise ValueError(f"strategy spec validation failed: {message}")
+        latest = self._latest_spec_deployment(workspace)
+        deploy_version = (latest.deploy_version + 1) if latest is not None else 1
+        workflow = self._resolve_selected_workflow(workspace)
+        deployment = StrategyStudioSpecDeploymentRecord(
+            deploymentId=f"spec-deploy-{workspace.workspace_id}-{deploy_version:04d}",
+            deployVersion=deploy_version,
+            workspaceId=workspace.workspace_id,
+            workflowId=workflow.workflow_id,
+            workflowName=workflow.name,
+            schemaVersion=spec.metadata.schema_version,
+            specHash=spec.spec_hash,
+            deployedAt=datetime.now(UTC).isoformat(),
+            specDeployTopic=spec.execution_wiring_spec.spec_deploy_topic,
+            changeNote=_coerce_non_empty_str(request.change_note),
+            published=self._publisher is not None,
+        )
+        workspace.spec_deployments = ([deployment] + list(workspace.spec_deployments))[:50]
+        saved = await self._workspace_store.save_workspace(workspace)
+        if self._publisher is not None:
+            await self._publisher.publish(
+                spec.execution_wiring_spec.spec_deploy_topic,
+                {
+                    "deployment": deployment.model_dump(by_alias=True, mode="json"),
+                    "spec": spec.model_dump(by_alias=True, mode="json"),
+                },
+            )
+        self._emit_audit_event(
+            "strategy_studio.spec.deployed",
+            strategy_id=workspace.workspace_id,
+            params={
+                "workspace_id": workspace.workspace_id,
+                "workflow_id": workflow.workflow_id,
+                "deploy_version": deploy_version,
+                "spec_hash": spec.spec_hash,
+                "schema_version": spec.metadata.schema_version,
+                "spec_deploy_topic": spec.execution_wiring_spec.spec_deploy_topic,
+            },
+        )
+        hydrated_saved = self._prepare_workspace_for_strategy_spec(
+            workspace=saved.workspace,
+            workflow_id=workflow.workflow_id,
+        )
+        return StrategyStudioStrategySpecDeployResponse(
+            ok=True,
+            deployment=deployment,
+            normalizedSpec=hydrated_saved.strategy_spec,
+            summary=self._build_spec_summary(hydrated_saved),
         )
 
     def validate_workflow(

@@ -617,6 +617,10 @@ class StrategyStudioWorkspace(BaseModel):
     strategy_spec: StrategySpecDocument | None = Field(default=None, alias="strategySpec")
     strategy_spec_hash: str | None = Field(default=None, alias="strategySpecHash")
     strategy_spec_updated_at: str | None = Field(default=None, alias="strategySpecUpdatedAt")
+    spec_deployments: list["StrategyStudioSpecDeploymentRecord"] = Field(
+        default_factory=list,
+        alias="specDeployments",
+    )
 
 
 class StrategyStudioWorkspaceResponse(BaseModel):
@@ -735,6 +739,132 @@ class StrategyStudioStrategySpecValidateResponse(BaseModel):
     schema_version: str = Field(alias="schemaVersion")
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
     normalized_spec: StrategySpecDocument = Field(alias="normalizedSpec")
+
+
+class StrategyStudioSpecSubscriptionSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    subscription_id: str = Field(alias="subscriptionId")
+    symbol: str
+    stream: str
+    timeframe: str | None = None
+    history_lookback: str | None = Field(default=None, alias="historyLookback")
+    realtime_required: bool = Field(default=True, alias="realtimeRequired")
+    source: str | None = None
+
+
+class StrategyStudioSpecNodeSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId")
+    node_type: str = Field(alias="nodeType")
+    title: str
+    input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
+    output_object_type: str = Field(alias="outputObjectType")
+    enabled: bool = True
+
+
+class StrategyStudioMountedRiskSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    strategy_rule_count: int = Field(default=0, alias="strategyRuleCount")
+    asset_rule_count: int = Field(default=0, alias="assetRuleCount")
+    global_rule_count: int = Field(default=0, alias="globalRuleCount")
+    strategy_rules: list[dict[str, Any]] = Field(default_factory=list, alias="strategyRules")
+    asset_rules: list[dict[str, Any]] = Field(default_factory=list, alias="assetRules")
+    global_rules: list[dict[str, Any]] = Field(default_factory=list, alias="globalRules")
+
+
+class StrategyStudioSpecSummaryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workspace_id: str = Field(alias="workspaceId")
+    workflow_id: str = Field(alias="workflowId")
+    workflow_name: str = Field(alias="workflowName")
+    schema_version: str = Field(alias="schemaVersion")
+    spec_hash: str = Field(alias="specHash")
+    generated_at: str | None = Field(default=None, alias="generatedAt")
+    mappings: dict[str, Any] = Field(default_factory=dict)
+    subscriptions: list[StrategyStudioSpecSubscriptionSummary] = Field(default_factory=list)
+    nodes: list[StrategyStudioSpecNodeSummary] = Field(default_factory=list)
+    mounted_risk: StrategyStudioMountedRiskSummary = Field(
+        default_factory=StrategyStudioMountedRiskSummary,
+        alias="mountedRisk",
+    )
+    execution_wiring: dict[str, Any] = Field(default_factory=dict, alias="executionWiring")
+
+
+class StrategyStudioSpecDeploymentRecord(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    deployment_id: str = Field(alias="deploymentId")
+    deploy_version: int = Field(alias="deployVersion")
+    workspace_id: str = Field(alias="workspaceId")
+    workflow_id: str = Field(alias="workflowId")
+    workflow_name: str = Field(alias="workflowName")
+    schema_version: str = Field(alias="schemaVersion")
+    spec_hash: str = Field(alias="specHash")
+    deployed_at: str = Field(alias="deployedAt")
+    spec_deploy_topic: str = Field(alias="specDeployTopic")
+    change_note: str | None = Field(default=None, alias="changeNote")
+    published: bool = True
+
+
+class StrategyStudioStrategySpecDeployRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workspace: StrategyStudioWorkspace | None = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    change_note: str | None = Field(default=None, alias="changeNote")
+
+
+class StrategyStudioStrategySpecDeployResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool = True
+    deployment: StrategyStudioSpecDeploymentRecord
+    normalized_spec: StrategySpecDocument = Field(alias="normalizedSpec")
+    summary: StrategyStudioSpecSummaryResponse
+
+
+class StrategyStudioSpecDeploymentListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioSpecDeploymentRecord] = Field(default_factory=list)
+
+
+class StrategyStudioRuntimeObjectSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId")
+    node_type: str = Field(alias="nodeType")
+    object_type: str = Field(alias="objectType")
+    status: str
+    preview: dict[str, Any] = Field(default_factory=dict)
+    decision_trace_id: str | None = Field(default=None, alias="decisionTraceId")
+    sim_run_id: str | None = Field(default=None, alias="simRunId")
+    exec_plan_id: str | None = Field(default=None, alias="execPlanId")
+    intent_id: str | None = Field(default=None, alias="intentId")
+    exit_id: str | None = Field(default=None, alias="exitId")
+    execution_kind: str | None = Field(default=None, alias="executionKind")
+
+
+class StrategyStudioRuntimeSummaryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workspace_id: str = Field(alias="workspaceId")
+    workflow_id: str = Field(alias="workflowId")
+    run_id: str | None = Field(default=None, alias="runId")
+    status: str
+    data_status: dict[str, Any] = Field(default_factory=dict, alias="dataStatus")
+    latest_deployment: StrategyStudioSpecDeploymentRecord | None = Field(
+        default=None,
+        alias="latestDeployment",
+    )
+    object_summaries: list[StrategyStudioRuntimeObjectSummary] = Field(
+        default_factory=list,
+        alias="objectSummaries",
+    )
 
 
 class StrategyStudioWorkflowRunRequest(BaseModel):
@@ -858,5 +988,6 @@ class StrategyStudioStageJobStatusResponse(BaseModel):
     result: StrategyStudioStageRunResponse | None = None
 
 
+StrategyStudioWorkspace.model_rebuild()
 StrategyStudioNodeRunState.model_rebuild()
 StrategyStudioWorkflowDetailResponse.model_rebuild()

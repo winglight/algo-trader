@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 
+from src.common.schemas import StrategySpecDocument
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
     StrategyStudioBlueprintResponse,
@@ -28,6 +29,10 @@ from .schemas import (
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftRequest,
     StrategyStudioStrategyDraftResponse,
+    StrategyStudioStrategySpecDeployRequest,
+    StrategyStudioStrategySpecDeployResponse,
+    StrategyStudioSpecDeploymentListResponse,
+    StrategyStudioSpecSummaryResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
     StrategyStudioWorkflowRunRequest,
@@ -38,6 +43,7 @@ from .schemas import (
     StrategyStudioArtifactPreviewResponse,
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactChartResponse,
+    StrategyStudioRuntimeSummaryResponse,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
@@ -203,6 +209,92 @@ async def validate_strategy_spec(
     payload: StrategyStudioStrategySpecValidateRequest,
 ) -> StrategyStudioStrategySpecValidateResponse:
     return _get_service(request).validate_strategy_spec(payload)
+
+
+@router.get(
+    "/strategy-studio/spec",
+    response_model=StrategySpecDocument,
+)
+async def get_strategy_spec_document(
+    request: Request,
+    workspace_id: str | None = None,
+    workflow_id: str | None = None,
+) -> StrategySpecDocument:
+    try:
+        return _get_service(request).get_strategy_spec_document(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/strategy-studio/spec/summary",
+    response_model=StrategyStudioSpecSummaryResponse,
+)
+async def get_strategy_spec_summary(
+    request: Request,
+    workspace_id: str | None = None,
+    workflow_id: str | None = None,
+) -> StrategyStudioSpecSummaryResponse:
+    try:
+        return _get_service(request).get_strategy_spec_summary(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+
+
+@router.get(
+    "/strategy-studio/spec/deployments",
+    response_model=StrategyStudioSpecDeploymentListResponse,
+)
+async def list_strategy_spec_deployments(
+    request: Request,
+    workspace_id: str | None = None,
+) -> StrategyStudioSpecDeploymentListResponse:
+    try:
+        return _get_service(request).list_spec_deployments(workspace_id=workspace_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found") from exc
+
+
+@router.post(
+    "/strategy-studio/spec/deploy",
+    response_model=StrategyStudioStrategySpecDeployResponse,
+)
+async def deploy_strategy_spec(
+    request: Request,
+    payload: StrategyStudioStrategySpecDeployRequest,
+) -> StrategyStudioStrategySpecDeployResponse:
+    try:
+        return await _get_service(request).deploy_strategy_spec(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/strategy-studio/runtime/summary",
+    response_model=StrategyStudioRuntimeSummaryResponse,
+)
+async def get_runtime_summary(
+    request: Request,
+    workspace_id: str | None = None,
+    workflow_id: str | None = None,
+) -> StrategyStudioRuntimeSummaryResponse:
+    try:
+        return _get_service(request).get_runtime_summary(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
 
 
 @router.post(

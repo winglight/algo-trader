@@ -609,12 +609,12 @@
 
 验收清单：
 
-- [ ] Spec 存储结构稳定。
-- [ ] workflow 和 Spec 的映射关系明确。
-- [ ] 运行接口返回标准对象摘要。
-- [ ] 部署与版本记录可追踪。
-- [ ] 前端需要的 Spec 摘要接口和配置挂载接口稳定。
-- [ ] 进度文档更新为 `Phase 5 completed`。
+- [x] Spec 存储结构稳定。
+- [x] workflow 和 Spec 的映射关系明确。
+- [x] 运行接口返回标准对象摘要。
+- [x] 部署与版本记录可追踪。
+- [x] 前端需要的 Spec 摘要接口和配置挂载接口稳定。
+- [x] 进度文档更新为 `Phase 5 completed`。
 
 ### Phase 6：Strategy Studio Frontend 改造
 
@@ -692,9 +692,9 @@
 
 当前总状态：
 
-- 当前阶段：`Phase 4`
+- 当前阶段：`Phase 5`
 - 当前状态：`completed`
-- 当前重点：进入 Phase 5，只改 Strategy Studio 后端改造
+- 当前重点：进入 Phase 6，只改 Strategy Studio Frontend 改造
 
 阶段进度表：
 
@@ -705,7 +705,7 @@
 | 2 | Strategy Service 运行时改造 | completed | 已完成策略侧精确 timeframe 订阅主路径、StageGraph/插件运行时骨架、Strategy Studio 多订阅配置与 Spec 展示 |
 | 3 | Risk Service 改造 | completed | 已完成统一风险 Spec 摘要、`RiskScore`/`ExitSignal` 输出、Strategy Studio 风险挂载编辑，以及 Risk/Exit 页面 Spec 展示 |
 | 4 | Orders Service 改造 | completed | 已完成标准化 `OrderIntent` / `ExitSignal` 执行入口、退出防重与前端订单执行对象摘要展示 |
-| 5 | Strategy Studio 后端改造 | pending | 未开始 |
+| 5 | Strategy Studio 后端改造 | completed | 已完成 Spec 原始读取、Spec 摘要、runtime 摘要、Spec deploy 与 deployment history 持久化接口 |
 | 6 | Strategy Studio Frontend 改造 | pending | 未开始 |
 
 ## 12. 开发时的更新规则
@@ -749,17 +749,22 @@
 - `2026-04-04`: 完成订单记录执行对象摘要透出，orders 返回记录新增 `execution_kind / intent_id / exit_id`，前端订单对象新增 `decisionTraceId / simRunId / execPlanId / executionKind / intentId / exitId`，详情弹窗与订单动作标签可直接区分 entry/exit。
 - `2026-04-04`: 完成 Orders 查询链路补齐，网关与前端 `listOrders` 支持 `decision_trace_id / sim_run_id / exec_plan_id / rule_id` 过滤，为 Audit/Exit 页面串联 `TradeSignal`、`RiskScore`、`ExitSignal` 与订单结果提供统一查询入口。
 - `2026-04-04`: Phase 4 验证完成：`conda run -n py311 python -m py_compile src/orders/service.py src/orders/routes/orders.py src/server/orders.py src/server/routes/orders.py`、`npm --prefix frontend run build`、`./scripts/run/frontend.sh check` 通过；最小运行态验证确认 `OrderIntent` 会生成 `strategy` 来源的标准提交，`ExitSignal` 会生成 `risk` 来源的 reduce-only 平仓单，重复退出请求会返回 `exit_order_already_pending:MNQ:9`。
+- `2026-04-04`: 开始并完成 Phase 5，Strategy Studio 后端新增 `GET /strategy-studio/spec`、`GET /strategy-studio/spec/summary`、`POST /strategy-studio/spec/deploy`、`GET /strategy-studio/spec/deployments`、`GET /strategy-studio/runtime/summary`，将 raw spec、workflow->spec 映射、运行对象摘要和 deploy history 固定为稳定接口。
+- `2026-04-04`: 完成 Strategy Studio workspace 持久化结构扩展，workspace 新增 `specDeployments`，保存 `deployVersion / specHash / schemaVersion / workflowId / deployedAt / specDeployTopic / changeNote`，作为 Studio 侧唯一 deployment history 记录。
+- `2026-04-04`: 完成运行对象摘要聚合，runtime summary 会返回最新 workflow run 的标准对象摘要，包含 `objectType / preview / decisionTraceId / simRunId / execPlanId / intentId / exitId / executionKind`；没有运行记录时也会返回按节点配置生成的对象类型摘要。
+- `2026-04-04`: 完成 workflow 与 Spec 映射摘要，spec summary 现在明确暴露 `workflowNodeId -> outputObjectType`、订阅清单、mounted risk 规则摘要和 execution wiring，避免前端继续自己推导这些关系。
+- `2026-04-04`: Phase 5 验证完成：`conda run -n py311 python -m py_compile src/strategy_studio_service/schemas.py src/strategy_studio_service/service.py src/strategy_studio_service/api.py` 通过；对象级运行态验证确认默认 workspace 可直接读取 spec、生成 spec summary、生成 runtime summary、执行 spec deploy，并在 workspace 中持久化第一条 deployment history。
 - `YYYY-MM-DD`: 开始 Phase N，目标是 ...
 - `YYYY-MM-DD`: 完成 Phase N 验收项 ...
 - `YYYY-MM-DD`: 发现阻塞项 ...
 
 ## 13. 当前建议的第一步
 
-严格按顺序，下一步进入 Phase 5，只改 Strategy Studio 后端：
+严格按顺序，下一步进入 Phase 6，只改 Strategy Studio Frontend：
 
-- 将订单执行相关摘要纳入 Studio 后端运行态/审计聚合接口。
-- 对齐 StrategySpec 与后续订单行为 Spec 的边界，避免 Studio 越权修改 orders 固定行为。
-- 补齐 Studio 后端对 `OrderIntent / ExitSignal / OrderExecutionResult` 的运行对象摘要输出。
-- 保持本文件为唯一进度记录，未开始 Phase 5 前不要并发修改 Studio 其余模块。
+- 基于新的 `/strategy-studio/spec*` 和 `/strategy-studio/runtime/summary` 接口重构 Studio 页面数据源。
+- 增加 Data Subscriptions、StageGraph、Risk/Exit/Intent、Deployments、Runtime Objects 面板。
+- 完成 Strategy detail / dashboard / Audit / Exit Engine 对新摘要字段的联动展示。
+- 保持本文件为唯一进度记录，未开始 Phase 6 前不要并发修改其余服务主契约。
 
-Phase 4 已完成，进入 Phase 5 前不再修改 Orders 主契约，除非出现验收回归。
+Phase 5 已完成，进入 Phase 6 前不再修改 Studio 后端主契约，除非出现验收回归。
