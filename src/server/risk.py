@@ -32,6 +32,11 @@ __all__ = [
     "RiskRuleListResponse",
     "RiskActionPayload",
     "RiskEventPayload",
+    "RiskScoreFactorPayload",
+    "RiskScorePayload",
+    "ExitSignalPayload",
+    "RiskSpecRulePayload",
+    "RiskSpecSummaryResponse",
     "OrderEvaluationRequest",
     "OrderEvaluationResponse",
     "PositionEvaluationRequest",
@@ -203,6 +208,65 @@ class RiskEventPayload(BaseModel):
     actions: Sequence[RiskActionPayload] = ()
 
 
+class RiskScoreFactorPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    score: float
+    detail: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class RiskScorePayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    scope: str
+    score: float
+    symbol: str | None = None
+    reason: str | None = None
+    factors: Sequence[RiskScoreFactorPayload] = ()
+
+
+class ExitSignalPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    exit_id: str = Field(alias="exitId")
+    symbol: str
+    action: str
+    scope: str
+    reason_code: str = Field(alias="reasonCode")
+    reason: str | None = None
+    target_quantity: float | None = Field(default=None, alias="targetQuantity")
+
+
+class RiskSpecRulePayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    rule_id: str = Field(alias="ruleId")
+    scope: str
+    symbol: str | None = None
+    enabled: bool = True
+    rule_type: str = Field(alias="ruleType")
+    config: Mapping[str, Any] = Field(default_factory=dict)
+    notes: str | None = None
+
+
+class RiskSpecSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    spec_version: str = Field(default="risk-spec/v0", alias="specVersion")
+    generated_at: str = Field(alias="generatedAt")
+    symbol: str | None = None
+    strategy_rules: Sequence[RiskSpecRulePayload] = Field(default_factory=tuple, alias="strategyRules")
+    asset_rules: Sequence[RiskSpecRulePayload] = Field(default_factory=tuple, alias="assetRules")
+    global_rules: Sequence[RiskSpecRulePayload] = Field(default_factory=tuple, alias="globalRules")
+    exit_templates: Sequence[RiskSpecRulePayload] = Field(default_factory=tuple, alias="exitTemplates")
+    global_settings: Mapping[str, Any] = Field(default_factory=dict, alias="globalSettings")
+    global_status: Mapping[str, Any] = Field(default_factory=dict, alias="globalStatus")
+    halt_diagnostics: Mapping[str, Any] = Field(default_factory=dict, alias="haltDiagnostics")
+    simulation_settings: Mapping[str, Any] = Field(default_factory=dict, alias="simulationSettings")
+    guardrails: Mapping[str, Any] | None = None
+
+
 class OrderEvaluationRequest(BaseModel):
     """Payload describing an order that should be validated by the risk engine."""
 
@@ -223,6 +287,7 @@ class OrderEvaluationResponse(BaseModel):
     permitted: bool
     reason: str | None = None
     events: Sequence[RiskEventPayload] = ()
+    risk_score: RiskScorePayload | None = None
 
 
 class PositionEvaluationRequest(BaseModel):
@@ -245,6 +310,8 @@ class PositionEvaluationResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     events: Sequence[RiskEventPayload] = ()
+    risk_scores: Sequence[RiskScorePayload] = Field(default_factory=tuple, alias="riskScores")
+    exit_signals: Sequence[ExitSignalPayload] = Field(default_factory=tuple, alias="exitSignals")
 
 
 class RiskEventsResponse(BaseModel):
@@ -679,6 +746,19 @@ class RiskServiceClient:
         )
         normalised = self._normalise_events_envelope(response, key="events")
         return PositionEvaluationResponse.model_validate(normalised)
+
+    async def get_spec_summary(
+        self,
+        *,
+        symbol: str | None = None,
+    ) -> RiskSpecSummaryResponse:
+        params: dict[str, object] | None = None
+        if symbol:
+            params = {"symbol": symbol}
+        payload = await self._request("GET", "/risk/spec-summary", params=params)
+        if not isinstance(payload, Mapping):
+            raise RiskServiceResponseError(502, "Risk service returned an unexpected Spec summary payload")
+        return RiskSpecSummaryResponse.model_validate(payload)
 
     async def list_events(self, *, limit: int | None = None) -> RiskEventsResponse:
         params = {"limit": limit} if limit is not None else None

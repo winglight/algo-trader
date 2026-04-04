@@ -560,14 +560,14 @@
 
 验收清单：
 
-- [ ] 风险输入来源可通过 Spec 配置。
-- [ ] `RiskScore` 字段统一。
-- [ ] `ExitSignal` 字段统一。
-- [ ] 风控输出可被策略服务和订单服务稳定消费。
-- [ ] Strategy Studio 中选定 `symbol` 后可查看并编辑挂载的资产级风控配置。
-- [ ] Exit Engine 页面能展示资产级风控 Spec。
-- [ ] 全局 guardrail / global risk 页面能展示当前 Spec 化规则。
-- [ ] 进度文档更新为 `Phase 3 completed`。
+- [x] 风险输入来源可通过 Spec 配置。
+- [x] `RiskScore` 字段统一。
+- [x] `ExitSignal` 字段统一。
+- [x] 风控输出可被策略服务和订单服务稳定消费。
+- [x] Strategy Studio 中选定 `symbol` 后可查看并编辑挂载的资产级风控配置。
+- [x] Exit Engine 页面能展示资产级风控 Spec。
+- [x] 全局 guardrail / global risk 页面能展示当前 Spec 化规则。
+- [x] 进度文档更新为 `Phase 3 completed`。
 
 ### Phase 4：Orders Service 改造
 
@@ -692,9 +692,9 @@
 
 当前总状态：
 
-- 当前阶段：`Phase 2`
+- 当前阶段：`Phase 3`
 - 当前状态：`completed`
-- 当前重点：等待进入 Phase 3，开始 Risk Service 改造
+- 当前重点：等待进入 Phase 4，开始 Orders Service 改造
 
 阶段进度表：
 
@@ -703,7 +703,7 @@
 | 0 | 统一 Spec 与公共契约 | completed | 已完成统一 Schema、StrategySpec 校验入口、workspace spec 持久化字段与 topic/key 模板约定 |
 | 1 | Market Data 契约改造 | completed | 已完成独立订阅项视图、精确 timeframe 历史查询主路径、实时 payload 通用 timeframe 元数据、前端订阅/快照适配与 Phase 1 验证 |
 | 2 | Strategy Service 运行时改造 | completed | 已完成策略侧精确 timeframe 订阅主路径、StageGraph/插件运行时骨架、Strategy Studio 多订阅配置与 Spec 展示 |
-| 3 | Risk Service 改造 | pending | 未开始 |
+| 3 | Risk Service 改造 | completed | 已完成统一风险 Spec 摘要、`RiskScore`/`ExitSignal` 输出、Strategy Studio 风险挂载编辑，以及 Risk/Exit 页面 Spec 展示 |
 | 4 | Orders Service 改造 | pending | 未开始 |
 | 5 | Strategy Studio 后端改造 | pending | 未开始 |
 | 6 | Strategy Studio Frontend 改造 | pending | 未开始 |
@@ -739,18 +739,23 @@
 - `2026-04-04`: 新增 `src/strategy_service/stage_graph/runtime.py` 与 `src/strategy_service/plugin_runtime/loader.py`，固定 StageGraph 多输入节点执行计划与 warmup/realtime gating 语义，并提供基于 `CodeInjectionSpec` 的静态 Python 插件加载入口。
 - `2026-04-04`: 完成 Strategy Studio Phase 2 前端/后端联动，`executionProfile` 新增 `subscriptionTargets`，Spec 派生逻辑优先读取独立订阅项；页面支持直接编辑多 `symbol + stream + timeframe` 订阅，并展示当前 `StrategySpec` 订阅摘要。
 - `2026-04-04`: Phase 2 验证完成：`conda run -n py311 python -m py_compile ...`、`npm --prefix frontend run build`、`./scripts/run/frontend.sh check` 通过；最小运行态验证显示 `BuyTheDip(5m)` 订阅 `5m`，`FiveMinuteMomentum` 仍仅订阅 `1m`，StageGraph warmup 会阻断 `TradeSignal` 节点而 realtime 会放行。
+- `2026-04-04`: 开始并完成 Phase 3，风险服务新增 `/risk/spec-summary` 统一 Spec 摘要接口，按统一规则输出 asset/global/template 风控配置、全局风控状态、仿真设置，并通过网关聚合 strategy guardrails。
+- `2026-04-04`: 完成风控输出标准化，`/risk/evaluate/order` 返回 `risk_score`，`/risk/evaluate/position` 返回 `riskScores` 与 `exitSignals`，统一 `RiskScore` / `ExitSignal` 字段边界。
+- `2026-04-04`: 完成 Strategy Studio 风险挂载联动，工作流 `settings.riskManagement.strategyRules` 会写入 `StrategySpec.riskManagementSpec`；页面会按当前 `symbol` 自动挂载资产级风控、全局风控和 guardrails，并支持直接保存到对应服务。
+- `2026-04-04`: 完成风险相关前端页面联动，`Risk Rules` 与 `Exit Engine` 页面新增当前 Spec 摘要展示，避免前端仍停留在旧散装配置心智。
+- `2026-04-04`: Phase 3 验证完成：`conda run -n py311 python -m py_compile ...`、`npm --prefix frontend run build`、`./scripts/run/frontend.sh check` 通过；对象级运行态验证确认 `risk_score`/`exitSignals` 已生成，Strategy Studio 构造的 `StrategySpec` 已包含 strategy-level risk rules。
 - `YYYY-MM-DD`: 开始 Phase N，目标是 ...
 - `YYYY-MM-DD`: 完成 Phase N 验收项 ...
 - `YYYY-MM-DD`: 发现阻塞项 ...
 
 ## 13. 当前建议的第一步
 
-严格按顺序，下一步进入 Phase 2，只改 Strategy Service：
+严格按顺序，下一步进入 Phase 4，只改 Orders Service：
 
-- 引入 `StageGraph` 运行模型。
-- 把策略数据依赖切换到独立 `symbol + timeframe + stream` 订阅表达。
-- 移除策略侧 K 线聚合主路径。
-- 固定 warmup / realtime 两段语义。
-- 保持本文件为唯一进度记录，未开始 Phase 2 前不要并发修改 Risk / Orders / Studio。
+- 固定 `OrderIntent` 与 `ExitSignal` 的执行入口边界。
+- 保证退出流程不会重复平仓或误触发反向开仓。
+- 对齐幂等键、执行状态与审计链路。
+- 前端订单列表与审计页面开始接入新的执行对象摘要。
+- 保持本文件为唯一进度记录，未开始 Phase 4 前不要并发修改 Studio 其余模块。
 
-Phase 1 已完成，进入 Phase 2 前不再修改 Market Data 主契约，除非出现验收回归。
+Phase 3 已完成，进入 Phase 4 前不再修改 Risk 主契约，除非出现验收回归。

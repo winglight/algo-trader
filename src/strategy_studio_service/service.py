@@ -22,6 +22,7 @@ from src.common.schemas import (
     RealtimeCacheRuleSpec,
     RealtimeCacheSpec,
     RiskManagementSpec,
+    RiskRuleSpec,
     StageGraphEdgeSpec,
     StageGraphNodeSpec,
     StageGraphSpec,
@@ -196,6 +197,31 @@ def _node_output_object_type(node_type: str) -> str:
     if normalized.startswith("signal.") or normalized.startswith("strategy."):
         return "TradeSignal"
     return "GenericObject"
+
+
+def _normalize_risk_rule_specs(value: Any, *, default_scope: str) -> list[RiskRuleSpec]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return []
+    items: list[RiskRuleSpec] = []
+    for index, entry in enumerate(value):
+        if not isinstance(entry, Mapping):
+            continue
+        rule_id = _coerce_non_empty_str(entry.get("ruleId") or entry.get("rule_id") or entry.get("id"))
+        scope = _coerce_non_empty_str(entry.get("scope")) or default_scope
+        if rule_id is None:
+            rule_id = f"{default_scope}-{index + 1}"
+        try:
+            items.append(
+                RiskRuleSpec(
+                    ruleId=rule_id,
+                    scope=scope,
+                    symbol=_normalize_symbol(entry.get("symbol")),
+                    config=dict(entry.get("config")) if isinstance(entry.get("config"), Mapping) else {},
+                )
+            )
+        except Exception:
+            continue
+    return items
 
 
 def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -> Any:
@@ -1021,6 +1047,11 @@ class StrategyStudioService:
             )
             for edge in workflow.edges
         ]
+        risk_management_settings = (
+            dict(workflow.settings.get("riskManagement"))
+            if isinstance(workflow.settings.get("riskManagement"), Mapping)
+            else {}
+        )
         strategy_spec = StrategySpecDocument(
             metadata=StrategySpecMetadata(
                 workflowId=workflow.workflow_id,
@@ -1059,7 +1090,20 @@ class StrategyStudioService:
                 edges=stage_edges,
                 outputNodeId=workflow.output_node_id,
             ),
-            riskManagementSpec=RiskManagementSpec(),
+            riskManagementSpec=RiskManagementSpec(
+                strategyRules=_normalize_risk_rule_specs(
+                    risk_management_settings.get("strategyRules"),
+                    default_scope="strategy",
+                ),
+                assetRules=_normalize_risk_rule_specs(
+                    risk_management_settings.get("assetRules"),
+                    default_scope="asset",
+                ),
+                globalRules=_normalize_risk_rule_specs(
+                    risk_management_settings.get("globalRules"),
+                    default_scope="global",
+                ),
+            ),
             executionWiringSpec=ExecutionWiringSpec(
                 specDeployTopic=SPEC_CHANNEL_DEFAULTS["spec_deploy"],
                 riskScoreTopic=SPEC_CHANNEL_DEFAULTS["risk_score"],

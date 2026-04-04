@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from src.common.orders import OrderSide
+from src.common.schemas import RuntimeScoreFactor
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
 from src.risk.models import (
     AtrTrailingConfig,
@@ -31,9 +32,15 @@ __all__ = [
     "RiskRulePayload",
     "RiskRuleCreatePayload",
     "RiskRuleResponse",
+    "RiskScoreFactorModel",
+    "RiskScoreEnvelope",
+    "ExitSignalModel",
+    "RiskSpecRuleSummary",
+    "RiskSpecSummaryResponse",
     "OrderEvaluationPayload",
     "OrderEvaluationResponse",
     "PositionEvaluationPayload",
+    "PositionEvaluationResponse",
     "RiskEventModel",
     "RiskPerformanceSummary",
     "ExitIntentPayload",
@@ -44,6 +51,13 @@ __all__ = [
     "ExitSymbolSummary",
     "ExitEngineSummaryResponse",
 ]
+
+
+_LEVEL_SCORE = {
+    RiskEventLevel.INFO: 0.25,
+    RiskEventLevel.WARNING: 0.7,
+    RiskEventLevel.CRITICAL: 1.0,
+}
 
 
 class PositionLimitModel(BaseModel):
@@ -460,17 +474,150 @@ class RiskEventModel(BaseModel):
         )
 
 
+class RiskScoreFactorModel(BaseModel):
+    name: str
+    score: float = Field(..., ge=0.0, le=1.0)
+    detail: Mapping[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def from_runtime(cls, factor: RuntimeScoreFactor) -> "RiskScoreFactorModel":
+        return cls(name=factor.name, score=factor.score, detail=factor.detail)
+
+
+class RiskScoreEnvelope(BaseModel):
+    scope: str
+    score: float = Field(..., ge=0.0, le=1.0)
+    symbol: str | None = None
+    reason: str | None = None
+    factors: Sequence[RiskScoreFactorModel] = ()
+
+
+class ExitSignalModel(BaseModel):
+    exit_id: str = Field(alias="exitId")
+    symbol: str
+    action: str
+    scope: str
+    reason_code: str = Field(alias="reasonCode")
+    reason: str | None = None
+    target_quantity: float | None = Field(default=None, alias="targetQuantity")
+
+    @classmethod
+    def from_event(cls, event: RiskEvent) -> "ExitSignalModel | None":
+        if not event.actions:
+            return None
+        action = event.actions[0]
+        if action.action not in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
+            return None
+        return cls(
+            exitId=event.id,
+            symbol=event.symbol,
+            action="close" if action.action == RiskActionType.CLOSE_POSITION else "reduce",
+            scope=_infer_scope(event.rule_id),
+            reasonCode=(event.rule_id or "risk_exit").replace(":", "_"),
+            reason=event.message,
+            targetQuantity=action.quantity,
+        )
+
+
+class RiskSpecRuleSummary(BaseModel):
+    rule_id: str = Field(alias="ruleId")
+    scope: str
+    symbol: str | None = None
+    enabled: bool = True
+    rule_type: str = Field(alias="ruleType")
+    config: Mapping[str, Any] = Field(default_factory=dict)
+    notes: str | None = None
+
+
+class RiskSpecSummaryResponse(BaseModel):
+    spec_version: str = Field(default="risk-spec/v0", alias="specVersion")
+    generated_at: str = Field(alias="generatedAt")
+    symbol: str | None = None
+    strategy_rules: Sequence[RiskSpecRuleSummary] = Field(default_factory=tuple, alias="strategyRules")
+    asset_rules: Sequence[RiskSpecRuleSummary] = Field(default_factory=tuple, alias="assetRules")
+    global_rules: Sequence[RiskSpecRuleSummary] = Field(default_factory=tuple, alias="globalRules")
+    exit_templates: Sequence[RiskSpecRuleSummary] = Field(default_factory=tuple, alias="exitTemplates")
+    global_settings: Mapping[str, Any] = Field(default_factory=dict, alias="globalSettings")
+    global_status: Mapping[str, Any] = Field(default_factory=dict, alias="globalStatus")
+    halt_diagnostics: Mapping[str, Any] = Field(default_factory=dict, alias="haltDiagnostics")
+    simulation_settings: Mapping[str, Any] = Field(default_factory=dict, alias="simulationSettings")
+
+
+def _infer_scope(rule_id: str | None) -> str:
+    token = str(rule_id or "").strip().lower()
+    if token.startswith("global_") or token.startswith("global:"):
+        return "global"
+    if token.startswith("target:") or token.startswith("strategy:"):
+        return "strategy"
+    return "asset"
+
+
+def _build_score_factors(events: Sequence[RiskEvent]) -> list[RiskScoreFactorModel]:
+    factors: list[RiskScoreFactorModel] = []
+    for event in events:
+        score = _LEVEL_SCORE.get(event.level, 0.5)
+        factors.append(
+            RiskScoreFactorModel(
+                name=event.rule_id,
+                score=score,
+                detail={
+                    "message": event.message,
+                    "level": event.level.value,
+                    "actions": [action.action.value for action in event.actions],
+                },
+            )
+        )
+    return factors
+
+
+def _derive_risk_score(
+    *,
+    symbol: str | None,
+    events: Sequence[RiskEvent],
+    permitted: bool | None = None,
+    reason: str | None = None,
+) -> RiskScoreEnvelope:
+    if not events:
+        return RiskScoreEnvelope(
+            scope="asset",
+            symbol=symbol,
+            score=0.0,
+            reason=reason,
+            factors=(),
+        )
+    factors = _build_score_factors(events)
+    score = max((factor.score for factor in factors), default=0.0)
+    if permitted is False:
+        score = max(score, 0.8)
+    scope = _infer_scope(events[0].rule_id)
+    return RiskScoreEnvelope(
+        scope=scope,
+        symbol=symbol or events[0].symbol,
+        score=min(1.0, max(0.0, score)),
+        reason=reason or events[0].message,
+        factors=factors,
+    )
+
+
 class OrderEvaluationResponse(BaseModel):
     permitted: bool
     reason: str | None = None
     events: Sequence[RiskEventModel] = ()
+    risk_score: RiskScoreEnvelope | None = None
 
     @classmethod
     def from_decision(cls, decision: RiskDecision) -> "OrderEvaluationResponse":
+        events = tuple(decision.events)
         return cls(
             permitted=decision.permitted,
             reason=decision.reason,
-            events=[RiskEventModel.from_domain(event) for event in decision.events],
+            events=[RiskEventModel.from_domain(event) for event in events],
+            risk_score=_derive_risk_score(
+                symbol=events[0].symbol if events else None,
+                events=events,
+                permitted=decision.permitted,
+                reason=decision.reason,
+            ),
         )
 
 
@@ -516,6 +663,26 @@ class PositionEvaluationPayload(BaseModel):
             daily_atr=self.daily_atr,
             session_progress=self.session_progress,
         )
+
+
+class PositionEvaluationResponse(BaseModel):
+    events: Sequence[RiskEventModel] = ()
+    risk_scores: Sequence[RiskScoreEnvelope] = Field(default_factory=tuple, alias="riskScores")
+    exit_signals: Sequence[ExitSignalModel] = Field(default_factory=tuple, alias="exitSignals")
+
+    @classmethod
+    def from_events(cls, events: Sequence[RiskEvent]) -> "PositionEvaluationResponse":
+        event_models = [RiskEventModel.from_domain(event) for event in events]
+        risk_scores = [
+            _derive_risk_score(symbol=event.symbol, events=(event,), reason=event.message)
+            for event in events
+        ]
+        exit_signals = [
+            signal
+            for signal in (ExitSignalModel.from_event(event) for event in events)
+            if signal is not None
+        ]
+        return cls(events=event_models, riskScores=risk_scores, exitSignals=exit_signals)
 
 
 class RiskPerformanceSummary(BaseModel):
