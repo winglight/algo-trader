@@ -494,19 +494,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     def _resolve_bar_source_interval(self, interval: str) -> str:
         token = _normalize_interval_token(interval) or interval
-        if token.endswith("mo"):
-            return "1mo"
-        if token.endswith("y"):
-            return "1y"
-        if token.endswith("w"):
-            return "1w"
-        if token.endswith("d"):
-            return "1d"
-        if token.endswith("h"):
-            return "1h"
-        if token.endswith("s") or token.endswith("m"):
-            return "1m"
-        return "1m"
+        return token or "1m"
 
     def _resolve_subscription_intervals(self) -> list[str]:
         source_intervals: list[str] = []

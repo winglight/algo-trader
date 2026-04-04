@@ -7,12 +7,30 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import sqrt
 from statistics import mean, pstdev
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
 
 from src.common.audit import AuditEventReporter
+from src.common.schemas import (
+    CodeInjectionSpec,
+    DataSubscriptionSpec,
+    DataSubscriptionTargetSpec,
+    ExecutionWiringSpec,
+    HistoricalStorageSpec,
+    RealtimeCacheRuleSpec,
+    RealtimeCacheSpec,
+    RiskManagementSpec,
+    StageGraphEdgeSpec,
+    StageGraphNodeSpec,
+    StageGraphSpec,
+    StrategySpecDocument,
+    StrategySpecMetadata,
+    build_subscription_item_id,
+    compute_strategy_spec_hash,
+)
+from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.llm import LlmService
 
@@ -44,6 +62,9 @@ from .schemas import (
     StrategyStudioStageRunRequest,
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftResponse,
+    StrategyStudioStrategySpecValidateRequest,
+    StrategyStudioStrategySpecValidateResponse,
+    StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowBindingResolutionResponse,
@@ -158,6 +179,23 @@ def _coerce_non_empty_str(value: Any) -> str | None:
         return None
     text = value.strip()
     return text or None
+
+
+def _node_output_object_type(node_type: str) -> str:
+    normalized = (node_type or "").strip().lower()
+    if normalized.startswith("input.market_"):
+        return "DataBundle"
+    if normalized.startswith("gate."):
+        return "GateResult"
+    if normalized.startswith("risk."):
+        return "RiskScore"
+    if normalized.startswith("execution.exit"):
+        return "ExitSignal"
+    if normalized.startswith("execution."):
+        return "OrderIntent"
+    if normalized.startswith("signal.") or normalized.startswith("strategy."):
+        return "TradeSignal"
+    return "GenericObject"
 
 
 def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -> Any:
@@ -573,6 +611,22 @@ class StrategyStudioService:
             workflow.execution_profile.timeframe = str(request.parameters["timeframe"]).strip() or None
         if isinstance(request.parameters.get("duration"), str):
             workflow.execution_profile.duration = str(request.parameters["duration"]).strip() or None
+        if workflow.execution_profile.symbol and workflow.execution_profile.timeframe:
+            workflow.execution_profile.subscription_targets = [
+                StrategyStudioSubscriptionTarget(
+                    subscriptionId=build_subscription_item_id(
+                        "bars",
+                        workflow.execution_profile.symbol,
+                        workflow.execution_profile.timeframe,
+                    ),
+                    symbol=workflow.execution_profile.symbol,
+                    stream="bars",
+                    timeframe=workflow.execution_profile.timeframe,
+                    historyLookback=workflow.execution_profile.duration,
+                    realtimeRequired=True,
+                    metadata={"source": "execution_profile"},
+                )
+            ]
         created = await self.create_workflow(
             name=workflow.name,
             description=workflow.description,
@@ -588,8 +642,9 @@ class StrategyStudioService:
         )
 
     def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspaceResponse:
+        workspace = self._hydrate_workspace_strategy_spec(self._workspace_store.get_workspace(workspace_id))
         return StrategyStudioWorkspaceResponse(
-            workspace=self._workspace_store.get_workspace(workspace_id),
+            workspace=workspace,
             updated_at=self._workspace_store.updated_at,
         )
 
@@ -626,8 +681,7 @@ class StrategyStudioService:
         workspace.workflow_runs = {}
         if self._workflow_store is not None:
             await self._workflow_store.save_workflow(base_workflow, source_workspace_id=workspace.workspace_id)
-        else:
-            await self._workspace_store.save_workspace(workspace)
+        await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
         self._emit_audit_event(
             "strategy_studio.workflow.created",
             strategy_id=base_workflow.workflow_id,
@@ -642,6 +696,9 @@ class StrategyStudioService:
         strategy_name: str | None = None,
     ) -> StrategyStudioWorkspaceResponse:
         created = await self._workspace_store.create_workspace(name=name, strategy_name=strategy_name)
+        hydrated_workspace = self._hydrate_workspace_strategy_spec(created.workspace)
+        if hydrated_workspace.model_dump(by_alias=True) != created.workspace.model_dump(by_alias=True):
+            created = await self._workspace_store.save_workspace(hydrated_workspace)
         self._emit_audit_event(
             "strategy_studio.workspace.created",
             strategy_id=created.workspace.workspace_id,
@@ -662,14 +719,16 @@ class StrategyStudioService:
         self,
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkspaceResponse:
-        saved = await self._workspace_store.save_workspace(workspace)
+        hydrated_workspace = self._hydrate_workspace_strategy_spec(workspace)
+        saved = await self._workspace_store.save_workspace(hydrated_workspace)
         self._emit_audit_event(
             "strategy_studio.workspace.saved",
-            strategy_id=workspace.workspace_id,
+            strategy_id=hydrated_workspace.workspace_id,
             params={
-                "workspace_id": workspace.workspace_id,
-                "strategy_name": workspace.strategy_name,
-                "watchlist_size": len(workspace.watchlist_symbols),
+                "workspace_id": hydrated_workspace.workspace_id,
+                "strategy_name": hydrated_workspace.strategy_name,
+                "watchlist_size": len(hydrated_workspace.watchlist_symbols),
+                "strategy_spec_hash": hydrated_workspace.strategy_spec_hash,
             },
         )
         return saved
@@ -686,14 +745,13 @@ class StrategyStudioService:
             workspace, _ = self._find_workflow(workflow.workflow_id)
         if self._workflow_store is not None:
             await self._workflow_store.save_workflow(workflow, source_workspace_id=workspace.workspace_id)
-        else:
-            workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
-            workflow_definitions.append(workflow)
-            workspace.workflow_definitions = workflow_definitions
-            workspace.selected_workflow_id = workflow.workflow_id
-            workspace.name = workflow.name
-            workspace.strategy_name = workflow.name
-            await self._workspace_store.save_workspace(workspace)
+        workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
+        workflow_definitions.append(workflow)
+        workspace.workflow_definitions = workflow_definitions
+        workspace.selected_workflow_id = workflow.workflow_id
+        workspace.name = workflow.name
+        workspace.strategy_name = workflow.name
+        await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
         self._emit_audit_event(
             "strategy_studio.workflow.saved",
             strategy_id=workflow.workflow_id,
@@ -823,6 +881,292 @@ class StrategyStudioService:
 
     def get_node_registry(self) -> StrategyStudioNodeRegistryResponse:
         return StrategyStudioNodeRegistryResponse(items=self._workflow_engine.list_node_definitions())
+
+    def _resolve_selected_workflow(
+        self,
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategyStudioWorkflowDefinition:
+        selected_id = _coerce_non_empty_str(workspace.selected_workflow_id)
+        for workflow in workspace.workflow_definitions:
+            if selected_id and workflow.workflow_id == selected_id:
+                return workflow
+        if workspace.workflow_definitions:
+            return workspace.workflow_definitions[0]
+        return StrategyStudioWorkflowDefinition(
+            workflowId=f"wf-{workspace.workspace_id}",
+            name=workspace.strategy_name or workspace.name or workspace.workspace_id,
+        )
+
+    def _build_strategy_spec(
+        self,
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategySpecDocument:
+        workflow = self._resolve_selected_workflow(workspace)
+        subscriptions: list[DataSubscriptionTargetSpec] = []
+        seen_subscription_ids: set[str] = set()
+
+        def append_subscription(
+            *,
+            symbol: str | None,
+            stream: str | None,
+            timeframe: str | None,
+            history_lookback: str | None,
+            realtime_required: bool,
+            source: str,
+            metadata: Mapping[str, Any] | None = None,
+        ) -> None:
+            normalized_symbol = _normalize_symbol(symbol)
+            normalized_stream = _coerce_non_empty_str(stream)
+            normalized_timeframe = _coerce_non_empty_str(timeframe)
+            if not normalized_symbol or not normalized_stream:
+                return
+            if normalized_stream == "bars" and not normalized_timeframe:
+                return
+            if normalized_stream != "bars":
+                normalized_timeframe = None
+            subscription_id = build_subscription_item_id(
+                normalized_stream,
+                normalized_symbol,
+                normalized_timeframe,
+            )
+            if subscription_id in seen_subscription_ids:
+                return
+            seen_subscription_ids.add(subscription_id)
+            payload_metadata = {"source": source}
+            if metadata:
+                payload_metadata.update(dict(metadata))
+            subscriptions.append(
+                DataSubscriptionTargetSpec(
+                    subscriptionId=subscription_id,
+                    symbol=normalized_symbol,
+                    stream=normalized_stream,
+                    timeframe=normalized_timeframe,
+                    historyLookback=history_lookback or workflow.execution_profile.duration or "10d",
+                    realtimeRequired=bool(realtime_required),
+                    metadata=payload_metadata,
+                )
+            )
+
+        for target in workflow.execution_profile.subscription_targets:
+            append_subscription(
+                symbol=target.symbol,
+                stream=target.stream,
+                timeframe=target.timeframe,
+                history_lookback=target.history_lookback,
+                realtime_required=target.realtime_required,
+                source=str(target.metadata.get("source") or "execution_profile")
+                if isinstance(target.metadata, Mapping)
+                else "execution_profile",
+                metadata=target.metadata,
+            )
+
+        for node in workflow.nodes:
+            if node.type == "input.market_bars":
+                append_subscription(
+                    symbol=node.config.get("symbol") or workflow.execution_profile.symbol,
+                    stream="bars",
+                    timeframe=node.config.get("timeframe") or workflow.execution_profile.timeframe,
+                    history_lookback=_coerce_non_empty_str(node.config.get("historyLookback"))
+                    or _coerce_non_empty_str(node.config.get("duration"))
+                    or workflow.execution_profile.duration,
+                    realtime_required=bool(node.config.get("realtimeRequired", True)),
+                    source=node.node_id,
+                )
+
+        append_subscription(
+            symbol=workflow.execution_profile.symbol,
+            stream="bars",
+            timeframe=workflow.execution_profile.timeframe,
+            history_lookback=workflow.execution_profile.duration,
+            realtime_required=True,
+            source="execution_profile",
+        )
+        append_subscription(
+            symbol=workflow.execution_profile.symbol,
+            stream="bars",
+            timeframe=workspace.technical.primary_interval,
+            history_lookback=workflow.execution_profile.duration,
+            realtime_required=True,
+            source="technical.primary_interval",
+        )
+        append_subscription(
+            symbol=workflow.execution_profile.symbol,
+            stream="bars",
+            timeframe=workspace.technical.execution_interval,
+            history_lookback=workflow.execution_profile.duration,
+            realtime_required=True,
+            source="technical.execution_interval",
+        )
+
+        stage_nodes = [
+            StageGraphNodeSpec(
+                nodeId=node.node_id,
+                type=node.type,
+                title=node.title,
+                enabled=node.enabled,
+                inputKeys=[
+                    edge.to_input_key for edge in workflow.edges if edge.to_node_id == node.node_id
+                ],
+                outputObjectType=_node_output_object_type(node.type),
+                config=node.config,
+            )
+            for node in workflow.nodes
+        ]
+        stage_edges = [
+            StageGraphEdgeSpec(
+                fromNodeId=edge.from_node_id,
+                toNodeId=edge.to_node_id,
+                toInputKey=edge.to_input_key,
+                fromPath=edge.from_path,
+            )
+            for edge in workflow.edges
+        ]
+        strategy_spec = StrategySpecDocument(
+            metadata=StrategySpecMetadata(
+                workflowId=workflow.workflow_id,
+                name=workflow.name,
+                sourceWorkspaceId=workspace.workspace_id,
+                owner="strategy_studio",
+                tags=workflow.tags,
+                generatedAt=datetime.now(UTC).isoformat(),
+            ),
+            dataSubscriptionSpec=DataSubscriptionSpec(subscriptions=subscriptions),
+            historicalStorageSpec=HistoricalStorageSpec(),
+            realtimeCacheSpec=RealtimeCacheSpec(
+                rules=[
+                    RealtimeCacheRuleSpec(
+                        stream="bars",
+                        keyTemplate="md:bars:{symbol}:{timeframe}",
+                        ttlSeconds=7200,
+                        maxItems=2000,
+                    ),
+                    RealtimeCacheRuleSpec(
+                        stream="ticker",
+                        keyTemplate="md:ticker:{symbol}",
+                        ttlSeconds=300,
+                    ),
+                    RealtimeCacheRuleSpec(
+                        stream="dom",
+                        keyTemplate="md:dom:{symbol}",
+                        ttlSeconds=60,
+                        maxItems=200,
+                    ),
+                ]
+            ),
+            codeInjectionSpec=CodeInjectionSpec(plugins=[]),
+            stageGraphSpec=StageGraphSpec(
+                nodes=stage_nodes,
+                edges=stage_edges,
+                outputNodeId=workflow.output_node_id,
+            ),
+            riskManagementSpec=RiskManagementSpec(),
+            executionWiringSpec=ExecutionWiringSpec(
+                specDeployTopic=SPEC_CHANNEL_DEFAULTS["spec_deploy"],
+                riskScoreTopic=SPEC_CHANNEL_DEFAULTS["risk_score"],
+                exitSignalTopic=SPEC_CHANNEL_DEFAULTS["exit_signal"],
+                marketDataTopicPrefix="md",
+                marketDataCacheKeyPrefix="md",
+                barsTopicTemplate="md.bar.{symbol}.{timeframe}",
+                tickerTopicTemplate="md.ticker.{symbol}",
+                domTopicTemplate="md.dom.{symbol}",
+                barsCacheKeyTemplate="md:bars:{symbol}:{timeframe}",
+                tickerCacheKeyTemplate="md:ticker:{symbol}",
+                domCacheKeyTemplate="md:dom:{symbol}",
+            ),
+        )
+        strategy_spec.spec_hash = compute_strategy_spec_hash(strategy_spec)
+        return strategy_spec
+
+    def _hydrate_workspace_strategy_spec(
+        self,
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategyStudioWorkspace:
+        hydrated = workspace.model_copy(deep=True)
+        selected_workflow = self._resolve_selected_workflow(hydrated)
+        strategy_spec = hydrated.strategy_spec
+        if strategy_spec is None or strategy_spec.metadata.workflow_id != selected_workflow.workflow_id:
+            strategy_spec = self._build_strategy_spec(hydrated)
+        strategy_spec.spec_hash = compute_strategy_spec_hash(strategy_spec)
+        hydrated.strategy_spec = strategy_spec
+        hydrated.strategy_spec_hash = strategy_spec.spec_hash
+        hydrated.strategy_spec_updated_at = datetime.now(UTC).isoformat()
+        return hydrated
+
+    def _validate_strategy_spec_document(
+        self,
+        spec: StrategySpecDocument,
+    ) -> list[StrategyStudioWorkflowValidationIssue]:
+        issues: list[StrategyStudioWorkflowValidationIssue] = []
+        seen_subscription_ids: set[str] = set()
+        for subscription in spec.data_subscription_spec.subscriptions:
+            if subscription.subscription_id in seen_subscription_ids:
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path=f"dataSubscriptionSpec.subscriptions[{subscription.subscription_id}]",
+                        message="duplicate subscriptionId",
+                    )
+                )
+                continue
+            seen_subscription_ids.add(subscription.subscription_id)
+        if not spec.data_subscription_spec.subscriptions:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="dataSubscriptionSpec.subscriptions",
+                    message="strategy spec has no data subscriptions",
+                )
+            )
+        if not spec.stage_graph_spec.nodes:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="error",
+                    path="stageGraphSpec.nodes",
+                    message="strategy spec must define at least one stage node",
+                )
+            )
+        node_ids = {node.node_id for node in spec.stage_graph_spec.nodes}
+        for edge in spec.stage_graph_spec.edges:
+            if edge.from_node_id not in node_ids or edge.to_node_id not in node_ids:
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path="stageGraphSpec.edges",
+                        message="stage graph edge references unknown node",
+                    )
+                )
+        return issues
+
+    def validate_strategy_spec(
+        self,
+        request: StrategyStudioStrategySpecValidateRequest,
+    ) -> StrategyStudioStrategySpecValidateResponse:
+        source: Literal["inline", "workspace", "derived"]
+        if request.spec is not None:
+            spec = request.spec.model_copy(deep=True)
+            source = "inline"
+        elif request.workspace is not None and request.workspace.strategy_spec is not None:
+            spec = request.workspace.strategy_spec.model_copy(deep=True)
+            source = "workspace"
+        elif request.workspace is not None:
+            spec = self._build_strategy_spec(request.workspace)
+            source = "derived"
+        else:
+            workspace = self._hydrate_workspace_strategy_spec(self._workspace_store.get_workspace())
+            spec = workspace.strategy_spec
+            source = "derived"
+        if spec is None:
+            raise ValueError("strategy spec unavailable")
+        spec.spec_hash = compute_strategy_spec_hash(spec)
+        issues = self._validate_strategy_spec_document(spec)
+        return StrategyStudioStrategySpecValidateResponse(
+            ok=not any(item.severity == "error" for item in issues),
+            source=source,
+            specHash=spec.spec_hash,
+            schemaVersion=spec.metadata.schema_version,
+            issues=issues,
+            normalizedSpec=spec,
+        )
 
     def validate_workflow(
         self,

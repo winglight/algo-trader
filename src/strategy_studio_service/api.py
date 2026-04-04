@@ -28,6 +28,8 @@ from .schemas import (
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftRequest,
     StrategyStudioStrategyDraftResponse,
+    StrategyStudioStrategySpecValidateRequest,
+    StrategyStudioStrategySpecValidateResponse,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
@@ -123,7 +125,10 @@ async def get_workflow(
     workflow_id: str,
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
-    return _get_service(request).get_workflow(workflow_id)
+    try:
+        return _get_service(request).get_workflow(workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
 
 @router.get(
@@ -134,7 +139,10 @@ async def get_workflow_binding(
     workflow_id: str,
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
-    return _get_service(request).get_workflow_binding(workflow_id)
+    try:
+        return _get_service(request).get_workflow_binding(workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
 
 @router.put(
@@ -148,10 +156,13 @@ async def save_workflow(
 ) -> StrategyStudioWorkflowDetailResponse:
     workflow = payload.workflow.model_copy(deep=True)
     workflow.workflow_id = workflow_id
-    return await _get_service(request).save_workflow(
-        workflow,
-        source_workspace_id=payload.source_workspace_id,
-    )
+    try:
+        return await _get_service(request).save_workflow(
+            workflow,
+            source_workspace_id=payload.source_workspace_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
 
 @router.post(
@@ -163,7 +174,10 @@ async def update_workflow_binding(
     request: Request,
     payload: StrategyStudioBindingUpdateRequest,
 ) -> StrategyStudioWorkflowDetailResponse:
-    return await _get_service(request).update_workflow_binding(workflow_id, payload.binding)
+    try:
+        return await _get_service(request).update_workflow_binding(workflow_id, payload.binding)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 
 
 @router.post(
@@ -178,6 +192,17 @@ async def validate_workflow_by_id(
     scoped_payload = payload.model_copy(deep=True)
     scoped_payload.workflow_id = workflow_id
     return _get_service(request).validate_workflow(scoped_payload)
+
+
+@router.post(
+    "/strategy-studio/spec/validate",
+    response_model=StrategyStudioStrategySpecValidateResponse,
+)
+async def validate_strategy_spec(
+    request: Request,
+    payload: StrategyStudioStrategySpecValidateRequest,
+) -> StrategyStudioStrategySpecValidateResponse:
+    return _get_service(request).validate_strategy_spec(payload)
 
 
 @router.post(

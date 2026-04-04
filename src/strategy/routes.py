@@ -2197,7 +2197,7 @@ def _build_runtime_market_data_view(
         record_primary_timeframe = (
             fallback_primary_tf
             if isinstance(fallback_primary_tf, str) and fallback_primary_tf.strip()
-            else "bar_1m"
+            else None
         )
     record_secondary_timeframe = getattr(record, "bar_timeframe2", None)
     if not isinstance(record_secondary_timeframe, str) or not record_secondary_timeframe.strip():
@@ -2205,7 +2205,7 @@ def _build_runtime_market_data_view(
         record_secondary_timeframe = (
             fallback_secondary_tf
             if isinstance(fallback_secondary_tf, str) and fallback_secondary_tf.strip()
-            else "bar_1m"
+            else None
         )
 
     configured_targets: list[tuple[str | None, str | None, str]] = [

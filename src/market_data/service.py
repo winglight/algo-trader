@@ -46,11 +46,19 @@ from src.ib.contract_builder import (
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.serialization import deserialize_message, serialize_message
-from .config import MarketDataServiceSettings, MarketDataSubscription
+from .config import (
+    MarketDataServiceSettings,
+    MarketDataSubscription,
+    _coerce_supported_bar_timeframe,
+)
 from .dom_metrics import DOMAnalyticsProcessor
 from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
-from src.common.market_data.aggregation import floor_timestamp, normalize_interval_token
+from src.common.market_data.aggregation import (
+    floor_timestamp,
+    normalize_interval_token,
+    resolve_interval_spec,
+)
 from .persistence import ParquetPersistenceWorker
 from src.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_SPAN,
@@ -68,6 +76,38 @@ _INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(INDEX_FUTURE_ROOTS)
 _FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = dict(FUTURE_EXCHANGE_FALLBACKS)
 _FUTURE_SYMBOL_CODE_PATTERN = FUTURE_SYMBOL_CODE_PATTERN
 _DEFAULT_OWNER_ID = "__default__"
+
+
+def _resolve_bar_interval_metadata(
+    *,
+    timeframe: str | None,
+    bar_size: str | None,
+    timestamp: Any,
+) -> tuple[str | None, int | None, datetime | None, datetime | None]:
+    interval_token = normalize_interval_token(timeframe) or normalize_interval_token(
+        bar_size
+    )
+    if not interval_token:
+        return None, None, None, None
+
+    try:
+        interval_spec = resolve_interval_spec(interval_token)
+    except ValueError:
+        return interval_token, None, None, None
+
+    interval_seconds = max(int(interval_spec.seconds), 1)
+    parsed_timestamp = _parse_iso_timestamp(timestamp)
+    if parsed_timestamp is None:
+        return interval_token, interval_seconds, None, None
+
+    bucket_start = floor_timestamp(parsed_timestamp, interval_seconds)
+    if parsed_timestamp == bucket_start:
+        start_ts = bucket_start - timedelta(seconds=interval_seconds)
+        end_ts = bucket_start
+    else:
+        start_ts = bucket_start
+        end_ts = bucket_start + timedelta(seconds=interval_seconds)
+    return interval_token, interval_seconds, start_ts, end_ts
 
 
 def _normalise_owner_id(owner_id: str | None) -> str:
@@ -2805,6 +2845,7 @@ class MarketDataService:
         self,
         symbol: str,
         *,
+        timeframe: str | None = None,
         sec_type: str | None = None,
         exchange: str | None = None,
         currency: str | None = None,
@@ -2816,6 +2857,7 @@ class MarketDataService:
         try:
             config, is_active = await self._resolve_subscription(
                 symbol,
+                timeframe=timeframe,
                 sec_type=sec_type,
                 exchange=exchange,
                 currency=currency,
@@ -2873,6 +2915,7 @@ class MarketDataService:
                     if _config_matches(
                         candidate,
                         symbol_key,
+                        None,
                         sec_type_key,
                         exchange_key,
                         currency_key,
@@ -2890,6 +2933,7 @@ class MarketDataService:
                     if _config_matches(
                         candidate,
                         symbol_key,
+                        None,
                         sec_type_key,
                         exchange_key,
                         currency_key,
@@ -3085,6 +3129,7 @@ class MarketDataService:
         self,
         symbol: str,
         *,
+        timeframe: str | None = None,
         sec_type: str | None = None,
         exchange: str | None = None,
         currency: str | None = None,
@@ -3092,6 +3137,7 @@ class MarketDataService:
     ) -> MarketDataSubscription:
         config, _ = await self._resolve_subscription(
             symbol,
+            timeframe=timeframe,
             sec_type=sec_type,
             exchange=exchange,
             currency=currency,
@@ -3628,6 +3674,7 @@ class MarketDataService:
         self,
         symbol: str,
         *,
+        timeframe: str | None = None,
         sec_type: str | None = None,
         exchange: str | None = None,
         currency: str | None = None,
@@ -3638,6 +3685,7 @@ class MarketDataService:
         symbol_key = symbol.strip().upper()
         if not symbol_key:
             raise SymbolSubscriptionNotFoundError("symbol must not be empty")
+        timeframe_key = _coerce_supported_bar_timeframe(timeframe) if timeframe else None
         sec_type_key = sec_type.upper() if sec_type else None
         exchange_key = exchange.upper() if exchange else None
         currency_key = currency.upper() if currency else None
@@ -3650,6 +3698,7 @@ class MarketDataService:
                 if _config_matches(
                     config,
                     symbol_key,
+                    timeframe_key,
                     sec_type_key,
                     exchange_key,
                     currency_key,
@@ -3671,6 +3720,7 @@ class MarketDataService:
                     if _config_matches(
                         config,
                         symbol_key,
+                        timeframe_key,
                         sec_type_key,
                         exchange_key,
                         currency_key,
@@ -3702,6 +3752,7 @@ class MarketDataService:
             raise SymbolSubscriptionNotFoundError(
                 _format_not_found_message(
                     symbol_key,
+                    timeframe_key,
                     sec_type_key,
                     exchange_key,
                     currency_key,
@@ -3712,6 +3763,7 @@ class MarketDataService:
             raise SymbolSubscriptionAmbiguousError(
                 _format_ambiguous_message(
                     symbol_key,
+                    timeframe_key,
                     sec_type_key,
                     exchange_key,
                     currency_key,
@@ -3853,6 +3905,7 @@ class MarketDataService:
         try:
             config, _ = await self._resolve_subscription(
                 symbol,
+                timeframe=timeframe_token,
                 sec_type=sec_type,
                 exchange=exchange,
                 currency=currency,
@@ -5350,36 +5403,27 @@ class MarketDataService:
         bar_payload = [self._export_bar(record) for record in bars]
         self._attach_price_annotations(metadata, context)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
-        interval_token = normalize_interval_token(timeframe) or normalize_interval_token(
-            handle.config.resolved_bar_size(self.settings)
+        bar_size = handle.config.resolved_bar_size(self.settings)
+        interval_token, _, _, _ = _resolve_bar_interval_metadata(
+            timeframe=timeframe,
+            bar_size=bar_size,
+            timestamp=None,
         )
         if interval_token:
-            interval_seconds_map = {
-                "1m": 60,
-                "1h": 3600,
-                "1d": 86400,
-                "1w": 604800,
-                "1mo": 2592000,
-                "1y": 31536000,
-            }
-            interval_seconds = interval_seconds_map.get(interval_token)
             for record in bar_payload:
                 if "interval" not in record:
                     record["interval"] = interval_token
                 if "timeframe" not in record:
                     record["timeframe"] = timeframe
-                if interval_seconds is not None:
-                    timestamp = _parse_iso_timestamp(record.get("timestamp"))
-                    if timestamp is not None:
-                        bucket_start = floor_timestamp(timestamp, interval_seconds)
-                        if timestamp == bucket_start:
-                            start_ts = bucket_start - timedelta(seconds=interval_seconds)
-                            end_ts = bucket_start
-                        else:
-                            start_ts = bucket_start
-                            end_ts = bucket_start + timedelta(seconds=interval_seconds)
-                        record.setdefault("start", start_ts)
-                        record.setdefault("end", end_ts)
+                _, _, start_ts, end_ts = _resolve_bar_interval_metadata(
+                    timeframe=timeframe,
+                    bar_size=bar_size,
+                    timestamp=record.get("timestamp"),
+                )
+                if start_ts is not None:
+                    record.setdefault("start", start_ts)
+                if end_ts is not None:
+                    record.setdefault("end", end_ts)
         if interval_token is None:
             LOGGER.warning(
                 "Bar snapshot missing interval metadata",
@@ -5388,7 +5432,7 @@ class MarketDataService:
                     "subscription_id": handle.config.subscription_id,
                     "symbol": handle.config.symbol,
                     "timeframe": timeframe,
-                    "bar_size": handle.config.resolved_bar_size(self.settings),
+                    "bar_size": bar_size,
                 },
             )
         return {
@@ -5399,7 +5443,7 @@ class MarketDataService:
             "currency": handle.config.currency,
             "timeframe": timeframe,
             "interval": interval_token,
-            "bar_size": handle.config.resolved_bar_size(self.settings),
+            "bar_size": bar_size,
             "duration": handle.config.resolved_bar_duration(self.settings),
             "bars": bar_payload,
             "is_snapshot": True,
@@ -5419,33 +5463,19 @@ class MarketDataService:
         bar_payload = self._export_bar(bar)
         self._attach_price_annotations(metadata, ctx)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
-        interval_token = normalize_interval_token(timeframe) or normalize_interval_token(
-            handle.config.resolved_bar_size(self.settings)
+        bar_size = handle.config.resolved_bar_size(self.settings)
+        interval_token, _, start_ts, end_ts = _resolve_bar_interval_metadata(
+            timeframe=timeframe,
+            bar_size=bar_size,
+            timestamp=bar_payload.get("timestamp"),
         )
         if interval_token:
-            interval_seconds_map = {
-                "1m": 60,
-                "1h": 3600,
-                "1d": 86400,
-                "1w": 604800,
-                "1mo": 2592000,
-                "1y": 31536000,
-            }
-            interval_seconds = interval_seconds_map.get(interval_token)
             bar_payload.setdefault("interval", interval_token)
             bar_payload.setdefault("timeframe", timeframe)
-            if interval_seconds is not None:
-                timestamp = _parse_iso_timestamp(bar_payload.get("timestamp"))
-                if timestamp is not None:
-                    bucket_start = floor_timestamp(timestamp, interval_seconds)
-                    if timestamp == bucket_start:
-                        start_ts = bucket_start - timedelta(seconds=interval_seconds)
-                        end_ts = bucket_start
-                    else:
-                        start_ts = bucket_start
-                        end_ts = bucket_start + timedelta(seconds=interval_seconds)
-                    bar_payload.setdefault("start", start_ts)
-                    bar_payload.setdefault("end", end_ts)
+            if start_ts is not None:
+                bar_payload.setdefault("start", start_ts)
+            if end_ts is not None:
+                bar_payload.setdefault("end", end_ts)
         if interval_token is None:
             LOGGER.warning(
                 "Bar update missing interval metadata",
@@ -5454,7 +5484,7 @@ class MarketDataService:
                     "subscription_id": handle.config.subscription_id,
                     "symbol": handle.config.symbol,
                     "timeframe": timeframe,
-                    "bar_size": handle.config.resolved_bar_size(self.settings),
+                    "bar_size": bar_size,
                 },
             )
         payload = {
@@ -5465,7 +5495,7 @@ class MarketDataService:
             "currency": handle.config.currency,
             "timeframe": timeframe,
             "interval": interval_token,
-            "bar_size": handle.config.resolved_bar_size(self.settings),
+            "bar_size": bar_size,
             "duration": handle.config.resolved_bar_duration(self.settings),
             "bar": bar_payload,
             "is_snapshot": False,
@@ -5811,6 +5841,7 @@ def _normalise_cached_bar(record: Mapping[str, Any]) -> dict[str, Any] | None:
 def _config_matches(
     config: MarketDataSubscription,
     symbol: str,
+    timeframe: str | None,
     sec_type: str | None,
     exchange: str | None,
     currency: str | None,
@@ -5826,24 +5857,31 @@ def _config_matches(
         return False
     if local_symbol is not None and (config.local_symbol.upper() if config.local_symbol else None) != local_symbol:
         return False
+    if timeframe is not None:
+        config_timeframe = _coerce_supported_bar_timeframe(config.bar_timeframe) or "bar_1m"
+        if config_timeframe != timeframe:
+            return False
     return True
 
 
 def _format_not_found_message(
     symbol: str,
+    timeframe: str | None,
     sec_type: str | None,
     exchange: str | None,
     currency: str | None,
     local_symbol: str | None,
 ) -> str:
     qualifiers = _format_qualifiers(sec_type, exchange, currency, local_symbol)
+    timeframe_hint = f" timeframe={timeframe}" if timeframe else ""
     if qualifiers:
-        return f"No subscription matches symbol {symbol}{qualifiers}"
-    return f"No subscription matches symbol {symbol}"
+        return f"No subscription matches symbol {symbol}{timeframe_hint}{qualifiers}"
+    return f"No subscription matches symbol {symbol}{timeframe_hint}"
 
 
 def _format_ambiguous_message(
     symbol: str,
+    timeframe: str | None,
     sec_type: str | None,
     exchange: str | None,
     currency: str | None,
@@ -5851,16 +5889,17 @@ def _format_ambiguous_message(
     matches: list[str],
 ) -> str:
     qualifiers = _format_qualifiers(sec_type, exchange, currency, local_symbol)
+    timeframe_hint = f" timeframe={timeframe}" if timeframe else ""
     hint = ", ".join(sorted(matches))
     if qualifiers:
         return (
-            f"Multiple subscriptions match symbol {symbol}{qualifiers}; "
-            "please specify exchange/currency/local_symbol. Matches: "
+            f"Multiple subscriptions match symbol {symbol}{timeframe_hint}{qualifiers}; "
+            "please specify timeframe/exchange/currency/local_symbol. Matches: "
             f"{hint}"
         )
     return (
-        f"Multiple subscriptions match symbol {symbol}; "
-        "please specify exchange/currency/local_symbol. Matches: "
+        f"Multiple subscriptions match symbol {symbol}{timeframe_hint}; "
+        "please specify timeframe/exchange/currency/local_symbol. Matches: "
         f"{hint}"
     )
 

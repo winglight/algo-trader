@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -14,7 +15,13 @@ from typing import Any, Mapping, Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
-from src.common.market_data import aggregate_records, ensure_utc_datetime
+from src.common.market_data import (
+    aggregate_records,
+    ensure_utc_datetime,
+    floor_timestamp,
+    normalize_interval_token,
+    resolve_interval_spec,
+)
 from src.ib.contract_builder import ContractParams
 from src.ib.exceptions import IBError
 from src.market_data.config import _coerce_supported_bar_timeframe
@@ -80,7 +87,12 @@ def _get_default_timeframe(request: Request) -> str:
 def _coerce_query_timeframe(value: str | None, default: str) -> str:
     raw = value or default
     coerced = _coerce_supported_bar_timeframe(raw)
-    return coerced or "bar_1m"
+    if coerced:
+        return coerced
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=f"Unsupported timeframe: {raw}",
+    )
 
 
 _FALLBACK_REASONS = {
@@ -714,6 +726,39 @@ def _should_use_ib_fallback(exc: MarketDataQueryError) -> bool:
     return exc.status_code == status.HTTP_404_NOT_FOUND and exc.reason in _FALLBACK_REASONS
 
 
+def _decorate_bar_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    timeframe: str,
+) -> list[dict[str, Any]]:
+    interval_token = normalize_interval_token(timeframe)
+    interval_seconds: int | None = None
+    if interval_token:
+        with contextlib.suppress(ValueError):
+            interval_seconds = resolve_interval_spec(interval_token).seconds
+
+    decorated: list[dict[str, Any]] = []
+    for item in records:
+        record = dict(item)
+        record.setdefault("timeframe", timeframe)
+        if interval_token:
+            record.setdefault("interval", interval_token)
+        if interval_seconds:
+            timestamp = _parse_record_timestamp(record)
+            if timestamp is not None:
+                bucket_start = floor_timestamp(timestamp, interval_seconds)
+                if timestamp == bucket_start:
+                    start_ts = bucket_start - timedelta(seconds=interval_seconds)
+                    end_ts = bucket_start
+                else:
+                    start_ts = bucket_start
+                    end_ts = bucket_start + timedelta(seconds=interval_seconds)
+                record.setdefault("start", start_ts.isoformat())
+                record.setdefault("end", end_ts.isoformat())
+        decorated.append(record)
+    return decorated
+
+
 def _build_historical_response(
     *,
     symbol: str,
@@ -731,11 +776,13 @@ def _build_historical_response(
         timestamps.sort()
         start = timestamps[0]
         end = timestamps[-1]
+    normalized_items = _decorate_bar_records(items, timeframe=timeframe)
     return {
         "symbol": symbol,
         "timeframe": timeframe,
-        "count": len(items),
-        "items": items,
+        "interval": normalize_interval_token(timeframe),
+        "count": len(normalized_items),
+        "items": normalized_items,
         "start": start.isoformat() if start else None,
         "end": end.isoformat() if end else None,
     }
@@ -902,7 +949,10 @@ async def _load_live_bar_records(
         return []
 
     try:
-        subscription = await market_service.resolve_active_subscription(symbol)
+        subscription = await market_service.resolve_active_subscription(
+            symbol,
+            timeframe=timeframe,
+        )
     except SymbolSubscriptionError:
         return []
     except Exception:

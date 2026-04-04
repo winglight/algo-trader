@@ -11,7 +11,10 @@ from src.common.env_shared import load_shared_env_values, parse_env_file
 
 __all__ = [
     "ACCOUNT_CHANNEL_ENV_VARS",
+    "SPEC_CHANNEL_DEFAULTS",
     "resolve_account_channels",
+    "build_market_data_cache_key",
+    "build_market_data_topic",
     "resolve_market_data_channels",
     "resolve_orders_channels",
 ]
@@ -43,6 +46,12 @@ ORDERS_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "ORDERS_REDIS_FILL_CHANNEL",
     "ORDERS_REDIS_SYNC_CHANNEL",
 )
+
+SPEC_CHANNEL_DEFAULTS: dict[str, str] = {
+    "spec_deploy": "studio.spec.deploy",
+    "risk_score": "risk.score",
+    "exit_signal": "risk.exit",
+}
 
 
 @lru_cache()
@@ -162,3 +171,40 @@ def resolve_orders_channels(env: Mapping[str, str] | None = None) -> dict[str, s
             merged_env, baseline, "ORDERS_REDIS_SYNC_CHANNEL"
         ),
     }
+
+
+def build_market_data_topic(
+    stream: str,
+    symbol: str,
+    *,
+    timeframe: str | None = None,
+    prefix: str = "md",
+) -> str:
+    normalized_stream = str(stream or "").strip().lower()
+    normalized_symbol = str(symbol or "").strip().upper()
+    normalized_prefix = str(prefix or "").strip().lower() or "md"
+    stream_token = "bar" if normalized_stream == "bars" else normalized_stream
+    if stream_token == "bar":
+        timeframe_token = str(timeframe or "").strip().lower()
+        if not timeframe_token:
+            raise ValueError("bars topic requires timeframe")
+        return f"{normalized_prefix}.{stream_token}.{normalized_symbol}.{timeframe_token}"
+    return f"{normalized_prefix}.{stream_token}.{normalized_symbol}"
+
+
+def build_market_data_cache_key(
+    stream: str,
+    symbol: str,
+    *,
+    timeframe: str | None = None,
+    prefix: str = "md",
+) -> str:
+    normalized_stream = str(stream or "").strip().lower()
+    normalized_symbol = str(symbol or "").strip().upper()
+    normalized_prefix = str(prefix or "").strip().lower() or "md"
+    if normalized_stream == "bars":
+        timeframe_token = str(timeframe or "").strip().lower()
+        if not timeframe_token:
+            raise ValueError("bars cache key requires timeframe")
+        return f"{normalized_prefix}:bars:{normalized_symbol}:{timeframe_token}"
+    return f"{normalized_prefix}:{normalized_stream}:{normalized_symbol}"

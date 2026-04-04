@@ -311,7 +311,14 @@ class StrategyRunner:
         intervals = self._collect_intervals(
             getattr(strategy, "intervals", None) or parameters.get("intervals")
         )
-        primary_intervals = intervals or ([interval] if interval else [])
+        resolved_primary_intervals: list[str] = []
+        resolve_primary = getattr(strategy, "_resolve_subscription_intervals", None)
+        if callable(resolve_primary):
+            try:
+                resolved_primary_intervals = self._collect_intervals(resolve_primary())
+            except Exception:
+                resolved_primary_intervals = []
+        primary_intervals = resolved_primary_intervals or intervals or ([interval] if interval else [])
         interval2 = self._normalise_bar_subscription_interval(
             self._normalise_interval(
                 getattr(strategy, "interval2", None)
@@ -472,12 +479,6 @@ class StrategyRunner:
     def _normalise_bar_subscription_interval(value: str | None) -> str | None:
         if not value:
             return None
-        if value.endswith("s") or value.endswith("m"):
-            return "1m"
-        if value.endswith("h"):
-            return "1h"
-        if value.endswith("d") or value.endswith("mo") or value.endswith("y"):
-            return "1h"
         return value
 
     def _collect_intervals(self, value: Any) -> list[str]:

@@ -4,7 +4,20 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from src.common.schemas import StrategySpecDocument
+
+
+class StrategyStudioSubscriptionTarget(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    subscription_id: str | None = Field(default=None, alias="subscriptionId")
+    symbol: str
+    stream: Literal["bars", "ticker", "dom", "news", "calendar", "custom"] = "bars"
+    timeframe: str | None = None
+    history_lookback: str | None = Field(default=None, alias="historyLookback")
+    realtime_required: bool = Field(default=True, alias="realtimeRequired")
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class StrategyStudioWorkflowExecutionProfile(BaseModel):
@@ -16,6 +29,32 @@ class StrategyStudioWorkflowExecutionProfile(BaseModel):
     duration: str | None = None
     timezone: str | None = None
     max_concurrency: int = Field(default=1, alias="maxConcurrency")
+    subscription_targets: list[StrategyStudioSubscriptionTarget] = Field(
+        default_factory=list,
+        alias="subscriptionTargets",
+    )
+
+    @model_validator(mode="after")
+    def _sync_legacy_primary_subscription(self) -> "StrategyStudioWorkflowExecutionProfile":
+        targets = list(self.subscription_targets)
+        if not targets and self.symbol and self.timeframe:
+            targets.append(
+                StrategyStudioSubscriptionTarget(
+                    symbol=self.symbol,
+                    stream="bars",
+                    timeframe=self.timeframe,
+                    historyLookback=self.duration,
+                    realtimeRequired=True,
+                    metadata={"source": "execution_profile"},
+                )
+            )
+        if targets:
+            primary_bar = next((target for target in targets if target.stream == "bars"), None)
+            if primary_bar is not None:
+                self.symbol = primary_bar.symbol
+                self.timeframe = primary_bar.timeframe
+        self.subscription_targets = targets
+        return self
 
 
 class StrategyStudioWorkflowOutputContract(BaseModel):
@@ -440,6 +479,17 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                 duration="10d",
                 timezone="America/New_York",
                 maxConcurrency=1,
+                subscriptionTargets=[
+                    StrategyStudioSubscriptionTarget(
+                        subscriptionId="MNQ:bars:5m",
+                        symbol="MNQ",
+                        stream="bars",
+                        timeframe="5m",
+                        historyLookback="10d",
+                        realtimeRequired=True,
+                        metadata={"source": "execution_profile"},
+                    )
+                ],
             ),
             outputContract=StrategyStudioWorkflowOutputContract(
                 type="trade_signal_batch",
@@ -564,6 +614,9 @@ class StrategyStudioWorkspace(BaseModel):
     )
     selected_workflow_id: str | None = Field(default="trend-tracker-v1", alias="selectedWorkflowId")
     workflow_runs: dict[str, StrategyStudioWorkflowRunState] = Field(default_factory=dict, alias="workflowRuns")
+    strategy_spec: StrategySpecDocument | None = Field(default=None, alias="strategySpec")
+    strategy_spec_hash: str | None = Field(default=None, alias="strategySpecHash")
+    strategy_spec_updated_at: str | None = Field(default=None, alias="strategySpecUpdatedAt")
 
 
 class StrategyStudioWorkspaceResponse(BaseModel):
@@ -664,6 +717,24 @@ class StrategyStudioWorkflowValidateResponse(BaseModel):
     workflow_id: str = Field(alias="workflowId")
     issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
     normalized_workflow: StrategyStudioWorkflowDefinition = Field(alias="normalizedWorkflow")
+
+
+class StrategyStudioStrategySpecValidateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    spec: StrategySpecDocument | None = None
+    workspace: StrategyStudioWorkspace | None = None
+
+
+class StrategyStudioStrategySpecValidateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool
+    source: Literal["inline", "workspace", "derived"]
+    spec_hash: str = Field(alias="specHash")
+    schema_version: str = Field(alias="schemaVersion")
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    normalized_spec: StrategySpecDocument = Field(alias="normalizedSpec")
 
 
 class StrategyStudioWorkflowRunRequest(BaseModel):
