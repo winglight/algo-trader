@@ -632,14 +632,14 @@
 
 验收清单：
 
-- [ ] 可编辑多 `symbol` 多 `timeframe` 订阅。
-- [ ] 可查看节点输入输出对象类型。
-- [ ] 可查看风险、退出、执行相关对象摘要。
-- [ ] 可查看部署版本与当前运行状态。
-- [ ] 市场订阅列表页面已按新订阅结构工作。
-- [ ] Strategy detail / dashboard / Audit / Exit Engine 页面已完成联动适配。
-- [ ] 相关前端测试样例已更新到新结构。
-- [ ] 进度文档更新为 `Phase 6 completed`。
+- [x] 可编辑多 `symbol` 多 `timeframe` 订阅。
+- [x] 可查看节点输入输出对象类型。
+- [x] 可查看风险、退出、执行相关对象摘要。
+- [x] 可查看部署版本与当前运行状态。
+- [x] 市场订阅列表页面已按新订阅结构工作。
+- [x] Strategy detail / dashboard / Audit / Exit Engine 页面已完成联动适配。
+- [x] 相关前端测试样例已更新到新结构。
+- [x] 进度文档更新为 `Phase 6 completed`。
 
 ## 10. 完成后逐项确认清单
 
@@ -647,39 +647,39 @@
 
 ### 10.1 市场数据
 
-- [ ] `/market/subscription/active` 已返回独立订阅项。
-- [ ] 订阅项 ID 规则已经固定并文档化。
-- [ ] 历史 bars 与实时 bars 都以目标 `timeframe` 返回。
-- [ ] 市场数据弹窗可以正确显示 bars / ticker / dom 的独立订阅项。
-- [ ] 策略详情页与 dashboard 的订阅状态解释正确。
+- [x] `/market/subscription/active` 已返回独立订阅项。
+- [x] 订阅项 ID 规则已经固定并文档化。
+- [x] 历史 bars 与实时 bars 都以目标 `timeframe` 返回。
+- [x] 市场数据弹窗可以正确显示 bars / ticker / dom 的独立订阅项。
+- [x] 策略详情页与 dashboard 的订阅状态解释正确。
 
 ### 10.2 策略服务
 
-- [ ] 策略运行时不再依赖 `1m` 聚合。
-- [ ] Strategy Studio 可以配置多 `symbol` 多 `timeframe` 独立订阅。
-- [ ] 历史数据请求与实时订阅使用一致的订阅表达。
-- [ ] 节点输入输出对象类型在页面上可见。
+- [x] 策略运行时不再依赖 `1m` 聚合。
+- [x] Strategy Studio 可以配置多 `symbol` 多 `timeframe` 独立订阅。
+- [x] 历史数据请求与实时订阅使用一致的订阅表达。
+- [x] 节点输入输出对象类型在页面上可见。
 
 ### 10.3 风控服务
 
-- [ ] 策略级风控配置已纳入 `StrategySpec v0`。
-- [ ] 资产级风控配置已 Spec 化并可在页面上查看/编辑。
-- [ ] 全局风控与 guardrail 已具备 Spec 化表示。
-- [ ] Strategy Studio 选中具体 `symbol` 时能显示自动挂载的资产级风控配置。
-- [ ] Exit Engine 页面显示的是当前 Spec 结构，而不是旧散装字段模型。
+- [x] 策略级风控配置已纳入 `StrategySpec v0`。
+- [x] 资产级风控配置已 Spec 化并可在页面上查看/编辑。
+- [x] 全局风控与 guardrail 已具备 Spec 化表示。
+- [x] Strategy Studio 选中具体 `symbol` 时能显示自动挂载的资产级风控配置。
+- [x] Exit Engine 页面显示的是当前 Spec 结构，而不是旧散装字段模型。
 
 ### 10.4 订单服务
 
-- [ ] 开仓与退出执行对象边界清晰。
-- [ ] 订单页面能区分开仓与退出来源。
-- [ ] 审计链路可以串联信号、风控结论和执行结果。
+- [x] 开仓与退出执行对象边界清晰。
+- [x] 订单页面能区分开仓与退出来源。
+- [x] 审计链路可以串联信号、风控结论和执行结果。
 
 ### 10.5 Strategy Studio
 
-- [ ] 前端展示的字段名、对象类型、Spec 说明与后端一致。
-- [ ] 工作流节点配置不再依赖旧的自由格式假设。
-- [ ] 运行状态面板可显示 `MarketEvent / DataBundle / GateResult / TradeSignal / RiskScore / ExitSignal / OrderIntent` 等对象摘要。
-- [ ] 部署、版本、挂载配置、风险配置在 UI 中有明确入口。
+- [x] 前端展示的字段名、对象类型、Spec 说明与后端一致。
+- [x] 工作流节点配置不再依赖旧的自由格式假设。
+- [x] 运行状态面板可显示 `MarketEvent / DataBundle / GateResult / TradeSignal / RiskScore / ExitSignal / OrderIntent` 等对象摘要。
+- [x] 部署、版本、挂载配置、风险配置在 UI 中有明确入口。
 
 ## 11. 当前进度看板
 
@@ -692,9 +692,9 @@
 
 当前总状态：
 
-- 当前阶段：`Phase 5`
+- 当前阶段：`Phase 6+ live integration`
 - 当前状态：`completed`
-- 当前重点：进入 Phase 6，只改 Strategy Studio Frontend 改造
+- 当前重点：统一 Spec 改造主线与 docker 级 live 联调均已完成；Strategy Studio workflow run 已通过服务发现与历史窗口修正打通真实市场数据链路
 
 阶段进度表：
 
@@ -706,7 +706,8 @@
 | 3 | Risk Service 改造 | completed | 已完成统一风险 Spec 摘要、`RiskScore`/`ExitSignal` 输出、Strategy Studio 风险挂载编辑，以及 Risk/Exit 页面 Spec 展示 |
 | 4 | Orders Service 改造 | completed | 已完成标准化 `OrderIntent` / `ExitSignal` 执行入口、退出防重与前端订单执行对象摘要展示 |
 | 5 | Strategy Studio 后端改造 | completed | 已完成 Spec 原始读取、Spec 摘要、runtime 摘要、Spec deploy 与 deployment history 持久化接口 |
-| 6 | Strategy Studio Frontend 改造 | pending | 未开始 |
+| 6 | Strategy Studio Frontend 改造 | completed | 已完成 Spec/Deployment/Runtime 面板、前端 API 接线与最小测试更新；`build`/`lint`/新增 API 测试通过，前端全量 `npm test` 仍被既有缺失文件 `optimizerApi.plan.test.js` 阻塞 |
+| Live | Docker 联调与回归 | completed | 已确认 Strategy Studio 通过 Redis 服务发现解析 `market-data`，workflow run `workflow-run-20260404130701183755-eea4ca` 完整执行成功；同步修复历史窗口不足与 market-data 导出缺失问题 |
 
 ## 12. 开发时的更新规则
 
@@ -754,17 +755,30 @@
 - `2026-04-04`: 完成运行对象摘要聚合，runtime summary 会返回最新 workflow run 的标准对象摘要，包含 `objectType / preview / decisionTraceId / simRunId / execPlanId / intentId / exitId / executionKind`；没有运行记录时也会返回按节点配置生成的对象类型摘要。
 - `2026-04-04`: 完成 workflow 与 Spec 映射摘要，spec summary 现在明确暴露 `workflowNodeId -> outputObjectType`、订阅清单、mounted risk 规则摘要和 execution wiring，避免前端继续自己推导这些关系。
 - `2026-04-04`: Phase 5 验证完成：`conda run -n py311 python -m py_compile src/strategy_studio_service/schemas.py src/strategy_studio_service/service.py src/strategy_studio_service/api.py` 通过；对象级运行态验证确认默认 workspace 可直接读取 spec、生成 spec summary、生成 runtime summary、执行 spec deploy，并在 workspace 中持久化第一条 deployment history。
+- `2026-04-04`: 开始并完成 Phase 6，`frontend/src/services/strategyStudioApi.ts` 新增 `/strategy-studio/spec`、`/strategy-studio/spec/summary`、`/strategy-studio/spec/deployments`、`/strategy-studio/spec/deploy`、`/strategy-studio/runtime/summary` 的类型与请求函数，`StrategyStudioPage` 新增 StageGraph Spec、Deployment History、Runtime Summary、规范化 Spec JSON 和 Spec deploy 操作面板。
+- `2026-04-04`: 完成 Phase 6 的页面联动，Strategy Studio 现在会直接展示统一 Spec 的订阅摘要、节点输入输出对象类型、mounted risk 计数、runtime 对象摘要、deployment version 与 data status；Publish tab 可直接部署当前 Strategy Spec 并查看历史版本。
+- `2026-04-04`: 更新前端测试样例，新增 `frontend/src/services/strategyStudioApi.test.ts` 覆盖 Spec 相关新接口的 query/body 拼装和 deploy 响应解析。
+- `2026-04-04`: Phase 6 验证结果：`npm --prefix frontend run build`、`npm --prefix frontend run lint`、`node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/strategyStudioApi.test.js` 通过；全量 `npm --prefix frontend run test` 未通过，阻塞点是前端既有脚本引用缺失的 `.tests-dist/services/optimizerApi.plan.test.js`，不是本轮改动引入的新失败。
+- `2026-04-04`: 开始 live 联调，先后修复 Strategy Studio 的两个真实后端问题：`run_workflow_by_id_async` 在 workspace 已携带 workflow 定义时仍错误回落到 workflow store，导致 `KeyError('trend-tracker-v1')`；`GET /strategy-studio/workflows/{id}` 在 workflow store 未命中时缺少 workspace store 回退，导致 404。修复后，Spec summary / runtime summary / spec deploy / workflow by id / run detail / node detail 已可在 docker live 环境中访问。
+- `2026-04-04`: live 联调期间发现 `algo-trader-market-data` 因 `src/market_data/routes/market.py` 新增导入 `resolve_interval_spec`，但 `src/common/market_data/__init__.py` 未导出该符号而启动即崩；已补齐导出并恢复容器启动。
+- `2026-04-04`: 联调复测结果：`market-data /healthz` 已恢复为 `upstream.ib_connected=true`，`/market/historical?symbol=MNQ&timeframe=5m` 可返回有效 bars，Risk `/risk/spec-summary` 可用，Orders `/orders/intent` 与 `/orders/exit` 路由已注册且可通过 OpenAPI/405 读验证。
+- `2026-04-04`: 继续深挖 workflow 阻塞根因，确认不是共享长生命周期 client 本身的问题，而是 `strategy_studio` 进程缺少 market-data 的 Redis 服务发现解析，实际请求被错误打到容器内的 `http://127.0.0.1:8102`；已在 `src/strategy_studio_service/application.py` 接入 `RedisServiceDiscovery + build_service_url`，并将 `MarketDataServiceClient` 改为通过 resolver 动态解析 `market-data`。
+- `2026-04-04`: 同步审计了相关主链路服务的市场数据接入方式：`strategy_service` 与 `risk_service` 已经通过 `ServiceConfigResolver` 结合 Redis 服务发现解析 `market-data`，本次发现并修复的缺口集中在 `strategy_studio`；示例脚本与 backtest 配置中仍有静态 URL，但不属于当前 docker 主运行链路。
+- `2026-04-04`: 为避免后续再次被旧配置误导，已移除 `strategy_studio` 配置层对 `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL / MARKET_DATA_SERVICE_URL` 的环境变量读取，并同步更新 `config/strategy_studio_service.env`、`config/strategy_studio_service.env.example` 与生成脚本，明确要求运行时通过 Redis 服务发现获取 market-data 地址。
+- `2026-04-04`: 联调中还发现 `input.market_bars` 的历史窗口计算只按 `lookback_bars * interval_seconds` 推导，忽略了 workflow/Spec 中声明的 `historyLookback` 与 `execution_profile.duration`，导致在周末或非交易时段只能拿到 421 根 bars；已在 `src/strategy_studio_service/workflow_engine.py` 改为优先使用 Spec 显式历史窗口，并在 bars 不足时做一次扩大窗口重试。
+- `2026-04-04`: live 联调最终通过，workflow run `workflow-run-20260404130701183755-eea4ca` 已完整执行成功，`bars-source`、`trend-tracker`、`trade-plan` 均为 `completed`；`runtime summary` 可见 `DataBundle` / `TradeSignal` 对象摘要，输出包含 `BUY` 信号、`bars=720`、`signals=8`、`trades=15`。
+- `2026-04-04`: 重启 `algo-trader-strategy-studio` 后再次回归验证通过，容器内重新执行 `POST /strategy-studio/workflows/trend-tracker-v1/run` 返回新的成功 run `workflow-run-20260404131150649873-e57ff2`，结果仍为 `completed`，说明当前 live 链路不再依赖旧的静态 `127.0.0.1:8102` 配置。
+- `2026-04-04`: 修复 Dashboard 首屏错误依赖 `/market/historical` 的问题，初始化流程不再同步等待历史 K 线；watchlist 行情改为直接读取最新 ticker，避免首页加载阶段触发历史 bars 查询并阻塞页面。
+- `2026-04-04`: 调整市场数据同步查询策略：`src/market_data/routes/market.py` 的 `/historical` 与 `/kline` 默认只返回本地可用数据，不再在同步请求链路里等待 IB fallback；`src/server/routes/market.py` 改为根据实际缺口异步排 backfill，局部缺失只补局部区间，避免因缺少最近少量 bars 而重复回补整段数据。
+- `2026-04-04`: Dashboard 图表快照改为显式 realtime 路径，前端先看 availability，再决定是否请求历史数据；当图表需要实时刷新时，快照请求会走 realtime subscription 启动与 Redis/订阅快照协同，而不是把历史查询当作首屏阻塞依赖。
 - `YYYY-MM-DD`: 开始 Phase N，目标是 ...
 - `YYYY-MM-DD`: 完成 Phase N 验收项 ...
 - `YYYY-MM-DD`: 发现阻塞项 ...
 
 ## 13. 当前建议的第一步
 
-严格按顺序，下一步进入 Phase 6，只改 Strategy Studio Frontend：
+统一 Spec 主线阶段与本轮 docker live 联调已完成。当前建议的后续动作：
 
-- 基于新的 `/strategy-studio/spec*` 和 `/strategy-studio/runtime/summary` 接口重构 Studio 页面数据源。
-- 增加 Data Subscriptions、StageGraph、Risk/Exit/Intent、Deployments、Runtime Objects 面板。
-- 完成 Strategy detail / dashboard / Audit / Exit Engine 对新摘要字段的联动展示。
-- 保持本文件为唯一进度记录，未开始 Phase 6 前不要并发修改其余服务主契约。
-
-Phase 5 已完成，进入 Phase 6 前不再修改 Studio 后端主契约，除非出现验收回归。
+- 做一次浏览器级回归，重点确认 Strategy Studio 页面上的 Spec deploy、runtime summary、risk 挂载和 orders trace 展示与 live 结果一致。
+- 清理前端既有测试脚本问题，补上或移除 `optimizerApi.plan.test.js` 的失效引用，再恢复全量 `npm test` / `./scripts/run/frontend.sh check` 为绿色。
+- 若后续进入订单行为 Spec 扩展，再单开新阶段，不在本轮统一 Spec 主线里继续叠加后端契约变更。

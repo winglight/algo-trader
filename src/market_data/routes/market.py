@@ -1329,13 +1329,12 @@ async def get_historical(
             )
         except MarketDataQueryError as exc:
             if _should_use_ib_fallback(exc):
-                return await _historical_ib_fallback(
-                    request,
+                return _build_historical_response(
                     symbol=symbol,
                     timeframe=timeframe_value,
+                    items=[],
                     start=start,
                     end=end,
-                    timezone=timezone,
                 )
 
             detail: dict[str, object] = {"message": str(exc)}
@@ -1345,13 +1344,12 @@ async def get_historical(
                 detail["hint"] = exc.hint
             raise HTTPException(status_code=exc.status_code, detail=detail) from exc
         if not items:
-            return await _historical_ib_fallback(
-                request,
+            return _build_historical_response(
                 symbol=symbol,
                 timeframe=timeframe_value,
+                items=[],
                 start=start,
                 end=end,
-                timezone=timezone,
             )
         return _build_historical_response(
             symbol=symbol,
@@ -1437,14 +1435,13 @@ async def get_kline(
     )
 
     if not items:
-        return await _kline_ib_fallback(
-            request,
+        return _build_kline_response(
             symbol=symbol,
             timeframe=timeframe_value,
             interval_seconds=interval_seconds,
             duration_seconds=duration_seconds,
-            end=end,
-            timezone=timezone,
+            items=[],
+            end=end_point,
         )
 
     return _build_kline_response(

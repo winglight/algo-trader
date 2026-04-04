@@ -17,11 +17,15 @@ class StrategyStudioServiceSettings:
     api_prefix: str = ""
     workspace_path: str = "data/strategy_studio/workspace.json"
     template_path: str = "data/strategy_studio/templates.json"
-    market_data_service_url: str | None = "http://127.0.0.1:8102"
+    # Runtime service endpoints must come from Redis service discovery.
+    # This field is kept only for explicit in-process wiring in tests.
+    market_data_service_url: str | None = None
     market_data_request_timeout: float = 10.0
     signal_channel: str = "strategy_studio.trade_signals"
     stage_job_channel: str = "strategy_studio.job"
     workflow_run_channel: str = "strategy_studio.run"
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy-studio"
     service_registry_scheme: str = "http"
@@ -79,12 +83,6 @@ def load_strategy_studio_service_settings(
     env_map = dict(env or {})
     env_map.update(os.environ)
     defaults = StrategyStudioServiceSettings()
-    market_data_service_url = (
-        env_map.get("STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL")
-        or env_map.get("MARKET_DATA_SERVICE_URL")
-        or defaults.market_data_service_url
-        or ""
-    ).strip()
     return StrategyStudioServiceSettings(
         app_name=env_map.get("STRATEGY_STUDIO_APP_NAME", defaults.app_name),
         version=env_map.get("STRATEGY_STUDIO_APP_VERSION", defaults.version),
@@ -100,7 +98,7 @@ def load_strategy_studio_service_settings(
             env_map.get("STRATEGY_STUDIO_TEMPLATE_PATH", defaults.template_path)
             or defaults.template_path
         ),
-        market_data_service_url=market_data_service_url or None,
+        market_data_service_url=defaults.market_data_service_url,
         market_data_request_timeout=_coerce_float(
             env_map.get("STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT"),
             defaults.market_data_request_timeout,
@@ -116,6 +114,18 @@ def load_strategy_studio_service_settings(
         workflow_run_channel=(
             env_map.get("STRATEGY_STUDIO_WORKFLOW_RUN_CHANNEL", defaults.workflow_run_channel)
             or defaults.workflow_run_channel
+        ),
+        service_discovery_enabled=bool(
+            _parse_bool(env_map.get("STRATEGY_STUDIO_SERVICE_DISCOVERY_ENABLED"))
+            if env_map.get("STRATEGY_STUDIO_SERVICE_DISCOVERY_ENABLED") is not None
+            else defaults.service_discovery_enabled
+        ),
+        service_discovery_registry_key=(
+            env_map.get(
+                "STRATEGY_STUDIO_SERVICE_DISCOVERY_REGISTRY_KEY",
+                defaults.service_discovery_registry_key,
+            )
+            or defaults.service_discovery_registry_key
         ),
         service_registry_enabled=bool(
             _parse_bool(env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED"))

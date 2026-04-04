@@ -11,12 +11,10 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.env._env_shared import (  # noqa: E402
-    apply_docker_connection_overrides,
     apply_overrides,
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
-    resolve_service_base_url,
     resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
@@ -39,16 +37,12 @@ def _default_content() -> str:
         "STRATEGY_STUDIO_API_PREFIX": defaults.api_prefix,
         "STRATEGY_STUDIO_WORKSPACE_PATH": defaults.workspace_path,
         "STRATEGY_STUDIO_TEMPLATE_PATH": defaults.template_path,
-        "STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL": resolve_service_base_url(
-            defaults.market_data_service_url or "",
-            "market-data-service",
-            8102,
-        )
-        or "",
         "STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT": defaults.market_data_request_timeout,
         "STRATEGY_STUDIO_SIGNAL_CHANNEL": defaults.signal_channel,
         "STRATEGY_STUDIO_STAGE_JOB_CHANNEL": defaults.stage_job_channel,
         "STRATEGY_STUDIO_WORKFLOW_RUN_CHANNEL": defaults.workflow_run_channel,
+        "STRATEGY_STUDIO_SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
+        "STRATEGY_STUDIO_SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
         "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "STRATEGY_STUDIO_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "STRATEGY_STUDIO_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
@@ -77,14 +71,6 @@ def _default_content() -> str:
     )
     apply_overrides(config, shared_env)
     apply_root_env_overrides(config)
-    apply_docker_connection_overrides(
-        config,
-        template_values,
-        redis_keys=("REDIS_URL",),
-        service_url_map={
-            "STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL": ("market-data-service", 8102),
-        },
-    )
     return render_env_template(TEMPLATE_PATH, config)
 
 

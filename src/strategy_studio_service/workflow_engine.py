@@ -117,6 +117,31 @@ def _interval_seconds(timeframe: str) -> int:
     return magnitude * mapping.get(unit, 300)
 
 
+def _duration_seconds(value: Any) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = int(float(value))
+        return seconds if seconds > 0 else None
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    if not normalized:
+        return None
+    digits = "".join(char for char in normalized if char.isdigit())
+    unit = normalized[len(digits) :]
+    magnitude = int(digits or "1")
+    mapping = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "mo": 2592000,
+        "y": 31536000,
+    }
+    seconds = magnitude * mapping.get(unit, 0)
+    return seconds if seconds > 0 else None
+
+
 def _json_path_get(payload: Any, path: str) -> Any:
     normalized = (path or "$").strip()
     if normalized in {"", "$"}:
@@ -1134,7 +1159,15 @@ class StrategyStudioWorkflowEngine:
         prefer_local_threshold = max(_coerce_int(config.get("preferLocalAboveBars"), default=600), 1)
         end = datetime.now(UTC)
         interval_seconds = _interval_seconds(timeframe)
-        start = datetime.fromtimestamp(end.timestamp() - (lookback_bars * interval_seconds), UTC)
+        requested_window_seconds = self._resolve_history_window_seconds(
+            workflow=context.workflow,
+            node=node,
+            symbol=symbol,
+            timeframe=timeframe,
+            lookback_bars=lookback_bars,
+            interval_seconds=interval_seconds,
+        )
+        start = datetime.fromtimestamp(end.timestamp() - requested_window_seconds, UTC)
 
         # Small windows go through the market-data API; larger windows read local Parquet first.
         if lookback_bars < prefer_local_threshold:
@@ -1181,9 +1214,25 @@ class StrategyStudioWorkflowEngine:
             end=end,
         )
         if len(api_result) < required_lookback:
-            raise RuntimeError(
-                f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
+            expanded_window_seconds = max(
+                requested_window_seconds * 2,
+                required_lookback * interval_seconds * 4,
             )
+            if expanded_window_seconds > requested_window_seconds:
+                expanded_start = datetime.fromtimestamp(
+                    end.timestamp() - expanded_window_seconds,
+                    UTC,
+                )
+                api_result = await self._load_bars_from_api(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    start=expanded_start,
+                    end=end,
+                )
+            if len(api_result) < required_lookback:
+                raise RuntimeError(
+                    f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
+                )
         return {
             "symbol": symbol,
             "timeframe": timeframe,
@@ -1193,6 +1242,38 @@ class StrategyStudioWorkflowEngine:
             "effectiveBars": lookback_bars,
             "minimumRequiredBars": required_lookback,
         }
+
+    def _resolve_history_window_seconds(
+        self,
+        *,
+        workflow: StrategyStudioWorkflowDefinition,
+        node: StrategyStudioWorkflowNode,
+        symbol: str | None,
+        timeframe: str,
+        lookback_bars: int,
+        interval_seconds: int,
+    ) -> int:
+        config = dict(node.config)
+        explicit_window = _duration_seconds(
+            config.get("historyLookback") or config.get("duration")
+        )
+        if explicit_window:
+            return max(explicit_window, lookback_bars * interval_seconds)
+        for target in workflow.execution_profile.subscription_targets:
+            if target.stream != "bars":
+                continue
+            if symbol and str(target.symbol).strip().upper() != symbol:
+                continue
+            target_timeframe = str(target.timeframe or "").strip()
+            if target_timeframe and target_timeframe != timeframe:
+                continue
+            target_window = _duration_seconds(target.history_lookback)
+            if target_window:
+                return max(target_window, lookback_bars * interval_seconds)
+        workflow_window = _duration_seconds(workflow.execution_profile.duration)
+        if workflow_window:
+            return max(workflow_window, lookback_bars * interval_seconds)
+        return lookback_bars * interval_seconds
 
     async def _execute_source_market_bars(
         self,

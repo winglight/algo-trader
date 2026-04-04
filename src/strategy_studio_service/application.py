@@ -17,6 +17,11 @@ from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
+from src.common.discovery import (
+    RedisServiceDiscovery,
+    ServiceDiscoveryError,
+    build_service_url,
+)
 from src.common.env_shared import parse_env_file
 from src.common.service_config import (
     ServiceConfigMetadata,
@@ -250,6 +255,7 @@ def create_app(
         llm_log_store: LlmLogStore | None = None
         market_data_client: MarketDataServiceClient | None = None
         registrar: ServiceRegistrar | None = None
+        service_discovery: RedisServiceDiscovery | None = None
         try:
             if _should_auto_configure_database(env_map):
                 try:
@@ -341,6 +347,12 @@ def create_app(
                         redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
                         await redis_manager.init_pool()
                         publisher = PubSubChannel(redis_manager)
+                        if settings.service_discovery_enabled:
+                            service_discovery = RedisServiceDiscovery(
+                                redis_manager,
+                                registry_key=settings.service_discovery_registry_key,
+                            )
+                            app.state.service_discovery = service_discovery
                         if settings.service_registry_enabled:
                             registrar = ServiceRegistrar(
                                 redis_manager,
@@ -363,11 +375,29 @@ def create_app(
                     except Exception:
                         LOGGER.exception("Failed to initialize Strategy Studio Redis publisher")
 
-            if settings.market_data_service_url:
+            async def _resolve_market_data_base_url() -> str | None:
+                if service_discovery is None:
+                    return None
+                try:
+                    instance = await service_discovery.get_service("market-data")
+                except ServiceDiscoveryError:
+                    LOGGER.warning(
+                        "Failed to resolve market-data service via discovery",
+                        exc_info=True,
+                    )
+                    return None
+                return build_service_url(instance)
+
+            resolver_available = (
+                settings.service_discovery_enabled and service_discovery is not None
+            )
+
+            if resolver_available:
                 try:
                     market_data_client = MarketDataServiceClient(
-                        settings.market_data_service_url,
+                        "",
                         timeout=settings.market_data_request_timeout,
+                        base_url_resolver=_resolve_market_data_base_url,
                     )
                 except Exception:
                     LOGGER.exception("Failed to initialize Strategy Studio market data client")
@@ -381,7 +411,7 @@ def create_app(
                 signal_channel=settings.signal_channel,
                 stage_job_channel=settings.stage_job_channel,
                 workflow_run_channel=settings.workflow_run_channel,
-                market_data_service_url=settings.market_data_service_url,
+                market_data_service_url=None,
                 market_data_request_timeout=settings.market_data_request_timeout,
                 publisher=publisher,
                 llm_service=llm_service,

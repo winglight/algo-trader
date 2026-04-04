@@ -1944,6 +1944,8 @@ class StrategyStudioService:
 
     async def check_options_capability(self) -> StrategyStudioOptionsCapabilityResponse:
         base_url = self._market_data_service_url
+        if not base_url and self._market_data_client is not None:
+            base_url = self._market_data_client.base_url or None
         if not base_url:
             return StrategyStudioOptionsCapabilityResponse(
                 available=False,
@@ -2638,11 +2640,19 @@ class StrategyStudioService:
     ) -> StrategyStudioWorkflowDefinition:
         if inline_workflow is not None:
             return inline_workflow.model_copy(deep=True)
+        normalized_workspace = (
+            self._normalize_workspace_request(workspace)
+            if workspace is not None
+            else None
+        )
         if workflow_id:
+            if normalized_workspace is not None:
+                for workflow in normalized_workspace.workflow_definitions:
+                    if workflow.workflow_id == workflow_id:
+                        return workflow.model_copy(deep=True)
             _, workflow = self._find_workflow(workflow_id)
             return workflow
-        if workspace is not None:
-            normalized_workspace = self._normalize_workspace_request(workspace)
+        if normalized_workspace is not None:
             selected_id = normalized_workspace.selected_workflow_id
             for workflow in normalized_workspace.workflow_definitions:
                 if workflow.workflow_id == selected_id:
@@ -2660,8 +2670,11 @@ class StrategyStudioService:
         workflow_id: str,
     ) -> tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition]:
         if self._workflow_store is not None:
-            workflow, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
-            return self._workspace_store.get_workspace(source_workspace_id), workflow
+            try:
+                workflow, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
+                return self._workspace_store.get_workspace(source_workspace_id), workflow
+            except KeyError:
+                pass
         for workspace in self._workspace_store.list_workspace_models():
             for workflow in workspace.workflow_definitions:
                 if workflow.workflow_id == workflow_id:

@@ -35,6 +35,7 @@ from src.server.market_data import (
     MarketLatestTickerResponse,
 )
 from src.market_data.config import _coerce_supported_bar_timeframe
+from src.common.market_data import resolve_interval_spec
 from src.common.schemas import build_subscription_item_id
 from src.server.market_subscriptions import MarketSubscriptionCoordinator, SubscriptionRecord
 from src.server.security import AuthenticatedUser, get_current_user
@@ -206,6 +207,85 @@ def _detect_kline_gap_ranges(
         missing.append((timestamps[-1] + interval, end_point))
 
     return [(start, end) for start, end in missing if end > start]
+
+
+def _detect_historical_gap_ranges(
+    response: MarketDataRangeResponse,
+    *,
+    request_start: datetime | None,
+    request_end: datetime | None,
+) -> list[tuple[datetime, datetime]]:
+    if request_start is None or request_end is None:
+        return []
+    timeframe = _coerce_supported_bar_timeframe(response.timeframe)
+    if not timeframe:
+        return []
+    try:
+        interval = timedelta(seconds=max(resolve_interval_spec(timeframe.replace("bar_", "")).seconds, 1))
+    except Exception:
+        return []
+
+    start_point = request_start.astimezone(UTC) if request_start.tzinfo else request_start.replace(tzinfo=UTC)
+    end_point = request_end.astimezone(UTC) if request_end.tzinfo else request_end.replace(tzinfo=UTC)
+    tolerance = interval * 2
+    timestamps = sorted(
+        parsed
+        for parsed in (_parse_bar_timestamp(item.timestamp) for item in response.items)
+        if parsed is not None
+    )
+    if not timestamps:
+        return [(start_point, end_point)] if end_point > start_point else []
+
+    missing: list[tuple[datetime, datetime]] = []
+    first = timestamps[0]
+    if first - start_point > tolerance:
+        missing.append((start_point, first))
+
+    previous = first
+    for current in timestamps[1:]:
+        if current - previous > tolerance:
+            missing.append((previous + interval, current))
+        previous = current
+
+    if end_point - timestamps[-1] > tolerance:
+        missing.append((timestamps[-1] + interval, end_point))
+
+    return [(start, end) for start, end in missing if end > start]
+
+
+async def _enqueue_historical_backfills(
+    request: Request,
+    *,
+    symbol: str,
+    data_type: str,
+    ranges: Sequence[tuple[datetime, datetime]],
+) -> None:
+    manager = _get_backfill_manager(request)
+    if manager is None or not ranges:
+        return
+
+    for start, end in ranges:
+        try:
+            job = await manager.find_job(symbol, data_type, start, end)
+            if job is None:
+                await manager.enqueue_backfill(
+                    symbol,
+                    data_type,
+                    start,
+                    end,
+                    metadata={"source": "market-historical"},
+                )
+        except ValueError:
+            LOGGER.debug(
+                "Skipping automatic historical backfill",
+                extra={
+                    "symbol": symbol,
+                    "data_type": data_type,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                },
+                exc_info=True,
+            )
 
 
 async def _enqueue_kline_backfills(
@@ -1332,12 +1412,23 @@ async def get_historical_market_data(
 ) -> MarketDataRangeResponse:
     client = _get_market_client(request)
     try:
-        return await client.fetch_historical(
+        response = await client.fetch_historical(
             symbol=symbol,
             timeframe=timeframe,
             start=start,
             end=end,
         )
+        await _enqueue_historical_backfills(
+            request,
+            symbol=symbol,
+            data_type=response.timeframe,
+            ranges=_detect_historical_gap_ranges(
+                response,
+                request_start=start,
+                request_end=end,
+            ),
+        )
+        return response
     except MarketDataServiceUnavailable as exc:
         LOGGER.warning(
             "Historical fetch unavailable: symbol=%s timeframe=%s start=%s end=%s base_url=%s reason=%s (%s)",
