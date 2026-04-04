@@ -1,7 +1,7 @@
 """Order management API routes for the Orders service."""
 
 
-from typing import Any, List
+from typing import Any, List, Mapping
 
 from datetime import datetime, timezone, timedelta
 import logging
@@ -9,6 +9,9 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.common.schemas import ExitSignal as RuntimeExitSignal
+from src.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
+from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.common.orders import OrderSide
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord
 from src.orders.repository import OrderRepository
@@ -93,6 +96,11 @@ class CancelAllPayload(BaseModel):
     reason: str | None = None
 
 
+class OrderExecutionResponse(BaseModel):
+    order: dict[str, Any]
+    executionResult: dict[str, Any] | None = None
+
+
 class CancelOrderPayload(BaseModel):
     id: int | None = None
     ib_order_id: str | None = None
@@ -129,7 +137,66 @@ def _get_repository(request: Request) -> OrderRepository:
 def _record_payload(record: OrderRecord) -> dict[str, Any]:
     payload = record.as_dict()
     payload["pnl_estimated"] = False
+    raw_payload = payload.get("raw_payload")
+    metadata: Mapping[str, Any] | None = None
+    if isinstance(raw_payload, Mapping):
+        metadata_value = raw_payload.get("metadata")
+        if isinstance(metadata_value, Mapping):
+            metadata = metadata_value
+    execution_kind = None
+    if isinstance(metadata, Mapping):
+        execution_kind = metadata.get("execution_kind") or metadata.get("executionKind")
+    if execution_kind is not None:
+        payload["execution_kind"] = str(execution_kind)
+    if isinstance(raw_payload, Mapping):
+        intent_id = raw_payload.get("intent_id") or raw_payload.get("intentId")
+        if intent_id is None and isinstance(metadata, Mapping):
+            intent_id = metadata.get("intent_id") or metadata.get("intentId")
+        if intent_id is not None:
+            payload["intent_id"] = str(intent_id)
+        exit_id = raw_payload.get("exit_id") or raw_payload.get("exitId")
+        if exit_id is None and isinstance(metadata, Mapping):
+            exit_id = metadata.get("exit_id") or metadata.get("exitId")
+        if exit_id is not None:
+            payload["exit_id"] = str(exit_id)
     return payload
+
+
+def _execution_status_for_order(status_value: OrderStatus | None) -> str:
+    if status_value in {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT, OrderStatus.PRESUBMITTED}:
+        return "submitted"
+    if status_value is OrderStatus.FILLED:
+        return "filled"
+    if status_value in {OrderStatus.CANCELLED, OrderStatus.API_CANCELLED}:
+        return "cancelled"
+    if status_value in {OrderStatus.REJECTED, OrderStatus.INACTIVE}:
+        return "rejected"
+    return "accepted"
+
+
+def _build_execution_result(
+    *,
+    record: OrderRecord,
+    intent_id: str | None = None,
+    exit_id: str | None = None,
+) -> dict[str, Any]:
+    result = RuntimeOrderExecutionResult(
+        executionId=f"order-exec:{record.id or record.command_id or 'unknown'}",
+        status=_execution_status_for_order(record.status),
+        ts=datetime.now(timezone.utc).isoformat(),
+        orderId=str(record.id) if record.id is not None else None,
+        intentId=intent_id,
+        exitId=exit_id,
+        reason=record.rejection_reason,
+        metadata={
+            "executionKind": "exit" if exit_id else "intent",
+            "commandId": record.command_id,
+            "decisionTraceId": record.decision_trace_id,
+            "simRunId": record.sim_run_id,
+            "execPlanId": record.exec_plan_id,
+        },
+    )
+    return result.model_dump(by_alias=True, mode="json")
 
 
 def _combine_status_filters(request: Request, initial: List[OrderStatus]) -> List[OrderStatus]:
@@ -273,6 +340,54 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
             pass
         return {"order": _record_payload(record)}
     return {"order": _record_payload(record)}
+
+
+@router.post(
+    "/orders/intent",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderExecutionResponse,
+    summary="Submit a standardized order intent",
+)
+async def submit_order_intent(
+    request: Request,
+    payload: RuntimeOrderIntent,
+) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        record = await service.submit_order_intent(payload)
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "order": _record_payload(record),
+        "executionResult": _build_execution_result(
+            record=record,
+            intent_id=payload.intent_id,
+        ),
+    }
+
+
+@router.post(
+    "/orders/exit",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderExecutionResponse,
+    summary="Submit a standardized exit signal",
+)
+async def submit_exit_signal(
+    request: Request,
+    payload: RuntimeExitSignal,
+) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        record = await service.submit_exit_signal(payload)
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "order": _record_payload(record),
+        "executionResult": _build_execution_result(
+            record=record,
+            exit_id=payload.exit_id,
+        ),
+    }
 
 
 

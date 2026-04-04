@@ -25,6 +25,8 @@ from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide
 from src.common.order_submission_validation import normalize_order_submission_payload
+from src.common.schemas import ExitSignal as RuntimeExitSignal
+from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from .config import OrdersServiceSettings
 from .models import (
     OrderFillRecord,
@@ -897,6 +899,129 @@ class OrderExecutionService:
             LOGGER.debug("Unknown order source received: %s", source)
             return None
 
+    def _normalise_runtime_order_source(self, source: str | None) -> OrderSource | None:
+        text = str(source or "").strip().lower()
+        if text == "studio":
+            return OrderSource.SYSTEM
+        return self._normalise_order_source(text or None)
+
+    @staticmethod
+    def _metadata_text(metadata: Mapping[str, Any], *keys: str) -> str | None:
+        for key in keys:
+            value = metadata.get(key)
+            if value is None:
+                continue
+            text = str(value).strip()
+            if text:
+                return text
+        return None
+
+    def _order_is_exit_submission(self, order: OrderRecord | None) -> bool:
+        if order is None:
+            return False
+        raw_payload = order.raw_payload
+        if not isinstance(raw_payload, Mapping):
+            return False
+        containers: list[Mapping[str, Any]] = [raw_payload]
+        metadata = raw_payload.get("metadata")
+        if isinstance(metadata, Mapping):
+            containers.append(metadata)
+        for container in containers:
+            execution_kind = self._metadata_text(
+                container,
+                "execution_kind",
+                "executionKind",
+            )
+            if execution_kind and execution_kind.strip().lower() == "exit":
+                return True
+            if self._metadata_text(container, "exit_id", "exitId"):
+                return True
+            close_flag = self._boolish(container.get("close_position"))
+            if close_flag is True:
+                return True
+            reduce_flag = self._boolish(
+                container.get("reduce_only")
+                if "reduce_only" in container
+                else container.get("reduceOnly")
+            )
+            if reduce_flag is True:
+                return True
+        notes = str(order.notes or "").strip().lower()
+        if "strategy_exit" in notes or "exit_signal" in notes or "exit rule:" in notes:
+            return True
+        return False
+
+    async def _find_pending_exit_order(
+        self,
+        *,
+        symbol: str,
+        account: str | None = None,
+        exclude_command_id: str | None = None,
+    ) -> OrderRecord | None:
+        normalized_symbol = (symbol or "").strip().upper()
+        normalized_account = self._normalize_account(account)
+        excluded = self._normalise_identifier(exclude_command_id)
+        for order in await self._repository.list_open_orders():
+            order_symbol = (order.symbol or "").strip().upper()
+            if normalized_symbol and order_symbol != normalized_symbol:
+                continue
+            if normalized_account:
+                order_account = self._normalize_account(order.account)
+                if order_account and order_account != normalized_account:
+                    continue
+            if excluded:
+                command_id = self._normalise_identifier(order.command_id)
+                if command_id == excluded:
+                    continue
+            if self._order_is_exit_submission(order):
+                return order
+        return None
+
+    async def _load_open_position(
+        self,
+        *,
+        symbol: str,
+        account: str | None = None,
+    ) -> Any:
+        client = await self._ensure_ib_client()
+        try:
+            positions = await client.get_positions()
+        except Exception as exc:
+            raise OrderExecutionError("Failed to load current positions for exit signal") from exc
+        normalized_symbol = (symbol or "").strip().upper()
+        normalized_account = self._normalize_account(account)
+        for position in positions:
+            if normalized_account:
+                position_account = self._normalize_account(getattr(position, "account", None))
+                if position_account and position_account != normalized_account:
+                    continue
+            symbol_candidates = {
+                str(getattr(position, "symbol", "") or "").strip().upper(),
+                str(getattr(position, "local_symbol", "") or "").strip().upper(),
+            }
+            symbol_candidates.discard("")
+            if normalized_symbol not in symbol_candidates:
+                continue
+            quantity = self._safe_float(getattr(position, "position", None))
+            if quantity is None or abs(quantity) <= 1e-9:
+                continue
+            return position
+        return None
+
+    @staticmethod
+    def _intent_order_type(value: str) -> OrderType:
+        normalized = str(value or "").strip().lower()
+        mapping = {
+            "market": OrderType.MARKET,
+            "limit": OrderType.LIMIT,
+            "stop": OrderType.STOP,
+            "stop_limit": OrderType.STOP_LIMIT,
+        }
+        order_type = mapping.get(normalized)
+        if order_type is None:
+            raise OrderExecutionError(f"unsupported order intent type: {value}")
+        return order_type
+
     def _normalise_exchange(
         self, symbol: str, sec_type: str, exchange: str | None
     ) -> str:
@@ -1015,6 +1140,152 @@ class OrderExecutionService:
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
+
+    async def submit_order_intent(self, intent: RuntimeOrderIntent) -> OrderRecord:
+        """Submit a standardized OrderIntent through the normal order path."""
+
+        metadata = dict(intent.metadata or {})
+        metadata_exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
+        metadata_sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
+        metadata_account = self._metadata_text(metadata, "account")
+        metadata_exchange = self._metadata_text(metadata, "exchange")
+        metadata_currency = self._metadata_text(metadata, "currency")
+        metadata_sec_type = self._metadata_text(metadata, "sec_type", "secType") or "STK"
+        metadata_notes = self._metadata_text(metadata, "notes", "note")
+        runtime_source = str(intent.source).strip().lower()
+        raw_metadata = {
+            **metadata,
+            "execution_kind": "intent",
+            "intent_id": intent.intent_id,
+            "runtime_source": runtime_source,
+            "reduce_only": bool(intent.reduce_only),
+        }
+        submission = OrderSubmission(
+            symbol=intent.symbol,
+            side=OrderSide.BUY if intent.side == "buy" else OrderSide.SELL,
+            quantity=float(intent.quantity),
+            order_type=self._intent_order_type(intent.order_type),
+            limit_price=float(intent.limit_price) if intent.limit_price is not None else None,
+            stop_price=float(intent.stop_price) if intent.stop_price is not None else None,
+            account=metadata_account,
+            exchange=metadata_exchange,
+            currency=metadata_currency,
+            sec_type=metadata_sec_type,
+            command_id=intent.intent_id,
+            client_order_id=self._metadata_text(metadata, "client_order_id", "clientOrderId"),
+            order_source=self._normalise_runtime_order_source(runtime_source),
+            strategy=intent.trace.strategy_id,
+            strategy_name=self._metadata_text(metadata, "strategy_name", "strategyName")
+            or intent.trace.strategy_id,
+            rule_id=self._metadata_text(metadata, "rule_id", "ruleId"),
+            notes=metadata_notes,
+            raw_payload={
+                "intent_id": intent.intent_id,
+                "schema_version": intent.schema_version,
+                "ts": intent.ts,
+                "decision_trace_id": intent.trace.decision_trace_id,
+                "sim_run_id": metadata_sim_run_id,
+                "exec_plan_id": metadata_exec_plan_id,
+                "metadata": raw_metadata,
+            },
+            decision_trace_id=intent.trace.decision_trace_id,
+            sim_run_id=metadata_sim_run_id,
+            exec_plan_id=metadata_exec_plan_id,
+            metrics_owner_id=self._metadata_text(metadata, "metrics_owner_id", "metricsOwnerId"),
+            outside_rth=self._boolish(metadata.get("outside_rth"))
+            if "outside_rth" in metadata
+            else self._boolish(metadata.get("outsideRth")),
+        )
+        return await self.submit_order(submission)
+
+    async def submit_exit_signal(self, signal: RuntimeExitSignal) -> OrderRecord:
+        """Submit a standardized ExitSignal using the dedicated close/reduce path."""
+
+        metadata = dict(signal.metadata or {})
+        account = self._metadata_text(metadata, "account")
+        existing = await self._repository.get_by_command_id(signal.exit_id)
+        if existing is not None:
+            return existing
+        pending = await self._find_pending_exit_order(
+            symbol=signal.symbol,
+            account=account,
+            exclude_command_id=signal.exit_id,
+        )
+        if pending is not None:
+            raise OrderExecutionError(
+                f"exit_order_already_pending:{signal.symbol}:{pending.id}"
+            )
+
+        position = await self._load_open_position(symbol=signal.symbol, account=account)
+        if position is None:
+            raise OrderExecutionError("No open position for exit signal")
+
+        position_qty = self._safe_float(getattr(position, "position", None))
+        if position_qty is None or abs(position_qty) <= 1e-9:
+            raise OrderExecutionError("No open position for exit signal")
+        absolute_position = abs(float(position_qty))
+        if signal.action == "reduce":
+            requested_quantity = (
+                float(signal.target_quantity)
+                if signal.target_quantity is not None
+                else absolute_position
+            )
+            submit_quantity = min(absolute_position, max(requested_quantity, 0.0))
+        else:
+            submit_quantity = absolute_position
+        if submit_quantity <= 0:
+            raise OrderExecutionError("exit quantity must be greater than zero")
+
+        close_side = OrderSide.SELL if position_qty > 0 else OrderSide.BUY
+        strategy_id = signal.trace.strategy_id or self._metadata_text(metadata, "strategy_id", "strategyId")
+        exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
+        sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
+        sec_type = self._metadata_text(metadata, "sec_type", "secType") or getattr(position, "sec_type", None) or "STK"
+        exchange = self._metadata_text(metadata, "exchange") or getattr(position, "exchange", None)
+        currency = self._metadata_text(metadata, "currency") or getattr(position, "currency", None)
+        raw_metadata = {
+            **metadata,
+            "execution_kind": "exit",
+            "exit_id": signal.exit_id,
+            "exit_action": signal.action,
+            "exit_scope": signal.scope,
+            "reason_code": signal.reason_code,
+            "close_position": signal.action == "close" or submit_quantity >= absolute_position,
+            "reduce_only": True,
+        }
+        notes_parts = [f"exit_signal:{signal.reason_code}"]
+        if signal.reason:
+            notes_parts.append(str(signal.reason).strip())
+        submission = OrderSubmission(
+            symbol=signal.symbol,
+            side=close_side,
+            quantity=submit_quantity,
+            order_type=OrderType.MARKET,
+            account=account or getattr(position, "account", None),
+            exchange=exchange,
+            currency=currency,
+            sec_type=str(sec_type).strip().upper() or "STK",
+            command_id=signal.exit_id,
+            order_source=OrderSource.RISK,
+            strategy=strategy_id,
+            strategy_name=self._metadata_text(metadata, "strategy_name", "strategyName") or strategy_id,
+            rule_id=signal.reason_code,
+            notes=" | ".join(part for part in notes_parts if part),
+            raw_payload={
+                "exit_id": signal.exit_id,
+                "schema_version": signal.schema_version,
+                "ts": signal.ts,
+                "decision_trace_id": signal.trace.decision_trace_id,
+                "sim_run_id": sim_run_id,
+                "exec_plan_id": exec_plan_id,
+                "metadata": raw_metadata,
+            },
+            decision_trace_id=signal.trace.decision_trace_id,
+            sim_run_id=sim_run_id,
+            exec_plan_id=exec_plan_id,
+            metrics_owner_id=self._metadata_text(metadata, "metrics_owner_id", "metricsOwnerId"),
+        )
+        return await self.submit_order(submission)
 
     async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
