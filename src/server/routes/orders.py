@@ -10,7 +10,11 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from src.common.schemas import ExitSignal as RuntimeExitSignal
+from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.server.orders import (
+    OrderCommandResponse,
+    OrderExecutionResultPayload,
     OrderListResponse,
     OrderRecordPayload,
     OrderServiceClient,
@@ -69,6 +73,7 @@ class OrderResponse(BaseModel):
     """Envelope returned for single-order operations."""
 
     order: OrderRecordPayload
+    executionResult: OrderExecutionResultPayload | None = None
 
 
 class CancelOrderRequest(BaseModel):
@@ -363,6 +368,9 @@ async def list_orders(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
+    decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
+    sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
+    exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
     order_status: list[str] = Query(
         default_factory=list,
         description="Filter by status",
@@ -374,6 +382,7 @@ async def list_orders(
         description="Filter by order source",
         alias="source",
     ),
+    rule_id: str | None = Query(None, description="Filter by risk/exit rule id"),
     account: str | None = Query(None, description="Filter by IB account"),
     start: datetime | None = Query(None, description="Created after this timestamp"),
     end: datetime | None = Query(None, description="Created before this timestamp"),
@@ -389,12 +398,20 @@ async def list_orders(
     }
     if symbol:
         params["symbol"] = symbol
+    if decision_trace_id:
+        params["decision_trace_id"] = decision_trace_id
+    if sim_run_id:
+        params["sim_run_id"] = sim_run_id
+    if exec_plan_id:
+        params["exec_plan_id"] = exec_plan_id
     if order_status:
         params["status"] = order_status
     if strategy:
         params["strategy"] = strategy
     if order_source:
         params["order_source"] = order_source
+    if rule_id:
+        params["rule_id"] = rule_id
     if account:
         params["account"] = account
     if start:
@@ -456,6 +473,81 @@ async def submit_order(
         },
     )
     return OrderResponse(order=record)
+
+
+@router.post(
+    "/intent",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderResponse,
+    summary="Submit a standardized order intent",
+)
+async def submit_order_intent(
+    request: Request,
+    payload: RuntimeOrderIntent,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderResponse:
+    client = _get_orders_client(request)
+    try:
+        response: OrderCommandResponse = await client.submit_order_intent(
+            payload.model_dump(by_alias=True, mode="json")
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    _emit_audit_event(
+        request,
+        event_name="order.intent.submitted",
+        symbols=[str(response.order.symbol).upper()] if getattr(response.order, "symbol", None) else [],
+        params={
+            "order_id": response.order.id,
+            "intent_id": payload.intent_id,
+            "decision_trace_id": payload.trace.decision_trace_id,
+            "source": payload.source,
+        },
+    )
+    return OrderResponse(order=response.order, executionResult=response.execution_result)
+
+
+@router.post(
+    "/exit",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderResponse,
+    summary="Submit a standardized exit signal",
+)
+async def submit_exit_signal(
+    request: Request,
+    payload: RuntimeExitSignal,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderResponse:
+    client = _get_orders_client(request)
+    try:
+        response: OrderCommandResponse = await client.submit_exit_signal(
+            payload.model_dump(by_alias=True, mode="json")
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    _emit_audit_event(
+        request,
+        event_name="order.exit.submitted",
+        symbols=[str(response.order.symbol).upper()] if getattr(response.order, "symbol", None) else [],
+        params={
+            "order_id": response.order.id,
+            "exit_id": payload.exit_id,
+            "decision_trace_id": payload.trace.decision_trace_id,
+            "scope": payload.scope,
+            "reason_code": payload.reason_code,
+        },
+    )
+    return OrderResponse(order=response.order, executionResult=response.execution_result)
 
 
 @router.post(

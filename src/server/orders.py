@@ -17,6 +17,8 @@ except Exception:  # pragma: no cover
     from src.app_logging.context import ContextRequestIdManager
 
 __all__ = [
+    "OrderCommandResponse",
+    "OrderExecutionResultPayload",
     "OrderRecordPayload",
     "OrderListResponse",
     "OrderSyncResponse",
@@ -74,6 +76,45 @@ class OrderRecordPayload(BaseModel):
     )
     exec_plan_id: str | None = Field(
         None, description="Execution plan identifier applied to the order"
+    )
+    execution_kind: str | None = Field(
+        None,
+        description="Execution path kind derived from runtime objects (intent or exit)",
+    )
+    intent_id: str | None = Field(
+        None,
+        description="Runtime order intent identifier when the order comes from OrderIntent",
+    )
+    exit_id: str | None = Field(
+        None,
+        description="Runtime exit signal identifier when the order comes from ExitSignal",
+    )
+
+
+class OrderExecutionResultPayload(BaseModel):
+    """Standardized order execution result returned by intent/exit endpoints."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    execution_id: str = Field(..., alias="executionId")
+    status: str = Field(..., description="Execution result status")
+    ts: datetime = Field(..., description="Execution result timestamp")
+    order_id: str | None = Field(None, alias="orderId")
+    intent_id: str | None = Field(None, alias="intentId")
+    exit_id: str | None = Field(None, alias="exitId")
+    reason: str | None = Field(None, description="Optional rejection/failure reason")
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class OrderCommandResponse(BaseModel):
+    """Envelope returned by standardized order execution endpoints."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    order: OrderRecordPayload
+    execution_result: OrderExecutionResultPayload | None = Field(
+        default=None,
+        alias="executionResult",
     )
 
 
@@ -239,6 +280,46 @@ class OrderServiceClient:
                 "Orders service returned an unexpected payload",
             )
         return OrderRecordPayload.model_validate(record)
+
+    async def submit_order_intent(self, intent: Mapping[str, Any]) -> OrderCommandResponse:
+        """Submit a standardized OrderIntent payload."""
+
+        intent_id = str(intent.get("intentId") or intent.get("intent_id") or "").strip() or None
+        submit_timeout = max(self._timeout, 20.0)
+        try:
+            payload = await self._request(
+                "POST",
+                "/orders/intent",
+                json=dict(intent),
+                timeout=submit_timeout,
+            )
+        except OrderServiceUnavailable:
+            if intent_id:
+                recovered = await self._find_order_by_command_id(intent_id)
+                if recovered is not None:
+                    return OrderCommandResponse(order=recovered)
+            raise
+        return OrderCommandResponse.model_validate(payload)
+
+    async def submit_exit_signal(self, signal: Mapping[str, Any]) -> OrderCommandResponse:
+        """Submit a standardized ExitSignal payload."""
+
+        exit_id = str(signal.get("exitId") or signal.get("exit_id") or "").strip() or None
+        submit_timeout = max(self._timeout, 20.0)
+        try:
+            payload = await self._request(
+                "POST",
+                "/orders/exit",
+                json=dict(signal),
+                timeout=submit_timeout,
+            )
+        except OrderServiceUnavailable:
+            if exit_id:
+                recovered = await self._find_order_by_command_id(exit_id)
+                if recovered is not None:
+                    return OrderCommandResponse(order=recovered)
+            raise
+        return OrderCommandResponse.model_validate(payload)
 
     async def _find_order_by_command_id(self, command_id: str) -> OrderRecordPayload | None:
         payload = await self._request(

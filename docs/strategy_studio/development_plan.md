@@ -585,13 +585,13 @@
 
 验收清单：
 
-- [ ] `OrderIntent` 处理路径稳定。
-- [ ] `ExitSignal` 处理路径稳定。
-- [ ] 平仓不会误触发反向开仓。
-- [ ] 幂等键与状态校验适配新对象。
-- [ ] 前端订单列表和执行结果能区分开仓/退出来源。
-- [ ] 审计页能串联 `TradeSignal`、`RiskScore`、`ExitSignal` 与订单结果。
-- [ ] 进度文档更新为 `Phase 4 completed`。
+- [x] `OrderIntent` 处理路径稳定。
+- [x] `ExitSignal` 处理路径稳定。
+- [x] 平仓不会误触发反向开仓。
+- [x] 幂等键与状态校验适配新对象。
+- [x] 前端订单列表和执行结果能区分开仓/退出来源。
+- [x] 审计页能串联 `TradeSignal`、`RiskScore`、`ExitSignal` 与订单结果。
+- [x] 进度文档更新为 `Phase 4 completed`。
 
 ### Phase 5：Strategy Studio 后端改造
 
@@ -692,9 +692,9 @@
 
 当前总状态：
 
-- 当前阶段：`Phase 3`
+- 当前阶段：`Phase 4`
 - 当前状态：`completed`
-- 当前重点：等待进入 Phase 4，开始 Orders Service 改造
+- 当前重点：进入 Phase 5，只改 Strategy Studio 后端改造
 
 阶段进度表：
 
@@ -704,7 +704,7 @@
 | 1 | Market Data 契约改造 | completed | 已完成独立订阅项视图、精确 timeframe 历史查询主路径、实时 payload 通用 timeframe 元数据、前端订阅/快照适配与 Phase 1 验证 |
 | 2 | Strategy Service 运行时改造 | completed | 已完成策略侧精确 timeframe 订阅主路径、StageGraph/插件运行时骨架、Strategy Studio 多订阅配置与 Spec 展示 |
 | 3 | Risk Service 改造 | completed | 已完成统一风险 Spec 摘要、`RiskScore`/`ExitSignal` 输出、Strategy Studio 风险挂载编辑，以及 Risk/Exit 页面 Spec 展示 |
-| 4 | Orders Service 改造 | pending | 未开始 |
+| 4 | Orders Service 改造 | completed | 已完成标准化 `OrderIntent` / `ExitSignal` 执行入口、退出防重与前端订单执行对象摘要展示 |
 | 5 | Strategy Studio 后端改造 | pending | 未开始 |
 | 6 | Strategy Studio Frontend 改造 | pending | 未开始 |
 
@@ -744,18 +744,22 @@
 - `2026-04-04`: 完成 Strategy Studio 风险挂载联动，工作流 `settings.riskManagement.strategyRules` 会写入 `StrategySpec.riskManagementSpec`；页面会按当前 `symbol` 自动挂载资产级风控、全局风控和 guardrails，并支持直接保存到对应服务。
 - `2026-04-04`: 完成风险相关前端页面联动，`Risk Rules` 与 `Exit Engine` 页面新增当前 Spec 摘要展示，避免前端仍停留在旧散装配置心智。
 - `2026-04-04`: Phase 3 验证完成：`conda run -n py311 python -m py_compile ...`、`npm --prefix frontend run build`、`./scripts/run/frontend.sh check` 通过；对象级运行态验证确认 `risk_score`/`exitSignals` 已生成，Strategy Studio 构造的 `StrategySpec` 已包含 strategy-level risk rules。
+- `2026-04-04`: 开始并完成 Phase 4，Orders service 新增 `/orders/intent` 与 `/orders/exit` 标准化执行入口，网关同步新增 `/orders/intent`、`/orders/exit` 代理，并为新执行路径返回标准化 `executionResult`。
+- `2026-04-04`: 完成 Orders service 执行分流，`OrderIntent` 通过 `intent_id -> command_id` 走幂等提交；`ExitSignal` 通过 `exit_id -> command_id` 走专用退出路径，先检查待处理退出单，再按当前持仓方向与数量生成 reduce-only 平仓单。
+- `2026-04-04`: 完成订单记录执行对象摘要透出，orders 返回记录新增 `execution_kind / intent_id / exit_id`，前端订单对象新增 `decisionTraceId / simRunId / execPlanId / executionKind / intentId / exitId`，详情弹窗与订单动作标签可直接区分 entry/exit。
+- `2026-04-04`: 完成 Orders 查询链路补齐，网关与前端 `listOrders` 支持 `decision_trace_id / sim_run_id / exec_plan_id / rule_id` 过滤，为 Audit/Exit 页面串联 `TradeSignal`、`RiskScore`、`ExitSignal` 与订单结果提供统一查询入口。
+- `2026-04-04`: Phase 4 验证完成：`conda run -n py311 python -m py_compile src/orders/service.py src/orders/routes/orders.py src/server/orders.py src/server/routes/orders.py`、`npm --prefix frontend run build`、`./scripts/run/frontend.sh check` 通过；最小运行态验证确认 `OrderIntent` 会生成 `strategy` 来源的标准提交，`ExitSignal` 会生成 `risk` 来源的 reduce-only 平仓单，重复退出请求会返回 `exit_order_already_pending:MNQ:9`。
 - `YYYY-MM-DD`: 开始 Phase N，目标是 ...
 - `YYYY-MM-DD`: 完成 Phase N 验收项 ...
 - `YYYY-MM-DD`: 发现阻塞项 ...
 
 ## 13. 当前建议的第一步
 
-严格按顺序，下一步进入 Phase 4，只改 Orders Service：
+严格按顺序，下一步进入 Phase 5，只改 Strategy Studio 后端：
 
-- 固定 `OrderIntent` 与 `ExitSignal` 的执行入口边界。
-- 保证退出流程不会重复平仓或误触发反向开仓。
-- 对齐幂等键、执行状态与审计链路。
-- 前端订单列表与审计页面开始接入新的执行对象摘要。
-- 保持本文件为唯一进度记录，未开始 Phase 4 前不要并发修改 Studio 其余模块。
+- 将订单执行相关摘要纳入 Studio 后端运行态/审计聚合接口。
+- 对齐 StrategySpec 与后续订单行为 Spec 的边界，避免 Studio 越权修改 orders 固定行为。
+- 补齐 Studio 后端对 `OrderIntent / ExitSignal / OrderExecutionResult` 的运行对象摘要输出。
+- 保持本文件为唯一进度记录，未开始 Phase 5 前不要并发修改 Studio 其余模块。
 
-Phase 3 已完成，进入 Phase 4 前不再修改 Risk 主契约，除非出现验收回归。
+Phase 4 已完成，进入 Phase 5 前不再修改 Orders 主契约，除非出现验收回归。
