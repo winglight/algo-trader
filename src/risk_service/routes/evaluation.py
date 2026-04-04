@@ -14,7 +14,7 @@ from src.risk_service.schemas import (
     OrderEvaluationPayload,
     OrderEvaluationResponse,
     PositionEvaluationPayload,
-    RiskEventModel,
+    PositionEvaluationResponse,
 )
 from src.risk_service.state import compute_unrealized_pnl
 
@@ -131,7 +131,7 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
 )
 async def evaluate_position(
     payload: PositionEvaluationPayload, request: Request
-) -> dict[str, list[RiskEventModel]]:
+) -> PositionEvaluationResponse:
     service = _get_service(request)
     fallback_price = None
     fallback_unrealized = None
@@ -151,4 +151,4 @@ async def evaluate_position(
             fallback_unrealized=fallback_unrealized,
         )
     )
-    return {"events": [RiskEventModel.from_domain(event) for event in events]}
+    return PositionEvaluationResponse.from_events(events)

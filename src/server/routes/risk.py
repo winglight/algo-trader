@@ -10,6 +10,7 @@ from src.server.risk import (
     GlobalRiskHaltClearResponse,
     GlobalRiskSettingsPayload,
     GlobalRiskSettingsResponse,
+    RiskSpecSummaryResponse,
     RiskSimSettingsPayload,
     RiskSimSettingsUpdatePayload,
     GlobalRiskStatusResponse,
@@ -56,6 +57,18 @@ def _handle_response_error(exc: RiskServiceResponseError) -> HTTPException:
         status_code=exc.status_code,
         detail=exc.detail or "Risk service returned an error",
     )
+
+
+async def _maybe_fetch_guardrails(request: Request) -> dict[str, object] | None:
+    strategy_client = getattr(request.app.state, "strategy_client", None)
+    if strategy_client is None or not hasattr(strategy_client, "get_guardrails_config"):
+        return None
+    try:
+        payload = await strategy_client.get_guardrails_config()
+    except Exception:
+        LOGGER.warning("Failed to fetch guardrails config while building risk Spec summary", exc_info=True)
+        return None
+    return dict(payload) if isinstance(payload, dict) else None
 
 
 @router.get("/rules", response_model=RiskRuleListResponse, summary="List risk rules")
@@ -245,6 +258,38 @@ async def evaluate_position(
         ) from exc
     except RiskServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/spec-summary",
+    response_model=RiskSpecSummaryResponse,
+    summary="Get unified risk Spec summary",
+)
+async def get_risk_spec_summary(
+    request: Request,
+    symbol: str | None = Query(
+        None,
+        description="Optional symbol used to scope mounted asset-level risk Spec",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> RiskSpecSummaryResponse:
+    client = _get_risk_client(request)
+    try:
+        summary = await client.get_spec_summary(symbol=symbol)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+    guardrails = await _maybe_fetch_guardrails(request)
+    if guardrails is None:
+        return summary
+    payload = summary.model_dump(mode="json", by_alias=True)
+    payload["guardrails"] = guardrails.get("config") if isinstance(guardrails.get("config"), dict) else guardrails
+    return RiskSpecSummaryResponse.model_validate(payload)
 
 
 @router.get(
