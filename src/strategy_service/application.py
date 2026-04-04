@@ -94,6 +94,8 @@ from .config import StrategyServiceSettings, load_strategy_service_settings
 from src.server.risk import ExitIntentPayload, OrderEvaluationRequest, RiskServiceClient
 from src.risk.strategy_manager import StrategyRiskManager
 from .news_trade_execution_repository import NewsTradeExecutionRepository
+from .plugin_runtime import StaticPluginLoader
+from .stage_graph import StageGraphRuntime
 from .stream_supervisor import StrategyStreamSupervisor
 from .strategy_command_service import StrategyCommandService
 
@@ -2283,6 +2285,8 @@ def create_app(
 
     app.state.settings = settings
     app.state.resources = resources
+    app.state.stage_graph_runtime_class = StageGraphRuntime
+    app.state.strategy_plugin_loader = StaticPluginLoader()
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
     install_audit_http_middleware(app, service="strategy", reporter=audit_reporter)

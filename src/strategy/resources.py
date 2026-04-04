@@ -6380,100 +6380,136 @@ class StrategyServiceResources:
                 symbol_value = str(symbol_value)
             return _normalise_symbol(symbol_value if isinstance(symbol_value, str) else None)
 
-        def _resolve_timeframe(
+        def _append_timeframe_candidates(
+            target: list[str],
+            value: Any,
+        ) -> None:
+            if value is None:
+                return
+            candidates: list[Any]
+            if isinstance(value, str):
+                candidates = [value]
+            else:
+                try:
+                    candidates = list(value)
+                except TypeError:
+                    candidates = [value]
+            for candidate in candidates:
+                if candidate is None:
+                    continue
+                resolved = _normalise_timeframe(candidate)
+                if resolved and resolved not in target:
+                    target.append(resolved)
+
+        def _resolve_timeframes(
             *,
             resolver_attr: str | None = None,
             attr_keys: Sequence[str],
             param_keys: Sequence[str],
-        ) -> str | None:
+        ) -> list[str]:
             candidates: list[str] = []
             if resolver_attr:
                 resolver = getattr(strategy, resolver_attr, None)
                 if callable(resolver):
                     try:
-                        resolved_interval = resolver()
+                        resolved_value = resolver()
                     except Exception:
-                        resolved_interval = None
-                    if resolved_interval:
-                        candidates.append(resolved_interval)
-            for attr in attr_keys:
-                value = getattr(strategy, attr, None)
-                if value is None:
-                    continue
-                if not isinstance(value, str):
-                    value = str(value)
-                candidates.append(value)
+                        resolved_value = None
+                    _append_timeframe_candidates(candidates, resolved_value)
+            if not candidates:
+                for attr in attr_keys:
+                    _append_timeframe_candidates(candidates, getattr(strategy, attr, None))
             if not candidates and params:
                 for key in param_keys:
-                    param_value = params.get(key)
-                    if param_value is None:
-                        continue
-                    if not isinstance(param_value, str):
-                        param_value = str(param_value)
-                    candidates.append(param_value)
-                    break
-            for candidate in candidates:
-                resolved = _normalise_timeframe(candidate)
-                if resolved:
-                    return resolved
-            return None
+                    _append_timeframe_candidates(candidates, params.get(key))
+            return candidates
 
         symbol = _resolve_symbol(primary=True)
         if not symbol:
             return tuple()
 
-        timeframe = _resolve_timeframe(
-            resolver_attr="_resolve_subscription_interval",
-            attr_keys=("bar_timeframe", "timeframe", "interval"),
-            param_keys=("bar_timeframe", "timeframe", "interval"),
+        timeframes = _resolve_timeframes(
+            resolver_attr="_resolve_subscription_intervals",
+            attr_keys=("bar_timeframe", "timeframe", "interval", "intervals"),
+            param_keys=("bar_timeframe", "timeframe", "interval", "intervals"),
         )
-
         streams = _resolve_strategy_streams(strategy)
-        primary_channels = _resolve_strategy_channels(strategy, timeframe, streams, symbol)
-        primary_demand = StrategySubscriptionDemand(
-            symbol=symbol,
-            timeframe=timeframe,
-            streams=streams,
-            channels=primary_channels,
-        )
-        primary_normalised = _normalise_subscription_demand(primary_demand)
 
         targets: list[StrategySubscriptionDemand] = []
-        if primary_normalised is not None and primary_normalised.is_active():
-            targets.append(primary_normalised)
+        non_bar_streams = frozenset(stream for stream in streams if stream != "bar")
+        if non_bar_streams:
+            primary_channels = _resolve_strategy_channels(
+                strategy,
+                None,
+                non_bar_streams,
+                symbol,
+            )
+            primary_non_bar = _normalise_subscription_demand(
+                StrategySubscriptionDemand(
+                    symbol=symbol,
+                    timeframe=None,
+                    streams=non_bar_streams,
+                    channels=primary_channels,
+                )
+            )
+            if primary_non_bar is not None and primary_non_bar.is_active():
+                targets.append(primary_non_bar)
+
+        primary_bar_targets: list[StrategySubscriptionDemand] = []
+        if "bar" in streams:
+            for timeframe in timeframes:
+                primary_channels = _resolve_strategy_channels(
+                    strategy,
+                    timeframe,
+                    frozenset({"bar"}),
+                    symbol,
+                )
+                primary_demand = _normalise_subscription_demand(
+                    StrategySubscriptionDemand(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        streams=frozenset({"bar"}),
+                        channels=primary_channels,
+                    )
+                )
+                if primary_demand is not None and primary_demand.is_active():
+                    primary_bar_targets.append(primary_demand)
+            targets.extend(primary_bar_targets)
 
         secondary_symbol = _resolve_symbol(primary=False)
         if secondary_symbol and "bar" in streams:
-            secondary_timeframe = _resolve_timeframe(
-                attr_keys=("bar_timeframe2", "timeframe2", "interval2"),
-                param_keys=("bar_timeframe2", "timeframe2", "interval2"),
+            secondary_timeframes = _resolve_timeframes(
+                attr_keys=("bar_timeframe2", "timeframe2", "interval2", "intervals2"),
+                param_keys=("bar_timeframe2", "timeframe2", "interval2", "intervals2"),
             )
-            if secondary_timeframe is None:
-                secondary_timeframe = timeframe
-            secondary_streams = frozenset({"bar"})
-            secondary_channels = _resolve_strategy_channels(
-                strategy,
-                secondary_timeframe,
-                secondary_streams,
-                secondary_symbol,
-            )
-            secondary_demand = StrategySubscriptionDemand(
-                symbol=secondary_symbol,
-                timeframe=secondary_timeframe,
-                streams=secondary_streams,
-                channels=secondary_channels,
-            )
-            secondary_normalised = _normalise_subscription_demand(secondary_demand)
-            if secondary_normalised is not None and secondary_normalised.is_active():
+            if not secondary_timeframes:
+                secondary_timeframes = list(timeframes)
+            primary_keys = {
+                (item.symbol or "", item.timeframe) for item in primary_bar_targets
+            }
+            for secondary_timeframe in secondary_timeframes:
+                secondary_streams = frozenset({"bar"})
+                secondary_channels = _resolve_strategy_channels(
+                    strategy,
+                    secondary_timeframe,
+                    secondary_streams,
+                    secondary_symbol,
+                )
+                secondary_normalised = _normalise_subscription_demand(
+                    StrategySubscriptionDemand(
+                        symbol=secondary_symbol,
+                        timeframe=secondary_timeframe,
+                        streams=secondary_streams,
+                        channels=secondary_channels,
+                    )
+                )
+                if secondary_normalised is None or not secondary_normalised.is_active():
+                    continue
                 secondary_key = (
                     secondary_normalised.symbol or "",
                     secondary_normalised.timeframe,
                 )
-                primary_key = (
-                    primary_normalised.symbol or "",
-                    primary_normalised.timeframe,
-                ) if primary_normalised is not None else None
-                if secondary_key != primary_key:
+                if secondary_key not in primary_keys:
                     targets.append(secondary_normalised)
 
         return tuple(targets)
@@ -6483,6 +6519,9 @@ class StrategyServiceResources:
     ) -> StrategySubscriptionDemand:
         targets = self.derive_subscription_targets(strategy)
         if targets:
+            for target in targets:
+                if "bar" in target.streams:
+                    return target
             return targets[0]
         return StrategySubscriptionDemand(
             symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
@@ -7389,14 +7428,16 @@ def _normalise_subscription_demand(
         return StrategySubscriptionDemand(
             symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
         )
-    # 默认修复：当订阅包含 bar 流但未指定 timeframe 时，默认订阅 1 分钟
-    # 说明：用户期望日志形如 "SYMBOL (bar_1m)"，避免出现 "(None)"
     if "bar" in streams:
         if timeframe is None:
-            timeframe = _normalise_timeframe("1m")
+            streams = frozenset(stream for stream in streams if stream != "bar")
         else:
             coerced = _coerce_supported_bar_timeframe(timeframe)
             timeframe = coerced or timeframe
+    if not streams:
+        return StrategySubscriptionDemand(
+            symbol=None, timeframe=None, streams=frozenset(), channels=MappingProxyType({})
+        )
     return StrategySubscriptionDemand(
         symbol=symbol,
         timeframe=timeframe,

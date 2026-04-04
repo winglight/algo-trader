@@ -1396,7 +1396,10 @@ class MarketDataSubscription:
         if self.currency:
             self.currency = self.currency.upper()
         if self.bar_timeframe:
-            self.bar_timeframe = _coerce_supported_bar_timeframe(self.bar_timeframe)
+            normalized_timeframe = _coerce_supported_bar_timeframe(self.bar_timeframe)
+            if not normalized_timeframe:
+                raise ValueError(f"Unsupported bar timeframe: {self.bar_timeframe}")
+            self.bar_timeframe = normalized_timeframe
 
     @property
     def subscription_id(self) -> str:
@@ -1558,42 +1561,15 @@ class MarketDataSubscription:
 
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
 _NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>s|m|h|d|w|mo|y)$", re.IGNORECASE)
-_SUPPORTED_BAR_TIMEFRAMES = {
-    "bar_1m",
-    "bar_1h",
-    "bar_1d",
-    "bar_1w",
-    "bar_1mo",
-    "bar_1y",
-}
 
 
 def _coerce_supported_bar_timeframe(value: str | None) -> str | None:
     if value is None:
         return None
     try:
-        normalized = _normalise_bar_timeframe(value)
+        return _normalise_bar_timeframe(value)
     except ValueError:
-        return "bar_1m"
-    if normalized in _SUPPORTED_BAR_TIMEFRAMES:
-        return normalized
-    match = _NORMALISED_TIMEFRAME_PATTERN.match(normalized)
-    if not match:
-        return "bar_1m"
-    unit = match.group("unit").lower()
-    if unit in {"s", "m"}:
-        return "bar_1m"
-    if unit == "h":
-        return "bar_1h"
-    if unit == "d":
-        return "bar_1d"
-    if unit == "w":
-        return "bar_1w"
-    if unit == "mo":
-        return "bar_1mo"
-    if unit == "y":
-        return "bar_1y"
-    return "bar_1m"
+        return None
 
 
 def _bar_channel_interval_token(timeframe: str | None) -> str:
@@ -1641,51 +1617,51 @@ def _normalise_bar_timeframe(value: str | None) -> str:
     if not value:
         raise ValueError("timeframe must be a non-empty string")
     if value.lower().startswith("bar_"):
-        return value.lower()
+        value = value[4:].strip()
 
     match = _TIMEFRAME_ALIAS_PATTERN.match(value)
     if not match:
         raise ValueError(f"Unsupported timeframe format: {value}")
 
-    unit_alias = match.group("unit").lower()
-    
-    # Check for Month/Year in original case if needed, but since we lower() unit_alias...
-    # We rely on specific strings
-    
-    unit_map = {
-        "s": "s",
-        "sec": "s",
-        "secs": "s",
-        "second": "s",
-        "seconds": "s",
-        "m": "m",
-        "min": "m",
-        "mins": "m",
-        "minute": "m",
-        "minutes": "m",
-        "h": "h",
-        "hr": "h",
-        "hrs": "h",
-        "hour": "h",
-        "hours": "h",
-        "d": "d",
-        "day": "d",
-        "days": "d",
-        "w": "w",
-        "week": "w",
-        "weeks": "w",
-        "mo": "mo",
-        "mon": "mo",
-        "month": "mo",
-        "months": "mo",
-        "y": "y",
-        "yr": "y",
-        "year": "y",
-        "years": "y",
-    }
-    unit = unit_map.get(unit_alias)
-    if unit is None:
-        raise ValueError(f"Unsupported timeframe unit: {unit_alias}")
+    unit_token = match.group("unit")
+    if unit_token == "M":
+        unit = "mo"
+    else:
+        unit_alias = unit_token.lower()
+        unit_map = {
+            "s": "s",
+            "sec": "s",
+            "secs": "s",
+            "second": "s",
+            "seconds": "s",
+            "m": "m",
+            "min": "m",
+            "mins": "m",
+            "minute": "m",
+            "minutes": "m",
+            "h": "h",
+            "hr": "h",
+            "hrs": "h",
+            "hour": "h",
+            "hours": "h",
+            "d": "d",
+            "day": "d",
+            "days": "d",
+            "w": "w",
+            "week": "w",
+            "weeks": "w",
+            "mo": "mo",
+            "mon": "mo",
+            "month": "mo",
+            "months": "mo",
+            "y": "y",
+            "yr": "y",
+            "year": "y",
+            "years": "y",
+        }
+        unit = unit_map.get(unit_alias)
+        if unit is None:
+            raise ValueError(f"Unsupported timeframe unit: {unit_alias}")
 
     numeric = match.group("value")
     return f"bar_{numeric}{unit}"
