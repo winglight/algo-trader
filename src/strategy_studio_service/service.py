@@ -528,34 +528,17 @@ class StrategyStudioService:
         return self._workspace_store.list_workspaces()
 
     def list_workflows(self) -> StrategyStudioWorkflowListResponse:
-        if self._workflow_store is not None:
-            items = []
-            for workflow, source_workspace_id in self._workflow_store.list_items():
-                binding = self._binding_store.get_binding(workflow.workflow_id) if self._binding_store is not None else StrategyStudioBinding()
-                items.append(
-                    StrategyStudioWorkflowSummary(
-                        workflowId=workflow.workflow_id,
-                        name=workflow.name,
-                        category=workflow.category,
-                        description=workflow.description,
-                        tags=workflow.tags,
-                        status=workflow.status,
-                        publishable=workflow.output_contract.publishable,
-                        sourceWorkspaceId=source_workspace_id,
-                        boundStrategyId=binding.strategy_id,
-                        boundStrategyName=binding.strategy_name,
-                        online=bool(binding.online),
-                        updatedAt=self._workflow_store.updated_at,
-                    )
-                )
-            items.sort(key=lambda item: item.name.lower())
-            selected_workflow_id = self._workflow_store.selected_workflow_id or (items[0].workflow_id if items else None)
-            return StrategyStudioWorkflowListResponse(items=items, selectedWorkflowId=selected_workflow_id)
+        selected_workspace_id = self._workspace_store.selected_workspace_id
+        workspaces = self._workspace_store.list_workspace_models()
+        selected_workspace = next(
+            (workspace for workspace in workspaces if workspace.workspace_id == selected_workspace_id),
+            None,
+        )
+        visible_workspace = selected_workspace or (workspaces[0] if workspaces else None)
         items: list[StrategyStudioWorkflowSummary] = []
         selected_workflow_id: str | None = None
-        selected_workspace_id = self._workspace_store.selected_workspace_id
-        for workspace in self._workspace_store.list_workspace_models():
-            for workflow in workspace.workflow_definitions:
+        if visible_workspace is not None:
+            for workflow in visible_workspace.workflow_definitions:
                 items.append(
                     StrategyStudioWorkflowSummary(
                         workflowId=workflow.workflow_id,
@@ -565,15 +548,14 @@ class StrategyStudioService:
                         tags=workflow.tags,
                         status=workflow.status,
                         publishable=workflow.output_contract.publishable,
-                        sourceWorkspaceId=workspace.workspace_id,
-                        boundStrategyId=workspace.binding.strategy_id,
-                        boundStrategyName=workspace.binding.strategy_name,
-                        online=bool(workspace.binding.online),
+                        sourceWorkspaceId=visible_workspace.workspace_id,
+                        boundStrategyId=visible_workspace.binding.strategy_id,
+                        boundStrategyName=visible_workspace.binding.strategy_name,
+                        online=bool(visible_workspace.binding.online),
                         updatedAt=self._workspace_store.updated_at,
                     )
                 )
-                if workspace.workspace_id == selected_workspace_id and workflow.workflow_id == workspace.selected_workflow_id:
-                    selected_workflow_id = workflow.workflow_id
+            selected_workflow_id = visible_workspace.selected_workflow_id
         items.sort(key=lambda item: item.name.lower())
         if selected_workflow_id is None and items:
             selected_workflow_id = items[0].workflow_id
@@ -806,20 +788,28 @@ class StrategyStudioService:
         return deleted
 
     async def delete_workflow(self, workflow_id: str) -> bool:
-        workspace, _ = self._find_workflow(workflow_id)
+        workspaces = [
+            workspace
+            for workspace in self._workspace_store.list_workspace_models()
+            if any(workflow.workflow_id == workflow_id for workflow in workspace.workflow_definitions)
+        ]
+        source_workspace_id = workspaces[0].workspace_id if workspaces else None
         if self._binding_store is not None:
             await self._binding_store.delete_binding(workflow_id)
         if self._run_store is not None:
             await self._run_store.delete_workflow_runs(workflow_id)
+        deleted = False
+        for workspace in workspaces:
+            removed = await self._workspace_store.delete_workflow(workspace.workspace_id, workflow_id)
+            deleted = deleted or removed
         if self._workflow_store is not None:
-            deleted = await self._workflow_store.delete_workflow(workflow_id)
-        else:
-            deleted = await self._workspace_store.delete_workflow(workspace.workspace_id, workflow_id)
+            removed = await self._workflow_store.delete_workflow(workflow_id)
+            deleted = deleted or removed
         if deleted:
             self._emit_audit_event(
                 "strategy_studio.workflow.deleted",
                 strategy_id=workflow_id,
-                params={"workflow_id": workflow_id, "source_workspace_id": workspace.workspace_id},
+                params={"workflow_id": workflow_id, "source_workspace_id": source_workspace_id},
             )
         return deleted
 
@@ -1162,9 +1152,7 @@ class StrategyStudioService:
                 (item for item in hydrated.workflow_definitions if item.workflow_id == workflow_id),
                 None,
             )
-            if matched is None:
-                raise KeyError(workflow_id)
-            if hydrated.selected_workflow_id != workflow_id:
+            if matched is not None and hydrated.selected_workflow_id != workflow_id:
                 hydrated.selected_workflow_id = workflow_id
                 hydrated = self._hydrate_workspace_strategy_spec(hydrated)
         return hydrated
@@ -2669,16 +2657,24 @@ class StrategyStudioService:
         self,
         workflow_id: str,
     ) -> tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition]:
+        selected_workspace_id = self._workspace_store.selected_workspace_id
+        fallback_match: tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition] | None = None
+        for workspace in self._workspace_store.list_workspace_models():
+            for workflow in workspace.workflow_definitions:
+                if workflow.workflow_id == workflow_id:
+                    match = (workspace, workflow.model_copy(deep=True))
+                    if workspace.workspace_id == selected_workspace_id:
+                        return match
+                    if fallback_match is None:
+                        fallback_match = match
+        if fallback_match is not None:
+            return fallback_match
         if self._workflow_store is not None:
             try:
                 workflow, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
                 return self._workspace_store.get_workspace(source_workspace_id), workflow
             except KeyError:
                 pass
-        for workspace in self._workspace_store.list_workspace_models():
-            for workflow in workspace.workflow_definitions:
-                if workflow.workflow_id == workflow_id:
-                    return workspace, workflow.model_copy(deep=True)
         raise KeyError(workflow_id)
 
     def _resolve_artifact_payload(
