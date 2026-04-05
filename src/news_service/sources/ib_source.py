@@ -7,9 +7,15 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Mapping, Sequence
 
+import httpx
+
 from src.news_service.background.ingestor import RawNewsRecord
 from src.news_service.config import load_settings
-from src.news_service.market_data import MarketDataClient
+from src.news_service.market_data import (
+    MarketDataClient,
+    MarketDataClientError,
+    MarketDataClientUnavailable,
+)
 
 from .base import (
     NewsSource,
@@ -71,12 +77,36 @@ class IbNewsSource(NewsSource):
         }
 
         for symbol in symbols:
-            payload = await client.fetch_ib_news(
-                symbol,
-                providers=list(providers),
-                limit=limit,
-                published_before=published_before,
-            )
+            symbol_diagnostics = {
+                "symbol": symbol,
+                "providers_requested": list(providers),
+                "published_before": published_before,
+            }
+            try:
+                payload = await client.fetch_ib_news(
+                    symbol,
+                    providers=list(providers),
+                    limit=limit,
+                    published_before=published_before,
+                )
+            except httpx.TimeoutException as exc:
+                raise SourceExecutionError(
+                    error_class="timeout",
+                    message=f"IB news request timed out for {symbol}",
+                    diagnostics=symbol_diagnostics,
+                ) from exc
+            except MarketDataClientUnavailable as exc:
+                raise SourceExecutionError(
+                    error_class="marketdataclientunavailable",
+                    message=str(exc) or "Market data service is unavailable",
+                    diagnostics=symbol_diagnostics,
+                ) from exc
+            except MarketDataClientError as exc:
+                raise SourceExecutionError(
+                    error_class="market_data_error",
+                    message=str(exc) or f"Failed to fetch IB news for {symbol}",
+                    diagnostics=symbol_diagnostics,
+                ) from exc
             diagnostics["providers_discovered"] = payload.get("providers") or []
             diagnostics["selected_providers"] = payload.get("selected_providers") or []
             diagnostics["contracts"] = payload.get("contracts") or []

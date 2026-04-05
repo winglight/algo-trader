@@ -130,7 +130,7 @@ class NewsSourceRegistry:
                 latency_ms=latency_ms,
                 error_class=exc.error_class,
                 error_message=exc.message,
-                diagnostics={},
+                diagnostics=exc.diagnostics,
             )
             self._emit_audit_event(
                 audit_reporter,
@@ -150,7 +150,7 @@ class NewsSourceRegistry:
                 latency_ms=latency_ms,
                 sample_records=(),
                 ingested_records=(),
-                diagnostics={},
+                diagnostics=exc.diagnostics,
                 runtime_status=runtime,
                 error_class=exc.error_class,
                 error_message=exc.message,

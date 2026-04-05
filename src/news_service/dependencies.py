@@ -468,7 +468,9 @@ def _create_container() -> _Container:
                     "market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、"
                     "positions.csv（symbol,local_symbol,position,avg_cost）。"
                     "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
-                    "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
+                    "\"confidence\":0~1,\"qty\":正数或null,\"sl\":价格或null,\"tp\":价格或null,"
+                    "\"strategy\":\"reason\"}]}。如果 action=buy 或 sell，必须给出 qty/sl/tp；"
+                    "如果 action=hold，则 qty/sl/tp 必须为 null。"
                 ),
                 description=None,
                 output_schema_hint="news trade signals json",

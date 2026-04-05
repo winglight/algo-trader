@@ -245,13 +245,19 @@ def create_app(
         origins_raw = env_map.get("AI_MODEL_OPS_CORS_ALLOW_ORIGINS", "")
         if origins_raw.strip():
             cors_origins = [o.strip() for o in origins_raw.split(",") if o.strip()]
+            allow_origin_regex = None
         else:
             cors_origins = [
                 "http://localhost:5173",
                 "http://127.0.0.1:5173",
                 "http://localhost:5174",
                 "http://127.0.0.1:5174",
+                "http://localhost:5181",
+                "http://127.0.0.1:5181",
+                "http://localhost:5183",
+                "http://127.0.0.1:5183",
             ]
+            allow_origin_regex = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
 
         methods_raw = (env_map.get("AI_MODEL_OPS_CORS_ALLOW_METHODS", "*") or "").strip()
         headers_raw = (env_map.get("AI_MODEL_OPS_CORS_ALLOW_HEADERS", "*") or "").strip()
@@ -267,7 +273,6 @@ def create_app(
             if not allow_origins_list:
                 allow_origins_list = ["*"]
         else:
-            allow_origin_regex = None
             allow_origins_list = list(cors_origins)
             if "*" in cors_origins:
                 allow_origins_list = ["*"]

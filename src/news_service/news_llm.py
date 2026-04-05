@@ -69,6 +69,21 @@ class NewsLlmPromptTemplate(BaseModel):
     )
 
 
+class NewsLlmStrategyBinding(BaseModel):
+    """Per-symbol binding to a concrete strategy instance."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    symbol: str
+    strategy_id: str | None = Field(default=None, alias="strategyId")
+    strategy_name: str | None = Field(default=None, alias="strategyName")
+    template_id: str | None = Field(default=None, alias="templateId")
+    default_quantity: int = Field(default=1, alias="defaultQuantity")
+    enabled: bool = True
+    auto_start: bool = Field(default=True, alias="autoStart")
+    last_bound_at: str | None = Field(default=None, alias="lastBoundAt")
+
+
 class NewsLlmConfig(BaseModel):
     """Persisted news LLM configuration payload."""
 
@@ -80,6 +95,7 @@ class NewsLlmConfig(BaseModel):
     active_prompt_id: str | None = Field(default=None, alias="activePromptId")
     market_data: dict[str, Any] | None = Field(default=None, alias="marketData")
     position_data: dict[str, Any] | None = Field(default=None, alias="positionData")
+    strategy_bindings: list[NewsLlmStrategyBinding] = Field(default_factory=list, alias="strategyBindings")
 
 
 class NewsLlmConfigResponse(BaseModel):

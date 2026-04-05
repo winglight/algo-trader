@@ -37,6 +37,19 @@ class NewsSourceDefinition(BaseModel):
     url_template: str | None = Field(default=None, alias="urlTemplate")
 
 
+class NewsStrategyBinding(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    symbol: str
+    strategy_id: str | None = Field(default=None, alias="strategyId")
+    strategy_name: str | None = Field(default=None, alias="strategyName")
+    template_id: str | None = Field(default=None, alias="templateId")
+    default_quantity: int = Field(default=1, ge=1, alias="defaultQuantity")
+    enabled: bool = True
+    auto_start: bool = Field(default=True, alias="autoStart")
+    last_bound_at: str | None = Field(default=None, alias="lastBoundAt")
+
+
 class NewsBusinessConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -47,6 +60,7 @@ class NewsBusinessConfig(BaseModel):
     active_prompt_id: str | None = Field(default=None, alias="activePromptId")
     market_data: dict[str, Any] | None = Field(default=None, alias="marketData")
     position_data: dict[str, Any] | None = Field(default=None, alias="positionData")
+    strategy_bindings: list[NewsStrategyBinding] = Field(default_factory=list, alias="strategyBindings")
 
 
 class NewsBusinessConfigResponse(BaseModel):
@@ -515,6 +529,23 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
                 url_template=url_template,
             )
         )
+    bindings: list[NewsStrategyBinding] = []
+    for entry in config.strategy_bindings:
+        symbol = str(entry.symbol or "").strip().upper()
+        if not symbol or symbol not in seen:
+            continue
+        bindings.append(
+            NewsStrategyBinding(
+                symbol=symbol,
+                strategy_id=str(entry.strategy_id or "").strip() or None,
+                strategy_name=str(entry.strategy_name or "").strip() or None,
+                template_id=str(entry.template_id or "").strip() or None,
+                default_quantity=max(1, int(entry.default_quantity or 1)),
+                enabled=bool(entry.enabled),
+                auto_start=bool(entry.auto_start),
+                last_bound_at=str(entry.last_bound_at or "").strip() or None,
+            )
+        )
     return NewsBusinessConfig(
         subscriptions=subscriptions,
         sources=sources or _default_news_sources(),
@@ -529,6 +560,7 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
         active_prompt_id=str(config.active_prompt_id or "").strip() or None,
         market_data=dict(config.market_data) if isinstance(config.market_data, Mapping) else None,
         position_data=dict(config.position_data) if isinstance(config.position_data, Mapping) else None,
+        strategy_bindings=bindings,
     )
 
 
@@ -538,6 +570,7 @@ __all__ = [
     "NewsBusinessConfigResponse",
     "NewsBusinessConfigStore",
     "NewsBusinessConfigUpdateRequest",
+    "NewsStrategyBinding",
     "NewsSourceDefinition",
     "NewsSubscriptionConfig",
     "build_sources_from_business_config",

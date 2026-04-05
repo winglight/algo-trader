@@ -42,10 +42,17 @@ class SourceFetchResult:
 class SourceExecutionError(RuntimeError):
     """Structured exception describing source execution failures."""
 
-    def __init__(self, *, error_class: str, message: str) -> None:
+    def __init__(
+        self,
+        *,
+        error_class: str,
+        message: str,
+        diagnostics: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.error_class = error_class
         self.message = message
+        self.diagnostics = dict(diagnostics or {})
 
 
 class NewsSource(ABC):
