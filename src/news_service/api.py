@@ -588,6 +588,7 @@ def _to_business_config_from_sources(
         active_prompt_id=current.active_prompt_id,
         market_data=current.market_data,
         position_data=current.position_data,
+        strategy_bindings=current.strategy_bindings,
     )
 
 

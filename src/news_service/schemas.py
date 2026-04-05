@@ -86,6 +86,9 @@ class NewsLlmRunSignalResponse(BaseModel):
     symbol: str
     action: str
     confidence: float | None = None
+    qty: float | None = None
+    sl: float | None = None
+    tp: float | None = None
     strategy: str | None = None
     execution_status: str | None = Field(default=None, alias="executionStatus")
     execution_order_id: int | None = Field(default=None, alias="executionOrderId")

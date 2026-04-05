@@ -270,22 +270,20 @@ const resolveEventsSocketUrl = (path: string): string => {
   const configuredNewsBase = import.meta.env.VITE_NEWS_API_BASE_URL;
   if (typeof configuredNewsBase === 'string' && configuredNewsBase.trim()) {
     try {
-      const url = new URL(configuredNewsBase.trim());
+      const url = new URL(configuredNewsBase.trim(), window.location.href);
       const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      const port = url.port || '8107';
-      return `${protocol}//${url.hostname}:${port}${normalizedPath}`;
+      return `${protocol}//${url.host}${normalizedPath}`;
     } catch {
-      return `ws://127.0.0.1:8107${normalizedPath}`;
+      return `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${normalizedPath}`;
     }
   }
 
   if (typeof window !== 'undefined' && window.location) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname || '127.0.0.1';
-    return `${protocol}//${host}:8107${normalizedPath}`;
+    return `${protocol}//${window.location.host}${normalizedPath}`;
   }
 
-  return `ws://127.0.0.1:8107${normalizedPath}`;
+  return `ws://127.0.0.1${normalizedPath}`;
 };
 
 export const subscribeToNewsEvents = (

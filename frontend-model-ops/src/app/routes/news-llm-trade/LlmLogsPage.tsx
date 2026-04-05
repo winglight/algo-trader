@@ -4,12 +4,13 @@ import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
 import {
   fetchNewsLlmLogs,
-  type NewsLlmLogEntry,
   fetchNewsLlmRuns,
   regenerateNewsLlmRunSignals,
   resendNewsLlmRunToStrategy,
   retryNewsLlmRun,
-  type NewsLlmRunEntry
+  type NewsLlmLogEntry,
+  type NewsLlmRunEntry,
+  type NewsLlmRunSignal
 } from '@services/newsLlmTrade';
 
 const formatTimestamp = (value?: string | null): string => {
@@ -31,32 +32,10 @@ const formatDuration = (value?: number | null): string => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return '—';
   }
-  const totalMs = Math.round(value);
-  if (totalMs < 1000) {
-    return `${totalMs} ms`;
+  if (value < 1000) {
+    return `${Math.round(value)} ms`;
   }
-  const totalSeconds = Math.floor(totalMs / 1000);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) {
-    return `${hours}小时${minutes}分${seconds}秒`;
-  }
-  if (minutes > 0) {
-    return `${minutes}分${seconds}秒`;
-  }
-  return `${seconds}秒`;
-};
-
-const safeJsonParse = (value?: string | null): unknown => {
-  if (!value) {
-    return null;
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
+  return `${(value / 1000).toFixed(1)} s`;
 };
 
 const stringifyPayload = (value: unknown): string => {
@@ -73,74 +52,65 @@ const stringifyPayload = (value: unknown): string => {
   }
 };
 
-const normalizeAction = (value: unknown): 'buy' | 'sell' | 'hold' | null => {
-  if (typeof value !== 'string') {
+const safeJsonParse = (value?: string | null): unknown => {
+  if (!value) {
     return null;
   }
-  const text = value.trim().toLowerCase();
-  if (text === 'buy' || text === 'sell' || text === 'hold') {
-    return text;
-  }
-  return null;
-};
-
-const formatFieldValue = (value: unknown): string => {
-  if (value == null) {
-    return '-';
-  }
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
-  }
   try {
-    return JSON.stringify(value);
+    return JSON.parse(value);
   } catch {
-    return String(value);
+    return null;
   }
 };
 
-const formatConfidencePercent = (value: unknown): string => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return formatFieldValue(value);
+const formatConfidence = (value?: number | null): string =>
+  typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(0)}%` : '—';
+
+const formatNumeric = (value?: number | null): string =>
+  typeof value === 'number' && Number.isFinite(value) ? String(value) : '—';
+
+const statusBadgeClass = (value: string): string => {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized || normalized.includes('fail') || normalized.includes('error')) {
+    return styles.badgeMuted;
   }
-  return `${(value * 100).toFixed(0)}%`;
+  return styles.badge;
 };
 
-const shouldHidePayloadField = (key: string): boolean => {
-  const normalized = key.trim().toLowerCase();
-  return normalized === 'signalid' || normalized === 'signal_id' || normalized === 'type';
-};
-
-const isWidePayloadField = (key: string): boolean => {
-  const normalized = key.trim().toLowerCase();
-  return normalized === 'strategy' || normalized === 'executionreason';
+const actionClassName = (value: string): string => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'buy') {
+    return styles.valueBuy;
+  }
+  if (normalized === 'sell') {
+    return styles.valueSell;
+  }
+  if (normalized === 'hold') {
+    return styles.valueHold;
+  }
+  return '';
 };
 
 const extractStrategyDispatchPayloads = (run: NewsLlmRunEntry): Record<string, unknown>[] => {
-  const payload = run.requestPayload;
-  if (!payload || typeof payload !== 'object') {
-    return [];
-  }
-  const raw = (payload as { strategy_dispatch_payloads?: unknown }).strategy_dispatch_payloads;
+  const raw = (run.requestPayload as { strategy_dispatch_payloads?: unknown } | undefined)?.strategy_dispatch_payloads;
   if (!Array.isArray(raw)) {
     return [];
   }
-  return raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object');
+  return raw.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object');
 };
 
-const extractExecutionPayloads = (run: NewsLlmRunEntry): Record<string, unknown>[] => {
-  return run.signals.map((signal) => ({
+const buildExecutionPayloads = (signals: NewsLlmRunSignal[]): Record<string, unknown>[] =>
+  signals.map((signal) => ({
     symbol: signal.symbol,
     action: signal.action,
-    qty: null,
+    qty: signal.qty ?? null,
+    sl: signal.sl ?? null,
+    tp: signal.tp ?? null,
     confidence: signal.confidence ?? null,
     executionStatus: signal.executionStatus ?? null,
     executionOrderId: signal.executionOrderId ?? null,
     executionReason: signal.executionReason ?? null
   }));
-};
 
 const extractAttachmentNames = (request: unknown): string[] => {
   if (!request || typeof request !== 'object') {
@@ -151,13 +121,10 @@ const extractAttachmentNames = (request: unknown): string[] => {
     return [];
   }
   return attachments
-    .map((item) => {
-      if (!item || typeof item !== 'object') {
-        return '';
-      }
-      return String((item as { name?: unknown }).name ?? '').trim();
-    })
-    .filter((item) => item.length > 0);
+    .map((entry) =>
+      entry && typeof entry === 'object' ? String((entry as { name?: unknown }).name ?? '').trim() : ''
+    )
+    .filter((entry) => entry.length > 0);
 };
 
 const extractPromptText = (request: unknown, fallback: string | null | undefined): string => {
@@ -170,6 +137,24 @@ const extractPromptText = (request: unknown, fallback: string | null | undefined
   return fallback ?? '—';
 };
 
+const renderSignalSummary = (signal: NewsLlmRunSignal, fallback: string | null | undefined) => (
+  <div className={styles.timelineBlock} key={signal.signalId}>
+    <div className={styles.timelineRow}>
+      <span className={styles.timelineLabel}>信号</span>
+      <span className={`${styles.timelineValue} ${actionClassName(signal.action)}`.trim()}>
+        {signal.symbol} · {signal.action}
+      </span>
+    </div>
+    <div className={styles.timelineMeta}>
+      <span>置信度 {formatConfidence(signal.confidence)}</span>
+      <span>QTY {formatNumeric(signal.qty)}</span>
+      <span>SL {formatNumeric(signal.sl)}</span>
+      <span>TP {formatNumeric(signal.tp)}</span>
+    </div>
+    <div className={styles.timelineText}>{signal.strategy ?? fallback ?? '—'}</div>
+  </div>
+);
+
 function NewsLlmTradeLogsPage() {
   const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
@@ -179,8 +164,6 @@ function NewsLlmTradeLogsPage() {
   const [runs, setRuns] = useState<NewsLlmRunEntry[]>([]);
   const [runsPage, setRunsPage] = useState(1);
   const [runsPageInput, setRunsPageInput] = useState('1');
-  const [subscribedSymbols, setSubscribedSymbols] = useState<string[]>([]);
-  const [nextRuns, setNextRuns] = useState<Record<string, string>>({});
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -189,10 +172,7 @@ function NewsLlmTradeLogsPage() {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetchNewsLlmLogs({
-        page,
-        pageSize
-      });
+      const response = await fetchNewsLlmLogs({ page, pageSize });
       setLogs(response.items);
       setTotal(response.total);
     } catch (err) {
@@ -205,24 +185,30 @@ function NewsLlmTradeLogsPage() {
   const loadRuntime = useCallback(async () => {
     try {
       const response = await fetchNewsLlmRuns(120);
-      setRuns(response.items);
-      setSubscribedSymbols(response.subscribedSymbols ?? []);
-      setNextRuns(response.nextRuns ?? {});
+      const sorted = [...response.items].sort((left, right) => {
+        const leftValue = Date.parse(left.updatedAt ?? left.createdAt ?? '') || 0;
+        const rightValue = Date.parse(right.updatedAt ?? right.createdAt ?? '') || 0;
+        return rightValue - leftValue;
+      });
+      setRuns(sorted);
     } catch (_error) {
       return;
     }
   }, []);
 
-  const runAction = useCallback(async (action: () => Promise<unknown>, successMessage: string) => {
-    setActionStatus('处理中…');
-    try {
-      await action();
-      setActionStatus(successMessage);
-      await loadRuntime();
-    } catch (err) {
-      setActionStatus(err instanceof Error ? err.message : '操作失败');
-    }
-  }, [loadRuntime]);
+  const runAction = useCallback(
+    async (action: () => Promise<unknown>, successMessage: string) => {
+      setActionStatus('处理中…');
+      try {
+        await action();
+        setActionStatus(successMessage);
+        await loadRuntime();
+      } catch (err) {
+        setActionStatus(err instanceof Error ? err.message : '操作失败');
+      }
+    },
+    [loadRuntime]
+  );
 
   useEffect(() => {
     void loadLogs();
@@ -232,13 +218,7 @@ function NewsLlmTradeLogsPage() {
     void loadRuntime();
   }, [loadRuntime]);
 
-  const totalPages = useMemo(() => {
-    if (pageSize <= 0) {
-      return 1;
-    }
-    const computed = Math.ceil(total / pageSize);
-    return computed > 0 ? computed : 1;
-  }, [total, pageSize]);
+  const totalPages = useMemo(() => Math.max(1, Math.ceil(total / pageSize)), [pageSize, total]);
 
   useEffect(() => {
     setPageInput(String(page));
@@ -248,27 +228,18 @@ function NewsLlmTradeLogsPage() {
     setRunsPageInput(String(runsPage));
   }, [runsPage]);
 
-  const runsPageSize = 6;
+  const runsPageSize = 8;
   const runsTotalPages = useMemo(() => Math.max(1, Math.ceil(runs.length / runsPageSize)), [runs.length]);
   const visibleRuns = useMemo(() => {
     const offset = (runsPage - 1) * runsPageSize;
     return runs.slice(offset, offset + runsPageSize);
   }, [runs, runsPage]);
 
-  const statusBadgeClass = (value: string) => {
-    if (!value) {
-      return styles.badgeMuted;
-    }
-    return value.toLowerCase().includes('fail') || value.toLowerCase().includes('error')
-      ? styles.badgeMuted
-      : styles.badge;
-  };
-
   return (
     <div className={layoutStyles.page}>
       <PageHeader
         title="News LLM Trade"
-        description="查看 LLM 请求/响应日志，支持时间与状态筛选。"
+        description="查看新闻抓取、AI 分析、信号生成与策略处理日志。"
         actions={[
           {
             label: loading ? '刷新中…' : '刷新日志',
@@ -285,143 +256,127 @@ function NewsLlmTradeLogsPage() {
         <section className={styles.panel}>
           <div className={styles.sectionHeader}>
             <div>
-              <h2 className={styles.sectionTitle}>任务与下游处理状态</h2>
-              <div className={styles.sectionHint}>展示 trade prompt 解析任务、生成的交易信号，以及策略服务的最新处理结果。</div>
-              <div className={styles.sectionHint}>
-                订阅标的：{subscribedSymbols.length > 0 ? subscribedSymbols.join(', ') : '—'}
-              </div>
-              <div className={styles.sectionHint}>
-                下次执行：
-                {subscribedSymbols.length > 0
-                  ? subscribedSymbols.map((symbol) => `${symbol} ${formatTimestamp(nextRuns[symbol])}`).join(' · ')
-                  : '—'}
-              </div>
+              <h2 className={styles.sectionTitle}>任务与处理日志</h2>
             </div>
           </div>
           {actionStatus ? <div className={styles.sectionHint}>{actionStatus}</div> : null}
           <div className={styles.logCardList}>
             {runs.length === 0 ? <div className={styles.emptyCell}>暂无任务记录。</div> : null}
-            {visibleRuns.map((run) => (
-              <article key={run.runId} className={styles.logCard}>
-                <div className={styles.logCardHeader}>
-                  <div className={styles.logCardTitleBlock}>
-                    <div className={styles.logCardTitle}>{run.symbol ?? '未指定标的'} · {run.trigger}</div>
-                    <div className={styles.logCardMeta}>
-                      <span>{formatTimestamp(run.updatedAt ?? run.createdAt)}</span>
-                      {run.promptId ? <span>模板：{run.promptId}</span> : null}
-                      {run.llmLogId ? <span>LLM Log：{run.llmLogId}</span> : null}
-                      <span>信号数：{run.signals.length}</span>
+            {visibleRuns.map((run) => {
+              const dispatchPayloads = extractStrategyDispatchPayloads(run);
+              const executionPayloads = buildExecutionPayloads(run.signals);
+              return (
+                <article key={run.runId} className={styles.logCard}>
+                  <div className={styles.logCardHeader}>
+                    <div className={styles.logCardTitleBlock}>
+                      <div className={styles.logCardTitle}>
+                        {run.symbol ?? '未指定标的'} · {run.trigger}
+                      </div>
+                      <div className={styles.logCardMeta}>
+                        <span>{formatTimestamp(run.updatedAt ?? run.createdAt)}</span>
+                        {run.promptId ? <span>模板 {run.promptId}</span> : null}
+                        {run.llmLogId ? <span>LLM Log {run.llmLogId}</span> : null}
+                        <span>信号 {run.signals.length}</span>
+                      </div>
+                    </div>
+                    <span className={`${styles.badge} ${statusBadgeClass(run.status)}`}>{run.status}</span>
+                  </div>
+
+                  <div className={styles.timelineList}>
+                    <div className={styles.timelineBlock}>
+                      <div className={styles.timelineRow}>
+                        <span className={styles.timelineLabel}>调度</span>
+                        <span className={styles.timelineValue}>{run.trigger}</span>
+                      </div>
+                      <div className={styles.timelineMeta}>
+                        <span>状态 {run.status}</span>
+                        <span>时间 {formatTimestamp(run.updatedAt ?? run.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    {run.signals.length > 0
+                      ? run.signals.map((signal) => renderSignalSummary(signal, run.message))
+                      : (
+                        <div className={styles.timelineBlock}>
+                          <div className={styles.timelineRow}>
+                            <span className={styles.timelineLabel}>分析</span>
+                            <span className={styles.timelineValue}>未生成有效信号</span>
+                          </div>
+                          <div className={styles.timelineText}>{run.message ?? '—'}</div>
+                        </div>
+                      )}
+
+                    <div className={styles.timelineBlock}>
+                      <div className={styles.timelineRow}>
+                        <span className={styles.timelineLabel}>策略处理</span>
+                        <span className={styles.timelineValue}>
+                          {run.signals.some((signal) => signal.executionStatus) ? '已回传处理结果' : '待处理'}
+                        </span>
+                      </div>
+                      <div className={styles.timelineMeta}>
+                        {run.signals.map((signal) => (
+                          <span key={`${run.runId}-${signal.signalId}-execution`}>
+                            {signal.symbol} {signal.executionStatus ?? 'pending'} {signal.executionOrderId != null ? `#${signal.executionOrderId}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                      {run.signals.some((signal) => signal.executionReason) ? (
+                        <div className={styles.timelineText}>
+                          {run.signals
+                            .map((signal) => signal.executionReason)
+                            .filter((value): value is string => Boolean(value))
+                            .join('；')}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
-                  <span className={`${styles.badge} ${statusBadgeClass(run.status)}`}>{run.status}</span>
-                </div>
-                <div className={styles.signalCardGrid}>
-                  {run.signals.map((signal) => (
-                    <div key={signal.signalId} className={styles.signalCard}>
-                      <div className={styles.signalCardHeader}>
-                        <strong>{signal.symbol}</strong>
-                        <span className={styles.payloadChip}>{signal.action}</span>
-                      </div>
-                      <div className={styles.signalMetaRow}>
-                        <span>置信度：{signal.confidence != null ? formatConfidencePercent(signal.confidence) : '—'}</span>
-                        <span>执行：{signal.executionStatus ?? '待处理'}</span>
-                        {signal.executionOrderId != null ? <span>订单：{signal.executionOrderId}</span> : null}
-                      </div>
-                      <div className={styles.signalReason}>{signal.strategy ?? signal.executionReason ?? run.message ?? '—'}</div>
-                    </div>
-                  ))}
-                </div>
-                <div className={`${styles.payloadStack} ${styles.payloadStackTwoColumn}`}>
-                  <section className={styles.payloadSection}>
-                    <div className={styles.payloadLabel}>发送给策略服务的信号载荷</div>
-                    <div className={styles.payloadCardList}>
-                      {extractStrategyDispatchPayloads(run).length === 0 ? (
-                        <div className={styles.payloadCardEmpty}>[]</div>
-                      ) : (
-                        extractStrategyDispatchPayloads(run).map((payload, index) => {
-                          const action = normalizeAction(payload.action);
-                          return (
-                            <article key={`${run.runId}-dispatch-${index}`} className={styles.payloadCard}>
-                              <div className={styles.payloadFieldGrid}>
-                              {Object.entries(payload).filter(([key]) => !shouldHidePayloadField(key)).map(([key, value]) => {
-                                const highlight =
-                                  (key === 'action' || key === 'qty') && action != null
-                                    ? styles[`value${action[0].toUpperCase()}${action.slice(1)}` as const]
-                                    : '';
-                                const displayValue = key.toLowerCase() === 'confidence'
-                                  ? formatConfidencePercent(value)
-                                  : formatFieldValue(value);
-                                return (
-                                  <div
-                                    key={key}
-                                    className={`${styles.payloadItem} ${isWidePayloadField(key) ? styles.payloadItemWide : ''}`.trim()}
-                                  >
-                                    <span className={styles.payloadKey}>{key}</span>
-                                    <span className={`${styles.payloadValue} ${highlight}`.trim()}>
-                                      {displayValue}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                              </div>
-                            </article>
-                          );
-                        })
-                      )}
-                    </div>
-                  </section>
-                  <section className={styles.payloadSection}>
-                    <div className={styles.payloadLabel}>策略服务处理结果</div>
-                    <div className={styles.payloadCardList}>
-                      {extractExecutionPayloads(run).length === 0 ? (
-                        <div className={styles.payloadCardEmpty}>[]</div>
-                      ) : (
-                        extractExecutionPayloads(run).map((payload, index) => {
-                          const action = normalizeAction(payload.action);
-                          return (
-                            <article key={`${run.runId}-execution-${index}`} className={styles.payloadCard}>
-                              <div className={styles.payloadFieldGrid}>
-                              {Object.entries(payload).filter(([key]) => !shouldHidePayloadField(key)).map(([key, value]) => {
-                                const highlight =
-                                  (key === 'action' || key === 'qty') && action != null
-                                    ? styles[`value${action[0].toUpperCase()}${action.slice(1)}` as const]
-                                    : '';
-                                const displayValue = key.toLowerCase() === 'confidence'
-                                  ? formatConfidencePercent(value)
-                                  : formatFieldValue(value);
-                                return (
-                                  <div
-                                    key={key}
-                                    className={`${styles.payloadItem} ${isWidePayloadField(key) ? styles.payloadItemWide : ''}`.trim()}
-                                  >
-                                    <span className={styles.payloadKey}>{key}</span>
-                                    <span className={`${styles.payloadValue} ${highlight}`.trim()}>
-                                      {displayValue}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                              </div>
-                            </article>
-                          );
-                        })
-                      )}
-                    </div>
-                  </section>
-                </div>
-                <div className={styles.buttonRow}>
-                  <button type="button" className={styles.secondaryButton} onClick={() => { void runAction(() => retryNewsLlmRun(run.runId), '已重新请求 AI 解析。'); }}>
-                    重新请求AI解析
-                  </button>
-                  <button type="button" className={styles.secondaryButton} onClick={() => { void runAction(() => regenerateNewsLlmRunSignals(run.runId), '已重新生成交易信号。'); }}>
-                    重新生成交易信号
-                  </button>
-                  <button type="button" className={styles.primaryButton} onClick={() => { void runAction(() => resendNewsLlmRunToStrategy(run.runId), '已重新发送给策略。'); }}>
-                    重新发送给策略
-                  </button>
-                </div>
-              </article>
-            ))}
+
+                  <div className={styles.detailsStack}>
+                    <details className={styles.detailDisclosure}>
+                      <summary className={styles.detailSummary}>查看策略信号载荷</summary>
+                      <pre className={styles.codeBlock}>{stringifyPayload(dispatchPayloads)}</pre>
+                    </details>
+                    <details className={styles.detailDisclosure}>
+                      <summary className={styles.detailSummary}>查看策略处理详情</summary>
+                      <pre className={styles.codeBlock}>{stringifyPayload(executionPayloads)}</pre>
+                    </details>
+                    <details className={styles.detailDisclosure}>
+                      <summary className={styles.detailSummary}>查看 LLM 请求/响应</summary>
+                      <pre className={styles.codeBlock}>
+                        {stringifyPayload({
+                          requestPayload: run.requestPayload ?? null,
+                          responsePayload: run.responsePayload ?? null
+                        })}
+                      </pre>
+                    </details>
+                  </div>
+
+                  <div className={styles.buttonRow}>
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={() => { void runAction(() => retryNewsLlmRun(run.runId), '已重新请求 AI 解析。'); }}
+                    >
+                      重新请求AI解析
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={() => { void runAction(() => regenerateNewsLlmRunSignals(run.runId), '已重新生成交易信号。'); }}
+                    >
+                      重新生成交易信号
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.primaryButton}
+                      onClick={() => { void runAction(() => resendNewsLlmRunToStrategy(run.runId), '已重新发送给策略。'); }}
+                    >
+                      重新发送给策略
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
           <div className={styles.paginationBar}>
             <div className={styles.paginationInfo}>
@@ -436,8 +391,7 @@ function NewsLlmTradeLogsPage() {
                   if (event.key !== 'Enter') {
                     return;
                   }
-                  const next = Math.min(Math.max(Number(runsPageInput) || 1, 1), runsTotalPages);
-                  setRunsPage(next);
+                  setRunsPage(Math.min(Math.max(Number(runsPageInput) || 1, 1), runsTotalPages));
                 }}
               />
               <button
@@ -484,43 +438,47 @@ function NewsLlmTradeLogsPage() {
                       <div className={styles.logCardTitle}>{entry.promptId ?? '未命名模板'}</div>
                       <div className={styles.logCardMeta}>
                         <span>{formatTimestamp(entry.createdAt)}</span>
-                        <span>耗时：{formatDuration(entry.durationMs)}</span>
-                        {entry.symbol ? <span>Symbol：{entry.symbol}</span> : null}
-                        {entry.requestId ? <span>RequestId：{entry.requestId}</span> : null}
+                        <span>耗时 {formatDuration(entry.durationMs)}</span>
+                        {entry.symbol ? <span>Symbol {entry.symbol}</span> : null}
+                        {entry.requestId ? <span>RequestId {entry.requestId}</span> : null}
                       </div>
                     </div>
                     <span className={`${styles.badge} ${statusBadgeClass(entry.status)}`}>
                       {entry.status || 'unknown'}
                     </span>
                   </div>
-                  <div className={styles.payloadStack}>
-                    <section className={styles.payloadSection}>
-                      <div className={styles.payloadLabel}>Prompt</div>
-                      <pre className={styles.codeBlock}>{renderedPrompt}</pre>
-                    </section>
-                    <section className={styles.payloadSection}>
-                      <div className={styles.payloadLabel}>附件</div>
-                      <div className={styles.payloadMeta}>
-                        {attachmentNames.length > 0 ? (
-                          attachmentNames.map((name) => (
-                            <span key={`${entry.id}-${name}`} className={styles.payloadChip}>
-                              {name}
-                            </span>
-                          ))
-                        ) : (
-                          <span className={styles.payloadChip}>未携带附件</span>
-                        )}
+
+                  <div className={styles.timelineList}>
+                    <div className={styles.timelineBlock}>
+                      <div className={styles.timelineRow}>
+                        <span className={styles.timelineLabel}>Prompt</span>
+                        <span className={styles.timelineValue}>已记录请求</span>
                       </div>
-                    </section>
-                    <section className={styles.payloadSection}>
-                      <div className={styles.payloadLabel}>响应</div>
-                      <pre className={styles.codeBlock}>{stringifyPayload(parsedResponse ?? entry.response)}</pre>
-                    </section>
+                      <div className={styles.timelineText}>{renderedPrompt}</div>
+                    </div>
+                    <div className={styles.timelineBlock}>
+                      <div className={styles.timelineRow}>
+                        <span className={styles.timelineLabel}>附件</span>
+                        <span className={styles.timelineValue}>
+                          {attachmentNames.length > 0 ? attachmentNames.join(' / ') : '未携带附件'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className={styles.timelineBlock}>
+                      <div className={styles.timelineRow}>
+                        <span className={styles.timelineLabel}>响应</span>
+                        <span className={styles.timelineValue}>{entry.status || 'unknown'}</span>
+                      </div>
+                      <div className={styles.timelineText}>{stringifyPayload(parsedResponse ?? entry.response)}</div>
+                    </div>
                     {entry.error ? (
-                      <section className={styles.payloadSection}>
-                        <div className={styles.payloadLabel}>错误</div>
-                        <pre className={styles.codeBlock}>{entry.error}</pre>
-                      </section>
+                      <div className={styles.timelineBlock}>
+                        <div className={styles.timelineRow}>
+                          <span className={styles.timelineLabel}>错误</span>
+                          <span className={styles.timelineValue}>请求失败</span>
+                        </div>
+                        <div className={styles.timelineText}>{entry.error}</div>
+                      </div>
                     ) : null}
                   </div>
                 </article>
@@ -541,8 +499,7 @@ function NewsLlmTradeLogsPage() {
                   if (event.key !== 'Enter') {
                     return;
                   }
-                  const next = Math.min(Math.max(Number(pageInput) || 1, 1), totalPages);
-                  setPage(next);
+                  setPage(Math.min(Math.max(Number(pageInput) || 1, 1), totalPages));
                 }}
               />
               <button

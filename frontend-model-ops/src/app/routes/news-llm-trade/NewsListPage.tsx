@@ -111,7 +111,7 @@ const getFailedSourceDetails = (job: NewsJobStatus | null) => {
         suggestion = '上游站点触发反爬。建议禁用该自定义源，或改用可稳定访问的新闻源。';
       } else if (errorClass.toLowerCase() === 'connecterror' || errorClass.toLowerCase() === 'marketdataclientunavailable') {
         suggestion = '检查 market_data 服务与 IB 网关连通性，再重新刷新。';
-      } else if (errorClass.toLowerCase() === 'timeout') {
+      } else if (errorClass.toLowerCase() === 'timeout' || errorClass.toLowerCase() === 'readtimeout') {
         suggestion = '上游响应超时。建议先单独测试该来源，确认 provider 或 URL 是否可用。';
       }
       return {

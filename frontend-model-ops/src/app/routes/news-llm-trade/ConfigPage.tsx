@@ -3,14 +3,20 @@ import PageHeader from './PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
 import {
+  createNewsTradeStrategy,
   fetchNewsLlmConfig,
   fetchNewsLlmRuntimeSnapshot,
+  fetchStrategies,
+  fetchStrategyTemplates,
   saveNewsLlmConfig,
   testNewsLlmPrompt,
   type NewsLlmConfig,
   type NewsLlmSourceConfig,
   type NewsLlmTestResult,
-  type NewsLlmPromptTemplate
+  type NewsLlmPromptTemplate,
+  type NewsLlmStrategyBinding,
+  type StrategySummary,
+  type StrategyTemplateSummary
 } from '@services/newsLlmTrade';
 import {
   fetchNews,
@@ -35,7 +41,8 @@ const EMPTY_CONFIG: NewsLlmConfig = {
   prompts: [],
   activePromptId: null,
   marketData: null,
-  positionData: null
+  positionData: null,
+  strategyBindings: []
 };
 
 const createPromptTemplate = (): NewsLlmPromptTemplate => {
@@ -44,7 +51,7 @@ const createPromptTemplate = (): NewsLlmPromptTemplate => {
     id: `prompt-${Date.now()}-${suffix}`,
     name: '新模板',
     template:
-      '你是新闻交易分析引擎。请基于附件 news.csv、market_data.csv、positions.csv 输出交易信号 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。',
+      '你是新闻交易分析引擎。请基于附件 news.csv、market_data.csv、positions.csv 输出交易信号 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"qty":正数或null,"sl":价格或null,"tp":价格或null,"strategy":"理由"}]}。如果 action=buy 或 sell，必须返回 qty/sl/tp；如果 action=hold，则 qty/sl/tp 必须为 null。',
     updatedAt: new Date().toISOString()
   };
 };
@@ -53,7 +60,7 @@ const SENTIMENT_TEMPLATE_CONTENT =
   '你是金融新闻情绪分析器。请按 symbol 批量打分并返回 JSON：{"items":[{"sentiment":-1~1,"tag":"推荐买入|推荐卖出|看涨|看跌|中性","reason":"简短依据"}]}。仅使用新闻附件 news.csv（字段：title,published_at,symbol,content）。';
 
 const TRADE_TEMPLATE_CONTENT =
-  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时5m）、持仓附件 positions.csv（symbol,local_symbol,position,avg_cost），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"strategy":"理由"}]}。';
+  '你是新闻交易分析引擎。请读取新闻附件 news.csv（title,published_at,symbol,content）、市场数据附件 market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时5m）、持仓附件 positions.csv（symbol,local_symbol,position,avg_cost），生成 JSON：{"signals":[{"symbol":"","action":"buy|sell|hold","confidence":0~1,"qty":正数或null,"sl":价格或null,"tp":价格或null,"strategy":"理由"}]}。如果 action=buy 或 sell，必须返回 qty/sl/tp；如果 action=hold，则 qty/sl/tp 必须为 null。';
 
 const IB_PROVIDER_ALL_VALUE = '__ALL__';
 const NEW_YORK_TIMEZONE = 'America/New_York';
@@ -189,7 +196,7 @@ const getFailedSourceDetails = (job: NewsJobStatus | null) => {
         suggestion = '上游站点触发反爬。建议禁用该自定义源，或改用可稳定访问的新闻源。';
       } else if (errorClass.toLowerCase() === 'connecterror' || errorClass.toLowerCase() === 'marketdataclientunavailable') {
         suggestion = '检查 market_data 服务与 IB 网关连通性，再重新刷新。';
-      } else if (errorClass.toLowerCase() === 'timeout') {
+      } else if (errorClass.toLowerCase() === 'timeout' || errorClass.toLowerCase() === 'readtimeout') {
         suggestion = '上游响应超时。建议先单独测试该来源，确认 provider 或 URL 是否可用。';
       }
       return {
@@ -289,6 +296,32 @@ interface DisplaySignal {
   sl: number | null;
   tp: number | null;
 }
+
+const createDefaultBinding = (symbol: string): NewsLlmStrategyBinding => ({
+  symbol,
+  strategyId: null,
+  strategyName: null,
+  templateId: 'news_llm_trade',
+  defaultQuantity: 1,
+  enabled: true,
+  autoStart: true,
+  lastBoundAt: null
+});
+
+const reconcileStrategyBindings = (
+  symbols: NewsLlmConfig['symbols'],
+  bindings: NewsLlmStrategyBinding[]
+): NewsLlmStrategyBinding[] => {
+  const bindingMap = new Map(
+    bindings
+      .filter((entry) => entry.symbol.trim().length > 0)
+      .map((entry) => [entry.symbol.trim().toUpperCase(), { ...entry, symbol: entry.symbol.trim().toUpperCase() }])
+  );
+  return symbols
+    .map((entry) => entry.symbol.trim().toUpperCase())
+    .filter((symbol, index, items) => symbol.length > 0 && items.indexOf(symbol) === index)
+    .map((symbol) => bindingMap.get(symbol) ?? createDefaultBinding(symbol));
+};
 
 const parseLooseJson = (value: unknown): unknown => {
   if (typeof value !== 'string') {
@@ -393,6 +426,10 @@ function NewsLlmTradeConfigPage() {
   const [selectedNewsId, setSelectedNewsId] = useState<string | null>(null);
   const [newsSortBy, setNewsSortBy] = useState<'time' | 'sentiment'>('time');
   const [newsSortOrder, setNewsSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [strategyTemplates, setStrategyTemplates] = useState<StrategyTemplateSummary[]>([]);
+  const [strategies, setStrategies] = useState<StrategySummary[]>([]);
+  const [bindingStatus, setBindingStatus] = useState<string | null>(null);
+  const [bindingLoadingSymbol, setBindingLoadingSymbol] = useState<string | null>(null);
   const activeRefreshJobIdRef = useRef<string | null>(null);
   const activeSentimentJobIdRef = useRef<string | null>(null);
   const refreshNewsRef = useRef<() => Promise<void>>(async () => {});
@@ -404,6 +441,13 @@ function NewsLlmTradeConfigPage() {
   const activePrompt = useMemo(
     () => config.prompts.find((prompt) => prompt.id === config.activePromptId) ?? null,
     [config.prompts, config.activePromptId]
+  );
+  const newsTradeStrategies = useMemo(
+    () =>
+      strategies.filter(
+        (entry) => (entry.templateId ?? entry.strategyType ?? '').trim().toLowerCase() === 'news_llm_trade'
+      ),
+    [strategies]
   );
   const sortedNewsItems = useMemo(() => {
     const items = [...newsItems];
@@ -470,13 +514,31 @@ function NewsLlmTradeConfigPage() {
     setError(null);
     try {
       const response = await fetchNewsLlmConfig();
-      setConfig(response.config ?? EMPTY_CONFIG);
-      setMarketDataView(formatJson(response.config?.marketData ?? null));
-      setPositionDataView(formatJson(response.config?.positionData ?? null));
+      const nextConfig = response.config ?? EMPTY_CONFIG;
+      const reconciledConfig = {
+        ...nextConfig,
+        strategyBindings: reconcileStrategyBindings(nextConfig.symbols, nextConfig.strategyBindings ?? [])
+      };
+      setConfig(reconciledConfig);
+      setMarketDataView(formatJson(reconciledConfig.marketData ?? null));
+      setPositionDataView(formatJson(reconciledConfig.positionData ?? null));
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取配置失败');
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  const refreshStrategyResources = useCallback(async () => {
+    try {
+      const [templateItems, strategyItems] = await Promise.all([
+        fetchStrategyTemplates(),
+        fetchStrategies()
+      ]);
+      setStrategyTemplates(templateItems);
+      setStrategies(strategyItems);
+    } catch (_error) {
+      return;
     }
   }, []);
 
@@ -611,8 +673,25 @@ function NewsLlmTradeConfigPage() {
   }, [refreshConfig]);
 
   useEffect(() => {
+    void refreshStrategyResources();
+  }, [refreshStrategyResources]);
+
+  useEffect(() => {
     void refreshNews();
   }, [refreshNews]);
+
+  useEffect(() => {
+    setConfig((prev) => {
+      const nextBindings = reconcileStrategyBindings(prev.symbols, prev.strategyBindings ?? []);
+      if (JSON.stringify(nextBindings) === JSON.stringify(prev.strategyBindings ?? [])) {
+        return prev;
+      }
+      return {
+        ...prev,
+        strategyBindings: nextBindings
+      };
+    });
+  }, [config.symbols]);
 
   useEffect(() => {
     activeRefreshJobIdRef.current = activeRefreshJobId;
@@ -670,6 +749,66 @@ function NewsLlmTradeConfigPage() {
       ...prev,
       symbols: prev.symbols.filter((_, idx) => idx !== index)
     }));
+  };
+
+  const updateStrategyBinding = (symbol: string, updates: Partial<NewsLlmStrategyBinding>) => {
+    const normalizedSymbol = symbol.trim().toUpperCase();
+    setConfig((prev) => ({
+      ...prev,
+      strategyBindings: reconcileStrategyBindings(
+        prev.symbols,
+        (prev.strategyBindings ?? []).map((entry) =>
+          entry.symbol === normalizedSymbol ? { ...entry, ...updates, symbol: normalizedSymbol } : entry
+        )
+      )
+    }));
+  };
+
+  const bindExistingStrategy = async (symbol: string) => {
+    const normalizedSymbol = symbol.trim().toUpperCase();
+    const binding = config.strategyBindings.find((entry) => entry.symbol === normalizedSymbol);
+    if (!binding?.strategyId) {
+      setBindingStatus(`请先为 ${normalizedSymbol} 选择一个策略实例。`);
+      return;
+    }
+    const matched = newsTradeStrategies.find((entry) => entry.id === binding.strategyId);
+    if (!matched) {
+      setBindingStatus(`未找到 ${normalizedSymbol} 对应的策略实例，请刷新后重试。`);
+      return;
+    }
+    updateStrategyBinding(normalizedSymbol, {
+      strategyName: matched.name,
+      templateId: matched.templateId ?? matched.strategyType ?? 'news_llm_trade',
+      lastBoundAt: new Date().toISOString()
+    });
+    setBindingStatus(`已绑定 ${normalizedSymbol} -> ${matched.name}。记得保存配置。`);
+  };
+
+  const createAndBindStrategy = async (symbol: string) => {
+    const normalizedSymbol = symbol.trim().toUpperCase();
+    const binding = config.strategyBindings.find((entry) => entry.symbol === normalizedSymbol) ?? createDefaultBinding(normalizedSymbol);
+    setBindingLoadingSymbol(normalizedSymbol);
+    setBindingStatus(`正在为 ${normalizedSymbol} 创建策略实例…`);
+    try {
+      const created = await createNewsTradeStrategy({
+        symbol: normalizedSymbol,
+        defaultQuantity: binding.defaultQuantity,
+        autoStart: binding.autoStart,
+        strategyName: binding.strategyName?.trim() || `News LLM ${normalizedSymbol}`
+      });
+      await refreshStrategyResources();
+      updateStrategyBinding(normalizedSymbol, {
+        strategyId: created.id,
+        strategyName: created.name,
+        templateId: created.templateId ?? created.strategyType ?? 'news_llm_trade',
+        lastBoundAt: new Date().toISOString()
+      });
+      setBindingStatus(`已创建并绑定 ${normalizedSymbol} -> ${created.name}。记得保存配置。`);
+    } catch (err) {
+      setBindingStatus(err instanceof Error ? err.message : `创建 ${normalizedSymbol} 策略失败`);
+    } finally {
+      setBindingLoadingSymbol(null);
+    }
   };
 
   const updateSource = (index: number, updates: Partial<NewsLlmSourceConfig>) => {
@@ -1083,6 +1222,135 @@ function NewsLlmTradeConfigPage() {
           ) : null}
           {success ? <div className={`${styles.statusMessage} ${styles.statusSuccess}`}>{success}</div> : null}
           {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}
+        </section>
+
+        <section className={styles.panel}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <h2 className={styles.sectionTitle}>策略绑定</h2>
+              <div className={styles.sectionHint}>每个 symbol 绑定独立的 `news_llm_trade` 策略。创建时会自动写入 `symbol_whitelist` 和默认下单数量，确保新闻信号只落到对应策略。</div>
+            </div>
+            <div className={styles.buttonRow}>
+              <button type="button" className={styles.secondaryButton} onClick={() => { void refreshStrategyResources(); }}>
+                刷新策略列表
+              </button>
+              <button type="button" className={styles.primaryButton} onClick={handleSave} disabled={saving}>
+                {saving ? '保存中…' : '保存绑定配置'}
+              </button>
+            </div>
+          </div>
+          {config.strategyBindings.length === 0 ? (
+            <div className={styles.sectionHint}>请先在上方新增并保存 symbol，再为每个 symbol 绑定策略。</div>
+          ) : (
+            <div className={styles.bindingGrid}>
+              {config.strategyBindings.map((binding) => {
+                const matchedStrategy = newsTradeStrategies.find((entry) => entry.id === binding.strategyId);
+                return (
+                  <div key={binding.symbol} className={styles.bindingCard}>
+                    <div className={styles.bindingHeader}>
+                      <div>
+                        <div className={styles.logCardTitle}>{binding.symbol}</div>
+                        <div className={styles.bindingMeta}>
+                          <span>模板：{binding.templateId ?? 'news_llm_trade'}</span>
+                          <span>最近绑定：{formatTimestamp(binding.lastBoundAt)}</span>
+                        </div>
+                      </div>
+                      <span className={`${styles.badge} ${binding.strategyId ? styles.badge : styles.badgeMuted}`}>
+                        {binding.strategyId ? '已绑定' : '未绑定'}
+                      </span>
+                    </div>
+                    <div className={styles.formGrid}>
+                      <div className={styles.field}>
+                        <label className={styles.label}>策略名称</label>
+                        <input
+                          className={styles.input}
+                          value={binding.strategyName ?? `News LLM ${binding.symbol}`}
+                          onChange={(event) => updateStrategyBinding(binding.symbol, { strategyName: event.target.value })}
+                        />
+                      </div>
+                      <div className={styles.field}>
+                        <label className={styles.label}>默认数量</label>
+                        <input
+                          type="number"
+                          min={1}
+                          className={styles.input}
+                          value={binding.defaultQuantity}
+                          onChange={(event) =>
+                            updateStrategyBinding(binding.symbol, {
+                              defaultQuantity: Math.max(1, Number(event.target.value) || 1)
+                            })
+                          }
+                        />
+                      </div>
+                      <div className={styles.field}>
+                        <label className={styles.label}>绑定现有策略</label>
+                        <select
+                          className={styles.select}
+                          value={binding.strategyId ?? ''}
+                          onChange={(event) =>
+                            updateStrategyBinding(binding.symbol, {
+                              strategyId: event.target.value || null,
+                              strategyName:
+                                newsTradeStrategies.find((entry) => entry.id === event.target.value)?.name ?? binding.strategyName,
+                              templateId: 'news_llm_trade'
+                            })
+                          }
+                        >
+                          <option value="">未选择</option>
+                          {newsTradeStrategies.map((entry) => (
+                            <option key={entry.id} value={entry.id}>
+                              {entry.name} ({entry.id})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className={styles.bindingMeta}>
+                      <span>当前实例：{matchedStrategy?.name ?? binding.strategyName ?? '—'}</span>
+                      <span>ID：{binding.strategyId ?? '—'}</span>
+                      <span>可用模板：{strategyTemplates.some((entry) => entry.identifier === 'news_llm_trade') ? 'news_llm_trade' : '未发现 news_llm_trade 模板'}</span>
+                    </div>
+                    <div className={styles.symbolRow}>
+                      <label className={styles.symbolToggle}>
+                        <input
+                          type="checkbox"
+                          checked={binding.enabled}
+                          onChange={(event) => updateStrategyBinding(binding.symbol, { enabled: event.target.checked })}
+                        />
+                        启用绑定
+                      </label>
+                      <label className={styles.symbolToggle}>
+                        <input
+                          type="checkbox"
+                          checked={binding.autoStart}
+                          onChange={(event) => updateStrategyBinding(binding.symbol, { autoStart: event.target.checked })}
+                        />
+                        创建后自动启动
+                      </label>
+                    </div>
+                    <div className={styles.buttonRow}>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => { void createAndBindStrategy(binding.symbol); }}
+                        disabled={bindingLoadingSymbol === binding.symbol}
+                      >
+                        {bindingLoadingSymbol === binding.symbol ? '创建中…' : '创建并绑定策略'}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.primaryButton}
+                        onClick={() => { void bindExistingStrategy(binding.symbol); }}
+                      >
+                        绑定现有策略
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {bindingStatus ? <div className={styles.sectionHint}>{bindingStatus}</div> : null}
         </section>
 
         <section className={styles.panel}>

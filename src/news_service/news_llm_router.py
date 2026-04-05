@@ -960,6 +960,9 @@ async def _build_run_responses(
                     "symbol": entry.get("symbol"),
                     "action": entry.get("action"),
                     "confidence": entry.get("confidence"),
+                    "qty": entry.get("qty"),
+                    "sl": entry.get("sl"),
+                    "tp": entry.get("tp"),
                     "strategy": entry.get("strategy"),
                     "executionStatus": execution_status,
                     "executionOrderId": getattr(execution, "execution_order_id", None),
@@ -1053,7 +1056,9 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
         "market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、"
         "positions.csv（symbol,local_symbol,position,avg_cost）。"
         "输出 JSON：{\"signals\":[{\"symbol\":\"{{symbol}}\",\"action\":\"buy|sell|hold\","
-        "\"confidence\":0~1,\"strategy\":\"reason\"}]}。"
+        "\"confidence\":0~1,\"qty\":正数或null,\"sl\":价格或null,\"tp\":价格或null,"
+        "\"strategy\":\"reason\"}]}。如果 action=buy 或 sell，必须给出 qty/sl/tp；"
+        "如果 action=hold，则 qty/sl/tp 必须为 null。"
     )
     if (NEWS_LLM_MODULE, DEFAULT_NEWS_TRADE_PROMPT_ID) not in by_key:
         templates.append(

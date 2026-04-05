@@ -15,6 +15,17 @@ export interface NewsLlmPromptTemplate {
   updatedAt?: string | null;
 }
 
+export interface NewsLlmStrategyBinding {
+  symbol: string;
+  strategyId?: string | null;
+  strategyName?: string | null;
+  templateId?: string | null;
+  defaultQuantity: number;
+  enabled: boolean;
+  autoStart: boolean;
+  lastBoundAt?: string | null;
+}
+
 export interface NewsLlmSourceConfig {
   sourceId: string;
   name: string;
@@ -40,6 +51,7 @@ export interface NewsLlmConfig {
   activePromptId: string | null;
   marketData: Record<string, unknown> | null;
   positionData: Record<string, unknown> | null;
+  strategyBindings: NewsLlmStrategyBinding[];
 }
 
 export interface NewsLlmConfigResponse {
@@ -107,6 +119,9 @@ export interface NewsLlmRunSignal {
   symbol: string;
   action: string;
   confidence?: number | null;
+  qty?: number | null;
+  sl?: number | null;
+  tp?: number | null;
   strategy?: string | null;
   executionStatus?: string | null;
   executionOrderId?: number | null;
@@ -146,6 +161,30 @@ interface NewsBusinessConfigPayload {
   activePromptId?: string | null;
   marketData?: Record<string, unknown> | null;
   positionData?: Record<string, unknown> | null;
+  strategyBindings?: Array<Record<string, unknown>>;
+}
+
+export interface StrategyTemplateSummary {
+  identifier: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface StrategySummary {
+  id: string;
+  name: string;
+  description?: string | null;
+  strategyType?: string | null;
+  templateId?: string | null;
+  active: boolean;
+  enabled: boolean;
+}
+
+export interface CreateNewsTradeStrategyPayload {
+  symbol: string;
+  strategyName?: string | null;
+  defaultQuantity: number;
+  autoStart?: boolean;
 }
 
 const DEFAULT_NEWS_TRADE_TEMPLATE: NewsLlmPromptTemplate = {
@@ -153,7 +192,7 @@ const DEFAULT_NEWS_TRADE_TEMPLATE: NewsLlmPromptTemplate = {
   group: 'trade',
   name: 'News LLM Trade Default',
   template:
-    '你是新闻交易分析引擎。请基于附件生成交易信号：news.csv（title,published_at,symbol,content）、market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、positions.csv（symbol,local_symbol,position,avg_cost）。输出 JSON：{"signals":[{"symbol":"{{symbol}}","action":"buy|sell|hold","confidence":0~1,"strategy":"reason"}]}。',
+    '你是新闻交易分析引擎。请基于附件生成交易信号：news.csv（title,published_at,symbol,content）、market_data.csv（timestamp,open,high,low,close,volume，最近开市4小时的5m数据）、positions.csv（symbol,local_symbol,position,avg_cost）。输出 JSON：{"signals":[{"symbol":"{{symbol}}","action":"buy|sell|hold","confidence":0~1,"qty":正数或null,"sl":价格或null,"tp":价格或null,"strategy":"reason"}]}。如果 action=buy 或 sell，必须给出 qty/sl/tp；如果 action=hold，则 qty/sl/tp 必须为 null。',
   updatedAt: null
 };
 
@@ -246,7 +285,47 @@ export const fetchNewsLlmConfig = async (): Promise<NewsLlmConfigResponse> => {
       positionData:
         newsConfigResponse.config?.positionData && typeof newsConfigResponse.config.positionData === 'object'
           ? (newsConfigResponse.config.positionData as Record<string, unknown>)
-          : null
+          : null,
+      strategyBindings: Array.isArray((newsConfigResponse.config as Record<string, unknown> | undefined)?.strategyBindings)
+        ? ((newsConfigResponse.config as Record<string, unknown>).strategyBindings as unknown[])
+            .map((entry) => {
+              const record = entry as Record<string, unknown>;
+              return {
+                symbol: String(record.symbol ?? '').trim().toUpperCase(),
+                strategyId:
+                  typeof record.strategyId === 'string'
+                    ? record.strategyId
+                    : typeof record.strategy_id === 'string'
+                      ? record.strategy_id
+                      : null,
+                strategyName:
+                  typeof record.strategyName === 'string'
+                    ? record.strategyName
+                    : typeof record.strategy_name === 'string'
+                      ? record.strategy_name
+                      : null,
+                templateId:
+                  typeof record.templateId === 'string'
+                    ? record.templateId
+                    : typeof record.template_id === 'string'
+                      ? record.template_id
+                      : null,
+                defaultQuantity: Math.max(
+                  1,
+                  Number(record.defaultQuantity ?? record.default_quantity ?? 1) || 1
+                ),
+                enabled: Boolean(record.enabled ?? true),
+                autoStart: Boolean(record.autoStart ?? record.auto_start ?? true),
+                lastBoundAt:
+                  typeof record.lastBoundAt === 'string'
+                    ? record.lastBoundAt
+                    : typeof record.last_bound_at === 'string'
+                      ? record.last_bound_at
+                      : null
+              } satisfies NewsLlmStrategyBinding;
+            })
+            .filter((entry) => entry.symbol.length > 0)
+        : []
     },
     updatedAt: newsConfigResponse.updatedAt ?? null
   };
@@ -277,7 +356,19 @@ export const saveNewsLlmConfig = async (config: NewsLlmConfig): Promise<NewsLlmC
         scheduleEndTimeUtc: config.scheduleEndTimeUtc,
         activePromptId: config.activePromptId,
         marketData: config.marketData,
-        positionData: config.positionData
+        positionData: config.positionData,
+        strategyBindings: config.strategyBindings
+          .map((entry) => ({
+            symbol: entry.symbol.trim().toUpperCase(),
+            strategyId: entry.strategyId?.trim() || null,
+            strategyName: entry.strategyName?.trim() || null,
+            templateId: entry.templateId?.trim() || null,
+            defaultQuantity: Math.max(1, Math.round(entry.defaultQuantity || 1)),
+            enabled: entry.enabled,
+            autoStart: entry.autoStart,
+            lastBoundAt: entry.lastBoundAt ?? null
+          }))
+          .filter((entry) => entry.symbol.length > 0)
       }
     }),
     strategyClient.put('llm/config', {
@@ -376,4 +467,97 @@ export const regenerateNewsLlmRunSignals = async (runId: string): Promise<NewsLl
 
 export const resendNewsLlmRunToStrategy = async (runId: string): Promise<NewsLlmRunEntry> => {
   return newsClient.post<NewsLlmRunEntry>(`${NEWS_LLM_BASE}/runs/${encodeURIComponent(runId)}/resend-strategy`, {});
+};
+
+export const fetchStrategyTemplates = async (): Promise<StrategyTemplateSummary[]> => {
+  const response = await strategyClient.get<{ templates?: Array<Record<string, unknown>> }>('templates');
+  if (!Array.isArray(response.templates)) {
+    return [];
+  }
+  return response.templates
+    .map((entry) => ({
+      identifier: String(entry.identifier ?? '').trim(),
+      name: String(entry.name ?? '').trim(),
+      description: typeof entry.description === 'string' ? entry.description : null
+    }))
+    .filter((entry) => entry.identifier.length > 0);
+};
+
+export const fetchStrategies = async (): Promise<StrategySummary[]> => {
+  const response = await strategyClient.get<{ strategies?: Array<Record<string, unknown>> }>('');
+  if (!Array.isArray(response.strategies)) {
+    return [];
+  }
+  return response.strategies
+    .map((entry) => ({
+      id: String(entry.id ?? '').trim(),
+      name: String(entry.name ?? entry.title ?? '').trim(),
+      description: typeof entry.description === 'string' ? entry.description : null,
+      strategyType:
+        typeof entry.strategy_type === 'string'
+          ? entry.strategy_type
+          : typeof entry.strategyType === 'string'
+            ? entry.strategyType
+            : null,
+      templateId:
+        typeof entry.template_id === 'string'
+          ? entry.template_id
+          : typeof entry.templateId === 'string'
+            ? entry.templateId
+            : null,
+      active: Boolean((entry.status as { active?: unknown } | undefined)?.active ?? entry.active ?? false),
+      enabled: Boolean(entry.enabled ?? (entry.status as { enabled?: unknown } | undefined)?.enabled ?? true)
+    }))
+    .filter((entry) => entry.id.length > 0 && entry.name.length > 0);
+};
+
+const slugifyStrategyToken = (value: string): string =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'symbol';
+
+export const createNewsTradeStrategy = async (
+  payload: CreateNewsTradeStrategyPayload
+): Promise<StrategySummary> => {
+  const symbol = payload.symbol.trim().toUpperCase();
+  const strategyId = `news-llm-trade-${slugifyStrategyToken(symbol)}-${Date.now().toString(36)}`;
+  const strategyName = payload.strategyName?.trim() || `News LLM ${symbol}`;
+  const response = await strategyClient.post<Record<string, unknown>>('', {
+    strategy_id: strategyId,
+    strategy_type: 'news_llm_trade',
+    title: strategyName,
+    description: `News LLM auto-bound strategy for ${symbol}`,
+    symbol,
+    instrument: symbol,
+    enabled: true,
+    auto_start: payload.autoStart ?? true,
+    parameters: {
+      symbol,
+      symbol_whitelist: [symbol],
+      default_quantity: Math.max(1, Math.round(payload.defaultQuantity || 1)),
+      allowed_actions: ['BUY', 'SELL', 'CLOSE']
+    }
+  });
+  return {
+    id: String(response.id ?? strategyId),
+    name: String(response.name ?? response.title ?? strategyName),
+    description: typeof response.description === 'string' ? response.description : null,
+    strategyType:
+      typeof response.strategy_type === 'string'
+        ? response.strategy_type
+        : typeof response.strategyType === 'string'
+          ? response.strategyType
+          : 'news_llm_trade',
+    templateId:
+      typeof response.template_id === 'string'
+        ? response.template_id
+        : typeof response.templateId === 'string'
+          ? response.templateId
+          : 'news_llm_trade',
+    active: Boolean((response.status as { active?: unknown } | undefined)?.active ?? response.active ?? false),
+    enabled: Boolean(response.enabled ?? (response.status as { enabled?: unknown } | undefined)?.enabled ?? true)
+  };
 };

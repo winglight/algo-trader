@@ -120,19 +120,7 @@ function inferModelOpsBaseUrl() {
     return configured.replace(/\/$/, '');
   }
 
-  // Default to direct AI Model Ops backend (avoid main gateway proxy)
-  if (typeof window !== 'undefined' && window.location) {
-    const { protocol, hostname } = window.location;
-    // Prefer 8106 for local uvicorn runs; fall back to 8000 for Docker compose setups
-    const url = new URL(`${protocol}//${hostname}`);
-    url.port = '8106';
-    url.pathname = '/ai-model-ops';
-    url.search = '';
-    url.hash = '';
-    return url.toString().replace(/\/$/, '');
-  }
-
-  return 'http://localhost:8106/ai-model-ops';
+  return '/ai-model-ops';
 }
 
 const modelOpsBaseUrl = inferModelOpsBaseUrl();
