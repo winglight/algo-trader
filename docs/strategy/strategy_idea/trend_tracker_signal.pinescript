@@ -1,0 +1,408 @@
+//@version=6
+indicator("TrendTracker 2.0 Pro — Signals (Replica, 5m AutoSlope + Anti-Cluster + Reverse Fix)", overlay=true, max_labels_count=500, max_lines_count=500)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Inputs
+// ─────────────────────────────────────────────────────────────────────────────
+hmaLen         = input.int(30,  "HMA Length", minval=1)
+rsiLen         = input.int(14,  "RSI Period", minval=1)
+rsiMid         = input.float(50, "RSI Threshold (Buy > / Sell <)", step=0.1)
+
+minBarsConfirm = input.int(1,   "Minimum Bars for Trend Confirmation", minval=1)
+
+// ADX filter
+useAdxFilter   = input.bool(true, "Enable ADX Trend Strength Filter")
+adxLen         = input.int(14, "ADX DI Length", minval=1)
+adxSmooth      = input.int(14, "ADX Smoothing Period", minval=1)
+adxThresh      = input.float(15, "ADX Threshold (for trends)", step=0.1)
+
+// Basic filtering
+useBasicFilter    = input.bool(true, "Enable Basic Filtering")
+minBarsBetweenSig = input.int(8, "Min Bars Between Signals (5m default)", minval=0)
+
+// Slope model (ATR-normalized)
+useAtrNormSlope = input.bool(true, "Use ATR-normalized slope (recommended)")
+slopeLookback   = input.int(4, "Slope Lookback (bars)", minval=1)
+atrLenSlope     = input.int(14, "ATR Len for Slope", minval=1)
+
+// Auto slope threshold
+autoSlopeThresh = input.bool(true, "Auto Slope Threshold (5m recommended)")
+autoLen         = input.int(600, "Auto Window (bars)", minval=100)    // ~6 trading days on 5m
+autoPct         = input.float(75, "Auto Percentile (higher=less signals)", step=1)
+
+// Auto threshold cap (NEW - prevents threshold explosion after volatility spikes)
+capMult  = input.float(1.8, "Auto Thresh Cap × Median", step=0.1)
+capFloor = input.float(6.0, "Auto Thresh Floor", step=0.1)
+
+// Strong/Stars related
+strongSlopePct  = input.float(10, "Strong Signal Slope % (ATR-norm scale)", step=0.5)
+strongRsiThresh = input.float(30, "Strong Signal RSI Threshold", step=0.1) // buy: <=30, sell: >=70
+volSpikeMult    = input.float(1.5, "Volume Spike Multiplier", step=0.1)
+
+// Trend hysteresis (same scale as slope strength)
+trendHystPct    = input.float(2.0, "Trend Hysteresis % (ATR-norm scale)", step=0.1)
+
+// Re-entry
+useReentry          = input.bool(false, "Enable Re-Entry Signals")
+reSlopeMult         = input.float(1.5, "Re-Entry Slope Multiplier", step=0.1)
+minBarsSinceLastSig = input.int(1, "Min Bars Since Last Signal", minval=0)
+showReLabels        = input.bool(true, "Show Re-Entry Labels")
+
+// Anti-cluster controls
+cooldownBars   = input.int(24, "Cooldown Bars After Any Signal (5m: 24=2h)", minval=0)
+maxSignalsDay  = input.int(3,  "Max Signals Per Day", minval=1)
+
+// Reverse filter (FIXED for auto threshold)
+revSlopeMult = input.float(1.2, "Reverse Signal Requires Slope x", step=0.1)
+revAdxMin    = input.float(18,  "Reverse Signal Requires ADX >=", step=0.1)
+revPct       = input.float(60,  "Reverse Thresh Percentile", step=1)  // 55~70 recommended
+
+// Display
+showSignals = input.bool(true, "Show Buy/Sell Signals")
+showBg      = input.bool(true, "Show Trend Background")
+showDash    = input.bool(true, "Show Live Dashboard")
+dashPos     = input.string("Top Right", "Dashboard Position", options=["Top Right","Top Left","Bottom Right","Bottom Left"])
+dashTheme   = input.string("Dark", "Dashboard Theme", options=["Dark", "Light"])
+dashTextSizeInput = input.string("Normal", "Dashboard Text Size", options=["Tiny", "Small", "Normal"])
+showDebug   = input.bool(false, "DEBUG (plots in pane)")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+f_clamp(x, lo, hi) =>
+    math.max(lo, math.min(hi, x))
+
+f_starText(n) =>
+    n <= 0 ? "" :
+     n == 1 ? "★" :
+     n == 2 ? "★★" :
+     n == 3 ? "★★★" :
+     n == 4 ? "★★★★" : "★★★★★"
+
+f_pos(p) =>
+    pos = position.top_right
+    if p == "Top Left"
+        pos := position.top_left
+    else if p == "Bottom Right"
+        pos := position.bottom_right
+    else if p == "Bottom Left"
+        pos := position.bottom_left
+    pos
+
+f_signedPctText(value) =>
+    na(value) ? "n/a" : (value > 0 ? "+" : "") + str.tostring(value, "#.##") + "%"
+
+f_trendText(trendValue) =>
+    trendValue == 2 ? "STRONG UP" :
+     trendValue == 1 ? "WEAK UP" :
+     trendValue == -2 ? "STRONG DOWN" :
+     trendValue == -1 ? "WEAK DOWN" : "NEUTRAL"
+
+f_trendColor(trendValue, bullColor, bearColor, neutralColor) =>
+    trendValue > 0 ? bullColor : trendValue < 0 ? bearColor : neutralColor
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Core calculations
+// ─────────────────────────────────────────────────────────────────────────────
+hma = ta.hma(close, hmaLen)
+rsi = ta.rsi(close, rsiLen)
+
+// ADX (v6 uses ta.dmi)
+[plusDI, minusDI, adx] = ta.dmi(adxLen, adxSmooth)
+adxOK = not useAdxFilter or adx >= adxThresh
+
+// Volume spike
+volBase  = ta.sma(volume, 20)
+volSpike = volBase > 0 ? volume >= volBase * volSpikeMult : false
+
+// Slope strength (ATR-normalized)
+atrS     = ta.atr(atrLenSlope)
+rawSlope = hma - hma[slopeLookback]
+
+// Name kept as "hmaSlopePct" but it's ATR-normalized strength (scale is %-like)
+hmaSlopePct =
+     useAtrNormSlope and atrS != 0 ? (rawSlope / atrS) * 100.0 :
+     (hma[1] != 0 ? (hma - hma[1]) / hma[1] * 100.0 : 0.0)
+
+absSlope = math.abs(hmaSlopePct)
+
+// Auto threshold + CAP
+autoT = ta.percentile_linear_interpolation(absSlope, autoLen, autoPct)
+medAbsSlope = ta.percentile_linear_interpolation(absSlope, autoLen, 50)
+capValue    = math.max(capFloor, medAbsSlope * capMult)
+
+slopeThreshEffRaw = autoSlopeThresh ? autoT : capFloor
+slopeThreshEff    = math.min(slopeThreshEffRaw, capValue)
+
+// Reverse threshold uses LOWER percentile + same CAP (FIX)
+revTraw = ta.percentile_linear_interpolation(absSlope, autoLen, revPct)
+revT    = math.min(revTraw, capValue)
+
+// Intent
+wantUp   = (hmaSlopePct >  slopeThreshEff) and (close >= hma) and (rsi >= rsiMid) and adxOK
+wantDown = (hmaSlopePct < -slopeThreshEff) and (close <= hma) and (rsi <= rsiMid) and adxOK
+
+// Confirmation counters
+var int upCount = 0
+var int dnCount = 0
+upCount := wantUp ? math.min(upCount + 1, 100000) : 0
+dnCount := wantDown ? math.min(dnCount + 1, 100000) : 0
+upConfirmed = upCount >= minBarsConfirm
+dnConfirmed = dnCount >= minBarsConfirm
+
+// Hysteresis
+hystUpOk = hmaSlopePct >  trendHystPct
+hystDnOk = hmaSlopePct < -trendHystPct
+
+// Strong classification
+candUpStrong = upConfirmed and (absSlope >= strongSlopePct) and (adx >= adxThresh)
+candDnStrong = dnConfirmed and (absSlope >= strongSlopePct) and (adx >= adxThresh)
+
+// Trend state: +2 strong up, +1 weak up, 0 neutral, -1 weak down, -2 strong down
+var int trend = 0
+prevTrend = trend
+
+// Trend update with hysteresis
+if trend <= 0
+    if upConfirmed and (trend == 0 or hystUpOk)
+        trend := candUpStrong ? 2 : 1
+else
+    if dnConfirmed and hystDnOk
+        trend := candDnStrong ? -2 : -1
+
+if trend >= 0
+    if dnConfirmed and (trend == 0 or hystDnOk)
+        trend := candDnStrong ? -2 : -1
+else
+    if upConfirmed and hystUpOk
+        trend := candUpStrong ? 2 : 1
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Signal gating + Anti-cluster + Reverse Fix
+// ─────────────────────────────────────────────────────────────────────────────
+var int lastSigBar = na
+barsSinceSig = na(lastSigBar) ? 100000 : bar_index - lastSigBar
+canSignal = not useBasicFilter or (barsSinceSig >= minBarsBetweenSig)
+
+// Daily signal cap (bool fix)
+var int sigCountToday = 0
+newDay = ta.change(time("D")) != 0
+if newDay
+    sigCountToday := 0
+dayLimitOK = sigCountToday < maxSignalsDay
+
+// Hard cooldown
+cooldownOK = na(lastSigBar) ? true : (bar_index - lastSigBar) >= cooldownBars
+
+// Reverse must be stronger, but uses revT (lower pct) + capValue (prevents missing big reversals)
+reverseOK = (absSlope >= revT * revSlopeMult) and (adx >= revAdxMin)
+
+// Arm state (one primary signal per trend segment)
+var int armed = 0  // 0 neutral, 1 long signaled, -1 short signaled
+
+bool buySignal  = false
+bool sellSignal = false
+
+if canSignal and cooldownOK and dayLimitOK
+    if trend > 0 and armed != 1
+        // switching from short -> long requires stronger reversal
+        bool allowBuy = armed != -1 or reverseOK
+        if allowBuy
+            buySignal := true
+            armed := 1
+
+    else if trend < 0 and armed != -1
+        // Strong-down confirmation can force the first sell (prevents missing major dump)
+        bool forceSell = (trend <= -2) and (adx >= adxThresh)
+        bool allowSell = armed != 1 or reverseOK or forceSell
+        if allowSell
+            sellSignal := true
+            armed := -1
+
+    else if trend == 0
+        armed := 0
+
+if buySignal or sellSignal
+    lastSigBar := bar_index
+    sigCountToday += 1
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Stars scoring (visual)
+/// ─────────────────────────────────────────────────────────────────────────────
+f_stars(isBuy) =>
+    float score = 0.0
+    score += absSlope >= strongSlopePct ? 2.0 : absSlope >= slopeThreshEff ? 1.0 : 0.0
+    if isBuy
+        score += rsi <= strongRsiThresh ? 2.0 : rsi <= rsiMid ? 1.0 : 0.0
+    else
+        score += rsi >= (100.0 - strongRsiThresh) ? 2.0 : rsi >= rsiMid ? 1.0 : 0.0
+    score += adx >= adxThresh ? 1.0 : 0.0
+    score += volSpike ? 0.5 : 0.0
+    int(f_clamp(math.round(score), 0, 5))
+
+buyStars  = f_stars(true)
+sellStars = f_stars(false)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Re-entry (optional, gated to avoid clustering)
+// ─────────────────────────────────────────────────────────────────────────────
+barsSinceSigOk = na(lastSigBar) ? true : (bar_index - lastSigBar) >= minBarsSinceLastSig
+xOver  = ta.crossover(close, hma)
+xUnder = ta.crossunder(close, hma)
+
+reBuy  = useReentry and cooldownOK and dayLimitOK and (trend > 0) and barsSinceSigOk and xOver  and (hmaSlopePct >  slopeThreshEff * reSlopeMult)
+reSell = useReentry and cooldownOK and dayLimitOK and (trend < 0) and barsSinceSigOk and xUnder and (hmaSlopePct < -slopeThreshEff * reSlopeMult)
+
+if reBuy or reSell
+    lastSigBar := bar_index
+    sigCountToday += 1
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Plotting
+// ─────────────────────────────────────────────────────────────────────────────
+hmaCol = trend > 0 ? color.new(color.aqua, 0) : trend < 0 ? color.new(color.fuchsia, 0) : color.new(color.gray, 0)
+plot(hma, "HMA", color=hmaCol, linewidth=2)
+
+// Background
+bgCol =
+     trend == 2  ? color.new(color.green, 85) :
+     trend == 1  ? color.new(color.green, 90) :
+     trend == -1 ? color.new(color.red, 90) :
+     trend == -2 ? color.new(color.red, 85) : na
+bgcolor(showBg ? bgCol : na)
+
+// Labels
+if showSignals and buySignal
+    label.new(bar_index, low, "BUY\n" + f_starText(buyStars),
+        style=label.style_label_up, textcolor=color.white, color=color.new(color.green, 0))
+
+if showSignals and sellSignal
+    label.new(bar_index, high, "SELL\n" + f_starText(sellStars),
+        style=label.style_label_down, textcolor=color.white, color=color.new(color.red, 0))
+
+if showReLabels and reBuy
+    label.new(bar_index, low, "RE-BUY", style=label.style_label_up, textcolor=color.white, color=color.new(color.lime, 0))
+
+if showReLabels and reSell
+    label.new(bar_index, high, "RE-SELL", style=label.style_label_down, textcolor=color.white, color=color.new(color.orange, 0))
+
+// Alerts
+alertcondition(buySignal,  "TT2 BUY",  "TT2 BUY signal")
+alertcondition(sellSignal, "TT2 SELL", "TT2 SELL signal")
+alertcondition(reBuy,      "TT2 RE-BUY",  "TT2 RE-BUY signal")
+alertcondition(reSell,     "TT2 RE-SELL", "TT2 RE-SELL signal")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Dashboard
+// ─────────────────────────────────────────────────────────────────────────────
+dashIsDark = dashTheme == "Dark"
+dashBg = dashIsDark ? color.rgb(15, 23, 42) : color.rgb(248, 250, 252)
+dashHeaderBg = dashIsDark ? color.rgb(30, 41, 59) : color.rgb(226, 232, 240)
+dashRowBgA = dashIsDark ? color.rgb(30, 41, 59) : color.rgb(255, 255, 255)
+dashRowBgB = dashIsDark ? color.rgb(51, 65, 85) : color.rgb(241, 245, 249)
+dashLabelColor = dashIsDark ? color.rgb(226, 232, 240) : color.rgb(15, 23, 42)
+dashValueColor = dashIsDark ? color.rgb(248, 250, 252) : color.rgb(15, 23, 42)
+dashMutedColor = dashIsDark ? color.rgb(148, 163, 184) : color.rgb(100, 116, 139)
+dashBullColor = color.rgb(34, 197, 94)
+dashBearColor = color.rgb(239, 68, 68)
+dashAccentColor = color.rgb(56, 189, 248)
+dashWarnColor = color.rgb(245, 158, 11)
+dashTextSize = dashTextSizeInput == "Tiny" ? size.tiny : dashTextSizeInput == "Small" ? size.small : size.normal
+
+priceDeltaPct = na(close[1]) or close[1] == 0 ? na : ((close - close[1]) / close[1]) * 100.0
+priceText = str.tostring(close, format.mintick) + (na(priceDeltaPct) ? "" : " (" + f_signedPctText(priceDeltaPct) + ")")
+priceColor = na(priceDeltaPct) ? dashValueColor : priceDeltaPct > 0 ? dashBullColor : priceDeltaPct < 0 ? dashBearColor : dashValueColor
+volumeText = volSpike ? "Spike" : "Normal"
+volumeColor = volSpike ? dashWarnColor : dashMutedColor
+signalsColor = sigCountToday > 0 ? dashAccentColor : dashMutedColor
+cooldownText = cooldownOK ? "Yes" : "No"
+cooldownColor = cooldownOK ? dashBullColor : dashWarnColor
+reverseText = reverseOK ? "Yes" : "No"
+reverseColor = reverseOK ? dashBullColor : dashMutedColor
+tradeStatus = trend != 0 and adxOK ? "READY" : "NO TRADE"
+tradeStatusColor = tradeStatus == "READY" ? dashAccentColor : dashMutedColor
+nextTxt = trend > 0 ? "Looking for BUY" : trend < 0 ? "Looking for SELL" : "Waiting"
+nextColor = f_trendColor(trend, dashBullColor, dashBearColor, dashMutedColor)
+
+var table dash = table.new(f_pos(dashPos), 2, 14, bgcolor=color.new(dashBg, 0), frame_color=color.new(dashAccentColor, 45), frame_width=1, border_color=color.new(dashAccentColor, 75), border_width=1)
+
+if barstate.islast
+    if showDash
+        table.clear(dash, 0, 0, 1, 13)
+        table.merge_cells(dash, 0, 0, 1, 0)
+        table.cell(dash, 0, 0, syminfo.ticker + " · TrendTracker", text_color=dashValueColor, text_size=dashTextSize, text_halign=text.align_center, bgcolor=dashHeaderBg)
+
+        int row = 1
+        color rowBg = row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Market Trend", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, f_trendText(trend), text_color=f_trendColor(trend, dashBullColor, dashBearColor, dashMutedColor), text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 2
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Price", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, priceText, text_color=priceColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 3
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "HMA Slope", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, str.tostring(hmaSlopePct, "#.##"), text_color=f_trendColor(hmaSlopePct, dashBullColor, dashBearColor, dashValueColor), text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 4
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Abs Slope", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, str.tostring(absSlope, "#.##"), text_color=dashValueColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 5
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Slope Thresh", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, str.tostring(slopeThreshEff, "#.##"), text_color=dashAccentColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 6
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Rev Thresh", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, str.tostring(revT, "#.##"), text_color=dashWarnColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 7
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "ADX", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, str.tostring(adx, "#.##"), text_color=adxOK ? dashBullColor : dashWarnColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 8
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Volume", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, volumeText, text_color=volumeColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 9
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Signals Today", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, str.tostring(sigCountToday), text_color=signalsColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 10
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Cooldown OK", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, cooldownText, text_color=cooldownColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 11
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Reverse OK", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, reverseText, text_color=reverseColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 12
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Trade Status", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, tradeStatus, text_color=tradeStatusColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+
+        row := 13
+        rowBg := row % 2 == 1 ? dashRowBgA : dashRowBgB
+        table.cell(dash, 0, row, "Next Signal", text_color=dashLabelColor, text_size=dashTextSize, text_halign=text.align_left, bgcolor=rowBg)
+        table.cell(dash, 1, row, nextTxt, text_color=nextColor, text_size=dashTextSize, text_halign=text.align_right, bgcolor=rowBg)
+    else
+        table.clear(dash, 0, 0, 1, 13)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Debug plots (pane)
+// ─────────────────────────────────────────────────────────────────────────────
+plot(showDebug ? hmaSlopePct : na, "DEBUG: hmaSlopeStrength", display=display.pane)
+plot(showDebug ? slopeThreshEff : na, "DEBUG: slopeThreshEff (capped)", display=display.pane)
+plot(showDebug ? revT : na, "DEBUG: revT (capped)", display=display.pane)
+plot(showDebug ? adx : na, "DEBUG: ADX", display=display.pane)

@@ -437,6 +437,7 @@ function NewsLlmTradeConfigPage() {
     resolve: ((job: NewsJobStatus) => void) | null;
     reject: ((error: Error) => void) | null;
   }>({ resolve: null, reject: null });
+  const lastSavedBindingSnapshotRef = useRef('[]');
 
   const activePrompt = useMemo(
     () => config.prompts.find((prompt) => prompt.id === config.activePromptId) ?? null,
