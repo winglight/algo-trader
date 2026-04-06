@@ -1948,9 +1948,139 @@ class StrategyOrderExecutor:
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception("Failed to record risk telemetry for %s", strategy.name)
         if not permitted:
-            self._log_violation(strategy, reason, order, current_position)
+            self._log_violation(
+                strategy,
+                reason,
+                order,
+                current_position,
+                risk_checks,
+            )
             return False, reason
         return True, reason
+
+    @staticmethod
+    def _first_blocking_risk_evaluation(
+        risk_checks: Mapping[str, Any] | None,
+    ) -> Mapping[str, Any] | None:
+        if not isinstance(risk_checks, Mapping):
+            return None
+        for metadata in risk_checks.values():
+            if not isinstance(metadata, Mapping):
+                continue
+            evaluations = metadata.get("evaluations")
+            if not isinstance(evaluations, Sequence):
+                continue
+            for evaluation in evaluations:
+                if not isinstance(evaluation, Mapping):
+                    continue
+                if evaluation.get("passed") is False:
+                    return evaluation
+        return None
+
+    @staticmethod
+    def _build_blocked_risk_alert_payload(
+        *,
+        strategy_id: str,
+        strategy_name: str,
+        symbol: str,
+        side: Any,
+        quantity: float | None,
+        current_position: float | None,
+        message: str,
+        reason: str | None,
+        risk_checks: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        created_at = datetime.now(timezone.utc).isoformat()
+        side_value = str(getattr(side, "value", side or "")) if side is not None else None
+        projected = None
+        try:
+            if isinstance(current_position, (int, float)) and quantity is not None:
+                projected = float(current_position)
+                if (side_value or "").upper() == "BUY":
+                    projected += quantity
+                elif (side_value or "").upper() == "SELL":
+                    projected -= quantity
+        except Exception:
+            projected = None
+
+        evaluation = StrategyOrderExecutor._first_blocking_risk_evaluation(risk_checks)
+        details = evaluation.get("details") if isinstance(evaluation, Mapping) else None
+        details_map = details if isinstance(details, Mapping) else {}
+        metrics_from_details = details_map.get("metrics")
+        actions_from_details = details_map.get("actions")
+        rule_id_raw = None
+        if isinstance(details_map.get("rule_id"), str) and str(details_map.get("rule_id")).strip():
+            rule_id_raw = str(details_map.get("rule_id")).strip()
+        elif isinstance(evaluation, Mapping):
+            code = evaluation.get("code")
+            if isinstance(code, str) and code.strip():
+                rule_id_raw = code.strip()
+        if not rule_id_raw:
+            rule_id_raw = (reason or "order_blocked").strip() or "order_blocked"
+
+        alert_level = "warning"
+        level_raw = details_map.get("level")
+        if isinstance(level_raw, str) and level_raw.strip():
+            alert_level = level_raw.strip().lower()
+        elif reason == "risk_global_halt":
+            alert_level = "critical"
+
+        alert_message = message
+        message_raw = evaluation.get("message") if isinstance(evaluation, Mapping) else None
+        if isinstance(message_raw, str) and message_raw.strip():
+            alert_message = message_raw.strip()
+
+        alert_metrics: dict[str, Any] = {
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name,
+            "current_position": current_position,
+            "requested_quantity": quantity,
+            "projected_position": projected,
+            "reason": reason,
+        }
+        if isinstance(metrics_from_details, Mapping):
+            alert_metrics.update({str(key): value for key, value in metrics_from_details.items()})
+        for key, value in list(alert_metrics.items()):
+            if value is None:
+                del alert_metrics[key]
+
+        alert_actions: list[dict[str, Any]] = []
+        if isinstance(actions_from_details, Sequence):
+            for action in actions_from_details:
+                if isinstance(action, Mapping):
+                    alert_actions.append(
+                        {str(key): value for key, value in action.items() if value is not None}
+                    )
+        if not alert_actions:
+            fallback_action = {
+                "action": "BLOCK_ORDER",
+                "symbol": symbol,
+                "side": side_value,
+                "quantity": quantity,
+                "description": "Block order due to risk evaluation",
+            }
+            alert_actions.append(
+                {key: value for key, value in fallback_action.items() if value is not None}
+            )
+
+        event_name = (
+            "GLOBAL_TRADING_HALTED"
+            if rule_id_raw.startswith("global_halt:") or reason == "risk_global_halt"
+            else None
+        )
+        if event_name is not None:
+            alert_metrics["event"] = event_name
+
+        return {
+            "id": f"{strategy_id}:{symbol}:{rule_id_raw}:{created_at}",
+            "rule_id": rule_id_raw,
+            "symbol": symbol,
+            "message": alert_message,
+            "level": alert_level,
+            "created_at": created_at,
+            "metrics": alert_metrics,
+            "actions": alert_actions,
+        }
 
     def _log_violation(
         self,
@@ -1958,8 +2088,17 @@ class StrategyOrderExecutor:
         reason: str | None,
         order: Mapping[str, Any],
         current_position: float | None = None,
+        risk_checks: Mapping[str, Any] | None = None,
     ) -> None:
         message = reason or "Order blocked by risk manager"
+        blocking_evaluation = self._first_blocking_risk_evaluation(risk_checks)
+        evaluation_message = (
+            blocking_evaluation.get("message")
+            if isinstance(blocking_evaluation, Mapping)
+            else None
+        )
+        if isinstance(evaluation_message, str) and evaluation_message.strip():
+            message = evaluation_message.strip()
         identifier = _strategy_identifier(strategy)
         normalized_strategy_id = (
             normalize_strategy_identifier(identifier) or str(identifier)
@@ -2018,39 +2157,17 @@ class StrategyOrderExecutor:
                     quantity = float(qty_raw) if qty_raw is not None else None
                 except Exception:
                     quantity = None
-                projected = None
-                try:
-                    if isinstance(current_position, (int, float)) and quantity is not None:
-                        projected = float(current_position)
-                        side_text = str(getattr(side, "value", side or ""))
-                        if side_text.upper() == "BUY":
-                            projected += quantity
-                        elif side_text.upper() == "SELL":
-                            projected -= quantity
-                except Exception:
-                    projected = None
-                payload = {
-                    "id": f"{normalized_strategy_id}:{symbol}:position_limit",
-                    "rule_id": "position_limit",
-                    "symbol": symbol,
-                    "message": message,
-                    "level": "warning",
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                    "metrics": {
-                        "current_position": current_position,
-                        "requested_quantity": quantity,
-                        "projected_position": projected,
-                    },
-                    "actions": [
-                        {
-                            "action": "BLOCK_ORDER",
-                            "symbol": symbol,
-                            "side": str(getattr(side, "value", side or "")) if side is not None else None,
-                            "quantity": quantity,
-                            "description": "Block order to maintain position limits",
-                        }
-                    ],
-                }
+                payload = self._build_blocked_risk_alert_payload(
+                    strategy_id=normalized_strategy_id,
+                    strategy_name=strategy.name,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    current_position=current_position,
+                    message=message,
+                    reason=reason,
+                    risk_checks=risk_checks,
+                )
                 loop = None
                 try:
                     loop = asyncio.get_running_loop()
