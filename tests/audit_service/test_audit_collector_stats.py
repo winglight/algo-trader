@@ -8,9 +8,9 @@ from src.audit_service.application import create_app
 
 def test_collector_stats_endpoint_unconfigured() -> None:
     app = create_app()
-    app.state.audit_collector_url = None
 
     with TestClient(app) as client:
+        app.state.audit_collector_url = None
         response = client.get("/audit/collector/stats")
         assert response.status_code == 200
         payload = response.json()

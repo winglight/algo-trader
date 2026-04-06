@@ -77,15 +77,31 @@ def _coerce_bool(value: str | None, default: bool) -> bool:
     return default
 
 
+def _normalize_service_url(
+    value: str | None,
+    *,
+    host: str = "127.0.0.1",
+    port: int,
+) -> str:
+    if value is not None:
+        normalized = value.strip().rstrip("/")
+        if normalized:
+            return normalized
+    host_value = host.strip() or "127.0.0.1"
+    if host_value in {"0.0.0.0", "::"}:
+        host_value = "127.0.0.1"
+    return f"http://{host_value}:{port}"
+
+
 def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditServiceSettings:
     env_map = dict(env or {})
     env_map.update(os.environ)
     defaults = AuditServiceSettings()
-    collector_url = (
+    collector_url = _normalize_service_url(
         env_map.get("AUDIT_COLLECTOR_URL")
-        or env_map.get("SERVICE_WATCHDOG_COLLECTOR_URL")
-        or ""
-    ).strip()
+        or env_map.get("SERVICE_WATCHDOG_COLLECTOR_URL"),
+        port=8110,
+    )
     api_service_url = (
         env_map.get("AUDIT_API_SERVICE_URL")
         or env_map.get("API_SERVICE_URL")
@@ -122,7 +138,7 @@ def load_audit_service_settings(env: Mapping[str, str] | None = None) -> AuditSe
         ai_report_max_events=_coerce_int(
             env_map.get("AUDIT_AI_REPORT_MAX_EVENTS"), defaults.ai_report_max_events
         ),
-        collector_url=collector_url or None,
+        collector_url=collector_url,
         collector_timeout_seconds=_coerce_float(
             env_map.get("AUDIT_COLLECTOR_TIMEOUT_SECONDS"),
             defaults.collector_timeout_seconds,
