@@ -32,6 +32,8 @@ class NewsLlmWorkflowResult:
     signals: list[NewsLlmSignalEntry]
     message: str
     llm_log_id: str | None
+    llm_request: Mapping[str, Any] | None
+    llm_response_payload: Mapping[str, Any] | None
     llm_response: Mapping[str, Any]
     llm_text: str | None
     strategy_dispatch_payloads: list[dict[str, Any]]
@@ -86,6 +88,8 @@ async def generate_news_llm_signals(
         signals=signals,
         message=message,
         llm_log_id=result.log_id,
+        llm_request=result.request_payload if isinstance(result.request_payload, Mapping) else None,
+        llm_response_payload=result.response_payload if isinstance(result.response_payload, Mapping) else None,
         llm_response=response_payload,
         llm_text=result.text,
         strategy_dispatch_payloads=strategy_dispatch_payloads,

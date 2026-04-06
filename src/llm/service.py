@@ -134,6 +134,8 @@ class LlmRunResult:
     duration_ms: float | None
     model: str | None
     log_id: str | None
+    request_payload: Any = None
+    response_payload: Any = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -592,6 +594,8 @@ class LlmService:
                 duration_ms=None,
                 model=config.model or None,
                 log_id=None,
+                request_payload=None,
+                response_payload=None,
             )
 
         template = self._template_store.find_template(module, template_id)
@@ -604,6 +608,8 @@ class LlmService:
                 duration_ms=None,
                 model=config.model or None,
                 log_id=None,
+                request_payload=None,
+                response_payload=None,
             )
 
         attachments, rendered_files = _extract_attachments_from_variables(variables)
@@ -632,6 +638,7 @@ class LlmService:
         response_text: str | None = None
         json_payload: Any = None
         error_message: str | None = None
+        logged_response_payload: Any = None
         try:
             response_text = await _request_chat_completion(
                 config=config,
@@ -643,8 +650,10 @@ class LlmService:
                 if normalized_text in {"", "no response found"}:
                     raise RuntimeError("No response found from upstream AI service")
             json_payload = extract_json_payload(response_text)
+            logged_response_payload = {"text": response_text, "json": json_payload}
         except Exception as exc:  # noqa: BLE001
             error_message = str(exc)
+            logged_response_payload = {"text": response_text, "json": json_payload}
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         log_id = self._log_store.log_request(
@@ -667,6 +676,8 @@ class LlmService:
             duration_ms=duration_ms,
             model=config.model or None,
             log_id=log_id,
+            request_payload=request_payload,
+            response_payload=logged_response_payload,
         )
 
 
@@ -971,25 +982,33 @@ async def _request_chat_completion(
     async with httpx.AsyncClient(timeout=timeout) as client:
         async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
             response.raise_for_status()
-            async for line in response.aiter_lines():
-                text = (line or "").strip()
-                if not text:
-                    continue
-                if text.startswith("data:"):
-                    text = text[5:].strip()
-                    if not text or text == "[DONE]":
+            try:
+                async for line in response.aiter_lines():
+                    text = (line or "").strip()
+                    if not text:
                         continue
-                event = _safe_parse_json(text)
-                if isinstance(event, Mapping):
-                    error_text = event.get("error")
-                    if isinstance(error_text, str) and error_text.strip():
-                        stream_error = error_text.strip()
-                        continue
-                    delta = _extract_delta_text(event)
-                    if delta:
-                        chunks.append(delta)
-                else:
-                    chunks.append(text)
+                    if text.startswith("data:"):
+                        text = text[5:].strip()
+                        if not text or text == "[DONE]":
+                            continue
+                    event = _safe_parse_json(text)
+                    if isinstance(event, Mapping):
+                        error_text = event.get("error")
+                        if isinstance(error_text, str) and error_text.strip():
+                            stream_error = error_text.strip()
+                            continue
+                        delta = _extract_delta_text(event)
+                        if delta:
+                            chunks.append(delta)
+                    else:
+                        chunks.append(text)
+            except httpx.RemoteProtocolError as exc:
+                if not chunks:
+                    raise
+                LOGGER.warning(
+                    "LLM stream ended with remote protocol error after partial body",
+                    extra={"event": "llm.stream.remote_protocol_error", "error": str(exc)},
+                )
     result = "".join(chunks).strip()
     if not result and stream_error:
         raise RuntimeError(stream_error)

@@ -129,8 +129,7 @@ class InMemoryNewsRepository:
             filtered = [
                 item
                 for item in self._news
-                if any(_symbol_matches(requested, candidate) for candidate in item.symbols)
-                and _news_item_text_matches_symbol(item, requested)
+                if _news_item_matches_symbol(item, requested)
             ]
         else:
             filtered = list(self._news)
@@ -342,6 +341,24 @@ def _news_item_text_matches_symbol(item: NewsItem, requested: str) -> bool:
         if pattern.search(haystack):
             return True
     return False
+
+
+def _news_item_matches_symbol(item: NewsItem, requested: str) -> bool:
+    normalized_requested = str(requested or "").strip().upper()
+    if not normalized_requested:
+        return True
+    normalized_symbols = [
+        str(candidate or "").strip().upper()
+        for candidate in item.symbols
+        if str(candidate or "").strip()
+    ]
+    if any(candidate == normalized_requested for candidate in normalized_symbols):
+        return True
+    return any(
+        _symbol_matches(normalized_requested, candidate)
+        and _news_item_text_matches_symbol(item, normalized_requested)
+        for candidate in normalized_symbols
+    )
 
 
 _FUTURES_SYMBOL_ALIASES: dict[str, set[str]] = {
