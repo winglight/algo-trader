@@ -6434,9 +6434,16 @@ class StrategyServiceResources:
             param_keys=("bar_timeframe", "timeframe", "interval", "intervals"),
         )
         streams = _resolve_strategy_streams(strategy)
+        market_streams = frozenset(
+            stream for stream in streams if stream in {"bar", "dom", "ticker"}
+        )
+        if not market_streams:
+            return tuple()
 
         targets: list[StrategySubscriptionDemand] = []
-        non_bar_streams = frozenset(stream for stream in streams if stream != "bar")
+        non_bar_streams = frozenset(
+            stream for stream in market_streams if stream != "bar"
+        )
         if non_bar_streams:
             primary_channels = _resolve_strategy_channels(
                 strategy,
@@ -6456,7 +6463,7 @@ class StrategyServiceResources:
                 targets.append(primary_non_bar)
 
         primary_bar_targets: list[StrategySubscriptionDemand] = []
-        if "bar" in streams:
+        if "bar" in market_streams:
             for timeframe in timeframes:
                 primary_channels = _resolve_strategy_channels(
                     strategy,
@@ -6477,7 +6484,7 @@ class StrategyServiceResources:
             targets.extend(primary_bar_targets)
 
         secondary_symbol = _resolve_symbol(primary=False)
-        if secondary_symbol and "bar" in streams:
+        if secondary_symbol and "bar" in market_streams:
             secondary_timeframes = _resolve_timeframes(
                 attr_keys=("bar_timeframe2", "timeframe2", "interval2", "intervals2"),
                 param_keys=("bar_timeframe2", "timeframe2", "interval2", "intervals2"),
@@ -7201,6 +7208,8 @@ def _normalise_stream_name(value: object) -> str | None:
         return "dom"
     if text in {"ticker", "tick", "ticks"}:
         return "ticker"
+    if text in {"news", "news_signal", "news_trade_signal", "trade_signal"}:
+        return "news_signal"
     return None
 
 
