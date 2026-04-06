@@ -16,6 +16,7 @@ from .config import SourceSettings, load_settings
 from .dependencies import (
     IngestorDependency,
     LlmPromptTemplateStoreDependency,
+    NewsLlmPayloadBuilderDependency,
     LlmServiceDependency,
     NewsBusinessConfigStoreDependency,
     RepositoryDependency,
@@ -24,7 +25,13 @@ from .dependencies import (
 )
 from .inference.router import router as inference_router
 from .news_llm_router import router as news_llm_router
-from .news_llm import NEWS_LLM_MODULE, NEWS_LLM_SENTIMENT_GROUP
+from .news_llm import (
+    NEWS_LLM_MODULE,
+    NEWS_LLM_SENTIMENT_GROUP,
+    NewsLlmDataBlocks,
+    NewsLlmPayloadBuilder,
+    NewsLlmPromptTemplate,
+)
 from .news_config import (
     NewsBusinessConfig,
     NewsBusinessConfigResponse,
@@ -343,6 +350,7 @@ async def score_news_sentiment(
     request: NewsSentimentScoreRequest,
     llm_service: LlmService = LlmServiceDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
     repository=RepositoryDependency,
 ) -> NewsSentimentScoreResponse:
     _ensure_default_sentiment_template(llm_template_store)
@@ -352,6 +360,7 @@ async def score_news_sentiment(
         news_items=news_items,
         llm_service=llm_service,
         llm_template_store=llm_template_store,
+        builder=builder,
         repository=repository,
     )
     total = len(news_items)
@@ -393,6 +402,7 @@ async def start_sentiment_job(
     http_request: Request,
     llm_service: LlmService = LlmServiceDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
     repository=RepositoryDependency,
 ) -> NewsJobStatusResponse:
     symbol = request.symbol.strip().upper() if isinstance(request.symbol, str) and request.symbol.strip() else None
@@ -408,6 +418,7 @@ async def start_sentiment_job(
             repository=repository,
             llm_service=llm_service,
             llm_template_store=llm_template_store,
+            builder=builder,
             symbol=symbol,
             limit=request.limit,
             redis_manager=getattr(http_request.app.state, "redis_manager", None),
@@ -739,6 +750,7 @@ async def test_source(
     source_registry: NewsSourceRegistry = SourceRegistryDependency,
     llm_service: LlmService = LlmServiceDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
+    builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
     repository=RepositoryDependency,
 ) -> NewsSourceTestResponse:
     reporter = getattr(http_request.app.state, "audit_reporter", None)
@@ -761,6 +773,7 @@ async def test_source(
         ingested_records=result.ingested_records,
         llm_service=llm_service,
         llm_template_store=llm_template_store,
+        builder=builder,
         repository=repository,
     )
 
@@ -796,6 +809,7 @@ async def _evaluate_ingested_sentiments(
     ingested_records: Sequence[Mapping[str, object]],
     llm_service: LlmService,
     llm_template_store: LlmPromptTemplateStore,
+    builder: NewsLlmPayloadBuilder,
     repository,
 ) -> None:
     if not ingested_records:
@@ -829,6 +843,7 @@ async def _evaluate_ingested_sentiments(
         news_items=records,
         llm_service=llm_service,
         llm_template_store=llm_template_store,
+        builder=builder,
     )
     if updates:
         repository.add_news_items(updates)
@@ -839,6 +854,7 @@ async def _score_news_items(
     news_items: Sequence[NewsItem],
     llm_service: LlmService,
     llm_template_store: LlmPromptTemplateStore,
+    builder: NewsLlmPayloadBuilder,
     repository,
 ) -> int:
     if not news_items:
@@ -849,6 +865,7 @@ async def _score_news_items(
         news_items=list(news_items),
         llm_service=llm_service,
         llm_template_store=llm_template_store,
+        builder=builder,
     )
     if not updates:
         return 0
@@ -861,6 +878,7 @@ async def _build_sentiment_updates(
     news_items: Sequence[NewsItem],
     llm_service: LlmService,
     llm_template_store: LlmPromptTemplateStore,
+    builder: NewsLlmPayloadBuilder,
 ) -> list[dict[str, Any]]:
     if not news_items:
         return []
@@ -872,25 +890,29 @@ async def _build_sentiment_updates(
         grouped.setdefault(key, []).append(item)
 
     updates: list[dict[str, Any]] = []
+    sentiment_template = llm_template_store.find_template(NEWS_LLM_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID)
+    if sentiment_template is None:
+        return updates
     for symbol, group in grouped.items():
         batch = list(group[:20])
-        payload_items = []
-        for item in batch:
-            payload: dict[str, Any] = {
-                "id": item.id,
-                "title": item.title,
-                "summary": item.summary,
-                "symbols": list(item.symbols),
-                "published_at": item.published_at.isoformat(),
-            }
-            if item.source:
-                payload["source"] = item.source
-            payload_items.append(payload)
         try:
+            payload = await builder.build_payload(
+                template=NewsLlmPromptTemplate(
+                    id=_NEWS_SENTIMENT_TEMPLATE_ID,
+                    group=NEWS_LLM_SENTIMENT_GROUP,
+                    name="News Sentiment Default",
+                    template=sentiment_template.template,
+                    data_blocks=NewsLlmDataBlocks(news=True, market_data=False, position_data=False),
+                ),
+                symbol=symbol,
+                news_items=batch,
+                market_data_override=None,
+                position_data=None,
+            )
             result = await llm_service.run(
                 module=NEWS_LLM_MODULE,
                 template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
-                variables={"symbol": symbol, "items": payload_items},
+                variables=payload.context,
             )
         except Exception:
             continue
@@ -942,27 +964,51 @@ def _extract_batch_sentiment(json_payload: Any, text: str | None) -> list[dict[s
 
 
 def _ensure_default_sentiment_template(llm_template_store: LlmPromptTemplateStore) -> None:
-    if llm_template_store.find_template(NEWS_LLM_MODULE, _NEWS_SENTIMENT_TEMPLATE_ID) is not None:
-        return
     now = datetime.now().astimezone().isoformat()
-    llm_template_store._templates = [
-        *llm_template_store.list_templates(),
-        LlmPromptTemplate(
-            id=_NEWS_SENTIMENT_TEMPLATE_ID,
-            module=NEWS_LLM_MODULE,
-            group=NEWS_LLM_SENTIMENT_GROUP,
-            name="News Sentiment Default",
-            template=(
-                "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
-                "输出结构：{\"items\":[{\"id\":\"\",\"sentiment\":-1到1之间小数,\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
-                "。symbol={{symbol}}。新闻列表={{items}}。"
-            ),
-            description=None,
-            output_schema_hint="news sentiment json",
-            enabled=True,
-            updated_at=now,
-        ),
-    ]
+    default_template = (
+        "你是金融新闻情绪分析器。请只基于附件 news.csv 逐条评分，不要合并新闻。"
+        "news.csv 字段：id,title,published_at,symbol,content。"
+        "请返回 JSON：{\"items\":[{\"id\":\"新闻ID\",\"sentiment\":-1到1之间小数,"
+        "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
+        "。必须为每条新闻返回一条 items 记录，id 必须与 news.csv 中原始 id 完全一致。"
+        "symbol={{symbol}}。"
+    )
+    templates = llm_template_store.list_templates()
+    replaced = False
+    updated_templates: list[LlmPromptTemplate] = []
+    for item in templates:
+        if item.module == NEWS_LLM_MODULE and item.id == _NEWS_SENTIMENT_TEMPLATE_ID:
+            updated_templates.append(
+                LlmPromptTemplate(
+                    id=item.id,
+                    module=item.module,
+                    group=NEWS_LLM_SENTIMENT_GROUP,
+                    name=item.name,
+                    template=default_template,
+                    description=item.description,
+                    output_schema_hint=item.output_schema_hint,
+                    enabled=item.enabled,
+                    updated_at=now,
+                )
+            )
+            replaced = True
+        else:
+            updated_templates.append(item)
+    if not replaced:
+        updated_templates.append(
+            LlmPromptTemplate(
+                id=_NEWS_SENTIMENT_TEMPLATE_ID,
+                module=NEWS_LLM_MODULE,
+                group=NEWS_LLM_SENTIMENT_GROUP,
+                name="News Sentiment Default",
+                template=default_template,
+                description=None,
+                output_schema_hint="news sentiment json",
+                enabled=True,
+                updated_at=now,
+            )
+        )
+    llm_template_store._templates = updated_templates
     llm_template_store._persist_file()
 
 
@@ -1399,6 +1445,7 @@ async def _run_sentiment_job(
     repository,
     llm_service: LlmService,
     llm_template_store: LlmPromptTemplateStore,
+    builder: NewsLlmPayloadBuilder,
     symbol: str | None,
     limit: int,
     redis_manager: Any | None,
@@ -1414,6 +1461,7 @@ async def _run_sentiment_job(
         news_items=news_items,
         llm_service=llm_service,
         llm_template_store=llm_template_store,
+        builder=builder,
     )
     if updates:
         repository.add_news_items(updates)

@@ -156,7 +156,11 @@ const formatTrigger = (value: string): string => {
 };
 
 const extractStrategyDispatchPayloads = (run: NewsLlmRunEntry): Record<string, unknown>[] => {
-  const raw = (run.requestPayload as { strategy_dispatch_payloads?: unknown } | undefined)?.strategy_dispatch_payloads;
+  const requestPayload = run.requestPayload as { strategy_dispatch_payloads?: unknown } | undefined;
+  if (!requestPayload || !Object.prototype.hasOwnProperty.call(requestPayload, 'strategy_dispatch_payloads')) {
+    return [];
+  }
+  const raw = requestPayload.strategy_dispatch_payloads;
   if (!Array.isArray(raw)) {
     return [];
   }
@@ -165,7 +169,8 @@ const extractStrategyDispatchPayloads = (run: NewsLlmRunEntry): Record<string, u
 
 const buildStrategyRequestPayloads = (run: NewsLlmRunEntry): Record<string, unknown>[] => {
   const dispatched = extractStrategyDispatchPayloads(run);
-  if (dispatched.length > 0) {
+  const requestPayload = run.requestPayload as { strategy_dispatch_payloads?: unknown } | undefined;
+  if (requestPayload && Object.prototype.hasOwnProperty.call(requestPayload, 'strategy_dispatch_payloads')) {
     return dispatched;
   }
   return run.signals.map((signal) => ({
@@ -207,16 +212,6 @@ const extractAttachmentNames = (request: unknown): string[] => {
       entry && typeof entry === 'object' ? String((entry as { name?: unknown }).name ?? '').trim() : ''
     )
     .filter((entry) => entry.length > 0);
-};
-
-const extractPromptText = (request: unknown, fallback: string | null | undefined): string => {
-  if (request && typeof request === 'object') {
-    const prompt = (request as { prompt?: unknown }).prompt;
-    if (typeof prompt === 'string' && prompt.trim()) {
-      return prompt;
-    }
-  }
-  return fallback ?? '—';
 };
 
 const toObjectArray = (value: unknown): Record<string, unknown>[] => {
@@ -266,6 +261,61 @@ const renderPayloadPanel = (title: string, payloads: Record<string, unknown>[], 
     </div>
   </section>
 );
+
+const inferLogTitle = (entry: NewsLlmLogEntry): string => {
+  const promptId = String(entry.promptId ?? '').trim().toLowerCase();
+  if (promptId.includes('sentiment')) {
+    return 'AI 情绪评分';
+  }
+  if (promptId.includes('trade')) {
+    return 'AI 交易分析';
+  }
+  return entry.promptId ?? 'LLM 请求';
+};
+
+const buildLogRequestPayloads = (entry: NewsLlmLogEntry): Record<string, unknown>[] => {
+  const parsedRequest = safeJsonParse(entry.request);
+  if (!parsedRequest || typeof parsedRequest !== 'object') {
+    return entry.request ? [{ prompt: entry.request }] : [];
+  }
+  const record = parsedRequest as Record<string, unknown>;
+  const cards: Record<string, unknown>[] = [];
+  const variables = record.variables;
+  if (variables && typeof variables === 'object') {
+    cards.push(variables as Record<string, unknown>);
+  }
+  const prompt = typeof record.prompt === 'string' ? record.prompt.trim() : '';
+  const attachmentNames = extractAttachmentNames(parsedRequest);
+  if (prompt || attachmentNames.length > 0) {
+    cards.push({
+      prompt: prompt || null,
+      attachments: attachmentNames.length > 0 ? attachmentNames.join(', ') : null
+    });
+  }
+  return cards.filter((item) => Object.values(item).some((value) => value != null && value !== ''));
+};
+
+const buildLogResponsePayloads = (entry: NewsLlmLogEntry): Record<string, unknown>[] => {
+  const parsedResponse = safeJsonParse(entry.response);
+  if (parsedResponse && typeof parsedResponse === 'object') {
+    const responseRecord = parsedResponse as Record<string, unknown>;
+    const cards: Record<string, unknown>[] = [];
+    if (responseRecord.json && typeof responseRecord.json === 'object') {
+      cards.push(responseRecord.json as Record<string, unknown>);
+    }
+    const text = typeof responseRecord.text === 'string' ? responseRecord.text.trim() : '';
+    if (text && cards.length === 0) {
+      cards.push({ text });
+    }
+    if (cards.length > 0) {
+      return cards;
+    }
+  }
+  if (!entry.response) {
+    return [];
+  }
+  return [{ response: stringifyPayload(parsedResponse ?? entry.response) }];
+};
 
 function NewsLlmTradeLogsPage() {
   const [page, setPage] = useState(1);
@@ -523,27 +573,19 @@ function NewsLlmTradeLogsPage() {
               <div className={styles.emptyCell}>暂无日志记录，调整筛选条件后重试。</div>
             ) : null}
             {logs.map((entry) => {
-              const parsedRequest = safeJsonParse(entry.request);
-              const parsedResponse = safeJsonParse(entry.response);
-              const attachmentNames = extractAttachmentNames(parsedRequest);
-              const renderedPrompt = extractPromptText(parsedRequest, entry.request);
-              const requestCards = [
-                {
-                  prompt: renderedPrompt,
-                  attachments: attachmentNames.length > 0 ? attachmentNames.join(', ') : '未携带附件'
-                }
-              ];
-              const responseCards = toObjectArray(parsedResponse ?? entry.response).length > 0
-                ? toObjectArray(parsedResponse ?? entry.response)
-                : [{ response: stringifyPayload(parsedResponse ?? entry.response) }];
+              const requestCards = buildLogRequestPayloads(entry);
+              const responseCards = buildLogResponsePayloads(entry);
+              const showRequest = requestCards.length > 0;
+              const showResponse = responseCards.length > 0 || Boolean(entry.error);
               return (
                 <article key={entry.id} className={styles.logCard}>
                   <div className={styles.logCardHeader}>
                     <div className={styles.logCardTitleBlock}>
-                      <div className={styles.logCardTitle}>{entry.promptId ?? '未命名模板'}</div>
+                      <div className={styles.logCardTitle}>{inferLogTitle(entry)}</div>
                       <div className={styles.logCardMeta}>
                         <span>{formatTimestamp(entry.createdAt)}</span>
                         <span>耗时 {formatDuration(entry.durationMs)}</span>
+                        {entry.promptId ? <span>模板 {entry.promptId}</span> : null}
                         {entry.symbol ? <span>Symbol {entry.symbol}</span> : null}
                         {entry.requestId ? <span>RequestId {entry.requestId}</span> : null}
                       </div>
@@ -553,10 +595,16 @@ function NewsLlmTradeLogsPage() {
                     </span>
                   </div>
 
-                  <div className={`${styles.payloadStack} ${styles.payloadStackTwoColumn}`}>
-                    {renderPayloadPanel('Request', requestCards, '暂无请求内容。', `${entry.id}-request`)}
-                    {renderPayloadPanel('Response', responseCards, '暂无响应内容。', `${entry.id}-response`)}
-                  </div>
+                  {showRequest || showResponse ? (
+                    <div className={`${styles.payloadStack} ${showRequest && showResponse ? styles.payloadStackTwoColumn : ''}`.trim()}>
+                      {showRequest
+                        ? renderPayloadPanel('Request', requestCards, '暂无请求内容。', `${entry.id}-request`)
+                        : null}
+                      {showResponse
+                        ? renderPayloadPanel('Response', responseCards, '暂无响应内容。', `${entry.id}-response`)
+                        : null}
+                    </div>
+                  ) : null}
                   {entry.error ? (
                     <div className={styles.sectionHint}>错误：{entry.error}</div>
                   ) : null}
