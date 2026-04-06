@@ -256,10 +256,15 @@ class PositionSnapshot:
     unrealized_pnl: float | None = None
     loss_started_at: datetime | None = None
     loss_duration: float = 0.0
+    updated_at: datetime | None = None
 
     @classmethod
     def from_ib(
-        cls, item: PositionItem, *, context: PriceNormalizationContext | None = None
+        cls,
+        item: PositionItem,
+        *,
+        context: PriceNormalizationContext | None = None,
+        updated_at: datetime | None = None,
     ) -> "PositionSnapshot":
         ctx = context or PriceNormalizationContext(scale=1.0, source="default")
         raw_cost = float(getattr(item, "avg_cost", 0.0) or 0.0)
@@ -293,6 +298,7 @@ class PositionSnapshot:
             local_symbol=item.local_symbol,
             primary_exchange=item.primary_exchange,
             trading_class=item.trading_class,
+            updated_at=updated_at,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -322,6 +328,7 @@ class PositionSnapshot:
             if self.loss_started_at
             else None,
             "loss_duration": self.loss_duration,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
 
 
@@ -1013,6 +1020,7 @@ class AccountDataService:
         if pnl_metrics:
             account_snapshot.metrics.update(pnl_metrics)
         position_list = []
+        positions_snapshot_updated_at = _now() if positions is not None else None
         if positions is not None:
             for item in positions:
                 symbol_for_rule = item.symbol
@@ -1025,7 +1033,13 @@ class AccountDataService:
                     if root:
                         symbol_for_rule = root
                 context = self._price_normalizer.resolve(symbol_for_rule, item.sec_type)
-                position_list.append(PositionSnapshot.from_ib(item, context=context))
+                position_list.append(
+                    PositionSnapshot.from_ib(
+                        item,
+                        context=context,
+                        updated_at=positions_snapshot_updated_at,
+                    )
+                )
         else:
             position_list = [
                 PositionSnapshot(
@@ -1047,6 +1061,7 @@ class AccountDataService:
                     unrealized_pnl=snapshot.unrealized_pnl,
                     loss_started_at=snapshot.loss_started_at,
                     loss_duration=snapshot.loss_duration,
+                    updated_at=snapshot.updated_at or (cached_account.updated_at if cached_account else None),
                 )
                 for snapshot in cached_positions
             ]
@@ -1311,9 +1326,18 @@ class AccountDataService:
         payload = account.to_dict()
         if not await self._publish_with_timeout(self._account_channel, payload):
             return
+        positions_updated_at = min(
+            (
+                position.updated_at
+                for position in positions
+                if position.updated_at is not None
+            ),
+            default=account.updated_at,
+        )
         positions_payload = {
             "account": account.account,
-            "updated_at": account.updated_at.isoformat(),
+            "updated_at": positions_updated_at.isoformat(),
+            "account_updated_at": account.updated_at.isoformat(),
             "positions": [position.to_dict() for position in positions],
             "count": len(positions),
         }

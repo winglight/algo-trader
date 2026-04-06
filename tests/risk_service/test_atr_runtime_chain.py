@@ -114,6 +114,47 @@ async def test_bar_1d_payload_updates_daily_atr() -> None:
 
 
 @pytest.mark.asyncio
+async def test_monitor_skips_stale_position_snapshot_evaluation() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
+    await store.update_positions(
+        {
+            "updated_at": updated_at.isoformat(),
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 24400.0,
+                }
+            ],
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(position_snapshot_stale_seconds=15.0),
+        state_store=store,
+    )
+    monitor = RiskDataMonitor(
+        RiskServiceSettings(position_snapshot_stale_seconds=15.0),
+        service,
+        pubsub=None,  # type: ignore[arg-type]
+        state_store=store,
+    )
+    evaluated: list[str] = []
+
+    async def _capture_evaluate(context) -> tuple[object, ...]:
+        evaluated.append(context.symbol)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    position = await store.get_position("MNQ")
+
+    assert position is not None
+    await monitor._evaluate_position(position, None)
+
+    assert evaluated == []
+
+
+@pytest.mark.asyncio
 async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
     class _FakeMarketDataHelper:
         def __init__(self, bars: list[dict[str, object]]) -> None:

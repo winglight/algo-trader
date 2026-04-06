@@ -169,6 +169,7 @@ class RiskStateStore:
                 avg_cost_raw = _coerce_float(item.get("avg_cost")) or 0.0
                 if quantity is None or abs(quantity) < self._position_epsilon:
                     continue
+                position_timestamp = _parse_datetime(item.get("updated_at")) or timestamp
                 symbol_text = str(symbol)
                 sec_type = _coerce_str(item.get("sec_type"))
                 normalization = self._resolve_normalization_context(symbol_text, sec_type, item)
@@ -195,7 +196,7 @@ class RiskStateStore:
                         or item.get("con_id")
                         or item.get("conId")
                     ),
-                    updated_at=timestamp,
+                    updated_at=position_timestamp,
                     price_scale=normalization.context.scale,
                     price_scale_source=normalization.context.source,
                     adx=_coerce_float(item.get("adx")),

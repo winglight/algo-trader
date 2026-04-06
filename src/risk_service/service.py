@@ -2685,12 +2685,56 @@ class RiskService:
         current_abs = abs(current_position)
         target_abs = self._resolve_reduce_target_abs(pending, current_position=current_position)
         epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
+        now = datetime.now(timezone.utc)
+        if self.is_position_snapshot_stale(position, now=now):
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            age_seconds = self._position_snapshot_age_seconds(position, now=now)
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "position_snapshot_stale",
+                    "action": pending.action.action.value,
+                    "current_position": current_position,
+                    "target_abs": target_abs,
+                    "position_updated_at": (
+                        position.updated_at.isoformat() if position.updated_at else None
+                    ),
+                    "position_snapshot_age_seconds": age_seconds,
+                    "position_snapshot_stale_seconds": (
+                        self.settings.position_snapshot_stale_seconds
+                    ),
+                },
+            )
+            LOGGER.warning(
+                "Skipping risk reduce for %s; position snapshot is stale",
+                symbol,
+                extra={
+                    "event": "risk.reduce.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "position_snapshot_stale",
+                    "current_position": current_position,
+                    "target_abs": target_abs,
+                    "position_updated_at": (
+                        position.updated_at.isoformat() if position.updated_at else None
+                    ),
+                    "position_snapshot_age_seconds": age_seconds,
+                    "position_snapshot_stale_seconds": (
+                        self.settings.position_snapshot_stale_seconds
+                    ),
+                },
+            )
+            return False, "position_snapshot_stale"
         close_guard = self._close_order_guards.get(
             self._close_order_guard_key(symbol, position.account)
         )
         if close_guard is None and position.account:
             close_guard = self._close_order_guards.get(self._close_order_guard_key(symbol, None))
-        now = datetime.now(timezone.utc)
         if close_guard is not None:
             close_guard_age_seconds = (now - close_guard.submitted_at).total_seconds()
             if close_guard_age_seconds <= self._exit_order_guard_stale_seconds:
@@ -2891,6 +2935,49 @@ class RiskService:
             )
             return False, "position_flat_or_unavailable", position.account
 
+        now = datetime.now(timezone.utc)
+        if self.is_position_snapshot_stale(position, now=now):
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            age_seconds = self._position_snapshot_age_seconds(position, now=now)
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "position_snapshot_stale",
+                    "current_position": current_position,
+                    "position_updated_at": (
+                        position.updated_at.isoformat() if position.updated_at else None
+                    ),
+                    "position_snapshot_age_seconds": age_seconds,
+                    "position_snapshot_stale_seconds": (
+                        self.settings.position_snapshot_stale_seconds
+                    ),
+                },
+            )
+            LOGGER.warning(
+                "Skipping risk close for %s; position snapshot is stale",
+                symbol,
+                extra={
+                    "event": "risk.close.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "position_snapshot_stale",
+                    "current_position": current_position,
+                    "position_updated_at": (
+                        position.updated_at.isoformat() if position.updated_at else None
+                    ),
+                    "position_snapshot_age_seconds": age_seconds,
+                    "position_snapshot_stale_seconds": (
+                        self.settings.position_snapshot_stale_seconds
+                    ),
+                },
+            )
+            return False, "position_snapshot_stale", position.account
+
         expected_side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
         close_quantity = abs(current_position)
         resolved_account = position.account or pending.submission.account
@@ -2936,7 +3023,6 @@ class RiskService:
             )
             return False, "active_exit_order_exists", resolved_account
         reduce_guard = self._resolve_reduce_guard(symbol=symbol, account=resolved_account)
-        now = datetime.now(timezone.utc)
         if reduce_guard is not None:
             reduce_guard_age_seconds = (now - reduce_guard.submitted_at).total_seconds()
             if reduce_guard_age_seconds <= self._exit_order_guard_stale_seconds:
@@ -3871,6 +3957,31 @@ class RiskService:
             return True
         epsilon = max(self.engine.settings.position_epsilon, self._exit_position_epsilon)
         return abs(position.quantity) <= epsilon
+
+    def _position_snapshot_age_seconds(
+        self,
+        position: PositionState,
+        *,
+        now: datetime | None = None,
+    ) -> float | None:
+        if position.updated_at is None:
+            return None
+        current = now or datetime.now(timezone.utc)
+        return max((current - position.updated_at).total_seconds(), 0.0)
+
+    def is_position_snapshot_stale(
+        self,
+        position: PositionState,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        stale_after = self.settings.position_snapshot_stale_seconds
+        if stale_after is None or stale_after <= 0:
+            return False
+        age_seconds = self._position_snapshot_age_seconds(position, now=now)
+        if age_seconds is None:
+            return False
+        return age_seconds >= stale_after
 
     def _prune_alert_cache(self, cutoff: datetime) -> None:
         if not self._alert_dedup_cache:

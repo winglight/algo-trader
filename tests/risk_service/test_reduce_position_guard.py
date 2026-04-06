@@ -188,6 +188,41 @@ async def test_reduce_position_skips_duplicate_when_position_is_unchanged() -> N
 
 
 @pytest.mark.asyncio
+async def test_reduce_position_blocks_when_position_snapshot_is_stale() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
+    await state_store.update_positions(
+        {
+            "updated_at": updated_at.isoformat(),
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 5,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ],
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(position_snapshot_stale_seconds=15.0),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_reduce_pending_order(side=OrderSide.SELL, quantity=4.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+    summary = await service.exit_engine_summary(symbol="M2K", limit=1)
+    assert summary["logs"][0]["details"]["reason"] == "position_snapshot_stale"
+
+
+@pytest.mark.asyncio
 async def test_close_position_recomputes_side_from_live_position() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(
@@ -306,6 +341,41 @@ async def test_close_position_skips_duplicate_when_position_is_unchanged() -> No
     await service._process_order_queue(orders)
 
     assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_close_position_blocks_when_position_snapshot_is_stale() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
+    await state_store.update_positions(
+        {
+            "updated_at": updated_at.isoformat(),
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 2,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ],
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(position_snapshot_stale_seconds=15.0),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=2.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
+    summary = await service.exit_engine_summary(symbol="M2K", limit=1)
+    assert summary["logs"][0]["details"]["reason"] == "position_snapshot_stale"
 
 
 @pytest.mark.asyncio
