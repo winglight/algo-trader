@@ -214,6 +214,22 @@ class RiskDataMonitor:
     async def _evaluate_position(
         self, position: PositionState, price: PriceState | None
     ) -> None:
+        if self._service.is_position_snapshot_stale(position):
+            LOGGER.warning(
+                "Skipping risk evaluation for %s; position snapshot is stale",
+                position.symbol,
+                extra={
+                    "event": "risk.position.stale",
+                    "symbol": position.symbol,
+                    "position_updated_at": (
+                        position.updated_at.isoformat() if position.updated_at else None
+                    ),
+                    "position_snapshot_stale_seconds": (
+                        self._settings.position_snapshot_stale_seconds
+                    ),
+                },
+            )
+            return
         market_price = self._resolve_market_price(price)
         unrealized = compute_unrealized_pnl(
             position.quantity,

@@ -94,6 +94,7 @@ class RiskServiceSettings:
     alert_dedup_seconds: float = 180.0
     price_ticker_stale_seconds: float | None = 3.0
     price_account_stale_seconds: float | None = 15.0
+    position_snapshot_stale_seconds: float | None = 15.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -185,6 +186,7 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_MARKET_DATA_RETRY_INTERVAL": defaults.market_data_retry_interval_seconds,
         "RISK_PRICE_TICKER_STALE_SECONDS": defaults.price_ticker_stale_seconds,
         "RISK_PRICE_ACCOUNT_STALE_SECONDS": defaults.price_account_stale_seconds,
+        "RISK_POSITION_SNAPSHOT_STALE_SECONDS": defaults.position_snapshot_stale_seconds,
         "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
         "RISK_EXIT_POSITION_EPSILON": defaults.exit_position_epsilon,
         "RISK_EXIT_ORDER_GUARD_SECONDS": defaults.exit_order_guard_seconds,
@@ -552,6 +554,15 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     )
     if price_account_stale_seconds is not None and price_account_stale_seconds <= 0:
         price_account_stale_seconds = None
+    position_snapshot_stale_seconds = _coerce_optional_float(
+        env_map.get("RISK_POSITION_SNAPSHOT_STALE_SECONDS"),
+        default=defaults.position_snapshot_stale_seconds,
+    )
+    if (
+        position_snapshot_stale_seconds is not None
+        and position_snapshot_stale_seconds <= 0
+    ):
+        position_snapshot_stale_seconds = None
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -603,6 +614,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         alert_dedup_seconds=alert_dedup_seconds,
         price_ticker_stale_seconds=price_ticker_stale_seconds,
         price_account_stale_seconds=price_account_stale_seconds,
+        position_snapshot_stale_seconds=position_snapshot_stale_seconds,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),

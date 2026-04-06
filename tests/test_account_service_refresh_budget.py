@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 
 from src.account.config import AccountServiceSettings
 from src.account.service import AccountDataService, AccountSnapshot, PositionSnapshot
@@ -151,6 +151,15 @@ class _RetryingMarketDataHelper:
         self.release_calls += 1
 
 
+class _CapturingPubSub:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, payload: dict[str, object]) -> int:
+        self.messages.append((channel, payload))
+        return 1
+
+
 def test_refresh_does_not_let_slow_pnl_block_account_updates() -> None:
     async def _run() -> None:
         settings = AccountServiceSettings(
@@ -290,6 +299,7 @@ def test_refresh_keeps_summary_fresh_when_positions_timeout() -> None:
             allow_degraded_mode=False,
         )
         service = AccountDataService(settings, ib_client_factory=None)
+        cached_positions_updated_at = datetime.now(timezone.utc) - timedelta(minutes=7)
         cached_position = PositionSnapshot(
             account="DU123456",
             contract_id=1,
@@ -301,6 +311,7 @@ def test_refresh_keeps_summary_fresh_when_positions_timeout() -> None:
             avg_cost=5001.0,
             price_scale=1.0,
             price_scale_source="test",
+            updated_at=cached_positions_updated_at,
         )
         await service._cache.update(
             AccountSnapshot.from_summary([]),
@@ -313,6 +324,48 @@ def test_refresh_keeps_summary_fresh_when_positions_timeout() -> None:
         assert account.metrics["NetLiquidation"] == 100000.0
         assert len(positions) == 1
         assert positions[0].position == 2.0
+        assert positions[0].updated_at == cached_positions_updated_at
+        assert account.updated_at > cached_positions_updated_at
+
+    asyncio.run(_run())
+
+
+def test_publish_positions_uses_position_snapshot_timestamp() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        pubsub = _CapturingPubSub()
+        service._pubsub = pubsub  # type: ignore[assignment]
+
+        account_updated_at = datetime.now(timezone.utc)
+        positions_updated_at = account_updated_at - timedelta(minutes=5)
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"NetLiquidation": 100000.0},
+            updated_at=account_updated_at,
+        )
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MES",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=2.0,
+            avg_cost=5001.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            updated_at=positions_updated_at,
+        )
+
+        await service._publish(account, (position,))
+
+        assert len(pubsub.messages) == 2
+        _, positions_payload = pubsub.messages[-1]
+        assert positions_payload["updated_at"] == positions_updated_at.isoformat()
+        assert positions_payload["account_updated_at"] == account_updated_at.isoformat()
+        assert positions_payload["positions"][0]["updated_at"] == positions_updated_at.isoformat()
 
     asyncio.run(_run())
 
