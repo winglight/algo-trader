@@ -500,10 +500,12 @@ def _create_container() -> _Container:
                 group=NEWS_LLM_SENTIMENT_GROUP,
                 name="News Sentiment Default",
                 template=(
-                    "你是金融新闻情绪分析器。请按 symbol 批量打分并仅返回 JSON。"
-                    "输出结构：{\"items\":[{\"sentiment\":-1到1之间小数,"
+                    "你是金融新闻情绪分析器。请只基于附件 news.csv 逐条评分，不要合并新闻。"
+                    "news.csv 字段：id,title,published_at,symbol,content。"
+                    "请返回 JSON：{\"items\":[{\"id\":\"新闻ID\",\"sentiment\":-1到1之间小数,"
                     "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
-                    "。symbol={{symbol}}。新闻列表={{items}}。"
+                    "。必须为每条新闻返回一条 items 记录，id 必须与 news.csv 中原始 id 完全一致。"
+                    "symbol={{symbol}}。"
                 ),
                 description=None,
                 output_schema_hint="news sentiment json",

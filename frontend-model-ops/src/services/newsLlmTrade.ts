@@ -535,6 +535,11 @@ export const createNewsTradeStrategy = async (
     instrument: symbol,
     enabled: true,
     auto_start: payload.autoStart ?? true,
+    schedule: {
+      skip_weekends: true,
+      windows: [{ start: '07:00:00', end: '16:00:00' }],
+      timezone: 'America/New_York'
+    },
     parameters: {
       symbol,
       symbol_whitelist: [symbol],
@@ -542,8 +547,14 @@ export const createNewsTradeStrategy = async (
       allowed_actions: ['BUY', 'SELL', 'CLOSE']
     }
   });
+  const resolvedId = String(response.id ?? strategyId);
+  await strategyClient.post<Record<string, unknown>>(`${encodeURIComponent(resolvedId)}/schedule`, {
+    skip_weekends: true,
+    windows: [{ start: '07:00:00', end: '16:00:00' }],
+    timezone: 'America/New_York'
+  });
   return {
-    id: String(response.id ?? strategyId),
+    id: resolvedId,
     name: String(response.name ?? response.title ?? strategyName),
     description: typeof response.description === 'string' ? response.description : null,
     strategyType:

@@ -833,7 +833,7 @@ def _build_preview_attachments(context: dict[str, object]) -> dict[str, str]:
         if news_rows:
             attachments["news.csv"] = _to_csv(
                 news_rows,
-                ["title", "published_at", "symbol", "content"],
+                ["id", "title", "published_at", "symbol", "content"],
             )
     market_data = context.get("market_data")
     if isinstance(market_data, dict):
@@ -1137,9 +1137,12 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
                 group=NEWS_LLM_SENTIMENT_GROUP,
                 name="News Sentiment Default",
                 template=(
-                    "你是金融新闻情绪分析器。请仅返回 JSON，格式："
-                    "{\"sentiment\":-1到1之间的小数,\"reason\":\"简短依据\"}。"
-                    "标题：{{title}}。摘要：{{summary}}。来源：{{source}}。标的：{{symbols}}。"
+                    "你是金融新闻情绪分析器。请只基于附件 news.csv 逐条评分，不要合并新闻。"
+                    "news.csv 字段：id,title,published_at,symbol,content。"
+                    "请返回 JSON：{\"items\":[{\"id\":\"新闻ID\",\"sentiment\":-1到1之间小数,"
+                    "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
+                    "。必须为每条新闻返回一条 items 记录，id 必须与 news.csv 中原始 id 完全一致。"
+                    "symbol={{symbol}}。"
                 ),
                 description=None,
                 output_schema_hint="news sentiment json",
@@ -1150,7 +1153,15 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
         changed = True
     else:
         existing = by_key[(NEWS_LLM_MODULE, DEFAULT_NEWS_SENTIMENT_PROMPT_ID)]
-        if existing.group != NEWS_LLM_SENTIMENT_GROUP:
+        default_sentiment_template = (
+            "你是金融新闻情绪分析器。请只基于附件 news.csv 逐条评分，不要合并新闻。"
+            "news.csv 字段：id,title,published_at,symbol,content。"
+            "请返回 JSON：{\"items\":[{\"id\":\"新闻ID\",\"sentiment\":-1到1之间小数,"
+            "\"tag\":\"推荐买入|推荐卖出|看涨|看跌|中性\",\"reason\":\"简短依据\"}]}"
+            "。必须为每条新闻返回一条 items 记录，id 必须与 news.csv 中原始 id 完全一致。"
+            "symbol={{symbol}}。"
+        )
+        if existing.group != NEWS_LLM_SENTIMENT_GROUP or existing.template != default_sentiment_template:
             templates = [
                 (
                     LlmPromptTemplate(
@@ -1158,7 +1169,7 @@ def _ensure_default_templates(llm_template_store: LlmPromptTemplateStore) -> Non
                         module=existing.module,
                         group=NEWS_LLM_SENTIMENT_GROUP,
                         name=existing.name,
-                        template=existing.template,
+                        template=default_sentiment_template,
                         description=existing.description,
                         output_schema_hint=existing.output_schema_hint,
                         enabled=existing.enabled,

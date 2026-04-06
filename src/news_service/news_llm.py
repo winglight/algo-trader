@@ -285,6 +285,7 @@ class NewsLlmPayloadBuilder:
             symbol_value = item.symbols[0] if item.symbols else ""
             items.append(
                 {
+                    "id": item.id,
                     "title": item.title,
                     "content": item.content or item.summary,
                     "symbol": symbol_value,
@@ -294,6 +295,7 @@ class NewsLlmPayloadBuilder:
         if not items and sample:
             items.append(
                 {
+                    "id": "sample",
                     "title": "Sample",
                     "content": sample,
                     "symbol": "",
@@ -357,7 +359,7 @@ class NewsLlmPayloadBuilder:
                     "format": "csv",
                     "content": _to_csv(
                         news_block,
-                        ["title", "published_at", "symbol", "content"],
+                        ["id", "title", "published_at", "symbol", "content"],
                     ),
                 }
             )

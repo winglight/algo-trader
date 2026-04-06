@@ -470,6 +470,8 @@ async def _publish_trade_signals(
         return payloads
     publisher = PubSubChannel(redis_manager) if redis_manager is not None and channel else None
     for signal in signals:
+        if str(signal.action).strip().lower() == "hold":
+            continue
         payload = {
             "type": "news_trade_signal",
             "signal_id": signal.signal_id,

@@ -22,7 +22,6 @@ from ..news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
 from ..news_config import NewsBusinessConfig
 from ..news_config import (
     is_weekend_utc,
-    is_within_utc_schedule_window,
     next_non_weekend_cron_time,
 )
 from src.llm import LlmPromptTemplate
@@ -112,13 +111,6 @@ class NewsLlmScheduler:
             if is_weekend_utc(datetime.now(UTC)):
                 await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
                 continue
-            if not is_within_utc_schedule_window(
-                datetime.now(UTC),
-                start_time_utc=config.schedule_start_time_utc,
-                end_time_utc=config.schedule_end_time_utc,
-            ):
-                await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
-                continue
 
             wait_seconds = _seconds_until_next_run(symbol_config.cron)
             if wait_seconds > 0:
@@ -128,12 +120,6 @@ class NewsLlmScheduler:
                 config = config_store.get_config()
                 symbol_config = _find_symbol_config(config, symbol)
                 if symbol_config is None or not symbol_config.enabled:
-                    continue
-                if not is_within_utc_schedule_window(
-                    datetime.now(UTC),
-                    start_time_utc=config.schedule_start_time_utc,
-                    end_time_utc=config.schedule_end_time_utc,
-                ):
                     continue
 
             if not llm_config_store.get_config().url:
