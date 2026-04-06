@@ -225,6 +225,22 @@ class OrderRepository(BaseRepository):
             total = row[0]
         return int(total or 0)
 
+    async def list_for_pnl_calendar(self, query: OrderQuery) -> List[OrderRecord]:
+        where_sql, params = await self._build_filters(query)
+        available = await self._get_available_columns()
+        conditions: List[str] = []
+        if where_sql:
+            conditions.append(where_sql)
+        metric_columns = [column for column in ("realized_pnl", "pnl") if column in available]
+        if metric_columns:
+            conditions.append("(" + " OR ".join(f"{column} IS NOT NULL" for column in metric_columns) + ")")
+        sql = "SELECT * FROM orders"
+        if conditions:
+            sql += " WHERE " + " AND ".join(f"({condition})" for condition in conditions)
+        sql += f" {self._DEFAULT_SORT}"
+        rows = await self.fetch_all(sql, params)
+        return [OrderRecord.from_row(row) for row in rows]
+
     @staticmethod
     def _is_duplicate_fill_error(exc: IntegrityError) -> bool:
         origin = getattr(exc, "orig", None) or exc
