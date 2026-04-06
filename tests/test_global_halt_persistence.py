@@ -95,12 +95,15 @@ class _SpyCache:
     def __init__(self) -> None:
         self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
         self.cleared_initial_equity = False
+        self.halt_until: str | None = None
 
     async def load_settings(self):
         return SimpleNamespace(
             max_drawdown_ratio=0.05,
             max_loss_streak_trades=3,
+            consecutive_loss_days_threshold=2,
             daily_max_loss=None,
+            single_trade_max_loss=None,
         )
 
     async def get_drawdown_ratio(self) -> float:
@@ -109,8 +112,14 @@ class _SpyCache:
     async def get_loss_streak_trades(self) -> int:
         return 0
 
+    async def get_loss_streak_days(self) -> int:
+        return 0
+
     async def is_daily_halt(self) -> bool:
         return False
+
+    async def get_halt_until(self) -> str | None:
+        return self.halt_until
 
     async def set_daily_halt(self, active: bool) -> None:
         self.daily_halt_calls.append((active, None))
@@ -217,6 +226,29 @@ async def test_reset_daily_halt_clears_initial_equity() -> None:
 
     assert spy_cache.daily_halt_calls[-1] == (False, None)
     assert spy_cache.cleared_initial_equity is True
+
+
+@pytest.mark.asyncio
+async def test_describe_halt_status_includes_remaining_duration_and_reason_summary() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.halt_until = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
+    runtime._cache = spy_cache  # type: ignore[assignment]
+    runtime._calculate_daily_pnl = lambda: asyncio.sleep(0, result=-1500.0)  # type: ignore[method-assign]
+
+    payload = await runtime.describe_halt_status()
+
+    assert payload["halt_active"] is True
+    assert payload["remaining_seconds"] is not None
+    assert payload["remaining_seconds"] > 0
+    assert payload["remaining_duration"]
+    assert payload["active_reasons"] == ["回撤率 20.00% ≥ 阈值 5.00%"]
+    assert payload["halt_reason_summary"] == "回撤率 20.00% ≥ 阈值 5.00%"
 
 
 def test_next_trading_day_boundary_skips_weekend(

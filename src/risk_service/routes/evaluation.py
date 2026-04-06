@@ -48,6 +48,48 @@ def _resolve_halt_until_active(halt_until: object) -> tuple[bool, str | None]:
     return datetime.now(timezone.utc) < parsed.astimezone(timezone.utc), token
 
 
+def _resolve_remaining_halt_seconds(halt_until: object) -> int | None:
+    if not isinstance(halt_until, str):
+        return None
+    token = halt_until.strip()
+    if not token:
+        return None
+    try:
+        parsed = datetime.fromisoformat(token)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(
+        max(
+            0.0,
+            (
+                parsed.astimezone(timezone.utc) - datetime.now(timezone.utc)
+            ).total_seconds(),
+        )
+    )
+
+
+def _format_remaining_duration(total_seconds: int | None) -> str | None:
+    if total_seconds is None:
+        return None
+    if total_seconds <= 0:
+        return "0分钟"
+    days, remainder = divmod(int(total_seconds), 86_400)
+    hours, remainder = divmod(remainder, 3_600)
+    minutes, seconds = divmod(remainder, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days}天")
+    if hours:
+        parts.append(f"{hours}小时")
+    if minutes:
+        parts.append(f"{minutes}分钟")
+    if seconds and not parts:
+        parts.append(f"{seconds}秒")
+    return "".join(parts) if parts else "0分钟"
+
+
 async def _build_global_halt_decision(
     payload: OrderEvaluationPayload,
     request: Request,
@@ -55,6 +97,7 @@ async def _build_global_halt_decision(
     runtime = getattr(request.app.state, "global_runtime", None)
     daily_halt = False
     halt_until: str | None = None
+    diagnostics: dict[str, object] = {}
     if runtime is not None:
         diagnostics = await runtime.describe_halt_status()
         daily_halt = bool(diagnostics.get("daily_halt"))
@@ -67,32 +110,116 @@ async def _build_global_halt_decision(
         cache = GlobalRiskCache(manager)
         daily_halt = await cache.is_daily_halt()
         halt_until = await cache.get_halt_until()
+        diagnostics = {
+            "daily_halt": daily_halt,
+            "halt_until": halt_until,
+        }
 
     halt_until_active, halt_until_text = _resolve_halt_until_active(halt_until)
     if not daily_halt and not halt_until_active:
         return None
 
-    if daily_halt and halt_until_text:
-        message = f"Global halt is active; order submission is blocked until {halt_until_text}"
-        rule_id = "global_halt:daily"
-    elif daily_halt:
-        message = "Global halt is active; order submission is blocked until it is cleared"
-        rule_id = "global_halt:daily"
+    active_reasons_raw = diagnostics.get("active_reasons")
+    if isinstance(active_reasons_raw, list):
+        active_reasons = [
+            str(item).strip() for item in active_reasons_raw if str(item).strip()
+        ]
     else:
-        message = f"Global halt is active; order submission is blocked until {halt_until_text}"
-        rule_id = "global_halt:until"
+        active_reasons = []
+    halt_reason_summary_raw = diagnostics.get("halt_reason_summary")
+    halt_reason_summary = (
+        str(halt_reason_summary_raw).strip()
+        if halt_reason_summary_raw is not None and str(halt_reason_summary_raw).strip()
+        else None
+    )
+    remaining_seconds_raw = diagnostics.get("remaining_seconds")
+    try:
+        remaining_seconds = (
+            int(remaining_seconds_raw)
+            if remaining_seconds_raw is not None
+            else _resolve_remaining_halt_seconds(halt_until)
+        )
+    except (TypeError, ValueError):
+        remaining_seconds = _resolve_remaining_halt_seconds(halt_until)
+    remaining_duration_raw = diagnostics.get("remaining_duration")
+    remaining_duration = (
+        str(remaining_duration_raw).strip()
+        if remaining_duration_raw is not None and str(remaining_duration_raw).strip()
+        else None
+    )
+    if not remaining_duration and remaining_seconds is not None:
+        remaining_duration = _format_remaining_duration(remaining_seconds)
+
+    rule_id = "global_halt:daily" if daily_halt else "global_halt:until"
+    message_parts = ["全局风控已暂停开仓/下单"]
+    if active_reasons:
+        message_parts.append(f"触发条件：{'；'.join(active_reasons)}")
+    elif halt_reason_summary:
+        message_parts.append(f"触发条件：{halt_reason_summary}")
+    if remaining_duration:
+        message_parts.append(f"剩余中断：{remaining_duration}")
+    if halt_until_text:
+        message_parts.append(f"恢复时间：{halt_until_text}")
+    message = "；".join(message_parts)
 
     side = payload.side if isinstance(payload.side, OrderSide) else None
+    event_metrics = {
+        "event": "GLOBAL_TRADING_HALTED",
+        "daily_halt": str(daily_halt).lower(),
+        "halt_until": halt_until_text,
+        "remaining_seconds": remaining_seconds,
+        "remaining_duration": remaining_duration,
+        "halt_reason_summary": halt_reason_summary,
+    }
+    if active_reasons:
+        for index, reason in enumerate(active_reasons[:5], start=1):
+            event_metrics[f"trigger_reason_{index}"] = reason
+    thresholds = diagnostics.get("thresholds")
+    if isinstance(thresholds, dict):
+        event_metrics.update(
+            {
+                "max_drawdown_ratio": thresholds.get("max_drawdown_ratio"),
+                "max_loss_streak_trades": thresholds.get("max_loss_streak_trades"),
+                "consecutive_loss_days_threshold": thresholds.get(
+                    "consecutive_loss_days_threshold"
+                ),
+                "daily_max_loss": thresholds.get("daily_max_loss"),
+                "single_trade_max_loss": thresholds.get("single_trade_max_loss"),
+            }
+        )
+    metrics = diagnostics.get("metrics")
+    if isinstance(metrics, dict):
+        event_metrics.update(
+            {
+                "drawdown_ratio": metrics.get("drawdown_ratio"),
+                "daily_pnl": metrics.get("daily_pnl"),
+                "loss_streak_trades": metrics.get("loss_streak_trades"),
+                "loss_streak_days": metrics.get("loss_streak_days"),
+            }
+        )
+    triggers = diagnostics.get("triggers")
+    if isinstance(triggers, dict):
+        event_metrics.update(
+            {
+                "trigger_drawdown": 1 if bool(triggers.get("drawdown")) else 0,
+                "trigger_loss_streak_trades": 1
+                if bool(triggers.get("loss_streak_trades"))
+                else 0,
+                "trigger_daily_max_loss": 1
+                if bool(triggers.get("daily_max_loss"))
+                else 0,
+                "trigger_loss_streak_days": 1
+                if bool(triggers.get("loss_streak_days"))
+                else 0,
+            }
+        )
     event = RiskEvent(
         rule_id=rule_id,
         symbol=payload.symbol,
         message=message,
         level=RiskEventLevel.CRITICAL,
         created_at=datetime.now(timezone.utc),
-        metrics={
-            "daily_halt": str(daily_halt).lower(),
-            "halt_until": halt_until_text,
-        },
+        metrics=event_metrics,
         actions=(
             RiskAction(
                 action=RiskActionType.BLOCK_ORDER,

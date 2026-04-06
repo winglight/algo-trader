@@ -315,6 +315,8 @@ class GlobalRiskRuntime:
         loss_streak_trades = await self._cache.get_loss_streak_trades()
         loss_streak_days = await self._cache.get_loss_streak_days()
         daily_pnl = await self._calculate_daily_pnl()
+        daily_halt = await self._cache.is_daily_halt()
+        halt_until = await self._cache.get_halt_until()
         daily_max_loss = settings.daily_max_loss
         drawdown_triggered = drawdown_ratio >= settings.max_drawdown_ratio
         loss_trades_triggered = loss_streak_trades >= settings.max_loss_streak_trades
@@ -322,29 +324,50 @@ class GlobalRiskRuntime:
             daily_max_loss is not None and daily_pnl < -abs(daily_max_loss)
         )
         loss_days_triggered = loss_streak_days >= settings.consecutive_loss_days_threshold
+        thresholds_payload = {
+            "max_drawdown_ratio": settings.max_drawdown_ratio,
+            "max_loss_streak_trades": settings.max_loss_streak_trades,
+            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
+            "daily_max_loss": settings.daily_max_loss,
+            "single_trade_max_loss": settings.single_trade_max_loss,
+        }
+        metrics_payload = {
+            "drawdown_ratio": drawdown_ratio,
+            "daily_pnl": daily_pnl,
+            "loss_streak_trades": loss_streak_trades,
+            "loss_streak_days": loss_streak_days,
+        }
+        triggers_payload = {
+            "drawdown": drawdown_triggered,
+            "loss_streak_trades": loss_trades_triggered,
+            "daily_max_loss": daily_loss_triggered,
+            "loss_streak_days": loss_days_triggered,
+        }
+        active_reasons = self._build_halt_reasons(
+            thresholds_payload,
+            metrics_payload,
+            triggers_payload,
+        )
+        halt_until_active, remaining_seconds, remaining_duration = (
+            self._resolve_halt_window(halt_until)
+        )
+        halt_active = daily_halt or halt_until_active
+        halt_scope = None
+        if halt_active:
+            halt_scope = "daily" if daily_halt else "global"
         return {
-            "daily_halt": await self._cache.is_daily_halt(),
-            "halt_until": await self._cache.get_halt_until(),
+            "daily_halt": daily_halt,
+            "halt_active": halt_active,
+            "halt_scope": halt_scope,
+            "halt_until": halt_until,
+            "remaining_seconds": remaining_seconds,
+            "remaining_duration": remaining_duration,
+            "halt_reason_summary": "；".join(active_reasons) if active_reasons else None,
+            "active_reasons": active_reasons,
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "thresholds": {
-                "max_drawdown_ratio": settings.max_drawdown_ratio,
-                "max_loss_streak_trades": settings.max_loss_streak_trades,
-                "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
-                "daily_max_loss": settings.daily_max_loss,
-                "single_trade_max_loss": settings.single_trade_max_loss,
-            },
-            "metrics": {
-                "drawdown_ratio": drawdown_ratio,
-                "daily_pnl": daily_pnl,
-                "loss_streak_trades": loss_streak_trades,
-                "loss_streak_days": loss_streak_days,
-            },
-            "triggers": {
-                "drawdown": drawdown_triggered,
-                "loss_streak_trades": loss_trades_triggered,
-                "daily_max_loss": daily_loss_triggered,
-                "loss_streak_days": loss_days_triggered,
-            },
+            "thresholds": thresholds_payload,
+            "metrics": metrics_payload,
+            "triggers": triggers_payload,
         }
 
     async def _consume_account_snapshots(self, channel: str) -> None:
@@ -674,17 +697,58 @@ class GlobalRiskRuntime:
         except (TypeError, ValueError):
             return "—"
 
-    async def _build_halt_notification_payload(
-        self, scope: str, until_iso: str | None
-    ) -> tuple[str, dict[str, float | int | str | None]]:
-        diagnostics = await self.describe_halt_status()
-        thresholds = diagnostics.get("thresholds")
-        metrics = diagnostics.get("metrics")
-        triggers = diagnostics.get("triggers")
-        thresholds_map = thresholds if isinstance(thresholds, Mapping) else {}
-        metrics_map = metrics if isinstance(metrics, Mapping) else {}
-        triggers_map = triggers if isinstance(triggers, Mapping) else {}
+    @staticmethod
+    def _resolve_halt_window(
+        halt_until: str | None,
+    ) -> tuple[bool, int | None, str | None]:
+        if not halt_until:
+            return False, None, None
+        try:
+            parsed = datetime.fromisoformat(str(halt_until))
+        except ValueError:
+            return False, None, None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        remaining_seconds = int(
+            max(
+                0.0,
+                (
+                    parsed.astimezone(timezone.utc) - datetime.now(timezone.utc)
+                ).total_seconds(),
+            )
+        )
+        if remaining_seconds <= 0:
+            return False, 0, "0分钟"
+        return True, remaining_seconds, GlobalRiskRuntime._format_remaining_duration(
+            remaining_seconds
+        )
 
+    @staticmethod
+    def _format_remaining_duration(total_seconds: int | None) -> str | None:
+        if total_seconds is None:
+            return None
+        if total_seconds <= 0:
+            return "0分钟"
+        days, remainder = divmod(int(total_seconds), 86_400)
+        hours, remainder = divmod(remainder, 3_600)
+        minutes, seconds = divmod(remainder, 60)
+        parts: list[str] = []
+        if days:
+            parts.append(f"{days}天")
+        if hours:
+            parts.append(f"{hours}小时")
+        if minutes:
+            parts.append(f"{minutes}分钟")
+        if seconds and not parts:
+            parts.append(f"{seconds}秒")
+        return "".join(parts) if parts else "0分钟"
+
+    def _build_halt_reasons(
+        self,
+        thresholds_map: Mapping[str, Any],
+        metrics_map: Mapping[str, Any],
+        triggers_map: Mapping[str, Any],
+    ) -> list[str]:
         reasons: list[str] = []
         if bool(triggers_map.get("drawdown")):
             reasons.append(
@@ -710,12 +774,40 @@ class GlobalRiskRuntime:
                 f"{self._fmt_number(metrics_map.get('loss_streak_days'))} ≥ 阈值 "
                 f"{self._fmt_number(thresholds_map.get('consecutive_loss_days_threshold'))}"
             )
+        return reasons
+
+    async def _build_halt_notification_payload(
+        self, scope: str, until_iso: str | None
+    ) -> tuple[str, dict[str, float | int | str | None]]:
+        diagnostics = await self.describe_halt_status()
+        thresholds = diagnostics.get("thresholds")
+        metrics = diagnostics.get("metrics")
+        triggers = diagnostics.get("triggers")
+        thresholds_map = thresholds if isinstance(thresholds, Mapping) else {}
+        metrics_map = metrics if isinstance(metrics, Mapping) else {}
+        triggers_map = triggers if isinstance(triggers, Mapping) else {}
+        reasons_raw = diagnostics.get("active_reasons")
+        if isinstance(reasons_raw, Sequence) and not isinstance(reasons_raw, (str, bytes)):
+            reasons = [str(item).strip() for item in reasons_raw if str(item).strip()]
+        else:
+            reasons = self._build_halt_reasons(
+                thresholds_map,
+                metrics_map,
+                triggers_map,
+            )
         if not reasons:
-            reasons.append("命中全局风险停交易保护条件")
+            reasons.append("全局停交易保护仍在生效")
 
         scope_text = scope or "global"
+        remaining_duration_raw = diagnostics.get("remaining_duration")
+        remaining_duration = (
+            str(remaining_duration_raw).strip()
+            if remaining_duration_raw is not None and str(remaining_duration_raw).strip()
+            else None
+        )
         message = (
             f"全局停交易已触发（范围：{scope_text}）"
+            f"{f'，剩余中断：{remaining_duration}' if remaining_duration else ''}"
             f"{f'，恢复时间：{until_iso}' if until_iso else ''}。"
             f"\n触发规则：{'；'.join(reasons)}。"
             "\n处理结果：停止新开仓与下单。"
@@ -724,6 +816,9 @@ class GlobalRiskRuntime:
             "event": "GLOBAL_TRADING_HALTED",
             "scope": scope,
             "until": until_iso,
+            "remaining_seconds": diagnostics.get("remaining_seconds"),
+            "remaining_duration": remaining_duration,
+            "halt_reason_summary": diagnostics.get("halt_reason_summary"),
             "drawdown_ratio": metrics_map.get("drawdown_ratio"),
             "daily_pnl": metrics_map.get("daily_pnl"),
             "loss_streak_trades": metrics_map.get("loss_streak_trades"),

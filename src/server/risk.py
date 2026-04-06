@@ -568,7 +568,13 @@ class GlobalRiskHaltDiagnosticsResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     daily_halt: bool
+    halt_active: bool | None = None
+    halt_scope: str | None = None
     halt_until: str | None = None
+    remaining_seconds: int | None = None
+    remaining_duration: str | None = None
+    halt_reason_summary: str | None = None
+    active_reasons: Sequence[str] = ()
     timestamp: str
     thresholds: GlobalRiskHaltThresholds
     metrics: GlobalRiskHaltMetrics
