@@ -30,10 +30,14 @@ def _force_market_open(monkeypatch: pytest.MonkeyPatch) -> None:
 class _DummyOrdersClient:
     def __init__(self) -> None:
         self.submissions: list[OrderSubmissionRequest] = []
+        self.orders_payload: dict[str, object] = {"items": []}
 
     async def submit_order(self, submission: OrderSubmissionRequest):
         self.submissions.append(submission)
         return {"id": len(self.submissions), "status": "Submitted"}
+
+    async def list_orders(self, _params):
+        return self.orders_payload
 
 
 class _DummyRedisClient:
@@ -216,6 +220,54 @@ async def test_close_position_recomputes_side_from_live_position() -> None:
     assert submission.side is OrderSide.BUY
     assert submission.quantity == 2.0
     assert submission.account == "DU123"
+
+
+@pytest.mark.asyncio
+async def test_close_position_blocks_when_active_risk_exit_order_exists() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 1,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    orders.orders_payload = {
+        "items": [
+            {
+                "id": 99,
+                "command_id": "risk:M2K:active",
+                "side": "SELL",
+                "status": "Submitted",
+                "account": "DU123",
+                "raw_payload": {
+                    "metadata": {
+                        "close_position": True,
+                        "reduce_only": True,
+                    }
+                },
+            }
+        ]
+    }
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=1.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
 
 
 @pytest.mark.asyncio

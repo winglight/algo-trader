@@ -58,6 +58,13 @@ class OrdersServiceSettings:
     service_registry_docker_host: str | None = None
     max_unmatched_update_age_seconds: float = 43200.0
     sync_timeout_seconds: float = 30.0
+    market_auto_cancel_delay_seconds: float = 3.0
+    zombie_order_age_threshold_seconds: float = 15.0
+    ib_gateway_auto_restart_enabled: bool = False
+    ib_gateway_auto_restart_min_failures: int = 6
+    ib_gateway_auto_restart_cooldown_seconds: float = 300.0
+    ib_gateway_auto_restart_pending_order_threshold: int = 1
+    ib_gateway_restart_base_url: str | None = None
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -123,6 +130,15 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
         "ORDERS_MAX_UNMATCHED_UPDATE_AGE_SECONDS": defaults.max_unmatched_update_age_seconds,
         "ORDERS_SYNC_TIMEOUT_SECONDS": defaults.sync_timeout_seconds,
+        "ORDERS_MARKET_AUTO_CANCEL_DELAY_SECONDS": defaults.market_auto_cancel_delay_seconds,
+        "ORDERS_ZOMBIE_ORDER_AGE_THRESHOLD_SECONDS": defaults.zombie_order_age_threshold_seconds,
+        "ORDERS_IB_GATEWAY_AUTO_RESTART_ENABLED": defaults.ib_gateway_auto_restart_enabled,
+        "ORDERS_IB_GATEWAY_AUTO_RESTART_MIN_FAILURES": defaults.ib_gateway_auto_restart_min_failures,
+        "ORDERS_IB_GATEWAY_AUTO_RESTART_COOLDOWN_SECONDS": defaults.ib_gateway_auto_restart_cooldown_seconds,
+        "ORDERS_IB_GATEWAY_AUTO_RESTART_PENDING_ORDER_THRESHOLD": (
+            defaults.ib_gateway_auto_restart_pending_order_threshold
+        ),
+        "ORDERS_IB_GATEWAY_RESTART_BASE_URL": defaults.ib_gateway_restart_base_url,
     }
 
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
@@ -286,6 +302,50 @@ def load_orders_settings(
         sync_timeout_seconds=_coerce_float(
             env_map.get("ORDERS_SYNC_TIMEOUT_SECONDS"),
             default=defaults.sync_timeout_seconds,
+        ),
+        market_auto_cancel_delay_seconds=_coerce_float(
+            env_map.get("ORDERS_MARKET_AUTO_CANCEL_DELAY_SECONDS"),
+            default=defaults.market_auto_cancel_delay_seconds,
+        ),
+        zombie_order_age_threshold_seconds=_coerce_float(
+            env_map.get("ORDERS_ZOMBIE_ORDER_AGE_THRESHOLD_SECONDS"),
+            default=defaults.zombie_order_age_threshold_seconds,
+        ),
+        ib_gateway_auto_restart_enabled=_coerce_bool(
+            env_map.get("ORDERS_IB_GATEWAY_AUTO_RESTART_ENABLED"),
+            default=defaults.ib_gateway_auto_restart_enabled,
+        ),
+        ib_gateway_auto_restart_min_failures=max(
+            1,
+            int(
+                env_map.get(
+                    "ORDERS_IB_GATEWAY_AUTO_RESTART_MIN_FAILURES",
+                    str(defaults.ib_gateway_auto_restart_min_failures),
+                )
+            ),
+        ),
+        ib_gateway_auto_restart_cooldown_seconds=max(
+            0.0,
+            _coerce_float(
+                env_map.get("ORDERS_IB_GATEWAY_AUTO_RESTART_COOLDOWN_SECONDS"),
+                default=defaults.ib_gateway_auto_restart_cooldown_seconds,
+            ),
+        ),
+        ib_gateway_auto_restart_pending_order_threshold=max(
+            1,
+            int(
+                env_map.get(
+                    "ORDERS_IB_GATEWAY_AUTO_RESTART_PENDING_ORDER_THRESHOLD",
+                    str(defaults.ib_gateway_auto_restart_pending_order_threshold),
+                )
+            ),
+        ),
+        ib_gateway_restart_base_url=(
+            env_map.get(
+                "ORDERS_IB_GATEWAY_RESTART_BASE_URL",
+                defaults.ib_gateway_restart_base_url or "",
+            )
+            or None
         ),
     )
 
