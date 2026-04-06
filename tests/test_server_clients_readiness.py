@@ -1,6 +1,8 @@
 import pytest
 import httpx
 
+from src.common.orders import OrderSide
+from src.orders.models import OrderSource
 from src.server.account import AccountServiceClient, AccountServiceUnavailable
 from src.server.market_data import (
     MarketDataServiceClient as ServerMarketDataServiceClient,
@@ -12,6 +14,11 @@ from src.server.simulation import (
     SimulationServiceClient,
     SimulationServiceResponseError,
     SimulationServiceUnavailable,
+)
+from src.strategy.orders_client import (
+    AsyncOrdersClient,
+    OrderSubmissionRequest,
+    OrdersClientUnavailable,
 )
 
 
@@ -307,6 +314,101 @@ async def test_orders_client_recovers_submitted_order_after_transport_error() ->
     assert result.symbol == "MNQ"
     assert submit_attempts == 1
     assert lookup_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_strategy_async_orders_client_recovers_submitted_order_after_transport_error() -> None:
+    submit_attempts = 0
+    lookup_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal submit_attempts, lookup_attempts
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/orders" and request.method == "POST":
+            submit_attempts += 1
+            raise httpx.ReadTimeout("submit response timed out", request=request)
+        if request.url.path == "/orders" and request.method == "GET":
+            lookup_attempts += 1
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": 77,
+                            "command_id": "risk:M2K:abc123",
+                            "symbol": "M2K",
+                            "status": "Submitted",
+                            "side": "SELL",
+                            "quantity": 1,
+                            "order_type": "MKT",
+                        }
+                    ],
+                    "total": 1,
+                    "page": 1,
+                    "page_size": 1,
+                    "has_next": False,
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = AsyncOrdersClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    result = await client.submit_order(
+        OrderSubmissionRequest(
+            symbol="M2K",
+            side=OrderSide.SELL,
+            quantity=1,
+            order_source=OrderSource.RISK,
+            sec_type="FUT",
+            command_id="risk:M2K:abc123",
+        )
+    )
+
+    assert result["id"] == 77
+    assert submit_attempts == 1
+    assert lookup_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_strategy_async_orders_client_raises_when_submit_cannot_be_recovered() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/orders" and request.method == "POST":
+            raise httpx.ReadTimeout("submit response timed out", request=request)
+        if request.url.path == "/orders" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={"items": [], "total": 0, "page": 1, "page_size": 1, "has_next": False},
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = AsyncOrdersClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    with pytest.raises(OrdersClientUnavailable):
+        await client.submit_order(
+            OrderSubmissionRequest(
+                symbol="M2K",
+                side=OrderSide.SELL,
+                quantity=1,
+                order_source=OrderSource.RISK,
+                sec_type="FUT",
+                command_id="risk:M2K:missing",
+            )
+        )
     await client.aclose()
 
 

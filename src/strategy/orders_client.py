@@ -391,7 +391,15 @@ class AsyncOrdersClient:
                 "payload": {k: v for k, v in payload.items() if k not in {"raw_payload"}},
             },
         )
-        response = await self._request("POST", "/orders", json=payload)
+        command_id = str(payload.get("command_id") or "").strip() or None
+        try:
+            response = await self._request("POST", "/orders", json=payload)
+        except OrdersClientUnavailable:
+            if command_id:
+                recovered = await self._find_order_by_command_id(command_id)
+                if recovered is not None:
+                    return recovered
+            raise
         record = response.get("order") if isinstance(response, Mapping) else None
         if not isinstance(record, Mapping):
             raise OrdersClientResponseError(
@@ -407,6 +415,34 @@ class AsyncOrdersClient:
         )
         return record
 
+    async def list_orders(self, params: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Fetch orders from the downstream orders service."""
+
+        response = await self._request("GET", "/orders", params=dict(params))
+        if not isinstance(response, Mapping):
+            raise OrdersClientResponseError(
+                502, "Orders service returned an unexpected payload",
+            )
+        return response
+
+    async def _find_order_by_command_id(self, command_id: str) -> Mapping[str, Any] | None:
+        try:
+            payload = await self.list_orders(
+                {
+                    "command_id": command_id,
+                    "page": 1,
+                    "page_size": 1,
+                    "include_deleted": True,
+                }
+            )
+        except OrdersClientError:
+            return None
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return None
+        record = items[0]
+        return record if isinstance(record, Mapping) else None
+
     async def _request(
         self,
         method: str,
@@ -419,6 +455,8 @@ class AsyncOrdersClient:
         await self._wait_until_ready()
         params_payload = dict(params or {})
         json_payload = dict(json or {}) if json is not None else None
+        method_name = method.upper()
+        retry_attempts = self._max_retries if method_name in {"GET", "HEAD"} else 0
         try:
             response = await request_with_retry(
                 send_request=lambda: self._send_request(
@@ -428,7 +466,7 @@ class AsyncOrdersClient:
                     json=json,
                 ),
                 refresh_base_url=lambda: self._maybe_refresh_base_url(force=True),
-                retry_attempts=self._max_retries,
+                retry_attempts=retry_attempts,
                 retry_backoff=self._retry_backoff,
                 retry_max_backoff=self._retry_max_backoff,
             )
@@ -439,7 +477,7 @@ class AsyncOrdersClient:
                 path,
                 params_payload,
                 json_payload,
-                self._max_retries,
+                retry_attempts,
             )
             raise OrdersClientUnavailable("Orders service request failed") from exc
 

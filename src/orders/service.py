@@ -2,6 +2,7 @@
 
 
 import asyncio
+import contextlib
 import logging
 import math
 from decimal import Decimal, ROUND_HALF_UP
@@ -15,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
+
+import httpx
 
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
@@ -298,9 +301,14 @@ class OrderExecutionService:
         self._unmatched_warned_capacity = 2048
         self._unmatched_retry_exhausted: set[str] = set()
         self._market_cancel_tasks: dict[int, asyncio.Task[None]] = {}
-        self._market_auto_cancel_delay = max(float(market_auto_cancel_delay), 0.0)
+        configured_market_auto_cancel_delay = getattr(
+            settings,
+            "market_auto_cancel_delay_seconds",
+            market_auto_cancel_delay,
+        )
+        self._market_auto_cancel_delay = max(float(configured_market_auto_cancel_delay), 0.0)
         self._market_cancel_identifier_poll_interval = 0.1
-        self._market_cancel_identifier_timeout = max(self._market_auto_cancel_delay * 5.0, 2.0)
+        self._market_cancel_identifier_timeout = max(self._market_auto_cancel_delay, 0.5)
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
@@ -310,8 +318,33 @@ class OrderExecutionService:
         self._manual_sync_task: asyncio.Task[None] | None = None
         self._manual_sync_job_id: str | None = None
         self._manual_sync_lock = asyncio.Lock()
-        self._zombie_check_interval = 30.0
-        self._zombie_age_threshold = 120.0
+        self._zombie_check_interval = 5.0
+        configured_zombie_age_threshold = getattr(
+            settings,
+            "zombie_order_age_threshold_seconds",
+            max(self._market_auto_cancel_delay * 5.0, 15.0),
+        )
+        self._zombie_age_threshold = max(float(configured_zombie_age_threshold), self._market_auto_cancel_delay)
+        self._ib_gateway_auto_restart_enabled = bool(
+            getattr(settings, "ib_gateway_auto_restart_enabled", False)
+        )
+        self._ib_gateway_auto_restart_min_failures = max(
+            1,
+            int(getattr(settings, "ib_gateway_auto_restart_min_failures", 6) or 6),
+        )
+        self._ib_gateway_auto_restart_cooldown_seconds = max(
+            0.0,
+            float(getattr(settings, "ib_gateway_auto_restart_cooldown_seconds", 300.0) or 300.0),
+        )
+        self._ib_gateway_auto_restart_pending_order_threshold = max(
+            1,
+            int(getattr(settings, "ib_gateway_auto_restart_pending_order_threshold", 1) or 1),
+        )
+        restart_base_url = str(getattr(settings, "ib_gateway_restart_base_url", "") or "").strip().rstrip("/")
+        self._ib_gateway_restart_base_url = restart_base_url or None
+        self._ib_gateway_failure_streak = 0
+        self._ib_gateway_last_restart_monotonic = 0.0
+        self._ib_gateway_restart_lock = asyncio.Lock()
         max_age_seconds = max(
             float(getattr(settings, "max_unmatched_update_age_seconds", 0.0) or 0.0),
             0.0,
@@ -332,6 +365,123 @@ class OrderExecutionService:
             OrderStatus.FILLED,
             OrderStatus.INACTIVE,
         }
+
+    @staticmethod
+    def _looks_like_ib_gateway_failure(exc: Exception) -> bool:
+        text = str(exc or "").strip().lower()
+        if not text:
+            return False
+        return any(
+            token in text
+            for token in (
+                "unable to connect to ib gateway",
+                "connection refused",
+                "timeout",
+                "timed out",
+                "not connected",
+                "gateway",
+            )
+        )
+
+    async def _count_stuck_risk_orders(self) -> int:
+        try:
+            open_orders = await self._repository.list_open_orders()
+        except Exception:
+            return 0
+        active_statuses = {
+            OrderStatus.PENDING_SUBMIT,
+            OrderStatus.SUBMITTED,
+            OrderStatus.PRESUBMITTED,
+        }
+        count = 0
+        for order in open_orders:
+            if order.order_source is not OrderSource.RISK:
+                continue
+            if order.order_type is not OrderType.MARKET:
+                continue
+            if order.status not in active_statuses:
+                continue
+            if (order.filled_quantity or 0.0) > 0:
+                continue
+            count += 1
+        return count
+
+    async def _handle_ib_gateway_failure(self, exc: Exception, *, context: str) -> None:
+        if not self._looks_like_ib_gateway_failure(exc):
+            self._ib_gateway_failure_streak = 0
+            return
+        self._ib_gateway_failure_streak += 1
+        stuck_orders = await self._count_stuck_risk_orders()
+        LOGGER.error(
+            "IB gateway connectivity failure during %s; streak=%s stuck_risk_orders=%s auto_restart=%s",
+            context,
+            self._ib_gateway_failure_streak,
+            stuck_orders,
+            self._ib_gateway_auto_restart_enabled,
+            extra={
+                "event": "orders.ib_gateway.failure",
+                "context": context,
+                "failure_streak": self._ib_gateway_failure_streak,
+                "stuck_risk_orders": stuck_orders,
+                "auto_restart_enabled": self._ib_gateway_auto_restart_enabled,
+            },
+        )
+        await self._maybe_restart_ib_gateway(context=context, stuck_orders=stuck_orders)
+
+    async def _maybe_restart_ib_gateway(self, *, context: str, stuck_orders: int) -> None:
+        if not self._ib_gateway_auto_restart_enabled:
+            return
+        if not self._ib_gateway_restart_base_url:
+            return
+        if self._ib_gateway_failure_streak < self._ib_gateway_auto_restart_min_failures:
+            return
+        if stuck_orders < self._ib_gateway_auto_restart_pending_order_threshold:
+            return
+        async with self._ib_gateway_restart_lock:
+            now_monotonic = time.monotonic()
+            if (
+                self._ib_gateway_last_restart_monotonic > 0
+                and now_monotonic - self._ib_gateway_last_restart_monotonic
+                < self._ib_gateway_auto_restart_cooldown_seconds
+            ):
+                return
+            url = f"{self._ib_gateway_restart_base_url}/system/runtime/ib-gateway/restart"
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    response = await client.post(url)
+                if response.status_code >= 400:
+                    LOGGER.error(
+                        "IB gateway auto-restart request failed with status %s",
+                        response.status_code,
+                        extra={
+                            "event": "orders.ib_gateway.restart_failed",
+                            "context": context,
+                            "status_code": response.status_code,
+                        },
+                    )
+                    return
+            except Exception:
+                LOGGER.exception(
+                    "IB gateway auto-restart request failed",
+                    extra={
+                        "event": "orders.ib_gateway.restart_failed",
+                        "context": context,
+                    },
+                )
+                return
+            self._ib_gateway_last_restart_monotonic = now_monotonic
+            LOGGER.error(
+                "Triggered IB gateway auto-restart after repeated connectivity failures",
+                extra={
+                    "event": "orders.ib_gateway.restart_triggered",
+                    "context": context,
+                    "failure_streak": self._ib_gateway_failure_streak,
+                    "stuck_risk_orders": stuck_orders,
+                },
+            )
+
+    def _reset_ib_gateway_failure_streak(self) -> None:
+        self._ib_gateway_failure_streak = 0
 
     def _order_has_trade_activity(self, order: OrderRecord) -> bool:
         if self._order_has_execution_history(order):
@@ -1433,6 +1583,7 @@ class OrderExecutionService:
                 )
                 result = await client.place_stock_order(request)
         except IBOrderError as exc:
+            await self._handle_ib_gateway_failure(exc, context="submit_order")
             await self._mark_submission_failed(
                 pending_record,
                 exc,
@@ -1444,6 +1595,7 @@ class OrderExecutionService:
                     return updated
             return pending_record
         except Exception as exc:
+            await self._handle_ib_gateway_failure(exc, context="submit_order")
             await self._mark_submission_failed(
                 pending_record,
                 exc,
@@ -1463,6 +1615,7 @@ class OrderExecutionService:
             exchange,
             tif,
         )
+        self._reset_ib_gateway_failure_streak()
 
         self._maybe_schedule_market_timeout(final_order)
 
@@ -4587,70 +4740,53 @@ class OrderExecutionService:
 
     async def _auto_cancel_market_order(self, order_id: int) -> None:
         delay = self._market_auto_cancel_delay
-        identifier_deadline = time.monotonic() + max(
-            delay + self._market_cancel_identifier_timeout,
-            self._market_cancel_identifier_timeout,
-        )
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
-            while True:
-                record = await self._repository.get_by_id(order_id)
-                if record is None:
-                    return
-                if record.status in _TERMINAL_STATUSES:
+            record = await self._repository.get_by_id(order_id)
+            if record is None:
+                return
+            if record.status in _TERMINAL_STATUSES:
+                self._market_cancel_exhausted.discard(order_id)
+                return
+            buffered = self._buffered_order_state.get(order_id)
+            if buffered is not None:
+                if buffered.status in _TERMINAL_STATUSES:
                     self._market_cancel_exhausted.discard(order_id)
                     return
-                buffered = self._buffered_order_state.get(order_id)
-                if buffered is not None:
-                    if buffered.status in _TERMINAL_STATUSES:
-                        self._market_cancel_exhausted.discard(order_id)
-                        return
-                    if (buffered.filled_quantity or 0.0) > 0:
-                        self._market_cancel_exhausted.discard(order_id)
-                        return
-                if (record.filled_quantity or 0.0) > 0:
+                if (buffered.filled_quantity or 0.0) > 0:
                     self._market_cancel_exhausted.discard(order_id)
                     return
-                identifier = self._resolve_broker_identifier(record)
-                if identifier is None:
-                    if order_id not in self._market_cancel_sync_attempted:
-                        try:
-                            await self.sync_with_broker(lookback=timedelta(minutes=5), match_window=timedelta(minutes=10))
-                        except Exception:
-                            pass
-                        self._market_cancel_sync_attempted.add(order_id)
-                    if time.monotonic() >= identifier_deadline:
-                        try:
-                            await self.cancel_order(
-                                order_id,
-                                reason="market_auto_timeout",
-                                wait_for_identifier=False,
-                            )
-                        except Exception:
-                            LOGGER.warning(
-                                "Failed to auto-cancel slow market order without broker identifier",
-                                exc_info=True,
-                                extra={"orders.id": order_id},
-                            )
-                            self._market_cancel_exhausted.add(order_id)
-                        else:
-                            self._market_cancel_exhausted.discard(order_id)
-                        return
-                    await asyncio.sleep(self._market_cancel_identifier_poll_interval)
-                    continue
-                try:
-                    await self.cancel_order(
-                        order_id,
-                        reason="market_auto_timeout",
-                        wait_for_identifier=False,
+            if (record.filled_quantity or 0.0) > 0:
+                self._market_cancel_exhausted.discard(order_id)
+                return
+            if order_id not in self._market_cancel_sync_attempted:
+                with contextlib.suppress(Exception):
+                    await self.sync_with_broker(
+                        lookback=timedelta(minutes=5),
+                        match_window=timedelta(minutes=10),
                     )
-                except Exception:
-                    LOGGER.warning(
-                        "Failed to auto-cancel slow market order",
-                        exc_info=True,
-                        extra={"orders.id": order_id},
-                    )
+                self._market_cancel_sync_attempted.add(order_id)
+                refreshed = await self._repository.get_by_id(order_id)
+                if refreshed is not None:
+                    record = refreshed
+            if record.status in _TERMINAL_STATUSES or (record.filled_quantity or 0.0) > 0:
+                self._market_cancel_exhausted.discard(order_id)
+                return
+            try:
+                await self.cancel_order(
+                    order_id,
+                    reason="market_auto_timeout",
+                    wait_for_identifier=False,
+                )
+            except Exception:
+                LOGGER.warning(
+                    "Failed to auto-cancel slow market order",
+                    exc_info=True,
+                    extra={"orders.id": order_id},
+                )
+                self._market_cancel_exhausted.add(order_id)
+            else:
                 self._market_cancel_exhausted.discard(order_id)
                 return
         finally:

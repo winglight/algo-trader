@@ -428,6 +428,7 @@ def create_app(
             publisher=publisher_obj,
             ib_client_supervisor=resources.ib_client_supervisor,
             redis_manager=resources.redis_manager,
+            market_auto_cancel_delay=settings.market_auto_cancel_delay_seconds,
         )
 
         app.state.order_service = service

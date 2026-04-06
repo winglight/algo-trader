@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -35,7 +36,7 @@ from src.common.market_data.bootstrap import (
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
 from src.common.market_data.api import MarketDataServiceUnavailable
-from src.orders.models import OrderSource, OrderType
+from src.orders.models import OrderSource, OrderStatus, OrderType
 from src.redis_client.manager import RedisClientManager
 from src.risk.engine import (
     OrderEvaluationContext,
@@ -100,6 +101,9 @@ class Publisher(Protocol):  # pragma: no cover - typing protocol
 
 
 class OrdersClient(Protocol):  # pragma: no cover - typing protocol
+    async def list_orders(self, params: Mapping[str, Any]) -> Mapping[str, object]:  # noqa: D401
+        """List orders from the downstream orders service."""
+
     async def submit_order(
         self, submission: "OrderSubmissionRequest"
     ) -> Mapping[str, object]:  # noqa: D401
@@ -2890,6 +2894,47 @@ class RiskService:
         expected_side = OrderSide.SELL if current_position > 0 else OrderSide.BUY
         close_quantity = abs(current_position)
         resolved_account = position.account or pending.submission.account
+        active_exit_orders = await self._list_active_risk_exit_orders(
+            symbol=symbol,
+            account=resolved_account,
+            side=expected_side,
+            exclude_command_id=pending.submission.command_id,
+        )
+        if active_exit_orders:
+            stats = self._stats_for_symbol(symbol)
+            stats.blocked_orders += 1
+            stats.intercepted_orders += 1
+            active_order = active_exit_orders[0]
+            active_order_id = active_order.get("id")
+            active_command_id = active_order.get("command_id")
+            self._append_exit_log(
+                symbol=symbol,
+                event="exit.order.blocked",
+                level="WARN",
+                details={
+                    "rule_id": pending.event.rule_id,
+                    "reason": "active_exit_order_exists",
+                    "current_position": current_position,
+                    "expected_side": expected_side.value,
+                    "active_order_id": active_order_id,
+                    "active_command_id": active_command_id,
+                },
+            )
+            LOGGER.warning(
+                "Skipping duplicate risk close for %s; active risk exit order already exists",
+                symbol,
+                extra={
+                    "event": "risk.close.blocked",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "reason": "active_exit_order_exists",
+                    "current_position": current_position,
+                    "expected_side": expected_side.value,
+                    "active_order_id": active_order_id,
+                    "active_command_id": active_command_id,
+                },
+            )
+            return False, "active_exit_order_exists", resolved_account
         reduce_guard = self._resolve_reduce_guard(symbol=symbol, account=resolved_account)
         now = datetime.now(timezone.utc)
         if reduce_guard is not None:
@@ -4039,6 +4084,95 @@ class RiskService:
         for rule_id in close_rule_ids:
             await self._deactivate_rule_after_exit(rule_id)
 
+    @staticmethod
+    def _build_risk_submission_ids(
+        event: RiskEvent,
+        action: RiskAction,
+    ) -> tuple[str, str]:
+        seed = "|".join(
+            (
+                str(event.rule_id or "").strip(),
+                str(event.symbol or "").strip().upper(),
+                str(action.action.value if action.action is not None else "").strip(),
+                str(action.side.value if action.side is not None else "").strip(),
+                event.created_at.isoformat(),
+            )
+        )
+        digest = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:20]
+        symbol = (action.symbol or event.symbol or "UNKNOWN").strip().upper() or "UNKNOWN"
+        return (
+            f"risk:{symbol}:{digest}",
+            f"risk-{digest}",
+        )
+
+    async def _list_active_risk_exit_orders(
+        self,
+        *,
+        symbol: str,
+        account: str | None,
+        side: OrderSide,
+        exclude_command_id: str | None = None,
+    ) -> list[Mapping[str, Any]]:
+        client = self._orders_client
+        if client is None:
+            return []
+        list_orders = getattr(client, "list_orders", None)
+        if not callable(list_orders):
+            return []
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "order_source": OrderSource.RISK.value,
+            "status": [
+                OrderStatus.PENDING_SUBMIT.value,
+                OrderStatus.SUBMITTED.value,
+                OrderStatus.PRESUBMITTED.value,
+            ],
+            "include_deleted": True,
+            "page": 1,
+            "page_size": 20,
+        }
+        if account:
+            params["account"] = account
+        try:
+            payload = await list_orders(params)
+        except Exception:
+            LOGGER.warning(
+                "Failed to inspect active risk exit orders for %s",
+                symbol,
+                exc_info=True,
+            )
+            return []
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if not isinstance(items, list):
+            return []
+        active: list[Mapping[str, Any]] = []
+        excluded_command_id = str(exclude_command_id or "").strip()
+        expected_side = side.value
+        normalized_account = str(account or "").strip().upper()
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            command_id = str(item.get("command_id") or "").strip()
+            if excluded_command_id and command_id == excluded_command_id:
+                continue
+            item_side = str(item.get("side") or item.get("action") or "").strip().upper()
+            if item_side and item_side != expected_side:
+                continue
+            item_account = str(item.get("account") or "").strip().upper()
+            if normalized_account and item_account and item_account != normalized_account:
+                continue
+            raw_payload = item.get("raw_payload")
+            metadata = raw_payload.get("metadata") if isinstance(raw_payload, Mapping) else None
+            close_position = False
+            reduce_only = False
+            if isinstance(metadata, Mapping):
+                close_position = bool(metadata.get("close_position"))
+                reduce_only = bool(metadata.get("reduce_only"))
+            if not close_position and not reduce_only:
+                continue
+            active.append(item)
+        return active
+
     def _build_order_submission(
         self,
         event: RiskEvent,
@@ -4176,10 +4310,16 @@ class RiskService:
             side=side,
             quantity=abs(quantity),
             order_source=OrderSource.RISK,
+            command_id=None,
+            client_order_id=None,
             rule_id=rule_label or event.rule_id or rule_code,
             notes=notes,
             **extra_kwargs,
         )
+        if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:
+            command_id, client_order_id = self._build_risk_submission_ids(event, action)
+            submission.command_id = command_id
+            submission.client_order_id = client_order_id
         return submission
 
     async def _deactivate_rule_after_exit(self, rule_id: str) -> None:
