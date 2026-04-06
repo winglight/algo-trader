@@ -14,6 +14,7 @@ class NewsLlmTradeStrategy(StrategyTemplate):
     name: str = "News LLM Trade Strategy"
     description: str = "Consume trade signals from the news service and execute orders."
     strategy_type: str = "news_llm_trade"
+    data_feed_mode: str = "news_signal"
     required_market_data_streams: Sequence[str] = ("news_signal",)
 
     symbol: str = ""

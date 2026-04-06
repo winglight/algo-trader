@@ -14,6 +14,7 @@ class StrategyStudioSignalStrategy(StrategyTemplate):
     name: str = "Strategy Studio Signal Strategy"
     description: str = "Consume Strategy Studio trade signals and emit strategy orders."
     strategy_type: str = "strategy_studio_signal"
+    data_feed_mode: str = "news_signal"
     required_market_data_streams: Sequence[str] = ("news_signal",)
 
     symbol: str = ""

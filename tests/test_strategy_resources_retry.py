@@ -15,9 +15,15 @@ _mon_mod = types.ModuleType("src.strategy_service.monitoring")
 setattr(_mon_mod, "StrategyServiceMonitor", type("StrategyServiceMonitor", (), {}))
 sys.modules.setdefault("src.strategy_service.monitoring", _mon_mod)
 
-from src.strategy.resources import StrategyMarketDataCoordinator, StrategySubscriptionDemand
+from src.strategy.resources import (
+    StrategyMarketDataCoordinator,
+    StrategyServiceResources,
+    StrategySubscriptionDemand,
+    _resolve_strategy_streams,
+)
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.common.market_data.api import MarketDataServiceUnavailable
+from src.strategies.news_llm_trade_strategy import NewsLlmTradeStrategy
 
 
 class _FakeClient:
@@ -184,3 +190,20 @@ def test_ensure_targets_lock_is_shared_across_event_loops():
     assert first_result.get("value") is True
     assert "error" not in second_result
     assert second_result.get("value") is False
+
+
+def test_news_llm_trade_strategy_preserves_news_signal_stream_identity():
+    strategy = NewsLlmTradeStrategy(name="NewsTrade")
+    strategy.symbol = "MNQ"
+    strategy.set_dependencies(dom_channel="market.dom")
+
+    assert _resolve_strategy_streams(strategy) == frozenset({"news_signal"})
+
+
+def test_news_llm_trade_strategy_does_not_create_market_data_targets():
+    resources = StrategyServiceResources()
+    strategy = NewsLlmTradeStrategy(name="NewsTrade")
+    strategy.symbol = "MNQ"
+    strategy.set_dependencies(dom_channel="market.dom")
+
+    assert resources.derive_subscription_targets(strategy) == ()

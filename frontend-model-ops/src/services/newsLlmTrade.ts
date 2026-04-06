@@ -530,6 +530,7 @@ export const createNewsTradeStrategy = async (
     strategy_type: 'news_llm_trade',
     title: strategyName,
     description: `News LLM auto-bound strategy for ${symbol}`,
+    data_source: 'news-signal:push',
     symbol,
     instrument: symbol,
     enabled: true,
