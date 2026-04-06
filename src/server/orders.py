@@ -255,6 +255,11 @@ class OrderServiceClient:
         payload = await self._request("GET", "/orders", params=dict(params))
         return OrderListResponse.model_validate(payload)
 
+    async def get_pnl_calendar_overview(self, params: Mapping[str, Any] | None = None) -> Any:
+        """Fetch aggregated PnL calendar data from the downstream service."""
+
+        return await self._request("GET", "/orders/pnl-calendar/overview", params=dict(params or {}))
+
     async def submit_order(self, order: Mapping[str, Any]) -> OrderRecordPayload:
         """Submit a new order and return the persisted record."""
 

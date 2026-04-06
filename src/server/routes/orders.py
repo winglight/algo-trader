@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import logging
@@ -421,6 +421,39 @@ async def list_orders(
 
     try:
         return await client.list_orders(params)
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/pnl-calendar/overview", summary="Retrieve aggregated PnL calendar overview")
+async def get_pnl_calendar_overview(
+    request: Request,
+    start: date | None = Query(None, description="Filter by business trade start date"),
+    end: date | None = Query(None, description="Filter by business trade end date"),
+    symbol: str | None = Query(None, description="Filter by base symbol or prefix"),
+    strategy: str | None = Query(None, description="Filter by strategy label"),
+    month_anchor: date | None = Query(None, description="Anchor month used by the calendar header"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_orders_client(request)
+    params: dict[str, Any] = {}
+    if start is not None:
+        params["start"] = start.isoformat()
+    if end is not None:
+        params["end"] = end.isoformat()
+    if symbol:
+        params["symbol"] = symbol
+    if strategy:
+        params["strategy"] = strategy
+    if month_anchor is not None:
+        params["month_anchor"] = month_anchor.isoformat()
+    try:
+        return await client.get_pnl_calendar_overview(params)
     except OrderServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
