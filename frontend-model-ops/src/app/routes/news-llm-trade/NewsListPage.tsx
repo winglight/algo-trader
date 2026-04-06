@@ -3,7 +3,9 @@ import PageHeader from './PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './NewsLlmTrade.module.css';
 import {
+  fetchNewsJob,
   fetchNews,
+  listRecentNewsJobs,
   scoreNewsSentiment,
   startNewsRefreshJob,
   subscribeToNewsEvents,
@@ -11,6 +13,8 @@ import {
   type NewsJobStatus
 } from '@services/newsService';
 import { fetchNewsLlmConfig, saveNewsLlmConfig, type NewsLlmConfig } from '@services/newsLlmTrade';
+
+const REFRESH_JOB_STORAGE_KEY = 'news-llm-trade:active-refresh-job-id';
 
 const formatTimestamp = (value?: string | null): string => {
   if (!value) {
@@ -237,13 +241,20 @@ function NewsLlmTradeNewsListPage() {
         setRefreshStatus(`刷新进度：${formatRefreshProgress(payload)}`);
         if (status === 'completed') {
           setActiveRefreshJobId(null);
+          setLoading(false);
           setRefreshStatus(`刷新完成：${formatRefreshProgress(payload)}`);
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.removeItem(REFRESH_JOB_STORAGE_KEY);
+          }
           void loadNews();
         } else if (status === 'failed') {
           setActiveRefreshJobId(null);
           setLoading(false);
           setError(message || '刷新新闻失败');
           setRefreshStatus(message || '刷新新闻失败');
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.removeItem(REFRESH_JOB_STORAGE_KEY);
+          }
         }
       }
     });
@@ -291,11 +302,55 @@ function NewsLlmTradeNewsListPage() {
       setActiveRefreshJobId(job.jobId);
       setActiveRefreshJob(job);
       setRefreshStatus('刷新进度：0% · 已提交任务');
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(REFRESH_JOB_STORAGE_KEY, job.jobId);
+      }
     } catch (err) {
       setLoading(false);
       setError(err instanceof Error ? err.message : '刷新新闻失败');
     }
   }, [config, perSourceLimit, symbol]);
+
+  useEffect(() => {
+    const restoreRefreshState = async () => {
+      try {
+        const storedJobId = typeof window !== 'undefined'
+          ? window.sessionStorage.getItem(REFRESH_JOB_STORAGE_KEY)
+          : null;
+        let job: NewsJobStatus | null = null;
+        if (storedJobId) {
+          try {
+            job = await fetchNewsJob(storedJobId);
+          } catch {
+            job = null;
+          }
+        }
+        if (!job) {
+          const jobs = await listRecentNewsJobs(10);
+          job = jobs.find((entry) => entry.jobType === 'refresh' && entry.status !== 'completed' && entry.status !== 'failed') ?? null;
+        }
+        if (!job) {
+          return;
+        }
+        setActiveRefreshJobId(job.jobId);
+        setActiveRefreshJob(job);
+        setRefreshStatus(`刷新进度：${formatRefreshProgress({
+          progress: job.progress,
+          result: job.result,
+          symbol: job.symbol,
+          message: job.message
+        })}`);
+        if (job.status !== 'completed' && job.status !== 'failed') {
+          setLoading(true);
+        } else if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(REFRESH_JOB_STORAGE_KEY);
+        }
+      } catch {
+        return;
+      }
+    };
+    void restoreRefreshState();
+  }, []);
 
   useEffect(() => {
     setPageInput(String(page));
@@ -464,6 +519,11 @@ function NewsLlmTradeNewsListPage() {
                   ))}
                 </div>
               ) : null}
+            </div>
+          ) : null}
+          {!loading && news.length === 0 ? (
+            <div className={styles.sectionHint}>
+              当前没有可展示的近期新闻。已确认新闻缓存文件存在于 `/data/cache/news/news_items.json`，但现有样本发布时间早于最近 7 天保留窗口，因此查询结果会被裁剪为 0。请查看最近一次刷新任务的来源结果，确认上游是否返回了最近新闻。
             </div>
           ) : null}
           {error ? <div className={`${styles.statusMessage} ${styles.statusError}`}>{error}</div> : null}

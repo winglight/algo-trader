@@ -76,6 +76,10 @@ export interface NewsJobStartPayload {
   limit?: number;
 }
 
+export interface NewsJobListResult {
+  items: NewsJobStatus[];
+}
+
 export interface WebSocketSubscription {
   send: (message: unknown) => boolean;
   isOpen: () => boolean;
@@ -452,6 +456,15 @@ export const startNewsSentimentJob = async (options: NewsJobStartPayload = {}): 
   const mapped = mapNewsJob(response);
   if (!mapped) {
     throw new Error('AI 评估任务创建失败');
+  }
+  return mapped;
+};
+
+export const fetchNewsJob = async (jobId: string): Promise<NewsJobStatus> => {
+  const response = await newsClient.get<Record<string, unknown>>(`news/jobs/${encodeURIComponent(jobId)}`);
+  const mapped = mapNewsJob(response);
+  if (!mapped) {
+    throw new Error('读取任务状态失败');
   }
   return mapped;
 };

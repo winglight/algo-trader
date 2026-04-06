@@ -181,8 +181,12 @@ async def generate_signals(
             "symbol": symbol,
             "max_news_items": request.max_news_items,
             "sample": request.sample,
+            "llm_request_payload": workflow.llm_request or {},
         },
-        response_payload=workflow.llm_response,
+        response_payload={
+            "parsed": workflow.llm_response,
+            "llm_response_payload": workflow.llm_response_payload or {},
+        },
         signals=workflow.signals,
         message=workflow.message,
         strategy_dispatch_payloads=workflow.strategy_dispatch_payloads,
@@ -479,6 +483,26 @@ async def retry_run_llm(
     if prompt is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prompt template not found")
     news_items = repository.list_news(symbol=symbol, limit=20)
+    if not news_items:
+        total_cached_count = None
+        iter_news = getattr(repository, "iter_news", None)
+        if callable(iter_news):
+            try:
+                total_cached_count = len(iter_news())
+            except Exception:
+                total_cached_count = None
+        if total_cached_count and total_cached_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"No recent news available for {symbol or 'current symbol'} within the retention window. "
+                    "Cached news exists but is older than the current news retention period."
+                ),
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"No recent news available for {symbol or 'current symbol'}. Refresh ingestion sources first.",
+        )
     payload = await builder.build_payload(
         template=prompt,
         symbol=symbol,
@@ -509,8 +533,15 @@ async def retry_run_llm(
         symbol=symbol,
         prompt_id=prompt.id,
         llm_log_id=result.log_id,
-        request_payload={"symbol": symbol, "source_run_id": run_id},
-        response_payload=response_payload,
+        request_payload={
+            "symbol": symbol,
+            "source_run_id": run_id,
+            "llm_request_payload": result.request_payload if isinstance(result.request_payload, Mapping) else {},
+        },
+        response_payload={
+            "parsed": response_payload,
+            "llm_response_payload": result.response_payload,
+        },
         signals=signals,
         message="Retry completed." if result.ok else (result.error or "Retry failed."),
         invalid_count=invalid_count,
@@ -532,7 +563,8 @@ async def regenerate_run_signals(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     symbol = str(existing.get("symbol") or "").strip().upper()
     response_payload = existing.get("response_payload")
-    parsed_payload = type("Result", (), {"json_payload": response_payload, "text": None})()
+    parsed_source = response_payload.get("parsed") if isinstance(response_payload, Mapping) else response_payload
+    parsed_payload = type("Result", (), {"json_payload": parsed_source, "text": None})()
     _, signals, invalid_count = parse_news_llm_signals_from_result(parsed_payload, symbol)
     prompt_id = str(existing.get("prompt_id") or "").strip() or None
     if signals:

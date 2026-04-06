@@ -19,7 +19,9 @@ import {
   type StrategyTemplateSummary
 } from '@services/newsLlmTrade';
 import {
+  fetchNewsJob,
   fetchNews,
+  listRecentNewsJobs,
   subscribeToNewsEvents,
   startNewsRefreshJob,
   startNewsSentimentJob,
@@ -72,6 +74,8 @@ const DEFAULT_SYMBOL_ALIASES: Record<string, string[]> = {
   RTY: ['IWM', 'RUSSELL 2000'],
   M2K: ['RTY', 'IWM', 'RUSSELL 2000']
 };
+const CONFIG_REFRESH_JOB_STORAGE_KEY = 'news-llm-trade:config-active-refresh-job-id';
+const CONFIG_SENTIMENT_JOB_STORAGE_KEY = 'news-llm-trade:config-active-sentiment-job-id';
 
 const SOURCE_PLACEHOLDER_HELP = [
   {
@@ -521,6 +525,7 @@ function NewsLlmTradeConfigPage() {
         strategyBindings: reconcileStrategyBindings(nextConfig.symbols, nextConfig.strategyBindings ?? [])
       };
       setConfig(reconciledConfig);
+      lastSavedBindingSnapshotRef.current = JSON.stringify(reconciledConfig.strategyBindings ?? []);
       setMarketDataView(formatJson(reconciledConfig.marketData ?? null));
       setPositionDataView(formatJson(reconciledConfig.positionData ?? null));
     } catch (err) {
@@ -575,6 +580,9 @@ function NewsLlmTradeConfigPage() {
       setActiveRefreshJob(job);
       setNewsRefreshing(true);
       setNewsRefreshStatus('新闻刷新进度：0% · 任务已提交');
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(CONFIG_REFRESH_JOB_STORAGE_KEY, job.jobId);
+      }
       return await new Promise<NewsJobStatus>((resolve, reject) => {
         refreshAwaiterRef.current = { resolve, reject };
       });
@@ -663,6 +671,9 @@ function NewsLlmTradeConfigPage() {
       });
       setActiveSentimentJobId(job.jobId);
       setNewsAiStatus('AI评估进度：0% · 任务已提交');
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(CONFIG_SENTIMENT_JOB_STORAGE_KEY, job.jobId);
+      }
     } catch (err) {
       setNewsAiStatus(err instanceof Error ? err.message : 'AI 评估失败');
       setNewsAiRunning(false);
@@ -680,6 +691,58 @@ function NewsLlmTradeConfigPage() {
   useEffect(() => {
     void refreshNews();
   }, [refreshNews]);
+
+  useEffect(() => {
+    const restoreJobState = async () => {
+      try {
+        const storedRefreshJobId = typeof window !== 'undefined'
+          ? window.sessionStorage.getItem(CONFIG_REFRESH_JOB_STORAGE_KEY)
+          : null;
+        const storedSentimentJobId = typeof window !== 'undefined'
+          ? window.sessionStorage.getItem(CONFIG_SENTIMENT_JOB_STORAGE_KEY)
+          : null;
+        let refreshJob = storedRefreshJobId ? await fetchNewsJob(storedRefreshJobId).catch(() => null) : null;
+        let sentimentJob = storedSentimentJobId ? await fetchNewsJob(storedSentimentJobId).catch(() => null) : null;
+        if (!refreshJob || !sentimentJob) {
+          const recentJobs = await listRecentNewsJobs(20).catch(() => []);
+          if (!refreshJob) {
+            refreshJob = recentJobs.find(
+              (entry) => entry.jobType === 'refresh' && entry.status !== 'completed' && entry.status !== 'failed'
+            ) ?? null;
+          }
+          if (!sentimentJob) {
+            sentimentJob = recentJobs.find(
+              (entry) => entry.jobType === 'sentiment' && entry.status !== 'completed' && entry.status !== 'failed'
+            ) ?? null;
+          }
+        }
+        if (refreshJob) {
+          setActiveRefreshJobId(refreshJob.jobId);
+          setActiveRefreshJob(refreshJob);
+          setNewsRefreshing(refreshJob.status !== 'completed' && refreshJob.status !== 'failed');
+          setNewsRefreshStatus(`新闻刷新进度：${formatRefreshProgress(refreshJob)}`);
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.setItem(CONFIG_REFRESH_JOB_STORAGE_KEY, refreshJob.jobId);
+          }
+        } else if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(CONFIG_REFRESH_JOB_STORAGE_KEY);
+        }
+        if (sentimentJob) {
+          setActiveSentimentJobId(sentimentJob.jobId);
+          setNewsAiRunning(sentimentJob.status !== 'completed' && sentimentJob.status !== 'failed');
+          setNewsAiStatus(`AI评估进度：${Math.round(sentimentJob.progress * 100)}% · ${sentimentJob.message || sentimentJob.status || '处理中'}`);
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.setItem(CONFIG_SENTIMENT_JOB_STORAGE_KEY, sentimentJob.jobId);
+          }
+        } else if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(CONFIG_SENTIMENT_JOB_STORAGE_KEY);
+        }
+      } catch {
+        return;
+      }
+    };
+    void restoreJobState();
+  }, []);
 
   useEffect(() => {
     setConfig((prev) => {
@@ -765,6 +828,21 @@ function NewsLlmTradeConfigPage() {
     }));
   };
 
+  const persistBindingConfig = async (
+    nextBindings: NewsLlmStrategyBinding[],
+    successMessage: string
+  ) => {
+    const payload: NewsLlmConfig = {
+      ...config,
+      strategyBindings: nextBindings
+    };
+    const response = await saveNewsLlmConfig(payload);
+    const nextConfig = response.config ?? payload;
+    setConfig(nextConfig);
+    lastSavedBindingSnapshotRef.current = JSON.stringify(nextConfig.strategyBindings ?? []);
+    setBindingStatus(successMessage);
+  };
+
   const bindExistingStrategy = async (symbol: string) => {
     const normalizedSymbol = symbol.trim().toUpperCase();
     const binding = config.strategyBindings.find((entry) => entry.symbol === normalizedSymbol);
@@ -777,12 +855,27 @@ function NewsLlmTradeConfigPage() {
       setBindingStatus(`未找到 ${normalizedSymbol} 对应的策略实例，请刷新后重试。`);
       return;
     }
-    updateStrategyBinding(normalizedSymbol, {
-      strategyName: matched.name,
-      templateId: matched.templateId ?? matched.strategyType ?? 'news_llm_trade',
-      lastBoundAt: new Date().toISOString()
-    });
-    setBindingStatus(`已绑定 ${normalizedSymbol} -> ${matched.name}。记得保存配置。`);
+    setBindingLoadingSymbol(normalizedSymbol);
+    try {
+      const nextBindings = reconcileStrategyBindings(
+        config.symbols,
+        (config.strategyBindings ?? []).map((entry) =>
+          entry.symbol === normalizedSymbol
+            ? {
+                ...entry,
+                strategyName: matched.name,
+                templateId: matched.templateId ?? matched.strategyType ?? 'news_llm_trade',
+                lastBoundAt: new Date().toISOString()
+              }
+            : entry
+        )
+      );
+      await persistBindingConfig(nextBindings, `已绑定 ${normalizedSymbol} -> ${matched.name}。`);
+    } catch (err) {
+      setBindingStatus(err instanceof Error ? err.message : `绑定 ${normalizedSymbol} 失败`);
+    } finally {
+      setBindingLoadingSymbol(null);
+    }
   };
 
   const createAndBindStrategy = async (symbol: string) => {
@@ -798,13 +891,21 @@ function NewsLlmTradeConfigPage() {
         strategyName: binding.strategyName?.trim() || `News LLM ${normalizedSymbol}`
       });
       await refreshStrategyResources();
-      updateStrategyBinding(normalizedSymbol, {
-        strategyId: created.id,
-        strategyName: created.name,
-        templateId: created.templateId ?? created.strategyType ?? 'news_llm_trade',
-        lastBoundAt: new Date().toISOString()
-      });
-      setBindingStatus(`已创建并绑定 ${normalizedSymbol} -> ${created.name}。记得保存配置。`);
+      const nextBindings = reconcileStrategyBindings(
+        config.symbols,
+        (config.strategyBindings ?? []).map((entry) =>
+          entry.symbol === normalizedSymbol
+            ? {
+                ...entry,
+                strategyId: created.id,
+                strategyName: created.name,
+                templateId: created.templateId ?? created.strategyType ?? 'news_llm_trade',
+                lastBoundAt: new Date().toISOString()
+              }
+            : entry
+        )
+      );
+      await persistBindingConfig(nextBindings, `已创建并绑定 ${normalizedSymbol} -> ${created.name}。`);
     } catch (err) {
       setBindingStatus(err instanceof Error ? err.message : `创建 ${normalizedSymbol} 策略失败`);
     } finally {
@@ -917,6 +1018,7 @@ function NewsLlmTradeConfigPage() {
       };
       const response = await saveNewsLlmConfig(payload);
       setConfig(response.config ?? payload);
+      lastSavedBindingSnapshotRef.current = JSON.stringify((response.config ?? payload).strategyBindings ?? []);
       setMarketDataView(formatJson((response.config ?? payload).marketData ?? null));
       setPositionDataView(formatJson((response.config ?? payload).positionData ?? null));
       setSuccess('配置已保存并同步。');
@@ -934,6 +1036,7 @@ function NewsLlmTradeConfigPage() {
     try {
       const response = await saveNewsLlmConfig(config);
       setConfig(response.config ?? config);
+      lastSavedBindingSnapshotRef.current = JSON.stringify((response.config ?? config).strategyBindings ?? []);
       setMarketDataView(formatJson((response.config ?? config).marketData ?? null));
       setPositionDataView(formatJson((response.config ?? config).positionData ?? null));
       const savedPrompt = (response.config ?? config).prompts.find((entry) => entry.id === promptId);
@@ -1021,6 +1124,9 @@ function NewsLlmTradeConfigPage() {
           if (status === 'completed') {
             setActiveRefreshJobId(null);
             setNewsRefreshing(false);
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.removeItem(CONFIG_REFRESH_JOB_STORAGE_KEY);
+            }
             const resolver = refreshAwaiterRef.current.resolve;
             refreshAwaiterRef.current = { resolve: null, reject: null };
             if (resolver) {
@@ -1030,6 +1136,9 @@ function NewsLlmTradeConfigPage() {
           } else if (status === 'failed') {
             setActiveRefreshJobId(null);
             setNewsRefreshing(false);
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.removeItem(CONFIG_REFRESH_JOB_STORAGE_KEY);
+            }
             const rejecter = refreshAwaiterRef.current.reject;
             refreshAwaiterRef.current = { resolve: null, reject: null };
             if (rejecter) {
@@ -1046,11 +1155,17 @@ function NewsLlmTradeConfigPage() {
             const total = Number(payload.total ?? 0);
             setActiveSentimentJobId(null);
             setNewsAiRunning(false);
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.removeItem(CONFIG_SENTIMENT_JOB_STORAGE_KEY);
+            }
             setNewsAiStatus(`AI 评估完成：已评估 ${scored}/${total} 条，已同步情绪标签。`);
             void refreshNewsRef.current();
           } else if (status === 'failed') {
             setActiveSentimentJobId(null);
             setNewsAiRunning(false);
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.removeItem(CONFIG_SENTIMENT_JOB_STORAGE_KEY);
+            }
             setNewsAiStatus(message || 'AI 评估失败');
           }
         }
@@ -1234,9 +1349,6 @@ function NewsLlmTradeConfigPage() {
             <div className={styles.buttonRow}>
               <button type="button" className={styles.secondaryButton} onClick={() => { void refreshStrategyResources(); }}>
                 刷新策略列表
-              </button>
-              <button type="button" className={styles.primaryButton} onClick={handleSave} disabled={saving}>
-                {saving ? '保存中…' : '保存绑定配置'}
               </button>
             </div>
           </div>
