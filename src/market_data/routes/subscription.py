@@ -210,6 +210,9 @@ class SubscriptionSubscriber(BaseModel):
 class SubscriptionStatus(BaseModel):
     """Public representation of an active subscription."""
 
+    subscription_id: str | None = Field(
+        None, description="Unique subscription identifier"
+    )
     symbol: str = Field(..., description="Instrument symbol")
     enable_dom: bool = Field(False, description="Whether DOM streaming is enabled")
     enable_ticker: bool = Field(
@@ -442,6 +445,7 @@ def _snapshot_to_status(
     config = snapshot.config
     subscriber_map, aggregated = _extract_snapshot_subscribers(snapshot)
     return SubscriptionStatus(
+        subscription_id=config.subscription_id,
         symbol=config.symbol,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
@@ -465,10 +469,15 @@ async def _locate_snapshot(
     symbol: str | None = None,
 ) -> ActiveSubscriptionSnapshot | None:
     snapshots = await service.list_active()
+    if subscription_id:
+        for snapshot in snapshots:
+            config = snapshot.config
+            if config.subscription_id == subscription_id:
+                return snapshot
+        if symbol is None:
+            return None
     for snapshot in snapshots:
         config = snapshot.config
-        if subscription_id and config.subscription_id == subscription_id:
-            return snapshot
         if symbol and config.symbol == symbol:
             return snapshot
     return None
@@ -936,7 +945,10 @@ async def list_subscriptions(
 
 @router.get("/bar/latest")
 async def get_latest_bar(
-    symbol: str = Query(..., min_length=1, description="Symbol identifier"),
+    symbol: str | None = Query(None, min_length=1, description="Symbol identifier"),
+    subscription_id: str | None = Query(
+        None, min_length=1, description="Exact subscription identifier"
+    ),
     sec_type: str | None = Query(None, description="Security type"),
     exchange: str | None = Query(None, description="Exchange"),
     currency: str | None = Query(None, description="Currency"),
@@ -948,7 +960,7 @@ async def get_latest_bar(
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
-        subscription_id=None,
+        subscription_id=subscription_id,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
@@ -956,17 +968,28 @@ async def get_latest_bar(
         local_symbol=local_symbol,
     )
     try:
-        latest = await service.get_latest_bar_by_symbol(
-            symbol_value,
-            sec_type=sec_type_value,
-            exchange=exchange_value,
-            currency=currency_value,
-            local_symbol=local_symbol_value,
-            ensure_snapshot=force_refresh,
-        )
+        if subscription_id:
+            latest = await service.get_latest_bar(
+                subscription_id,
+                force_refresh=force_refresh,
+            )
+        else:
+            latest = await service.get_latest_bar_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                ensure_snapshot=force_refresh,
+            )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
+        if subscription_id and exc.reason == "subscription_missing":
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail="No bar data available for subscription",
+            ) from exc
         detail: dict[str, Any] = {"message": str(exc)}
         if exc.reason:
             detail["reason"] = exc.reason
@@ -984,7 +1007,10 @@ async def get_latest_bar(
 
 @router.get("/ticker/latest")
 async def get_latest_ticker(
-    symbol: str = Query(..., min_length=1, description="Symbol identifier"),
+    symbol: str | None = Query(None, min_length=1, description="Symbol identifier"),
+    subscription_id: str | None = Query(
+        None, min_length=1, description="Exact subscription identifier"
+    ),
     sec_type: str | None = Query(None, description="Security type"),
     exchange: str | None = Query(None, description="Exchange"),
     currency: str | None = Query(None, description="Currency"),
@@ -996,7 +1022,7 @@ async def get_latest_ticker(
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
-        subscription_id=None,
+        subscription_id=subscription_id,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
@@ -1004,18 +1030,30 @@ async def get_latest_ticker(
         local_symbol=local_symbol,
     )
     try:
-        latest = await service.get_latest_ticker_by_symbol(
-            symbol_value,
-            sec_type=sec_type_value,
-            exchange=exchange_value,
-            currency=currency_value,
-            local_symbol=local_symbol_value,
-            ensure_snapshot=True,
-            snapshot=snapshot,
-        )
+        if subscription_id:
+            latest = await service.get_latest_price(
+                subscription_id,
+                force_refresh=snapshot,
+                snapshot=snapshot,
+            )
+        else:
+            latest = await service.get_latest_ticker_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                ensure_snapshot=True,
+                snapshot=snapshot,
+            )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
+        if subscription_id and exc.reason == "subscription_missing":
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail="No ticker data available for subscription",
+            ) from exc
         detail: dict[str, Any] = {"message": str(exc)}
         if exc.reason:
             detail["reason"] = exc.reason
@@ -1033,7 +1071,10 @@ async def get_latest_ticker(
 
 @router.get("/dom/latest")
 async def get_latest_dom(
-    symbol: str = Query(..., min_length=1, description="Symbol identifier"),
+    symbol: str | None = Query(None, min_length=1, description="Symbol identifier"),
+    subscription_id: str | None = Query(
+        None, min_length=1, description="Exact subscription identifier"
+    ),
     sec_type: str | None = Query(None, description="Security type"),
     exchange: str | None = Query(None, description="Exchange"),
     currency: str | None = Query(None, description="Currency"),
@@ -1046,7 +1087,7 @@ async def get_latest_dom(
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
-        subscription_id=None,
+        subscription_id=subscription_id,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
@@ -1054,18 +1095,30 @@ async def get_latest_dom(
         local_symbol=local_symbol,
     )
     try:
-        latest = await service.get_latest_dom_by_symbol(
-            symbol_value,
-            sec_type=sec_type_value,
-            exchange=exchange_value,
-            currency=currency_value,
-            local_symbol=local_symbol_value,
-            depth_rows=depth_rows,
-            ensure_snapshot=ensure_snapshot,
-        )
+        if subscription_id:
+            latest = await service.get_latest_dom(
+                subscription_id,
+                force_refresh=ensure_snapshot,
+                depth_rows=depth_rows,
+            )
+        else:
+            latest = await service.get_latest_dom_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                depth_rows=depth_rows,
+                ensure_snapshot=ensure_snapshot,
+            )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
+        if subscription_id and exc.reason == "subscription_missing":
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail="No DOM data available for subscription",
+            ) from exc
         detail: dict[str, Any] = {"message": str(exc)}
         if exc.reason:
             detail["reason"] = exc.reason

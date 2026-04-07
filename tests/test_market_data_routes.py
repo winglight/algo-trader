@@ -60,6 +60,22 @@ class _FakeSubscriptionService:
         assert subscription_id == "MNQ"
         return []
 
+    async def get_latest_price(
+        self,
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+        snapshot: bool | None = None,
+    ) -> dict[str, object]:
+        _ = (force_refresh, snapshot)
+        symbol = subscription_id.split("|", 1)[0]
+        return {
+            "status": "ok",
+            "subscription_id": subscription_id,
+            "symbol": symbol,
+            "last": 1.0,
+        }
+
 
 class _FakeIbClient:
     def __init__(self, connected: bool) -> None:
@@ -128,6 +144,86 @@ def test_subscription_start_honors_force_restart_when_requested() -> None:
     assert response.status_code == 200
     assert len(service.calls) == 1
     assert service.calls[0]["force_restart"] is True
+
+
+def test_subscription_start_prefers_exact_subscription_id_over_symbol_match() -> None:
+    class _Service(_FakeSubscriptionService):
+        def __init__(self) -> None:
+            super().__init__()
+            self._bar_snapshot = ActiveSubscriptionSnapshot(
+                config=MarketDataSubscription(
+                    symbol="MNQ",
+                    sec_type="FUT",
+                    enable_ticker=False,
+                    enable_bars=True,
+                    bar_timeframe="bar_5m",
+                ),
+                streams={"bars": {"subscribers": []}},
+            )
+            self._ticker_snapshot = ActiveSubscriptionSnapshot(
+                config=MarketDataSubscription(
+                    symbol="MNQ",
+                    sec_type="FUT",
+                    enable_ticker=True,
+                    enable_bars=False,
+                ),
+                streams={"ticker": {"subscribers": []}},
+            )
+
+        async def upsert_subscription(
+            self,
+            config: MarketDataSubscription,
+            *,
+            replace_subscription_id: str | None = None,
+            owner_id: str | None = None,
+            force_restart: bool = False,
+        ) -> SubscriptionUpsertResult:
+            _ = (config, replace_subscription_id, owner_id, force_restart)
+            return SubscriptionUpsertResult(
+                subscription_id="MNQ", created_new_stream=True
+            )
+
+        async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
+            return [self._bar_snapshot, self._ticker_snapshot]
+
+    service = _Service()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "account-service",
+                "source": "account-service",
+                "enable_ticker": True,
+                "enable_bars": False,
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["subscription_id"] == "MNQ"
+    assert payload["enable_ticker"] is True
+    assert payload["enable_bars"] is False
+
+
+def test_latest_ticker_route_supports_exact_subscription_lookup() -> None:
+    class _LatestService(_FakeSubscriptionService):
+        async def get_latest_ticker_by_symbol(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise AssertionError("symbol lookup should not be used")
+
+    service = _LatestService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/ticker/latest?subscription_id=M2K")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["subscription_id"] == "M2K"
+    assert payload["symbol"] == "M2K"
 
 
 def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:

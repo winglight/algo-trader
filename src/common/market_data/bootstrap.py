@@ -881,9 +881,11 @@ class MarketDataSubscriptionBootstrapper:
                 enabled_streams=frozenset(),
             )
 
-        resolved_symbol = getattr(response, "symbol", None)
-        if not isinstance(resolved_symbol, str) or not resolved_symbol.strip():
-            failure = RuntimeError("Market data service returned an empty symbol")
+        subscription_id = getattr(response, "subscription_id", None)
+        if not isinstance(subscription_id, str) or not subscription_id.strip():
+            failure = RuntimeError(
+                "Market data service returned an empty subscription_id"
+            )
             return SubscriptionEnsureResult(
                 success=False,
                 subscription_id=None,
@@ -892,7 +894,7 @@ class MarketDataSubscriptionBootstrapper:
                 enabled_streams=frozenset(),
             )
 
-        subscription_id = resolved_symbol.strip()
+        subscription_id = subscription_id.strip()
         enable_dom = _resolve_enable_flag(
             getattr(response, "enable_dom", None), "dom" in requested_streams
         )
@@ -1233,6 +1235,7 @@ class MarketDataSubscriptionBootstrapper:
             response = await self._client.fetch_latest_dom(
                 subscription_id,
                 ensure_snapshot=True,
+                subscription_id=subscription_id,
             )
             return response.model_dump()
 
@@ -1268,7 +1271,10 @@ class MarketDataSubscriptionBootstrapper:
             return None
 
         async def _refresh() -> Mapping[str, Any]:
-            response = await self._client.fetch_latest_bar(subscription_id)
+            response = await self._client.fetch_latest_bar(
+                subscription_id,
+                subscription_id=subscription_id,
+            )
             return response.model_dump()
 
         success, payload, _attempts, _error = await self._execute_with_retry(_refresh)
@@ -1295,7 +1301,10 @@ class MarketDataSubscriptionBootstrapper:
             return None
 
         async def _refresh() -> Mapping[str, Any]:
-            response = await self._client.fetch_latest_ticker(subscription_id)
+            response = await self._client.fetch_latest_ticker(
+                subscription_id,
+                subscription_id=subscription_id,
+            )
             return response.model_dump()
 
         try:

@@ -622,6 +622,20 @@ class StrategyServiceClient:
             )
         return dict(payload)
 
+    async def check_llm_health(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST",
+            "/strategies/llm/healthz",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+            retry_attempts=0,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
     async def get_guardrails_config(self) -> Mapping[str, Any]:
         payload = await self._request(
             "GET",

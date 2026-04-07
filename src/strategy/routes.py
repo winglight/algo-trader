@@ -397,6 +397,16 @@ class LlmProviderConfigUpdatePayload(BaseModel):
     config: LlmProviderConfigPayload
 
 
+class LlmProviderHealthCheckPayload(BaseModel):
+    url: str = Field(default="")
+    token: str = Field(default="")
+    timeout_seconds: int = Field(default=10, ge=1, le=60)
+
+
+class LlmProviderHealthCheckRequest(BaseModel):
+    config: LlmProviderHealthCheckPayload
+
+
 class DomGuardrailsConfigPayload(BaseModel):
     dom_guardrails_dom_enabled: bool = True
     dom_guardrails_candle_enabled: bool = False
@@ -694,6 +704,22 @@ async def update_llm_provider_config(
     )
     saved, updated_at = await store.save_config(config)
     return {"config": _serialize_llm_provider_config(saved), "updated_at": updated_at}
+
+
+@router.post("/llm/healthz", summary="Probe upstream LLM provider health")
+async def test_llm_provider_health(
+    payload: LlmProviderHealthCheckRequest,
+    request: Request,
+) -> dict[str, Any]:
+    service = _get_llm_service(request, required=True)
+    config = LlmProviderConfig(
+        url=payload.config.url.strip(),
+        token=payload.config.token.strip(),
+        model="healthz",
+        timeout_seconds=max(int(payload.config.timeout_seconds), 1),
+        is_new_session=True,
+    )
+    return await service.check_health(config_override=config)
 
 
 @router.get("/llm/templates", summary="List unified LLM prompt templates")

@@ -13,9 +13,18 @@ class _Client:
     def __init__(self) -> None:
         self.calls: list[tuple[str, bool]] = []
 
-    async def fetch_latest_dom(self, subscription_id: str, *, ensure_snapshot: bool = True):
-        self.calls.append((subscription_id, ensure_snapshot))
-        return SimpleNamespace(model_dump=lambda: {"subscription_id": subscription_id})
+    async def fetch_latest_dom(
+        self,
+        symbol: str,
+        *,
+        ensure_snapshot: bool = True,
+        subscription_id: str | None = None,
+    ):
+        actual_subscription_id = subscription_id or symbol
+        self.calls.append((actual_subscription_id, ensure_snapshot))
+        return SimpleNamespace(
+            model_dump=lambda: {"subscription_id": actual_subscription_id}
+        )
 
 
 @pytest.mark.asyncio
@@ -34,8 +43,13 @@ async def test_refresh_dom_snapshot_prefers_cached_lookup() -> None:
 
 class _MissingDomClient:
     async def fetch_latest_dom(
-        self, subscription_id: str, *, ensure_snapshot: bool = True
+        self,
+        symbol: str,
+        *,
+        ensure_snapshot: bool = True,
+        subscription_id: str | None = None,
     ):
+        _ = (symbol, ensure_snapshot, subscription_id)
         raise MarketDataServiceResponseError(404, "No DOM data available for symbol")
 
 
@@ -49,3 +63,60 @@ async def test_refresh_dom_snapshot_returns_none_when_dom_absent() -> None:
     payload = await bootstrapper.refresh_dom_snapshot("strategy-service", "MES", None)
 
     assert payload is None
+
+
+class _TickerClient:
+    def __init__(self) -> None:
+        self.ticker_calls: list[str] = []
+
+    async def start_subscription(self, _request):  # type: ignore[no-untyped-def]
+        return SimpleNamespace(
+            subscription_id="M2K|FUT|CME",
+            symbol="M2K",
+            enable_dom=False,
+            enable_ticker=True,
+            enable_bars=False,
+            symbol_state=None,
+            subscribers=[],
+            dom_subscribers=[],
+            ticker_subscribers=[],
+            bar_subscribers=[],
+        )
+
+    async def fetch_latest_ticker(
+        self,
+        symbol: str,
+        *,
+        subscription_id: str | None = None,
+    ):
+        actual_subscription_id = subscription_id or symbol
+        self.ticker_calls.append(actual_subscription_id)
+        return SimpleNamespace(
+            model_dump=lambda: {
+                "subscription_id": actual_subscription_id,
+                "symbol": "M2K",
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_refresh_ticker_snapshot_uses_cached_subscription_id() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    result = await bootstrapper.ensure_subscription(
+        owner_id="account-service",
+        symbol="M2K",
+        timeframe=None,
+        source="account-service",
+        streams=("ticker",),
+    )
+    payload = await bootstrapper.refresh_ticker_snapshot(
+        "account-service", "M2K", None
+    )
+
+    assert result.success is True
+    assert result.subscription_id == "M2K|FUT|CME"
+    assert payload == {"subscription_id": "M2K|FUT|CME", "symbol": "M2K"}
+    assert client.ticker_calls == ["M2K|FUT|CME"]

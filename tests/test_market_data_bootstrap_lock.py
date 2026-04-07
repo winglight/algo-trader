@@ -8,6 +8,7 @@ from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 class _FakeClient:
     async def start_subscription(self, _request):  # type: ignore[no-untyped-def]
         return SimpleNamespace(
+            subscription_id="MNQ|bar_1m",
             symbol="MNQ",
             enable_dom=False,
             enable_ticker=False,

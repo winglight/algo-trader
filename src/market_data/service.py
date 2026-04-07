@@ -2951,6 +2951,7 @@ class MarketDataService:
                 raise SymbolSubscriptionNotFoundError(
                     _format_not_found_message(
                         symbol_key,
+                        None,
                         sec_type_key,
                         exchange_key,
                         currency_key,
@@ -2961,6 +2962,7 @@ class MarketDataService:
                 raise SymbolSubscriptionAmbiguousError(
                     _format_ambiguous_message(
                         symbol_key,
+                        None,
                         sec_type_key,
                         exchange_key,
                         currency_key,

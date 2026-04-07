@@ -116,6 +116,26 @@ async def test_market_data_client_fetch_latest_ticker_uses_symbol_for_plain_iden
 
 
 @pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_ticker_uses_subscription_id_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/ticker/latest"
+        assert kwargs.get("params") == {"subscription_id": "M2K"}
+        return {"symbol": "M2K", "subscription_id": "M2K"}
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+
+    result = await client.fetch_latest_ticker("M2K", subscription_id="M2K")
+
+    assert result.symbol == "M2K"
+    assert result.subscription_id == "M2K"
+
+
+@pytest.mark.asyncio
 async def test_market_data_client_fetch_latest_ticker_uses_symbol_for_composite_identifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,6 +183,36 @@ async def test_market_data_client_fetch_latest_dom_uses_symbol(
 
 
 @pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_dom_uses_subscription_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/dom/latest"
+        assert kwargs.get("params") == {
+            "subscription_id": "M2K|bar_5m",
+            "ensure_snapshot": "true",
+        }
+        return {
+            "status": "ok",
+            "subscription_id": "M2K|bar_5m",
+            "symbol": "M2K",
+            "depth": 1,
+            "bids": [{"price": 1.0, "size": 1.0}],
+            "asks": [{"price": 1.5, "size": 1.0}],
+        }
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+    result = await client.fetch_latest_dom(
+        "M2K|bar_5m",
+        subscription_id="M2K|bar_5m",
+    )
+    assert result.subscription_id == "M2K|bar_5m"
+
+
+@pytest.mark.asyncio
 async def test_market_data_client_fetch_latest_bar_uses_symbol(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -186,6 +236,35 @@ async def test_market_data_client_fetch_latest_bar_uses_symbol(
     monkeypatch.setattr(client, "_request", _fake_request)
     result = await client.fetch_latest_bar("MNQ")
     assert result.symbol == "MNQ"
+
+
+@pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_bar_uses_subscription_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/bar/latest"
+        assert kwargs.get("params") == {"subscription_id": "MNQ|bar_5m"}
+        return {
+            "status": "ok",
+            "subscription_id": "MNQ|bar_5m",
+            "symbol": "MNQ",
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1.0,
+        }
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+    result = await client.fetch_latest_bar(
+        "MNQ|bar_5m",
+        subscription_id="MNQ|bar_5m",
+    )
+    assert result.subscription_id == "MNQ|bar_5m"
 
 
 def test_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
@@ -227,7 +306,11 @@ async def test_market_data_client_start_subscription_retries_on_read_error() -> 
                 raise httpx.ReadError("stream interrupted", request=request)
             return httpx.Response(
                 200,
-                json={"status": "ok", "symbol": "MNQ"},
+                json={
+                    "status": "ok",
+                    "subscription_id": "MNQ|ticker",
+                    "symbol": "MNQ",
+                },
             )
         return httpx.Response(404, json={"detail": "not found"})
 
@@ -241,5 +324,6 @@ async def test_market_data_client_start_subscription_retries_on_read_error() -> 
         {"symbol": "MNQ", "source": "strategy-service"}
     )
     assert result.symbol == "MNQ"
+    assert result.subscription_id == "MNQ|ticker"
     assert attempts == 2
     await client.aclose()
