@@ -690,6 +690,39 @@ async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_presen
 
 
 @pytest.mark.asyncio
+async def test_apply_trade_update_does_not_resurrect_auto_inactive_zombie_order() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=2400,
+        symbol="M2K",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        rejection_reason="Auto-inactive: zombie order (no broker ID)",
+    )
+    update = TradeUpdate(
+        ib_order_id="2400",
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        event_time=datetime.now(timezone.utc),
+        message={},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.SUBMITTED
+    assert updated.rejection_reason == "Auto-inactive: zombie order (no broker ID)"
+
+
+@pytest.mark.asyncio
 async def test_apply_trade_update_recovers_from_cancelled_when_fill_signal_present() -> None:
     service = OrderExecutionService(
         repository=_MinimalApplyRepository(),  # type: ignore[arg-type]

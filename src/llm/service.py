@@ -710,13 +710,16 @@ class LlmService:
                 response = await client.get(target_url, headers=headers)
             payload = _safe_parse_json(response.text)
             message = _extract_health_message(payload)
-            if not response.is_success and not message:
+            status_value = _extract_health_status(payload)
+            payload_reports_error = status_value in {"error", "failed", "unhealthy", "disconnected"}
+            ok = bool(response.is_success) and not payload_reports_error
+            if not ok and not message:
                 message = f"Health check failed with status {response.status_code}"
             return {
-                "ok": response.is_success,
+                "ok": ok,
                 "status_code": response.status_code,
                 "url": target_url,
-                "message": message or ("ok" if response.is_success else "Health check failed"),
+                "message": message or ("ok" if ok else "Health check failed"),
                 "payload": payload if payload is not None else response.text.strip() or None,
             }
         except Exception as exc:  # noqa: BLE001
@@ -1027,40 +1030,99 @@ async def _request_chat_completion(
 
     chunks: list[str] = []
     stream_error: str | None = None
+    text_buffer = ""
+    raw_segments: list[str] = []
+
+    def _consume_text_buffer(*, flush: bool = False) -> None:
+        nonlocal text_buffer, stream_error
+        if not text_buffer:
+            return
+        pending_lines = text_buffer.splitlines(keepends=not flush)
+        if not flush and pending_lines:
+            last_line = pending_lines[-1]
+            if not last_line.endswith("\n") and not last_line.endswith("\r"):
+                text_buffer = pending_lines.pop()
+            else:
+                text_buffer = ""
+        else:
+            text_buffer = ""
+        for raw_line in pending_lines:
+            holder = {"value": stream_error}
+            _consume_stream_line(
+                raw_line,
+                chunks=chunks,
+                stream_error_holder=holder,
+            )
+            stream_error = holder["value"]
+
     async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
-            response.raise_for_status()
-            try:
-                async for line in response.aiter_lines():
-                    text = (line or "").strip()
-                    if not text:
-                        continue
-                    if text.startswith("data:"):
-                        text = text[5:].strip()
-                        if not text or text == "[DONE]":
+        try:
+            async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
+                response.raise_for_status()
+                try:
+                    async for text_part in response.aiter_text():
+                        if not text_part:
                             continue
-                    event = _safe_parse_json(text)
-                    if isinstance(event, Mapping):
-                        error_text = event.get("error")
-                        if isinstance(error_text, str) and error_text.strip():
-                            stream_error = error_text.strip()
-                            continue
-                        delta = _extract_delta_text(event)
-                        if delta:
-                            chunks.append(delta)
-                    else:
-                        chunks.append(text)
-            except httpx.RemoteProtocolError as exc:
-                if not chunks:
-                    raise
-                LOGGER.warning(
-                    "LLM stream ended with remote protocol error after partial body",
-                    extra={"event": "llm.stream.remote_protocol_error", "error": str(exc)},
-                )
+                        raw_segments.append(text_part)
+                        text_buffer += text_part
+                        _consume_text_buffer(flush=False)
+                except httpx.RemoteProtocolError as exc:
+                    if not raw_segments and not text_buffer and not chunks:
+                        raise
+                    LOGGER.warning(
+                        "LLM stream ended with remote protocol error after partial body",
+                        extra={"event": "llm.stream.remote_protocol_error", "error": str(exc)},
+                    )
+        except httpx.RemoteProtocolError:
+            if not raw_segments and not text_buffer and not chunks:
+                raise
+
+    _consume_text_buffer(flush=True)
+    if not chunks:
+        raw_text = "".join(raw_segments).strip()
+        parsed_raw = _safe_parse_json(raw_text)
+        if isinstance(parsed_raw, Mapping):
+            error_text = parsed_raw.get("error")
+            if isinstance(error_text, str) and error_text.strip():
+                stream_error = error_text.strip()
+            else:
+                delta = _extract_delta_text(parsed_raw)
+                if delta:
+                    chunks.append(delta)
+                elif raw_text:
+                    chunks.append(raw_text)
+        elif raw_text:
+            chunks.append(raw_text)
     result = "".join(chunks).strip()
     if not result and stream_error:
         raise RuntimeError(stream_error)
     return result
+
+
+def _consume_stream_line(
+    raw_line: str,
+    *,
+    chunks: list[str],
+    stream_error_holder: dict[str, str | None],
+) -> None:
+    text = (raw_line or "").strip()
+    if not text:
+        return
+    if text.startswith("data:"):
+        text = text[5:].strip()
+        if not text or text == "[DONE]":
+            return
+    event = _safe_parse_json(text)
+    if isinstance(event, Mapping):
+        error_text = event.get("error")
+        if isinstance(error_text, str) and error_text.strip():
+            stream_error_holder["value"] = error_text.strip()
+            return
+        delta = _extract_delta_text(event)
+        if delta:
+            chunks.append(delta)
+            return
+    chunks.append(text)
 
 
 def _resolve_upstream_chat_url(raw_url: str) -> str:
@@ -1138,6 +1200,14 @@ def _extract_health_message(payload: Any) -> str | None:
                 return value.strip()
     if isinstance(payload, str) and payload.strip():
         return payload.strip()
+    return None
+
+
+def _extract_health_status(payload: Any) -> str | None:
+    if isinstance(payload, Mapping):
+        value = payload.get("status")
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
     return None
 
 
