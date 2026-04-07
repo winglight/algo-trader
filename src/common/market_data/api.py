@@ -264,6 +264,7 @@ class MarketDataSubscriptionSubscriber(BaseModel):
 class MarketDataSubscriptionResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
     status: str = Field(...)
+    subscription_id: str | None = Field(None)
     symbol: str | None = Field(None)
     symbol_state: MarketDataSymbolState | None = Field(None)
     enable_dom: bool | None = Field(None)
@@ -1824,10 +1825,18 @@ class MarketDataServiceClient:
         return False
 
     async def fetch_latest_bar(
-        self, symbol: str, *, force_refresh: bool = False
+        self,
+        symbol: str,
+        *,
+        force_refresh: bool = False,
+        subscription_id: str | None = None,
     ) -> MarketLatestBarResponse:
-        normalized_symbol = str(symbol).strip()
-        params: dict[str, Any] = {"symbol": normalized_symbol}
+        normalized_identifier = str(subscription_id or symbol).strip()
+        params: dict[str, Any] = {}
+        if subscription_id is not None:
+            params["subscription_id"] = normalized_identifier
+        else:
+            params["symbol"] = normalized_identifier
         if force_refresh:
             params["force_refresh"] = "true"
         payload = await self._request(
@@ -1835,16 +1844,16 @@ class MarketDataServiceClient:
             "/market/bar/latest",
             params=params,
         )
-        hints = self._subscription_cache.get(normalized_symbol, {})
+        hints = self._subscription_cache.get(normalized_identifier, {})
         normalized = self._normalize_snapshot_payload(
             payload,
-            normalized_symbol,
+            normalized_identifier,
             kind="bar",
             symbol_hint=hints.get("symbol"),
             sec_type_hint=hints.get("sec_type"),
         )
         if isinstance(normalized, Mapping):
-            cache = self._subscription_cache.setdefault(normalized_symbol, {})
+            cache = self._subscription_cache.setdefault(normalized_identifier, {})
             symbol = normalized.get("symbol")
             if isinstance(symbol, str):
                 cache["symbol"] = symbol
@@ -1858,12 +1867,16 @@ class MarketDataServiceClient:
         symbol: str,
         *,
         ensure_snapshot: bool = True,
+        subscription_id: str | None = None,
     ) -> MarketLatestDOMResponse:
-        normalized_identifier = str(symbol).strip()
+        normalized_identifier = str(subscription_id or symbol).strip()
         request_params: dict[str, Any] = {
-            "symbol": normalized_identifier,
             "ensure_snapshot": "true" if ensure_snapshot else "false",
         }
+        if subscription_id is not None:
+            request_params["subscription_id"] = normalized_identifier
+        else:
+            request_params["symbol"] = normalized_identifier
         try:
             payload = await self._request(
                 "GET",
@@ -1898,13 +1911,21 @@ class MarketDataServiceClient:
         return MarketLatestDOMResponse.model_validate(normalized)
 
     async def fetch_latest_ticker(
-        self, symbol: str
+        self,
+        symbol: str,
+        *,
+        subscription_id: str | None = None,
     ) -> MarketLatestTickerResponse:
-        normalized_identifier = str(symbol).strip()
+        normalized_identifier = str(subscription_id or symbol).strip()
+        params: dict[str, Any] = {}
+        if subscription_id is not None:
+            params["subscription_id"] = normalized_identifier
+        else:
+            params["symbol"] = normalized_identifier
         payload = await self._request(
             "GET",
             "/market/ticker/latest",
-            params={"symbol": normalized_identifier},
+            params=params,
         )
         hints = self._subscription_cache.get(normalized_identifier, {})
         normalized = self._normalize_snapshot_payload(
@@ -1925,9 +1946,15 @@ class MarketDataServiceClient:
         return MarketLatestTickerResponse.model_validate(normalized)
 
     async def fetch_latest_price(
-        self, symbol: str
+        self,
+        symbol: str,
+        *,
+        subscription_id: str | None = None,
     ) -> MarketDataPriceResponse:
-        ticker = await self.fetch_latest_ticker(symbol)
+        ticker = await self.fetch_latest_ticker(
+            symbol,
+            subscription_id=subscription_id,
+        )
         return MarketDataPriceResponse.from_ticker(ticker)
 
     async def _ensure_client(self) -> httpx.AsyncClient:

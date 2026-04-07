@@ -309,6 +309,16 @@ class RiskStateStore:
                 account_price = _normalize_price(raw_price, normalization)
                 if account_price is None:
                     continue
+                account_timestamp = (
+                    _parse_datetime(
+                        item.get("market_price_updated_at")
+                        or item.get("marketPriceUpdatedAt")
+                        or item.get("mark_price_updated_at")
+                        or item.get("markPriceUpdatedAt")
+                    )
+                    or _parse_datetime(item.get("updated_at"))
+                    or updated_at
+                )
                 existing = self._find_price_locked(
                     symbol,
                     local_symbol=local_symbol,
@@ -329,7 +339,7 @@ class RiskStateStore:
                     local_symbol=local_symbol or existing.local_symbol,
                     contract_id=contract_id or existing.contract_id,
                     account_price=account_price,
-                    account_timestamp=updated_at,
+                    account_timestamp=account_timestamp,
                     price_scale=existing.price_scale,
                     price_scale_source=existing.price_scale_source,
                     daily_atr=existing.daily_atr,

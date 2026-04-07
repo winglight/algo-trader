@@ -38,9 +38,14 @@ class AccountServiceSettings:
     redis_positions_channel: str = "account.positions"
     redis_position_prices_channel: str = "account.position_pricing"
     redis_channel_prefix: str = ""
+    orders_channel_prefix: str = ""
+    orders_fill_channel: str = "orders.fill"
     publish_on_startup: bool = True
     subscription_poll_interval: float = 3.0
     snapshot_timeout: float = 4.0
+    fill_event_refresh_enabled: bool = True
+    fill_event_refresh_debounce_seconds: float = 0.25
+    ib_position_push_enabled: bool = True
     request_id_header: str = "X-Request-ID"
     subscription_queue_name: str | None = None
     service_registry_enabled: bool = True
@@ -141,9 +146,14 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_REDIS_POSITIONS_CHANNEL": defaults.redis_positions_channel,
         "ACCOUNT_REDIS_POSITION_PRICES_CHANNEL": defaults.redis_position_prices_channel,
         "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
+        "ACCOUNT_ORDERS_CHANNEL_PREFIX": defaults.orders_channel_prefix,
+        "ACCOUNT_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
         "ACCOUNT_PUBLISH_ON_STARTUP": defaults.publish_on_startup,
         "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": defaults.subscription_poll_interval,
         "ACCOUNT_SNAPSHOT_TIMEOUT": defaults.snapshot_timeout,
+        "ACCOUNT_FILL_EVENT_REFRESH_ENABLED": defaults.fill_event_refresh_enabled,
+        "ACCOUNT_FILL_EVENT_REFRESH_DEBOUNCE_SECONDS": defaults.fill_event_refresh_debounce_seconds,
+        "ACCOUNT_IB_POSITION_PUSH_ENABLED": defaults.ib_position_push_enabled,
         "ACCOUNT_SUBSCRIPTION_QUEUE": defaults.subscription_queue_name,
         "ACCOUNT_REQUEST_ID_HEADER": defaults.request_id_header,
         "ACCOUNT_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
@@ -243,6 +253,12 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
     redis_channel_prefix = env_map.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
     )
+    orders_channel_prefix = env_map.get(
+        "ACCOUNT_ORDERS_CHANNEL_PREFIX", defaults.orders_channel_prefix
+    )
+    orders_fill_channel = env_map.get(
+        "ACCOUNT_ORDERS_FILL_CHANNEL", defaults.orders_fill_channel
+    )
     publish_on_startup = _coerce_bool(
         env_map.get("ACCOUNT_PUBLISH_ON_STARTUP"), default=defaults.publish_on_startup
     )
@@ -262,6 +278,23 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         snapshot_timeout = defaults.snapshot_timeout
     if snapshot_timeout <= 0:
         snapshot_timeout = defaults.snapshot_timeout
+    fill_event_refresh_enabled = _coerce_bool(
+        env_map.get("ACCOUNT_FILL_EVENT_REFRESH_ENABLED"),
+        default=defaults.fill_event_refresh_enabled,
+    )
+    fill_event_refresh_debounce_seconds = _coerce_optional_float(
+        env_map.get("ACCOUNT_FILL_EVENT_REFRESH_DEBOUNCE_SECONDS"),
+        default=defaults.fill_event_refresh_debounce_seconds,
+    )
+    if (
+        fill_event_refresh_debounce_seconds is None
+        or fill_event_refresh_debounce_seconds < 0
+    ):
+        fill_event_refresh_debounce_seconds = defaults.fill_event_refresh_debounce_seconds
+    ib_position_push_enabled = _coerce_bool(
+        env_map.get("ACCOUNT_IB_POSITION_PUSH_ENABLED"),
+        default=defaults.ib_position_push_enabled,
+    )
     request_id_header = env_map.get(
         "ACCOUNT_REQUEST_ID_HEADER", defaults.request_id_header
     )
@@ -421,9 +454,14 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         redis_positions_channel=redis_positions_channel,
         redis_position_prices_channel=redis_position_prices_channel,
         redis_channel_prefix=redis_channel_prefix,
+        orders_channel_prefix=orders_channel_prefix,
+        orders_fill_channel=orders_fill_channel,
         publish_on_startup=publish_on_startup,
         subscription_poll_interval=subscription_poll_interval,
         snapshot_timeout=snapshot_timeout,
+        fill_event_refresh_enabled=fill_event_refresh_enabled,
+        fill_event_refresh_debounce_seconds=fill_event_refresh_debounce_seconds,
+        ib_position_push_enabled=ib_position_push_enabled,
         request_id_header=request_id_header,
         subscription_queue_name=subscription_queue_name,
         service_registry_enabled=service_registry_enabled,

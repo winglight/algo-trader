@@ -28,6 +28,10 @@ class LlmProviderConfigUpdateRequest(BaseModel):
     config: LlmProviderConfigRequest
 
 
+class LlmProviderHealthCheckRequest(BaseModel):
+    config: LlmProviderConfigRequest
+
+
 class LlmPromptTemplateRequest(BaseModel):
     id: str
     module: str
@@ -49,6 +53,44 @@ class LlmRunRequest(BaseModel):
     template_id: str | None = None
     variables: dict[str, Any] = Field(default_factory=dict)
     request_id: str | None = None
+
+
+async def _publish_llm_notification(
+    request: Request,
+    *,
+    title: str,
+    message: str,
+    level: str = "warning",
+    metadata: Mapping[str, Any] | None = None,
+) -> None:
+    manager = getattr(request.app.state, "notifications", None)
+    if manager is None:
+        return
+    try:
+        notification = await manager.push(
+            message,
+            level=level,
+            category="system",
+            title=title,
+            metadata=dict(metadata or {}),
+        )
+        hub = getattr(request.app.state, "websocket_hub", None)
+        if hub is not None:
+            await hub.broadcast("notifications", notification.to_dict())
+    except Exception:
+        return
+
+
+def _looks_like_upstream_llm_503(detail: str | None) -> bool:
+    text = str(detail or "").strip().lower()
+    if not text:
+        return False
+    return "503" in text and (
+        "service unavailable" in text
+        or "for url" in text
+        or "upstream ai" in text
+        or "llm" in text
+    )
 
 
 @router.get("/config", summary="Fetch unified LLM provider configuration")
@@ -101,6 +143,64 @@ async def update_llm_config(
             method="PUT",
             path="/strategies/llm/config",
             body=body,
+        )
+    return dict(result)
+
+
+@router.post("/healthz", summary="Test unified LLM provider health")
+async def test_llm_health(
+    payload: LlmProviderHealthCheckRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    body = payload.model_dump()
+    try:
+        result = await client.check_llm_health(body)
+    except StrategyServiceUnavailable as exc:
+        detail = str(exc)
+        await _publish_llm_notification(
+            request,
+            title="AI 服务提醒",
+            message=f"AI 服务健康检查失败：{detail}",
+            metadata={"source": "llm.healthz", "status": "unavailable", "detail": detail},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=detail,
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        detail = str(exc.detail or exc)
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE or _looks_like_upstream_llm_503(detail):
+            await _publish_llm_notification(
+                request,
+                title="AI 服务提醒",
+                message=f"AI 服务健康检查返回 503：{detail}",
+                metadata={"source": "llm.healthz", "status": "503", "detail": detail},
+            )
+        raise _handle_response_error(exc) from exc
+    except AttributeError:
+        result = await _watchlist_fallback_request(
+            client,
+            method="POST",
+            path="/strategies/llm/healthz",
+            body=body,
+        )
+    if not isinstance(result, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned invalid LLM health payload",
+        )
+    if not bool(result.get("ok", False)) and _looks_like_upstream_llm_503(str(result.get("message") or "")):
+        await _publish_llm_notification(
+            request,
+            title="AI 服务提醒",
+            message=f"AI 服务健康检查失败：{result.get('message')}",
+            metadata={
+                "source": "llm.healthz",
+                "status": result.get("status_code"),
+                "detail": result.get("message"),
+            },
         )
     return dict(result)
 
@@ -217,11 +317,26 @@ async def run_llm_template(
     try:
         result = await client.run_llm(body)
     except StrategyServiceUnavailable as exc:
+        detail = str(exc)
+        await _publish_llm_notification(
+            request,
+            title="AI 服务提醒",
+            message=f"AI 服务当前不可用：{detail}",
+            metadata={"source": "llm.run", "status": "unavailable", "detail": detail},
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            detail=detail,
         ) from exc
     except StrategyServiceResponseError as exc:
+        detail = str(exc.detail or exc)
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE or _looks_like_upstream_llm_503(detail):
+            await _publish_llm_notification(
+                request,
+                title="AI 服务提醒",
+                message=f"AI 服务返回 503：{detail}",
+                metadata={"source": "llm.run", "status": "503", "detail": detail},
+            )
         raise _handle_response_error(exc) from exc
     except AttributeError:
         result = await _watchlist_fallback_request(
@@ -230,4 +345,13 @@ async def run_llm_template(
             path="/strategies/llm/run",
             body=body,
         )
+    if isinstance(result, Mapping):
+        error_text = str(result.get("error") or "").strip()
+        if error_text and _looks_like_upstream_llm_503(error_text):
+            await _publish_llm_notification(
+                request,
+                title="AI 服务提醒",
+                message=f"AI 服务返回 503：{error_text}",
+                metadata={"source": "llm.run", "status": "503", "detail": error_text},
+            )
     return dict(result)

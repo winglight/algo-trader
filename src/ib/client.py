@@ -160,10 +160,12 @@ class IBAsyncClient:
         self._connected = asyncio.Event()
         self._client_id = settings.client_id
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
+        self._position_update_handler: Callable[[list[PositionItem]], Awaitable[None]] | None = None
         self._order_status_listener: Callable[..., None] | None = None
         self._order_error_listener: Callable[..., None] | None = None
         self._exec_details_listener: Callable[..., None] | None = None
         self._commission_report_listener: Callable[..., None] | None = None
+        self._position_listener: Callable[..., None] | None = None
         self._pnl_listener: Callable[[Any], None] | None = None
         self._pnl_subscription_lock = asyncio.Lock()
         self._pnl_subscriptions: dict[tuple[str, str], tuple[str, str | None]] = {}
@@ -231,6 +233,18 @@ class IBAsyncClient:
             self._install_order_listeners(ib)
         elif ib is not None and handler is None:
             self._remove_order_listeners(ib)
+
+    def set_position_update_handler(
+        self, handler: Callable[[list[PositionItem]], Awaitable[None]] | None
+    ) -> None:
+        """Register a coroutine callback to receive full live position snapshots."""
+
+        self._position_update_handler = handler
+        ib = self._ib
+        if ib is not None and handler is not None:
+            self._install_position_listeners(ib)
+        elif ib is not None and handler is None:
+            self._remove_position_listeners(ib)
 
     def add_connection_listener(
         self, listener: Callable[[str, Mapping[str, Any]], Awaitable[None] | None]
@@ -323,6 +337,8 @@ class IBAsyncClient:
             self._notify_connection_state("disconnected", reconnect_reason=reason)
         with suppress(Exception):
             self._remove_order_listeners(ib)
+        with suppress(Exception):
+            self._remove_position_listeners(ib)
         with suppress(Exception):
             self._remove_core_listeners(ib)
         with suppress(Exception):
@@ -491,6 +507,8 @@ class IBAsyncClient:
                     self._pending_reconnect_reason = None
                     if self._trade_update_handler is not None:
                         self._install_order_listeners(ib)
+                    if self._position_update_handler is not None:
+                        self._install_position_listeners(ib)
 
                     # Attach core listeners once connected
                     self._install_core_listeners_once(ib)
@@ -536,6 +554,7 @@ class IBAsyncClient:
         if ib is not None:
             await self._reset_pnl_state(ib)
             self._remove_order_listeners(ib)
+            self._remove_position_listeners(ib)
             self._remove_core_listeners(ib)
             await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
             LOGGER.debug(
@@ -2115,6 +2134,99 @@ class IBAsyncClient:
                 with suppress(Exception):
                     commission_event -= self._commission_report_listener  # type: ignore[operator]
             self._commission_report_listener = None
+
+    def _install_position_listeners(self, ib: IB) -> None:
+        if self._position_update_handler is None:
+            return
+
+        if self._position_listener is None:
+            position_event = getattr(ib, "positionEvent", None)
+            if position_event is not None:
+
+                def _handle_position_event(*_args: Any) -> None:
+                    self._emit_position_snapshot(ib, "positionEvent")
+
+                try:
+                    position_event += _handle_position_event  # type: ignore[operator]
+                except Exception:  # pragma: no cover - event binding failures
+                    LOGGER.exception("Failed to attach positionEvent handler")
+                else:
+                    self._position_listener = _handle_position_event
+
+        req_positions = getattr(ib, "reqPositions", None)
+        if callable(req_positions):
+            with suppress(Exception):
+                req_positions()
+
+    def _remove_position_listeners(self, ib: IB) -> None:
+        if self._position_listener is not None:
+            position_event = getattr(ib, "positionEvent", None)
+            if position_event is not None:
+                with suppress(Exception):
+                    position_event -= self._position_listener  # type: ignore[operator]
+            self._position_listener = None
+
+        cancel_positions = getattr(ib, "cancelPositions", None)
+        if callable(cancel_positions):
+            with suppress(Exception):
+                cancel_positions()
+
+    def _snapshot_positions(self, ib: IB) -> list[PositionItem]:
+        positions_accessor = getattr(ib, "positions", None)
+        if callable(positions_accessor):
+            positions = positions_accessor()
+        else:
+            positions = positions_accessor or []
+        result: list[PositionItem] = []
+        for pos in positions or []:
+            contract = getattr(pos, "contract", None)
+            result.append(
+                PositionItem(
+                    account=getattr(pos, "account", ""),
+                    contract_id=_safe_get(contract, "conId"),
+                    symbol=_safe_get(contract, "symbol"),
+                    sec_type=_safe_get(contract, "secType"),
+                    exchange=_safe_get(contract, "exchange"),
+                    currency=_safe_get(contract, "currency"),
+                    position=float(getattr(pos, "position", 0.0) or 0.0),
+                    avg_cost=float(getattr(pos, "avgCost", 0.0) or 0.0),
+                    local_symbol=_safe_get(contract, "localSymbol"),
+                    primary_exchange=_safe_get(contract, "primaryExchange"),
+                    trading_class=_safe_get(contract, "tradingClass"),
+                )
+            )
+        return result
+
+    def _dispatch_position_snapshot(self, positions: list[PositionItem]) -> None:
+        handler = self._position_update_handler
+        if handler is None:
+            return
+
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            with suppress(RuntimeError):
+                loop = asyncio.get_running_loop()
+        if loop is None or loop.is_closed():
+            LOGGER.debug("Dropping live position snapshot; event loop unavailable")
+            return
+
+        async def _invoke() -> None:
+            try:
+                await handler(list(positions))
+            except Exception:  # pragma: no cover - consumer failures
+                LOGGER.exception("Position update handler raised an exception")
+
+        asyncio.run_coroutine_threadsafe(_invoke(), loop)
+
+    def _emit_position_snapshot(self, ib: IB, source: str) -> None:
+        if self._position_update_handler is None:
+            return
+        try:
+            positions = self._snapshot_positions(ib)
+        except Exception:
+            LOGGER.exception("Failed to snapshot live positions from %s", source)
+            return
+        self._dispatch_position_snapshot(positions)
 
     def _dispatch_trade_update(self, update: TradeUpdate) -> None:
         handler = self._trade_update_handler

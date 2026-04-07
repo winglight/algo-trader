@@ -490,7 +490,7 @@ export const fetchStrategies = async (): Promise<StrategySummary[]> => {
   }
   return response.strategies
     .map((entry) => ({
-      id: String(entry.id ?? '').trim(),
+      id: String(entry.strategy_id ?? entry.strategyId ?? entry.id ?? '').trim(),
       name: String(entry.name ?? entry.title ?? '').trim(),
       description: typeof entry.description === 'string' ? entry.description : null,
       strategyType:

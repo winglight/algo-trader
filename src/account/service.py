@@ -253,6 +253,7 @@ class PositionSnapshot:
     trading_class: str | None = None
     market_price: float | None = None
     mark_price: float | None = None
+    market_price_updated_at: datetime | None = None
     unrealized_pnl: float | None = None
     loss_started_at: datetime | None = None
     loss_duration: float = 0.0
@@ -323,6 +324,12 @@ class PositionSnapshot:
             "marketPrice": self.market_price,
             "mark_price": self.mark_price,
             "markPrice": self.mark_price,
+            "market_price_updated_at": self.market_price_updated_at.isoformat()
+            if self.market_price_updated_at
+            else None,
+            "marketPriceUpdatedAt": self.market_price_updated_at.isoformat()
+            if self.market_price_updated_at
+            else None,
             "unrealized_pnl": self.unrealized_pnl,
             "loss_started_at": self.loss_started_at.isoformat()
             if self.loss_started_at
@@ -480,9 +487,12 @@ class AccountDataService:
         self._publisher_task: asyncio.Task[None] | None = None
         self._ib_startup_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
+        self._orders_fill_listener_task: asyncio.Task[None] | None = None
+        self._orders_fill_refresh_task: asyncio.Task[None] | None = None
         self._latest_pnl: dict[str, float] = {}
         self._latest_prices: dict[str, float] = {}
         self._latest_price_updated_at: dict[str, float] = {}
+        self._latest_price_wallclock_updated_at: dict[str, datetime] = {}
         self._last_ticker_fallback_pull_at: dict[str, float] = {}
         self._positions_by_symbol: dict[str, tuple[PositionSnapshot, ...]] = {}
         self._loss_tracker: dict[
@@ -508,6 +518,12 @@ class AccountDataService:
         self._position_prices_channel = (
             f"{prefix}{settings.redis_position_prices_channel}"
         )
+        orders_prefix = (
+            settings.orders_channel_prefix
+            if settings.orders_channel_prefix is not None
+            else prefix
+        )
+        self._orders_fill_channel = f"{orders_prefix or ''}{settings.orders_fill_channel}"
         ticker_prefix = (
             settings.market_data_channel_prefix
             if settings.market_data_channel_prefix is not None
@@ -686,6 +702,7 @@ class AccountDataService:
         return result
 
     async def startup(self) -> None:
+        self._start_orders_fill_listener()
         supervisor = self._ib_supervisor
         if supervisor is not None:
             if not self._resubscription_registered:
@@ -706,6 +723,7 @@ class AccountDataService:
         await self._sync_market_data_subscriptions({})
         await self._stop_market_subscription_retries()
         await self._stop_price_listeners()
+        await self._stop_orders_fill_listener()
         await self._stop_publisher()
         startup_task = self._ib_startup_task
         self._ib_startup_task = None
@@ -723,6 +741,9 @@ class AccountDataService:
                 LOGGER.exception("Failed to stop IB client supervisor during shutdown")
         elif client is not None:
             try:
+                setter = getattr(client, "set_position_update_handler", None)
+                if callable(setter):
+                    setter(None)
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
@@ -764,6 +785,10 @@ class AccountDataService:
 
     async def _republish_after_reconnect(self) -> None:
         """Refresh and publish account data after an IB reconnect."""
+
+        client = self._ib_client
+        if client is not None:
+            self._configure_ib_streams(client)
 
         if not self._settings.publish_on_startup:
             return
@@ -846,6 +871,93 @@ class AccountDataService:
         warning = self._last_refresh_warning or "Account snapshot is not available"
         raise AccountDataUnavailable(warning)
 
+    def _configure_ib_streams(self, client: IBAsyncClient) -> None:
+        setter = getattr(client, "set_position_update_handler", None)
+        if not callable(setter):
+            return
+        if self._settings.ib_position_push_enabled:
+            setter(self._handle_ib_position_update)
+        else:
+            setter(None)
+
+    def _build_position_snapshots(
+        self,
+        positions: Sequence[PositionItem],
+        *,
+        updated_at: datetime,
+    ) -> list[PositionSnapshot]:
+        snapshots: list[PositionSnapshot] = []
+        for item in positions:
+            symbol_for_rule = item.symbol
+            try:
+                sec = (item.sec_type or "").upper()
+            except Exception:
+                sec = ""
+            if sec in {"FUT", "FOP"}:
+                root = extract_index_future_root(item.symbol)
+                if root:
+                    symbol_for_rule = root
+            context = self._price_normalizer.resolve(symbol_for_rule, item.sec_type)
+            snapshots.append(
+                PositionSnapshot.from_ib(
+                    item,
+                    context=context,
+                    updated_at=updated_at,
+                )
+            )
+        return snapshots
+
+    async def _apply_position_snapshot(
+        self,
+        account_snapshot: AccountSnapshot,
+        positions: Sequence[PositionSnapshot],
+        *,
+        refresh_stale_tickers: bool,
+        publish: bool,
+    ) -> tuple[PositionSnapshot, ...]:
+        position_list = list(positions)
+        update_timestamp = _now()
+        async with self._price_state_lock:
+            for snapshot in position_list:
+                symbol_key = self._normalise_symbol(snapshot.symbol)
+                if symbol_key is not None:
+                    price = self._latest_prices.get(symbol_key)
+                    if price is not None:
+                        snapshot.market_price = price
+                        snapshot.mark_price = price
+                        snapshot.market_price_updated_at = (
+                            self._latest_price_wallclock_updated_at.get(symbol_key)
+                        )
+                self._update_position_metrics(snapshot, timestamp=update_timestamp)
+        position_snapshots = tuple(position_list)
+        await self._sync_price_state(position_snapshots)
+        if refresh_stale_tickers:
+            await self._refresh_stale_ticker_prices(position_snapshots)
+        await self._cache.update(account_snapshot, position_snapshots)
+        if publish:
+            await self._publish(account_snapshot, position_snapshots)
+        return position_snapshots
+
+    async def _handle_ib_position_update(
+        self, positions: Sequence[PositionItem]
+    ) -> None:
+        cached_account, _cached_positions = await self._cache.get()
+        account_snapshot = cached_account or AccountSnapshot(
+            account="",
+            currency=None,
+            fields={},
+            metrics=dict(self._latest_pnl),
+            updated_at=_now(),
+        )
+        updated_at = _now()
+        snapshots = self._build_position_snapshots(positions, updated_at=updated_at)
+        await self._apply_position_snapshot(
+            account_snapshot,
+            snapshots,
+            refresh_stale_tickers=False,
+            publish=True,
+        )
+
     async def refresh(
         self,
     ) -> tuple[AccountSnapshot, tuple[PositionSnapshot, ...]]:
@@ -871,6 +983,7 @@ class AccountDataService:
                     return empty_account, tuple()
             else:
                 raise
+        self._configure_ib_streams(client)
 
         pnl_snapshot: dict[str, float | None] | None = None
         cached_account, cached_positions = await self._cache.get()
@@ -1019,27 +1132,12 @@ class AccountDataService:
             )
         if pnl_metrics:
             account_snapshot.metrics.update(pnl_metrics)
-        position_list = []
         positions_snapshot_updated_at = _now() if positions is not None else None
         if positions is not None:
-            for item in positions:
-                symbol_for_rule = item.symbol
-                try:
-                    sec = (item.sec_type or "").upper()
-                except Exception:
-                    sec = ""
-                if sec in {"FUT", "FOP"}:
-                    root = extract_index_future_root(item.symbol)
-                    if root:
-                        symbol_for_rule = root
-                context = self._price_normalizer.resolve(symbol_for_rule, item.sec_type)
-                position_list.append(
-                    PositionSnapshot.from_ib(
-                        item,
-                        context=context,
-                        updated_at=positions_snapshot_updated_at,
-                    )
-                )
+            position_list = self._build_position_snapshots(
+                positions,
+                updated_at=positions_snapshot_updated_at or _now(),
+            )
         else:
             position_list = [
                 PositionSnapshot(
@@ -1061,24 +1159,17 @@ class AccountDataService:
                     unrealized_pnl=snapshot.unrealized_pnl,
                     loss_started_at=snapshot.loss_started_at,
                     loss_duration=snapshot.loss_duration,
+                    market_price_updated_at=snapshot.market_price_updated_at,
                     updated_at=snapshot.updated_at or (cached_account.updated_at if cached_account else None),
                 )
                 for snapshot in cached_positions
             ]
-        update_timestamp = _now()
-        async with self._price_state_lock:
-            for snapshot in position_list:
-                symbol_key = self._normalise_symbol(snapshot.symbol)
-                if symbol_key is not None:
-                    price = self._latest_prices.get(symbol_key)
-                    if price is not None:
-                        snapshot.market_price = price
-                        snapshot.mark_price = price
-                self._update_position_metrics(snapshot, timestamp=update_timestamp)
-        position_snapshots = tuple(position_list)
-        await self._sync_price_state(position_snapshots)
-        await self._refresh_stale_ticker_prices(position_snapshots)
-        await self._cache.update(account_snapshot, position_snapshots)
+        position_snapshots = await self._apply_position_snapshot(
+            account_snapshot,
+            position_list,
+            refresh_stale_tickers=True,
+            publish=False,
+        )
         return account_snapshot, position_snapshots
 
     async def _refresh_stale_ticker_prices(
@@ -1130,12 +1221,15 @@ class AccountDataService:
             async with self._price_state_lock:
                 self._latest_prices[symbol_key] = price
                 self._latest_price_updated_at[symbol_key] = time.monotonic()
+                price_updated_at = _now()
+                self._latest_price_wallclock_updated_at[symbol_key] = price_updated_at
                 snapshots = self._positions_by_symbol.get(symbol_key)
                 if not snapshots:
                     continue
                 for snapshot in snapshots:
                     snapshot.market_price = price
                     snapshot.mark_price = price
+                    snapshot.market_price_updated_at = price_updated_at
                     self._update_position_metrics(snapshot)
 
     def _compute_pnl_timeout_budget(self, refresh_started_at: float) -> float | None:
@@ -1416,6 +1510,86 @@ class AccountDataService:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 1.0)
         return False
+
+    def _start_orders_fill_listener(self) -> None:
+        if (
+            self._pubsub is None
+            or not self._settings.fill_event_refresh_enabled
+            or self._orders_fill_listener_task is not None
+        ):
+            return
+        self._orders_fill_listener_task = asyncio.create_task(
+            self._orders_fill_listener(),
+            name="account-orders-fill-listener",
+        )
+
+    async def _stop_orders_fill_listener(self) -> None:
+        listener_task = self._orders_fill_listener_task
+        self._orders_fill_listener_task = None
+        refresh_task = self._orders_fill_refresh_task
+        self._orders_fill_refresh_task = None
+        if listener_task is not None:
+            listener_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await listener_task
+        if refresh_task is not None:
+            refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh_task
+
+    async def _orders_fill_listener(self) -> None:
+        pubsub = self._pubsub
+        if pubsub is None:
+            return
+        try:
+            listener = await pubsub.listen(self._orders_fill_channel)
+            async for payload in listener:
+                if not isinstance(payload, Mapping):
+                    continue
+                await self._handle_orders_fill_event(payload)
+        except asyncio.CancelledError:
+            raise
+        except AttributeError:
+            LOGGER.warning(
+                "Disabling orders fill listener: Redis client does not support subscriptions",
+                exc_info=True,
+            )
+        except Exception:
+            LOGGER.exception(
+                "Orders fill listener failed for channel %s", self._orders_fill_channel
+            )
+
+    async def _handle_orders_fill_event(self, payload: Mapping[str, Any]) -> None:
+        fill_delta = _parse_float(payload.get("fill_delta"))
+        if fill_delta is None or fill_delta <= 0:
+            fill_delta = _parse_float(payload.get("last_fill_quantity"))
+        if fill_delta is None or fill_delta <= 0:
+            return
+        symbol = _coerce_str(payload.get("symbol"))
+        self._schedule_fill_refresh(symbol=symbol)
+
+    def _schedule_fill_refresh(self, *, symbol: str | None) -> None:
+        pending = self._orders_fill_refresh_task
+        if pending is not None and not pending.done():
+            pending.cancel()
+        self._orders_fill_refresh_task = asyncio.create_task(
+            self._refresh_after_fill_event(symbol=symbol),
+            name=f"account-fill-refresh-{symbol or 'all'}",
+        )
+
+    async def _refresh_after_fill_event(self, *, symbol: str | None) -> None:
+        delay = max(0.0, float(self._settings.fill_event_refresh_debounce_seconds))
+        if delay > 0:
+            await asyncio.sleep(delay)
+        snapshot = await self._refresh_with_timeout()
+        if snapshot is None:
+            LOGGER.warning(
+                "Orders fill-triggered account refresh did not complete for %s",
+                symbol or "*",
+            )
+            return
+        account, positions = snapshot
+        await self._publish(account, positions)
 
     async def _sync_market_data_subscriptions(
         self, snapshot_map: Mapping[str, tuple[PositionSnapshot, ...]]
@@ -1777,12 +1951,15 @@ class AccountDataService:
         async with self._price_state_lock:
             self._latest_prices[symbol] = price
             self._latest_price_updated_at[symbol] = time.monotonic()
+            price_updated_at = _now()
+            self._latest_price_wallclock_updated_at[symbol] = price_updated_at
             snapshots = self._positions_by_symbol.get(symbol)
             if not snapshots:
                 return
             for snapshot in snapshots:
                 snapshot.market_price = price
                 snapshot.mark_price = price
+                snapshot.market_price_updated_at = price_updated_at
                 self._update_position_metrics(snapshot)
         await self._publish_cached_snapshot_on_ticker_update()
 
@@ -2127,4 +2304,5 @@ class AccountDataService:
         if self._ib_client is None:
             raise AccountDataUnavailable("IB client is not available")
 
+        self._configure_ib_streams(self._ib_client)
         return self._ib_client

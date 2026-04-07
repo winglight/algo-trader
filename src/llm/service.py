@@ -680,6 +680,54 @@ class LlmService:
             response_payload=logged_response_payload,
         )
 
+    async def check_health(
+        self,
+        *,
+        config_override: LlmProviderConfig | None = None,
+    ) -> dict[str, Any]:
+        await self._config_store.refresh()
+        config = config_override or self._config_store.get_config()
+        if not config.url:
+            return {
+                "ok": False,
+                "status_code": None,
+                "url": None,
+                "message": "LLM URL is not configured",
+                "payload": None,
+            }
+
+        target_url = _resolve_upstream_health_url(config.url)
+        headers = _build_upstream_headers(token=config.token)
+        timeout_seconds = max(1, min(int(config.timeout_seconds or 10), 60))
+        timeout = httpx.Timeout(
+            connect=min(5.0, float(timeout_seconds)),
+            read=float(timeout_seconds),
+            write=min(5.0, float(timeout_seconds)),
+            pool=min(5.0, float(timeout_seconds)),
+        )
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.get(target_url, headers=headers)
+            payload = _safe_parse_json(response.text)
+            message = _extract_health_message(payload)
+            if not response.is_success and not message:
+                message = f"Health check failed with status {response.status_code}"
+            return {
+                "ok": response.is_success,
+                "status_code": response.status_code,
+                "url": target_url,
+                "message": message or ("ok" if response.is_success else "Health check failed"),
+                "payload": payload if payload is not None else response.text.strip() or None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "status_code": None,
+                "url": target_url,
+                "message": str(exc) or "Health check failed",
+                "payload": None,
+            }
+
 
 def render_prompt(template: str, variables: Mapping[str, Any]) -> str:
     rendered = str(template)
@@ -1026,6 +1074,19 @@ def _resolve_upstream_chat_url(raw_url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
 
 
+def _resolve_upstream_health_url(raw_url: str) -> str:
+    text = str(raw_url or "").strip()
+    if not text:
+        raise RuntimeError("LLM URL is not configured")
+    parsed = urlsplit(text)
+    path = parsed.path.strip()
+    if not path or path == "/" or path.rstrip("/") == "/chat":
+        path = "/healthz"
+    else:
+        path = f"{path.rstrip('/')}/healthz"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
 def _resolve_authorization_header(token: str) -> str | None:
     raw = str(token or "").strip()
     if not raw:
@@ -1067,6 +1128,17 @@ def _extract_delta_text(event: Mapping[str, Any]) -> str:
                 if isinstance(text, str):
                     return text
     return ""
+
+
+def _extract_health_message(payload: Any) -> str | None:
+    if isinstance(payload, Mapping):
+        for key in ("message", "detail", "error", "status"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    if isinstance(payload, str) and payload.strip():
+        return payload.strip()
+    return None
 
 
 def _extract_attachments_from_variables(

@@ -202,7 +202,27 @@ class NewsLlmScheduler:
                     )
                 else:
                     LOGGER.debug("No news LLM signals generated for %s: %s", symbol, workflow.message)
-            except Exception:
+            except Exception as exc:
+                self._run_store.save_run(
+                    {
+                        "run_id": f"scheduler-{symbol.lower()}-{asyncio.get_running_loop().time()}",
+                        "trigger": "scheduler",
+                        "status": "failed",
+                        "symbol": symbol,
+                        "prompt_id": prompt_id,
+                        "llm_log_id": None,
+                        "request_payload": {
+                            "symbol": symbol,
+                            "max_news_items": 10,
+                            "strategy_dispatch_payloads": [],
+                        },
+                        "response_payload": {},
+                        "signals": [],
+                        "signal_ids": [],
+                        "message": str(exc) or "LLM workflow failed during scheduled run.",
+                        "error": "scheduler_llm_request_failed",
+                    }
+                )
                 LOGGER.exception("Failed to run news LLM workflow for %s", symbol)
 
 
