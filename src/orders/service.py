@@ -145,6 +145,7 @@ __all__ = [
 ]
 
 _TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS = 1.0
+_AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
 
 class OrderExecutionError(RuntimeError):
@@ -157,6 +158,13 @@ class OrderNotFoundError(OrderExecutionError):
 
 class OrderIdentifierUnavailableError(OrderExecutionError):
     """Raised when a broker-side identifier is unavailable for cancellation."""
+
+
+def _is_auto_inactive_zombie_reason(reason: str | None) -> bool:
+    text = str(reason or "").strip().lower()
+    if not text:
+        return False
+    return _AUTO_INACTIVE_ZOMBIE_REASON.lower() in text
 
 
 @dataclass(slots=True)
@@ -5237,7 +5245,11 @@ class OrderExecutionService:
                     OrderStatus.REJECTED,
                     OrderStatus.INACTIVE,
                 }
-                if order.status in terminal_statuses and new_status not in terminal_statuses:
+                effectively_terminal = order.status in terminal_statuses or (
+                    _is_auto_inactive_zombie_reason(order.rejection_reason)
+                    and order.status is OrderStatus.SUBMITTED
+                )
+                if effectively_terminal and new_status not in terminal_statuses:
                     new_status = None
                 if new_status is not None:
                     updates["status"] = new_status

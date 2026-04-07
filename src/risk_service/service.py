@@ -62,6 +62,7 @@ LOGGER = logging.getLogger(__name__)
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 _EXIT_ENGINE_MIGRATION_REDIS_KEY = "risk:exit_engine:migration:scheme_a"
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
+_AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
 
 @dataclass(slots=True)
@@ -93,6 +94,13 @@ class RiskRuleConflictError(RuntimeError):
             f"Symbol {symbol!r} is already assigned to risk rule {conflicting_rule_id!r}"
         )
         super().__init__(message)
+
+
+def _is_auto_inactive_zombie_reason(reason: str | None) -> bool:
+    text = str(reason or "").strip().lower()
+    if not text:
+        return False
+    return _AUTO_INACTIVE_ZOMBIE_REASON.lower() in text
 
 
 class Publisher(Protocol):  # pragma: no cover - typing protocol
@@ -4265,6 +4273,12 @@ class RiskService:
                 continue
             command_id = str(item.get("command_id") or "").strip()
             if excluded_command_id and command_id == excluded_command_id:
+                continue
+            rejection_reason = str(item.get("rejection_reason") or "").strip()
+            if _is_auto_inactive_zombie_reason(rejection_reason):
+                continue
+            notes = str(item.get("notes") or "").strip()
+            if _is_auto_inactive_zombie_reason(notes):
                 continue
             item_side = str(item.get("side") or item.get("action") or "").strip().upper()
             if item_side and item_side != expected_side:

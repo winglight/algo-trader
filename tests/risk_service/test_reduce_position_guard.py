@@ -306,6 +306,57 @@ async def test_close_position_blocks_when_active_risk_exit_order_exists() -> Non
 
 
 @pytest.mark.asyncio
+async def test_close_position_ignores_auto_inactive_zombie_exit_order() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 1,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    orders.orders_payload = {
+        "items": [
+            {
+                "id": 99,
+                "command_id": "risk:M2K:zombie",
+                "side": "SELL",
+                "status": "Submitted",
+                "account": "DU123",
+                "rejection_reason": "Auto-inactive: zombie order (no broker ID)",
+                "raw_payload": {
+                    "metadata": {
+                        "close_position": True,
+                        "reduce_only": True,
+                    }
+                },
+            }
+        ]
+    }
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=1.0))
+
+    await service._process_order_queue(orders)
+
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].side is OrderSide.SELL
+    assert orders.submissions[0].quantity == 1.0
+
+
+@pytest.mark.asyncio
 async def test_close_position_skips_duplicate_when_position_is_unchanged() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(

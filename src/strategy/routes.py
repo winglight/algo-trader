@@ -400,7 +400,7 @@ class LlmProviderConfigUpdatePayload(BaseModel):
 class LlmProviderHealthCheckPayload(BaseModel):
     url: str = Field(default="")
     token: str = Field(default="")
-    timeout_seconds: int = Field(default=10, ge=1, le=60)
+    timeout_seconds: int = Field(default=10, ge=1, le=600)
 
 
 class LlmProviderHealthCheckRequest(BaseModel):
