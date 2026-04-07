@@ -33,6 +33,13 @@ class _HealthResponse:
         self.text = '{"status":"ok"}'
 
 
+class _ErrorHealthResponse:
+    def __init__(self) -> None:
+        self.is_success = True
+        self.status_code = 200
+        self.text = '{"status":"error","message":"Plugin not connected"}'
+
+
 class _HealthClient:
     def __init__(self, *args, **kwargs) -> None:
         pass
@@ -46,6 +53,21 @@ class _HealthClient:
     async def get(self, url: str, headers: dict[str, str] | None = None) -> _HealthResponse:
         assert url == "http://example.test/healthz"
         return _HealthResponse()
+
+
+class _ErrorHealthClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _ErrorHealthClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    async def get(self, url: str, headers: dict[str, str] | None = None) -> _ErrorHealthResponse:
+        assert url == "http://example.test/healthz"
+        return _ErrorHealthResponse()
 
 
 def test_resolve_upstream_health_url_replaces_chat_path() -> None:
@@ -68,3 +90,21 @@ async def test_llm_service_health_check_calls_healthz(monkeypatch: pytest.Monkey
     assert result["status_code"] == 200
     assert result["url"] == "http://example.test/healthz"
     assert result["message"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_llm_service_health_check_treats_payload_error_status_as_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _ErrorHealthClient)
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=_DummyLogStore(),
+    )
+
+    result = await service.check_health()
+
+    assert result["ok"] is False
+    assert result["status_code"] == 200
+    assert result["message"] == "Plugin not connected"
