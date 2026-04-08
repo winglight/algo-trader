@@ -41,7 +41,7 @@ from .news_llm import (
     NewsLlmRuntimeSnapshot,
 )
 from .news_llm_runs import NewsLlmRunStore
-from .news_config import NewsBusinessConfigStore, next_non_weekend_cron_time
+from .news_config import NewsBusinessConfigStore, next_non_weekend_schedule_time
 from .news_llm_workflow import (
     generate_news_llm_signals,
     parse_news_llm_signals_from_result,
@@ -451,8 +451,10 @@ async def list_runs(
         if not subscription.enabled:
             continue
         try:
-            next_runs[subscription.symbol.upper()] = next_non_weekend_cron_time(
-                subscription.cron or "", now
+            next_runs[subscription.symbol.upper()] = next_non_weekend_schedule_time(
+                after=now,
+                interval_minutes=subscription.interval_minutes,
+                cron=subscription.cron,
             ).isoformat()
         except Exception:
             continue
