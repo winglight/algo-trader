@@ -232,6 +232,11 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     created = await service.create_workflow(name="Momentum Flow")
     assert created.workflow.name == "Momentum Flow"
     assert created.workflow.workflow_id.startswith("wf-")
+    catalog_after_create = service.list_workflows()
+    catalog_ids_after_create = {item.workflow_id for item in catalog_after_create.items}
+    assert "trend-tracker-v1" in catalog_ids_after_create
+    assert created.workflow.workflow_id in catalog_ids_after_create
+    assert catalog_after_create.selected_workflow_id == created.workflow.workflow_id
 
     loaded = service.get_workflow(created.workflow.workflow_id)
     assert loaded.workflow.workflow_id == created.workflow.workflow_id
