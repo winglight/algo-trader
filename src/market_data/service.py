@@ -6,8 +6,6 @@ import asyncio
 import copy
 import logging
 import inspect
-import os
-import signal
 from collections import deque
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -1448,6 +1446,7 @@ class _SubscriptionHandle:
             # permission/unsupported error after we have already seen data,
             # treat it as transient and auto-restart instead of disabling DOM.
             had_data = False
+            competing_session_failures = 0
             while True:
                 self.dom_request_id = None
                 try:
@@ -1557,6 +1556,26 @@ class _SubscriptionHandle:
                         )
                         await asyncio.sleep(retry_delay)
                         continue
+                    if _is_competing_live_session_error(error_text):
+                        competing_session_failures += 1
+                        delay = _competing_session_backoff_seconds(
+                            failures=competing_session_failures,
+                            default_delay=max(
+                                0.1, self.config.restart_delay(self.service.settings)
+                            ),
+                        )
+                        LOGGER.error(
+                            "Depth stream blocked by IB market data session state for %s (attempt=%s, retry_in=%.1fs): %s",
+                            self.config.subscription_id,
+                            competing_session_failures,
+                            delay,
+                            error_text,
+                        )
+                        if not self.config.should_auto_restart(self.service.settings):
+                            break
+                        await asyncio.sleep(delay)
+                        continue
+                    competing_session_failures = 0
                     LOGGER.exception(
                         "Depth stream failed for %s", self.config.subscription_id
                     )
@@ -1575,6 +1594,7 @@ class _SubscriptionHandle:
                     )
                     continue
                 else:
+                    competing_session_failures = 0
                     if not self.config.should_auto_restart(self.service.settings):
                         break
                     
@@ -1606,6 +1626,7 @@ class _SubscriptionHandle:
     async def _run_price_stream(self) -> None:
         snapshot_flag = False
         had_data = False
+        competing_session_failures = 0
         try:
             while True:
                 self.ticker_request_id = None
@@ -1652,6 +1673,55 @@ class _SubscriptionHandle:
                         max(0.5, self.config.restart_delay(self.service.settings))
                     )
                     continue
+                except IBMarketDataError as exc:
+                    error_text = str(exc)
+                    lowered_error_text = error_text.lower()
+
+                    if _is_competing_live_session_error(error_text):
+                        competing_session_failures += 1
+                        delay = _competing_session_backoff_seconds(
+                            failures=competing_session_failures,
+                            default_delay=max(
+                                0.1, self.config.restart_delay(self.service.settings)
+                            ),
+                        )
+                        LOGGER.error(
+                            "Price stream blocked by IB market data session state for %s (attempt=%s, retry_in=%.1fs): %s",
+                            self.config.subscription_id,
+                            competing_session_failures,
+                            delay,
+                            error_text,
+                        )
+                        if not self.config.should_auto_restart(self.service.settings):
+                            break
+                        await asyncio.sleep(delay)
+                        continue
+
+                    competing_session_failures = 0
+                    if "10182" in lowered_error_text or "disconnected" in lowered_error_text:
+                        LOGGER.warning(
+                            "Price stream disconnected for %s: %s; forcing contract re-qualification",
+                            self.config.subscription_id,
+                            lowered_error_text,
+                        )
+                        self.contract = None
+                        self.config.contract = None
+                        await asyncio.sleep(
+                            max(1.0, self.config.restart_delay(self.service.settings))
+                        )
+                        continue
+
+                    LOGGER.exception(
+                        "Real-time price stream failed for %s", self.config.subscription_id
+                    )
+                    if (
+                        not self.config.should_auto_restart(self.service.settings)
+                        or "qualify" in lowered_error_text
+                        or "conid" in lowered_error_text
+                    ):
+                        break
+                    await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+                    continue
                 except Exception as exc:
                     LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
                     error_text = str(exc).lower()
@@ -1669,6 +1739,7 @@ class _SubscriptionHandle:
                         )
                         continue
 
+                    competing_session_failures = 0
                     if (
                         not self.config.should_auto_restart(self.service.settings)
                         or "qualify" in error_text or "conid" in error_text
@@ -1682,6 +1753,7 @@ class _SubscriptionHandle:
                     if not self.config.should_auto_restart(self.service.settings):
                         break
 
+                    competing_session_failures = 0
                     if not had_data:
                         LOGGER.warning(
                             "Price stream closed without data for %s; forcing contract re-qualification",

@@ -1,10 +1,11 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from src.common.ib_gateway import IBGatewaySettings
 from src.ib.client import IBAsyncClient
-from src.ib.exceptions import IBConnectionError
+from src.ib.exceptions import IBConnectionError, IBMarketDataError
 
 
 class _Event:
@@ -70,6 +71,28 @@ class _FakeIB:
         return self._connected
 
 
+class _FakeTicker:
+    def __init__(self, req_id: int) -> None:
+        self.reqId = req_id
+        self.updateEvent = _Event()
+
+
+class _FakeStreamingIB:
+    def __init__(self) -> None:
+        self.errorEvent = _Event()
+        self._connected = True
+        self.cancelled: list[int] = []
+
+    def isConnected(self) -> bool:
+        return self._connected
+
+    def reqMktData(self, contract, genericTickList, snapshot, regulatorySnapshot):
+        return _FakeTicker(7)
+
+    def cancelMktData(self, contract) -> None:
+        self.cancelled.append(getattr(contract, "conId", -1))
+
+
 @pytest.mark.asyncio
 async def test_connect_reuses_last_successful_client_id_on_reconnect() -> None:
     attempts: list[int] = []
@@ -130,3 +153,55 @@ def test_competing_live_session_predicate_matches_code_or_message() -> None:
         None, "Error 162: Trading TWS session is connected from a different IP address"
     )
     assert IBAsyncClient._is_competing_live_session_error(None, "client id already in use") is False
+
+
+@pytest.mark.asyncio
+async def test_competing_live_session_event_does_not_trigger_reconnect() -> None:
+    attempts: list[int] = []
+
+    def factory() -> _FakeIB:
+        return _FakeIB(attempts)
+
+    client = IBAsyncClient(IBGatewaySettings(client_id=20), ib_factory=factory)
+    ib = factory()
+    scheduled: list[str | None] = []
+
+    async def fake_schedule_reconnect(*, reason: str | None = None) -> None:
+        scheduled.append(reason)
+
+    client._schedule_reconnect = fake_schedule_reconnect  # type: ignore[method-assign]
+    client._install_core_listeners_once(ib)
+    ib.errorEvent.emit(
+        -1,
+        10197,
+        "No market data during competing live session",
+        None,
+    )
+    await asyncio.sleep(0)
+
+    assert scheduled == []
+
+
+@pytest.mark.asyncio
+async def test_stream_real_time_price_raises_on_competing_live_session_error() -> None:
+    client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    fake_ib = _FakeStreamingIB()
+    client._ib = fake_ib
+    client._connected.set()
+    client._loop = asyncio.get_running_loop()
+
+    contract = SimpleNamespace(conId=101, symbol="MES")
+    stream = await client.stream_real_time_price(contract)
+    next_task = asyncio.create_task(stream.__anext__())
+    await asyncio.sleep(0)
+    fake_ib.errorEvent.emit(
+        7,
+        10197,
+        "No market data during competing live session",
+        None,
+    )
+
+    with pytest.raises(IBMarketDataError, match="Real-time market data request rejected by IB"):
+        await next_task
+
+    await stream.aclose()
