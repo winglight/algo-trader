@@ -79,7 +79,6 @@ from .schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowBindingResolutionResponse,
-    StrategyStudioWorkflowTemplate,
     StrategyStudioWorkflowTemplateDetailResponse,
     StrategyStudioWorkflowTemplateInstallRequest,
     StrategyStudioWorkflowTemplateInstallResponse,
@@ -91,6 +90,7 @@ from .schemas import (
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowValidateRequest,
+    StrategyStudioWorkflowValidationIssue,
     StrategyStudioWorkflowValidateResponse,
     StrategyStudioLegacyWorkflowNode,
     StrategyStudioWorkspace,
@@ -534,11 +534,15 @@ class StrategyStudioService:
             (workspace for workspace in workspaces if workspace.workspace_id == selected_workspace_id),
             None,
         )
-        visible_workspace = selected_workspace or (workspaces[0] if workspaces else None)
         items: list[StrategyStudioWorkflowSummary] = []
         selected_workflow_id: str | None = None
-        if visible_workspace is not None:
-            for workflow in visible_workspace.workflow_definitions:
+        for workspace in workspaces:
+            for workflow in workspace.workflow_definitions:
+                binding = (
+                    self._binding_store.get_binding(workflow.workflow_id)
+                    if self._binding_store is not None
+                    else workspace.binding
+                )
                 items.append(
                     StrategyStudioWorkflowSummary(
                         workflowId=workflow.workflow_id,
@@ -548,14 +552,15 @@ class StrategyStudioService:
                         tags=workflow.tags,
                         status=workflow.status,
                         publishable=workflow.output_contract.publishable,
-                        sourceWorkspaceId=visible_workspace.workspace_id,
-                        boundStrategyId=visible_workspace.binding.strategy_id,
-                        boundStrategyName=visible_workspace.binding.strategy_name,
-                        online=bool(visible_workspace.binding.online),
+                        sourceWorkspaceId=workspace.workspace_id,
+                        boundStrategyId=binding.strategy_id,
+                        boundStrategyName=binding.strategy_name,
+                        online=bool(binding.online),
                         updatedAt=self._workspace_store.updated_at,
                     )
                 )
-            selected_workflow_id = visible_workspace.selected_workflow_id
+        if selected_workspace is not None:
+            selected_workflow_id = selected_workspace.selected_workflow_id
         items.sort(key=lambda item: item.name.lower())
         if selected_workflow_id is None and items:
             selected_workflow_id = items[0].workflow_id
