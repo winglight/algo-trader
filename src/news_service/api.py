@@ -41,6 +41,7 @@ from .news_config import (
     build_sources_from_business_config,
 )
 from .llm_logs_router import router as llm_logs_router
+from .news_llm_workflow import run_news_llm_request
 from .schemas import (
     ModelMetadata,
     ModelRegistrationRequest,
@@ -348,6 +349,7 @@ def list_news(
 @router.post("/news/sentiment/score", response_model=NewsSentimentScoreResponse)
 async def score_news_sentiment(
     request: NewsSentimentScoreRequest,
+    http_request: Request,
     llm_service: LlmService = LlmServiceDependency,
     llm_template_store: LlmPromptTemplateStore = LlmPromptTemplateStoreDependency,
     builder: NewsLlmPayloadBuilder = NewsLlmPayloadBuilderDependency,
@@ -357,6 +359,7 @@ async def score_news_sentiment(
     symbol = request.symbol.strip().upper() if isinstance(request.symbol, str) and request.symbol.strip() else None
     news_items = repository.list_news(symbol=symbol, limit=request.limit)
     scored = await _score_news_items(
+        app=http_request.app,
         news_items=news_items,
         llm_service=llm_service,
         llm_template_store=llm_template_store,
@@ -414,6 +417,7 @@ async def start_sentiment_job(
     )
     asyncio.create_task(
         _run_sentiment_job(
+            app=http_request.app,
             job_id=job.job_id,
             repository=repository,
             llm_service=llm_service,
@@ -851,6 +855,7 @@ async def _evaluate_ingested_sentiments(
 
 async def _score_news_items(
     *,
+    app: Any | None,
     news_items: Sequence[NewsItem],
     llm_service: LlmService,
     llm_template_store: LlmPromptTemplateStore,
@@ -875,6 +880,7 @@ async def _score_news_items(
 
 async def _build_sentiment_updates(
     *,
+    app: Any | None,
     news_items: Sequence[NewsItem],
     llm_service: LlmService,
     llm_template_store: LlmPromptTemplateStore,
@@ -909,10 +915,14 @@ async def _build_sentiment_updates(
                 market_data_override=None,
                 position_data=None,
             )
-            result = await llm_service.run(
-                module=NEWS_LLM_MODULE,
+            result = await run_news_llm_request(
+                app=app,
+                llm_service=llm_service,
                 template_id=_NEWS_SENTIMENT_TEMPLATE_ID,
                 variables=payload.context,
+                source="news_sentiment.batch_score",
+                symbol=symbol,
+                metadata={"news_ids": [item.id for item in batch]},
             )
         except Exception:
             continue
@@ -1441,6 +1451,7 @@ def _resolve_refresh_fetch_limit(*, requested_new_items: int, source_type: str |
 
 async def _run_sentiment_job(
     *,
+    app: Any | None,
     job_id: str,
     repository,
     llm_service: LlmService,
@@ -1458,6 +1469,7 @@ async def _run_sentiment_job(
     if job is not None:
         await _publish_job_event(redis_manager, job)
     updates = await _build_sentiment_updates(
+        app=app,
         news_items=news_items,
         llm_service=llm_service,
         llm_template_store=llm_template_store,
