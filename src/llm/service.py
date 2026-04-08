@@ -1026,83 +1026,111 @@ async def _request_chat_completion(
         write=10.0,
         pool=10.0,
     )
+    max_attempts = 2
 
-    chunks: list[str] = []
-    stream_error: str | None = None
-    text_buffer = ""
-    raw_segments: list[str] = []
+    for attempt in range(max_attempts):
+        chunks: list[str] = []
+        stream_error: str | None = None
+        text_buffer = ""
+        raw_segments: list[str] = []
 
-    def _consume_text_buffer(*, flush: bool = False) -> None:
-        nonlocal text_buffer, stream_error
-        if not text_buffer:
-            return
-        pending_lines = text_buffer.splitlines(keepends=not flush)
-        if not flush and pending_lines:
-            last_line = pending_lines[-1]
-            if not last_line.endswith("\n") and not last_line.endswith("\r"):
-                text_buffer = pending_lines.pop()
+        def _consume_text_buffer(*, flush: bool = False) -> None:
+            nonlocal text_buffer, stream_error
+            if not text_buffer:
+                return
+            pending_lines = text_buffer.splitlines(keepends=not flush)
+            if not flush and pending_lines:
+                last_line = pending_lines[-1]
+                if not last_line.endswith("\n") and not last_line.endswith("\r"):
+                    text_buffer = pending_lines.pop()
+                else:
+                    text_buffer = ""
             else:
                 text_buffer = ""
-        else:
-            text_buffer = ""
-        for raw_line in pending_lines:
-            holder = {"value": stream_error}
-            _consume_stream_line(
-                raw_line,
-                chunks=chunks,
-                stream_error_holder=holder,
-            )
-            stream_error = holder["value"]
+            for raw_line in pending_lines:
+                holder = {"value": stream_error}
+                _consume_stream_line(
+                    raw_line,
+                    chunks=chunks,
+                    stream_error_holder=holder,
+                )
+                stream_error = holder["value"]
 
-    decoder = codecs.getincrementaldecoder("utf-8")()
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        retryable_error: Exception | None = None
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        try:
-            async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
-                response.raise_for_status()
-                try:
-                    async for chunk in response.aiter_bytes():
-                        if not chunk:
-                            continue
-                        text_part = decoder.decode(chunk)
-                        if not text_part:
-                            continue
-                        raw_segments.append(text_part)
-                        text_buffer += text_part
-                        _consume_text_buffer(flush=False)
-                except httpx.RemoteProtocolError as exc:
-                    if not raw_segments and not text_buffer and not chunks:
-                        raise
-                    LOGGER.warning(
-                        "LLM stream ended with remote protocol error after partial body",
-                        extra={"event": "llm.stream.remote_protocol_error", "error": str(exc)},
-                    )
-        except httpx.RemoteProtocolError:
-            if not raw_segments and not text_buffer and not chunks:
-                raise
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            try:
+                async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
+                    response.raise_for_status()
+                    try:
+                        async for chunk in response.aiter_bytes():
+                            if not chunk:
+                                continue
+                            text_part = decoder.decode(chunk)
+                            if not text_part:
+                                continue
+                            raw_segments.append(text_part)
+                            text_buffer += text_part
+                            _consume_text_buffer(flush=False)
+                    except httpx.RemoteProtocolError as exc:
+                        if not raw_segments and not text_buffer and not chunks:
+                            retryable_error = exc
+                        else:
+                            LOGGER.warning(
+                                "LLM stream ended with remote protocol error after partial body",
+                                extra={"event": "llm.stream.remote_protocol_error", "error": str(exc)},
+                            )
+            except (httpx.RemoteProtocolError, httpx.ConnectError, httpx.ReadError, httpx.ReadTimeout) as exc:
+                retryable_error = exc
 
-    trailing_text = decoder.decode(b"", final=True)
-    if trailing_text:
-        raw_segments.append(trailing_text)
-        text_buffer += trailing_text
-    _consume_text_buffer(flush=True)
-    if not chunks:
-        raw_text = "".join(raw_segments).strip()
-        parsed_values = _parse_json_value_sequence(raw_text)
-        for value in parsed_values:
-            holder = {"value": stream_error}
-            _consume_stream_value(
-                value,
-                chunks=chunks,
-                stream_error_holder=holder,
-            )
-            stream_error = holder["value"]
-        if not chunks and raw_text:
-            chunks.append(raw_text)
-    result = "".join(chunks).strip()
-    if not result and stream_error:
-        raise RuntimeError(stream_error)
-    return result
+        trailing_text = decoder.decode(b"", final=True)
+        if trailing_text:
+            raw_segments.append(trailing_text)
+            text_buffer += trailing_text
+        _consume_text_buffer(flush=True)
+        if not chunks:
+            raw_text = "".join(raw_segments).strip()
+            parsed_values = _parse_json_value_sequence(raw_text)
+            for value in parsed_values:
+                holder = {"value": stream_error}
+                _consume_stream_value(
+                    value,
+                    chunks=chunks,
+                    stream_error_holder=holder,
+                )
+                stream_error = holder["value"]
+            if not chunks and raw_text:
+                chunks.append(raw_text)
+        result = "".join(chunks).strip()
+        if result:
+            return result
+        if stream_error:
+            if attempt + 1 < max_attempts and _is_retryable_llm_stream_error(stream_error):
+                LOGGER.warning(
+                    "Retrying LLM stream after recoverable stream error",
+                    extra={
+                        "event": "llm.stream.retry",
+                        "attempt": attempt + 1,
+                        "error": stream_error,
+                    },
+                )
+                continue
+            raise RuntimeError(stream_error)
+        if retryable_error is not None:
+            if attempt + 1 < max_attempts and _is_retryable_llm_stream_error(str(retryable_error)):
+                LOGGER.warning(
+                    "Retrying LLM stream after transport error",
+                    extra={
+                        "event": "llm.stream.retry",
+                        "attempt": attempt + 1,
+                        "error": str(retryable_error),
+                    },
+                )
+                continue
+            raise retryable_error
+        return result
+    return ""
 
 
 def _consume_stream_line(
@@ -1293,6 +1321,23 @@ def _parse_json_value_sequence(text: str) -> list[Any]:
             break
         index = end
     return values
+
+
+def _is_retryable_llm_stream_error(message: str) -> bool:
+    text = str(message or "").strip().lower()
+    if not text:
+        return False
+    markers = (
+        "incomplete chunked read",
+        "peer closed connection",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "nodename nor servname provided",
+        "connection reset by peer",
+        "server disconnected",
+        "read timeout",
+    )
+    return any(marker in text for marker in markers)
 
 
 def _extract_health_message(payload: Any) -> str | None:
