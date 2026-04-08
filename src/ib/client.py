@@ -873,14 +873,58 @@ class IBAsyncClient:
                 if not callable(req_mkt_data):
                     raise IBMarketDataError("IB client does not support market snapshot requests")
                 ticker = req_mkt_data(contract, generic_tick_list or "", True, False)  # type: ignore[misc]
+                error_event = getattr(ib, "errorEvent", None)
+                error_handler: Callable[..., None] | None = None
+                failure_future: asyncio.Future[tuple[int | None, str]] | None = None
+                target_req_id = getattr(ticker, "reqId", None)
+                loop = self._loop or asyncio.get_running_loop()
+                if error_event is not None:
+                    future: asyncio.Future[tuple[int | None, str]] = loop.create_future()
+
+                    def _handle_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                        if future.done():
+                            return
+                        try:
+                            code_int = int(code) if code is not None else None
+                        except Exception:
+                            code_int = None
+                        if not self._is_competing_live_session_error(code_int, message):
+                            return
+                        req_match = target_req_id is None
+                        if target_req_id is not None:
+                            try:
+                                req_match = int(req_id) == target_req_id
+                            except Exception:
+                                req_match = False
+                        if not req_match:
+                            return
+                        future.set_result((code_int, str(message)))
+
+                    try:
+                        error_event += _handle_error  # type: ignore[attr-defined]
+                    except Exception:
+                        error_handler = None
+                    else:
+                        error_handler = _handle_error
+                        failure_future = future
                 deadline = time.monotonic() + max(timeout, 1.0)
-                while time.monotonic() < deadline:
-                    snapshot = _ticker_to_snapshot(ticker, contract=contract)
-                    if _snapshot_has_market_data(snapshot):
-                        break
-                    await asyncio.sleep(0.25)
-                with suppress(Exception):
-                    _cancel_market_data(ib, ticker, contract)
+                try:
+                    while time.monotonic() < deadline:
+                        if failure_future is not None and failure_future.done():
+                            code, message = failure_future.result()
+                            raise IBMarketDataError(
+                                f"Market snapshot request rejected by IB (code {code}): {message}"
+                            )
+                        snapshot = _ticker_to_snapshot(ticker, contract=contract)
+                        if _snapshot_has_market_data(snapshot):
+                            break
+                        await asyncio.sleep(0.25)
+                finally:
+                    if error_handler is not None and error_event is not None:
+                        with suppress(Exception):
+                            error_event -= error_handler  # type: ignore[attr-defined]
+                    with suppress(Exception):
+                        _cancel_market_data(ib, ticker, contract)
 
             return _ticker_to_snapshot(ticker, contract=contract)
 
@@ -1647,7 +1691,10 @@ class IBAsyncClient:
                 except Exception:
                     code_int = None
 
-                if code_int not in _MARKET_DEPTH_PERMISSION_ERROR_CODES:
+                if (
+                    code_int not in _MARKET_DEPTH_PERMISSION_ERROR_CODES
+                    and not self._is_competing_live_session_error(code_int, message)
+                ):
                     return
 
                 req_match = target_req_id is None
@@ -1819,10 +1866,62 @@ class IBAsyncClient:
             LOGGER.debug("pendingTickersEvent unavailable; falling back to per-ticker updates")
             ticker.updateEvent += handle_update  # type: ignore[attr-defined]
 
+        error_event = getattr(ib, "errorEvent", None)
+        error_handler: Callable[..., None] | None = None
+        failure_future: asyncio.Future[tuple[int | None, str]] | None = None
+        target_req_id = getattr(ticker, "reqId", None)
+
+        if error_event is not None:
+            future: asyncio.Future[tuple[int | None, str]] = loop.create_future()
+
+            def _handle_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                if future.done():
+                    return
+                try:
+                    code_int = int(code) if code is not None else None
+                except Exception:
+                    code_int = None
+                if not self._is_competing_live_session_error(code_int, message):
+                    return
+                req_match = target_req_id is None
+                if target_req_id is not None:
+                    try:
+                        req_match = int(req_id) == target_req_id
+                    except Exception:
+                        req_match = False
+                if not req_match:
+                    return
+                future.set_result((code_int, str(message)))
+
+            try:
+                error_event += _handle_error  # type: ignore[attr-defined]
+            except Exception:
+                error_handler = None
+            else:
+                error_handler = _handle_error
+                failure_future = future
+
         async def iterator() -> AsyncIterator[RealTimePrice]:
             try:
                 while True:
-                    yield await queue.get()
+                    pending: set[asyncio.Task[Any] | asyncio.Future[Any]] = {
+                        asyncio.create_task(queue.get())
+                    }
+                    if failure_future is not None:
+                        pending.add(failure_future)
+                    done, unfinished = await asyncio.wait(
+                        pending,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in unfinished:
+                        task.cancel()
+                    if failure_future is not None and failure_future in done:
+                        code, message = failure_future.result()
+                        raise IBMarketDataError(
+                            f"Real-time market data request rejected by IB (code {code}): {message}"
+                        )
+                    result = next(iter(done))
+                    yield result.result()
             finally:
                 # Avoid augmented assignment on a free variable which causes UnboundLocalError
                 if use_pending:
@@ -1831,6 +1930,10 @@ class IBAsyncClient:
                         event -= handle_pending  # type: ignore[attr-defined]
                 else:  # pragma: no cover - fallback when pending event unavailable
                     ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
+                if error_handler is not None and error_event is not None:
+                    event = error_event
+                    with suppress(Exception):
+                        event -= error_handler  # type: ignore[attr-defined]
                 await self._run_with_ib(
                     lambda client: _cancel_market_data(client, ticker, contract)
                 )
@@ -2597,12 +2700,9 @@ class IBAsyncClient:
                 )
             elif self._is_competing_live_session_error(code, msg):
                 LOGGER.error(
-                    "IB competing live session detected (code %s): %s; scheduling reconnect",
+                    "IB market data request rejected by IB (code %s): %s; keeping current session connected",
                     code,
                     msg,
-                )
-                asyncio.create_task(
-                    self._schedule_reconnect(reason="ib_competing_live_session")
                 )
             elif code == 1101:
                 # Connectivity restored; rely on ping loop to verify
