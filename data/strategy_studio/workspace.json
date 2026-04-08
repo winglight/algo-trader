@@ -1,5 +1,5 @@
 {
-  "selectedWorkspaceId": "strategy-studio-20260404110050-76c543",
+  "selectedWorkspaceId": "strategy-studio-20260408125823-c365ab",
   "items": [
     {
       "workspaceId": "strategy-studio-default",
@@ -111146,7 +111146,491 @@
           "published": true
         }
       ]
+    },
+    {
+      "workspaceId": "strategy-studio-20260408125823-c365ab",
+      "name": "TrendTracker Strategy Workflow",
+      "strategyName": "TrendTracker Strategy Workflow",
+      "notes": null,
+      "watchlistSymbols": [],
+      "screener": {
+        "instrument": "STK",
+        "locationCode": "STK.US.MAJOR",
+        "abnormalOptionsActivity": true,
+        "monthlyChangeThresholdPct": 5.0,
+        "topCandidates": 10,
+        "shortlistSize": 3
+      },
+      "technical": {
+        "primaryInterval": "1d",
+        "executionInterval": "1h",
+        "holdingPeriodDays": 5,
+        "allowLlmOverride": true
+      },
+      "options": {
+        "targetDteDays": 7,
+        "maxDteDays": 10,
+        "minOpenInterest": 500,
+        "minVolume": 100,
+        "requireGammaLevels": true
+      },
+      "signal": {
+        "channel": "strategy_studio.trade_signals",
+        "strategyTemplate": "strategy_studio_signal",
+        "defaultQuantity": 1,
+        "mode": "paper"
+      },
+      "binding": {
+        "strategyId": null,
+        "strategyName": null,
+        "templateId": "strategy_studio_signal",
+        "online": false,
+        "lastSyncedAt": null
+      },
+      "workflowNodes": [
+        {
+          "nodeId": "flow-momentum-screener",
+          "stageId": "screener",
+          "title": "选标的",
+          "description": "Flow + Momentum 条件筛出候选标的。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-screener-default",
+          "config": {
+            "abnormal_options_activity": true,
+            "monthly_change_threshold_pct": 5,
+            "top_candidates": 10,
+            "shortlist_size": 3,
+            "measurement_limit": 5,
+            "scanner_subscription": {
+              "instrument": "STK",
+              "location_code": "STK.US.MAJOR",
+              "scan_code": "TOP_PERC_GAIN",
+              "number_of_rows": 10
+            }
+          }
+        },
+        {
+          "nodeId": "technical-ranking",
+          "stageId": "technical",
+          "title": "技术面筛选",
+          "description": "技术评分后保留前 3 名标的。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-technical-default",
+          "config": {
+            "indicators": [
+              "ma",
+              "rsi",
+              "macd",
+              "volume",
+              "bollinger"
+            ],
+            "score_threshold": 70,
+            "top_ranked": 3
+          }
+        },
+        {
+          "nodeId": "options-pricing",
+          "stageId": "options",
+          "title": "定价",
+          "description": "结合一周后到期的期权链、Gamma 与风险收益做定价。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-options-default",
+          "config": {
+            "target_dte_days": 7,
+            "sort_by": [
+              "risk_reward",
+              "gamma_levels",
+              "likelihood_to_hit"
+            ],
+            "use_gamma_levels": true
+          }
+        },
+        {
+          "nodeId": "signal-plan",
+          "stageId": "signal",
+          "title": "交易信号",
+          "description": "为排名第一的机会生成买卖方向、买入价、止盈价、止损价。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-signal-default",
+          "config": {
+            "emit_fields": [
+              "action",
+              "entry_price",
+              "take_profit",
+              "stop_loss",
+              "reason"
+            ]
+          }
+        }
+      ],
+      "stageRuns": {},
+      "workflowDefinitions": [
+        {
+          "workflowId": "wf-174a294e10",
+          "name": "Buy The Dip Workflow",
+          "category": "signal",
+          "description": "基于 Buy the dip 的工作流。",
+          "tags": [
+            "strategy-studio",
+            "trend-tracker",
+            "pinescript"
+          ],
+          "status": "draft",
+          "entryWorkflow": true,
+          "executionProfile": {
+            "mode": "research",
+            "symbol": "MNQ",
+            "timeframe": "5m",
+            "duration": "10d",
+            "timezone": "America/New_York",
+            "maxConcurrency": 1,
+            "subscriptionTargets": [
+              {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "1d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "execution_profile"
+                }
+              },
+              {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "20d",
+                "realtimeRequired": false,
+                "metadata": {
+                  "source": "execution_profile"
+                }
+              }
+            ]
+          },
+          "outputContract": {
+            "type": "trade_signal",
+            "publishable": true
+          },
+          "nodes": [
+            {
+              "nodeId": "bars-source",
+              "type": "input.market_bars",
+              "title": "Market Bars",
+              "description": "读取回测/研究所需的 K 线输入。",
+              "enabled": true,
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "lookbackBars": 720,
+                "cachePolicy": {
+                  "enabled": true,
+                  "scope": "session"
+                }
+              }
+            },
+            {
+              "nodeId": "trend-tracker",
+              "type": "strategy.trend_tracker",
+              "title": "TrendTracker Engine",
+              "description": "执行 TrendTracker 2.0 Pro 策略逻辑并产出信号。",
+              "enabled": true,
+              "config": {
+                "hmaLen": 30,
+                "rsiLen": 14,
+                "rsiMid": 50,
+                "minBarsConfirm": 1,
+                "useAdxFilter": true,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "adxThresh": 15,
+                "useBasicFilter": true,
+                "minBarsBetweenSig": 8,
+                "useAtrNormSlope": true,
+                "slopeLookback": 4,
+                "atrLenSlope": 14,
+                "autoSlopeThresh": true,
+                "autoLen": 600,
+                "autoPct": 75,
+                "capMult": 1.8,
+                "capFloor": 6,
+                "strongSlopePct": 10,
+                "strongRsiThresh": 30,
+                "volSpikeMult": 1.5,
+                "trendHystPct": 2,
+                "useReentry": false,
+                "reSlopeMult": 1.5,
+                "minBarsSinceLastSig": 1,
+                "cooldownBars": 24,
+                "maxSignalsDay": 3,
+                "revSlopeMult": 1.2,
+                "revAdxMin": 18,
+                "revPct": 60,
+                "atrLenTrade": 14,
+                "useScaledTP": true,
+                "tp1Mult": 0.8,
+                "tp2Mult": 1.6,
+                "tp3Mult": 2.4,
+                "slMult": 0.6,
+                "tp1Pct": 33,
+                "tp2Pct": 33,
+                "tp3Pct": 34,
+                "enterNextBarAfterClose": true,
+                "cachePolicy": {
+                  "enabled": true,
+                  "scope": "session"
+                }
+              }
+            },
+            {
+              "nodeId": "trade-plan",
+              "type": "signal.trade_plan",
+              "title": "Trade Plan",
+              "description": "将策略输出标准化为 Strategy Studio 可消费的交易计划。",
+              "enabled": true,
+              "config": {}
+            }
+          ],
+          "edges": [
+            {
+              "fromNodeId": "bars-source",
+              "toNodeId": "trend-tracker",
+              "toInputKey": "bars",
+              "fromPath": "$.bars"
+            },
+            {
+              "fromNodeId": "trend-tracker",
+              "toNodeId": "trade-plan",
+              "toInputKey": "strategy",
+              "fromPath": "$"
+            }
+          ],
+          "outputNodeId": "trade-plan",
+          "layout": {},
+          "settings": {},
+          "metadata": {
+            "strategySourcePath": "docs/strategy/strategy_idea/trend_tracker_strategy.pinescript",
+            "strategySourceType": "pinescript"
+          }
+        }
+      ],
+      "selectedWorkflowId": "wf-174a294e10",
+      "workflowRuns": {},
+      "strategySpec": {
+        "apiVersion": "winglight.trade/v0",
+        "kind": "StrategySpec",
+        "metadata": {
+          "workflowId": "wf-174a294e10",
+          "name": "TrendTracker Strategy Workflow",
+          "schemaVersion": "2020-12",
+          "sourceWorkspaceId": "strategy-studio-20260408125823-c365ab",
+          "owner": "strategy_studio",
+          "tags": [
+            "strategy-studio",
+            "trend-tracker",
+            "pinescript"
+          ],
+          "generatedAt": "2026-04-08T12:58:24.173509+00:00"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": "MNQ:bars:5m",
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "5m",
+              "historyLookback": "10d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "execution_profile"
+              }
+            },
+            {
+              "subscriptionId": "MNQ:bars:1d",
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "1d",
+              "historyLookback": "10d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "technical.primary_interval"
+              }
+            },
+            {
+              "subscriptionId": "MNQ:bars:1h",
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "1h",
+              "historyLookback": "10d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "technical.execution_interval"
+              }
+            }
+          ]
+        },
+        "historicalStorageSpec": {
+          "rootPath": "data/market-data",
+          "partitioning": "natural_month",
+          "filenamePattern": "{yyyymm}_{symbol}_{timeframe}.parquet",
+          "enforceFullMonthForPast": true,
+          "allowCurrentMonthIncremental": true
+        },
+        "realtimeCacheSpec": {
+          "rules": [
+            {
+              "stream": "bars",
+              "keyTemplate": "md:bars:{symbol}:{timeframe}",
+              "ttlSeconds": 7200,
+              "maxItems": 2000
+            },
+            {
+              "stream": "ticker",
+              "keyTemplate": "md:ticker:{symbol}",
+              "ttlSeconds": 300,
+              "maxItems": null
+            },
+            {
+              "stream": "dom",
+              "keyTemplate": "md:dom:{symbol}",
+              "ttlSeconds": 60,
+              "maxItems": 200
+            }
+          ]
+        },
+        "codeInjectionSpec": {
+          "plugins": []
+        },
+        "stageGraphSpec": {
+          "nodes": [
+            {
+              "nodeId": "bars-source",
+              "type": "input.market_bars",
+              "title": "Market Bars",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "DataBundle",
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "lookbackBars": 720,
+                "cachePolicy": {
+                  "enabled": true,
+                  "scope": "session"
+                }
+              }
+            },
+            {
+              "nodeId": "trend-tracker",
+              "type": "strategy.trend_tracker",
+              "title": "TrendTracker Engine",
+              "enabled": true,
+              "inputKeys": [
+                "bars"
+              ],
+              "outputObjectType": "TradeSignal",
+              "config": {
+                "hmaLen": 30,
+                "rsiLen": 14,
+                "rsiMid": 50,
+                "minBarsConfirm": 1,
+                "useAdxFilter": true,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "adxThresh": 15,
+                "useBasicFilter": true,
+                "minBarsBetweenSig": 8,
+                "useAtrNormSlope": true,
+                "slopeLookback": 4,
+                "atrLenSlope": 14,
+                "autoSlopeThresh": true,
+                "autoLen": 600,
+                "autoPct": 75,
+                "capMult": 1.8,
+                "capFloor": 6,
+                "strongSlopePct": 10,
+                "strongRsiThresh": 30,
+                "volSpikeMult": 1.5,
+                "trendHystPct": 2,
+                "useReentry": false,
+                "reSlopeMult": 1.5,
+                "minBarsSinceLastSig": 1,
+                "cooldownBars": 24,
+                "maxSignalsDay": 3,
+                "revSlopeMult": 1.2,
+                "revAdxMin": 18,
+                "revPct": 60,
+                "atrLenTrade": 14,
+                "useScaledTP": true,
+                "tp1Mult": 0.8,
+                "tp2Mult": 1.6,
+                "tp3Mult": 2.4,
+                "slMult": 0.6,
+                "tp1Pct": 33,
+                "tp2Pct": 33,
+                "tp3Pct": 34,
+                "enterNextBarAfterClose": true,
+                "cachePolicy": {
+                  "enabled": true,
+                  "scope": "session"
+                }
+              }
+            },
+            {
+              "nodeId": "trade-plan",
+              "type": "signal.trade_plan",
+              "title": "Trade Plan",
+              "enabled": true,
+              "inputKeys": [
+                "strategy"
+              ],
+              "outputObjectType": "TradeSignal",
+              "config": {}
+            }
+          ],
+          "edges": [
+            {
+              "fromNodeId": "bars-source",
+              "toNodeId": "trend-tracker",
+              "toInputKey": "bars",
+              "fromPath": "$.bars"
+            },
+            {
+              "fromNodeId": "trend-tracker",
+              "toNodeId": "trade-plan",
+              "toInputKey": "strategy",
+              "fromPath": "$"
+            }
+          ],
+          "outputNodeId": "trade-plan"
+        },
+        "riskManagementSpec": {
+          "strategyRules": [],
+          "assetRules": [],
+          "globalRules": []
+        },
+        "executionWiringSpec": {
+          "specDeployTopic": "studio.spec.deploy",
+          "riskScoreTopic": "risk.score",
+          "exitSignalTopic": "risk.exit",
+          "orderIntentRoute": "/orders/intent",
+          "exitSignalRoute": "/orders/exit",
+          "marketDataTopicPrefix": "md",
+          "marketDataCacheKeyPrefix": "md",
+          "barsTopicTemplate": "md.bar.{symbol}.{timeframe}",
+          "tickerTopicTemplate": "md.ticker.{symbol}",
+          "domTopicTemplate": "md.dom.{symbol}",
+          "barsCacheKeyTemplate": "md:bars:{symbol}:{timeframe}",
+          "tickerCacheKeyTemplate": "md:ticker:{symbol}",
+          "domCacheKeyTemplate": "md:dom:{symbol}"
+        },
+        "specHash": "09a492e46499cf835c8ac25b76c9b469cedf366426f80744bd070fa1e848a304"
+      },
+      "strategySpecHash": "09a492e46499cf835c8ac25b76c9b469cedf366426f80744bd070fa1e848a304",
+      "strategySpecUpdatedAt": "2026-04-08T13:01:05.429266+00:00",
+      "specDeployments": []
     }
   ],
-  "updatedAt": "2026-04-04T12:40:36.285502+00:00"
+  "updatedAt": "2026-04-08T13:01:05.429296+00:00"
 }

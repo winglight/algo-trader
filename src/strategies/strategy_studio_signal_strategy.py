@@ -196,3 +196,16 @@ class StrategyStudioSignalStrategy(StrategyTemplate):
         metadata.setdefault("take_profit", payload.get("take_profit"))
         metadata.setdefault("stop_loss", payload.get("stop_loss"))
         return metadata
+
+    @staticmethod
+    def _normalise_token_list(value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw_items = [item.strip() for item in value.split(",")]
+        else:
+            try:
+                raw_items = [str(item).strip() for item in value]
+            except TypeError:
+                raw_items = [str(value).strip()]
+        return [item.upper() for item in raw_items if item]
