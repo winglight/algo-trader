@@ -417,6 +417,7 @@ def create_app(
                 )
                 trade_signal_channel = settings.publisher.trade_signal_channel
                 scheduler = NewsLlmScheduler(
+                    app=application,
                     redis_manager=manager,
                     trade_signal_repository=trade_signal_repository,
                     trade_signal_channel=trade_signal_channel,

@@ -40,10 +40,12 @@ class NewsLlmScheduler:
     def __init__(
         self,
         *,
+        app: object | None,
         redis_manager: RedisClientManager | None,
         trade_signal_repository: NewsTradeSignalRepository | None,
         trade_signal_channel: str | None,
     ) -> None:
+        self._app = app
         self._redis_manager = redis_manager
         self._trade_signal_repository = trade_signal_repository
         self._trade_signal_channel = trade_signal_channel
@@ -162,6 +164,7 @@ class NewsLlmScheduler:
 
             try:
                 workflow = await generate_news_llm_signals(
+                    app=self._app,
                     config=config,
                     prompt=prompt,
                     prompt_id=prompt_id,

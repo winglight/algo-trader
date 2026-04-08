@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
+import httpx
+
+from src.common.discovery import build_service_url, normalize_service_url
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 
@@ -21,7 +25,7 @@ from .news_llm import (
 )
 from .schemas import NewsLlmSignalEntry
 from .trade_signal_repository import NewsTradeSignalRepository
-from src.llm import LlmPromptTemplate, LlmService
+from src.llm import LlmPromptTemplate, LlmRunResult, LlmService
 
 
 LOGGER = logging.getLogger(__name__)
@@ -41,6 +45,7 @@ class NewsLlmWorkflowResult:
 
 async def generate_news_llm_signals(
     *,
+    app: Any | None,
     config: NewsLlmConfig,
     prompt: NewsLlmPromptTemplate,
     prompt_id: str,
@@ -63,10 +68,13 @@ async def generate_news_llm_signals(
         position_data=config.position_data,
         sample=sample,
     )
-    result = await llm_service.run(
-        module=NEWS_LLM_MODULE,
-        variables=payload.context,
+    result = await run_news_llm_request(
+        app=app,
+        llm_service=llm_service,
         template_id=prompt_id,
+        variables=payload.context,
+        source="news_llm.generate_signals",
+        symbol=symbol,
     )
     if not result.ok:
         raise RuntimeError(result.error or "LLM request failed")
@@ -94,6 +102,129 @@ async def generate_news_llm_signals(
         llm_text=result.text,
         strategy_dispatch_payloads=strategy_dispatch_payloads,
     )
+
+
+async def run_news_llm_request(
+    *,
+    app: Any | None,
+    llm_service: LlmService,
+    template_id: str | None,
+    variables: Mapping[str, Any],
+    source: str,
+    symbol: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> LlmRunResult:
+    try:
+        result = await llm_service.run(
+            module=NEWS_LLM_MODULE,
+            variables=variables,
+            template_id=template_id,
+        )
+    except Exception as exc:
+        await publish_news_llm_failure_notification(
+            app,
+            source=source,
+            error=str(exc) or "LLM request failed",
+            symbol=symbol,
+            prompt_id=template_id,
+            metadata=metadata,
+        )
+        raise
+    if not result.ok:
+        await publish_news_llm_failure_notification(
+            app,
+            source=source,
+            error=result.error or "LLM request failed",
+            symbol=symbol,
+            prompt_id=template_id,
+            llm_log_id=result.log_id,
+            metadata=metadata,
+        )
+    return result
+
+
+async def publish_news_llm_failure_notification(
+    app: Any | None,
+    *,
+    source: str,
+    error: str,
+    symbol: str | None = None,
+    prompt_id: str | None = None,
+    llm_log_id: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> None:
+    if app is None:
+        return
+    error_text = str(error or "").strip() or "LLM request failed"
+    message = f"新闻服务 AI 请求失败：{error_text}"
+    if symbol:
+        message = f"新闻服务 AI 请求失败（{symbol}）：{error_text}"
+    payload = {
+        "title": "新闻服务 AI 告警",
+        "message": message,
+        "level": "warning",
+        "category": "system",
+        "metadata": {
+            "event": "news_service.llm.failure",
+            "source": source,
+            "symbol": symbol,
+            "prompt_id": prompt_id,
+            "llm_log_id": llm_log_id,
+            "detail": error_text,
+            **dict(metadata or {}),
+        },
+    }
+    timeout = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=3.0)
+    for base_url in await _resolve_notification_base_urls(app):
+        endpoint = f"{base_url.rstrip('/')}/notifications"
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(endpoint, json=payload)
+            if response.is_success:
+                state = getattr(app, "state", None)
+                if state is not None:
+                    setattr(state, "main_api_notification_base_url", base_url.rstrip("/"))
+                return
+            LOGGER.warning(
+                "Failed to publish news-service notification via %s: %s",
+                endpoint,
+                response.status_code,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "Failed to publish news-service notification via %s: %s",
+                endpoint,
+                exc,
+            )
+
+
+async def _resolve_notification_base_urls(app: Any | None) -> list[str]:
+    candidates: list[str] = []
+
+    def _add(value: str | None) -> None:
+        normalized = normalize_service_url(value)
+        if normalized and normalized not in candidates:
+            candidates.append(normalized)
+
+    state = getattr(app, "state", None)
+    cached_url = getattr(state, "main_api_notification_base_url", None) if state is not None else None
+    _add(cached_url)
+
+    env = os.environ
+    _add(env.get("NEWS_SERVICE_API_URL"))
+    _add(env.get("API_SERVICE_URL"))
+
+    service_discovery = getattr(state, "service_discovery", None) if state is not None else None
+    if service_discovery is not None:
+        try:
+            instance = await service_discovery.get_service("api")
+        except Exception:
+            instance = None
+        _add(build_service_url(instance))
+
+    _add("http://backend:8000")
+    _add("http://127.0.0.1:8000")
+    return candidates
 
 
 def parse_news_llm_signals_from_result(

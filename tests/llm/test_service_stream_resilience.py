@@ -161,12 +161,11 @@ async def test_request_chat_completion_ignores_terminal_done_event_after_partial
     assert json.loads(result) == {"signals": [{"symbol": "MNQ", "action": "buy"}]}
 
 
-class _RetrySuccessResponse:
-    def __init__(self, *, fail: bool) -> None:
+class _NoRetryResponse:
+    def __init__(self) -> None:
         self.status_code = 200
-        self._fail = fail
 
-    async def __aenter__(self) -> _RetrySuccessResponse:
+    async def __aenter__(self) -> _NoRetryResponse:
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -176,45 +175,45 @@ class _RetrySuccessResponse:
         return None
 
     async def aiter_bytes(self):
-        if self._fail:
-            raise httpx.RemoteProtocolError(
-                "peer closed connection without sending complete message body (incomplete chunked read)"
-            )
-        yield b'{"signals":[{"symbol":"MNQ","action":"hold"}]}'
+        if False:
+            yield b""
+        raise httpx.RemoteProtocolError(
+            "peer closed connection without sending complete message body (incomplete chunked read)"
+        )
 
 
-class _RetrySuccessClient:
+class _NoRetryClient:
     attempts = 0
 
     def __init__(self, *args, **kwargs) -> None:
         pass
 
-    async def __aenter__(self) -> _RetrySuccessClient:
+    async def __aenter__(self) -> _NoRetryClient:
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         return None
 
-    def stream(self, *args, **kwargs) -> _RetrySuccessResponse:
+    def stream(self, *args, **kwargs) -> _NoRetryResponse:
         type(self).attempts += 1
-        return _RetrySuccessResponse(fail=type(self).attempts == 1)
+        return _NoRetryResponse()
 
 
 @pytest.mark.asyncio
-async def test_request_chat_completion_retries_remote_protocol_error_without_partial_body(
+async def test_request_chat_completion_does_not_retry_remote_protocol_error_without_partial_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _RetrySuccessClient.attempts = 0
-    monkeypatch.setattr(httpx, "AsyncClient", _RetrySuccessClient)
+    _NoRetryClient.attempts = 0
+    monkeypatch.setattr(httpx, "AsyncClient", _NoRetryClient)
 
-    result = await _request_chat_completion(
-        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
-        prompt="hello",
-        attachments=None,
-    )
+    with pytest.raises(httpx.RemoteProtocolError):
+        await _request_chat_completion(
+            config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+            prompt="hello",
+            attachments=None,
+        )
 
-    assert json.loads(result) == {"signals": [{"symbol": "MNQ", "action": "hold"}]}
-    assert _RetrySuccessClient.attempts == 2
+    assert _NoRetryClient.attempts == 1
 
 
 class _DummyConfigStore:

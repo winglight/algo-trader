@@ -47,6 +47,7 @@ from .news_llm_workflow import (
     parse_news_llm_signals_from_result,
     persist_news_trade_signals,
     publish_news_trade_signals,
+    run_news_llm_request,
 )
 from .schemas import (
     NewsLlmSignalEntry,
@@ -158,6 +159,7 @@ async def generate_signals(
     settings = getattr(http_request.app.state, "settings", None)
     channel = getattr(getattr(settings, "publisher", None), "trade_signal_channel", None)
     workflow = await generate_news_llm_signals(
+        app=http_request.app,
         config=config,
         prompt=prompt,
         prompt_id=prompt_id,
@@ -268,10 +270,13 @@ async def test_prompt(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="LLM URL is not configured",
             )
-        result = await llm_service.run(
-            module=NEWS_LLM_MODULE,
-            variables=payload.context,
+        result = await run_news_llm_request(
+            app=http_request.app,
+            llm_service=llm_service,
             template_id=prompt.id,
+            variables=payload.context,
+            source="news_llm.prompt_test",
+            symbol=symbol,
         )
     except HTTPException:
         raise
@@ -511,7 +516,15 @@ async def retry_run_llm(
         position_data=config.position_data,
         sample=None,
     )
-    result = await llm_service.run(module=NEWS_LLM_MODULE, variables=payload.context, template_id=prompt.id)
+    result = await run_news_llm_request(
+        app=http_request.app,
+        llm_service=llm_service,
+        template_id=prompt.id,
+        variables=payload.context,
+        source="news_llm.retry_run",
+        symbol=symbol,
+        metadata={"source_run_id": run_id},
+    )
     response_payload, signals, invalid_count = parse_news_llm_signals_from_result(result, symbol or "")
     redis_manager = getattr(http_request.app.state, "redis_manager", None)
     settings = getattr(http_request.app.state, "settings", None)
