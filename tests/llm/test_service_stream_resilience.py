@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from src.llm.service import LlmProviderConfig, _request_chat_completion
+from src.llm.service import LlmProviderConfig, LlmPromptTemplate, LlmService, _request_chat_completion
+from src.news_service import dependencies as news_dependencies
+from src.news_service.news_llm import NewsLlmPayload
+from src.news_service.news_llm_router import router as news_llm_router
 
 
 class _MockStreamResponse:
@@ -19,9 +27,9 @@ class _MockStreamResponse:
     def raise_for_status(self) -> None:
         return None
 
-    async def aiter_text(self):
-        yield 'data: {"choices":[{"delta":{"content":"{\\"signals\\":["}}]}\n'
-        yield 'data: {"choices":[{"delta":{"content":"{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"hold\\"}"}}]}'
+    async def aiter_bytes(self):
+        yield b'data: {"choices":[{"delta":{"content":"{\\"signals\\":["}}]}\n'
+        yield b'data: {"choices":[{"delta":{"content":"{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"hold\\"}"}}]}'
         raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
 
 
@@ -68,8 +76,8 @@ class _MockJsonOnlyResponse:
     def raise_for_status(self) -> None:
         return None
 
-    async def aiter_text(self):
-        yield '{"choices":[{"message":{"content":"{\\"signals\\":[{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"sell\\"}]}"}}]}'
+    async def aiter_bytes(self):
+        yield b'{"choices":[{"message":{"content":"{\\"signals\\":[{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"sell\\"}]}"}}]}'
         raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
 
 
@@ -101,3 +109,181 @@ async def test_request_chat_completion_salvages_non_newline_json_before_remote_p
 
     assert '"signals"' in result
     assert '"action":"sell"' in result
+
+
+class _MockConcatenatedResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+
+    async def __aenter__(self) -> _MockConcatenatedResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield (
+            b'{"signals":[{"symbol":"MNQ","action":"buy"}]}'
+            b'{"provider":"chatgpt","done":true}'
+        )
+        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+
+class _MockConcatenatedClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _MockConcatenatedClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _MockConcatenatedResponse:
+        return _MockConcatenatedResponse()
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_ignores_terminal_done_event_after_partial_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _MockConcatenatedClient)
+
+    result = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+    )
+
+    assert json.loads(result) == {"signals": [{"symbol": "MNQ", "action": "buy"}]}
+
+
+class _DummyConfigStore:
+    async def refresh(self) -> None:
+        return None
+
+    def get_config(self) -> LlmProviderConfig:
+        return LlmProviderConfig(url="http://example.test/chat", token="", model="test-model")
+
+
+class _DummyTemplateStore:
+    def __init__(self) -> None:
+        now = "2026-04-08T00:00:00+00:00"
+        self._templates = [
+            LlmPromptTemplate(
+                id="news-llm-trade-default",
+                module="news",
+                group="trade",
+                name="News Test",
+                template="{{symbol}}",
+                description=None,
+                output_schema_hint=None,
+                enabled=True,
+                updated_at=now,
+            ),
+            LlmPromptTemplate(
+                id="news-sentiment-default",
+                module="news",
+                group="sentiment",
+                name="News Sentiment Test",
+                template="{{symbol}}",
+                description=None,
+                output_schema_hint=None,
+                enabled=True,
+                updated_at=now,
+            ),
+        ]
+
+    async def refresh(self) -> None:
+        return None
+
+    def list_templates(self):
+        return list(self._templates)
+
+    def find_template(self, module: str, template_id: str):
+        for item in self._templates:
+            if item.module == module and item.id == template_id and item.enabled:
+                return item
+        return None
+
+    def _persist_file(self) -> None:
+        return None
+
+
+class _DummyLogStore:
+    def log_request(self, **kwargs) -> str:
+        return "mock-log-id"
+
+
+class _DummyNewsConfigStore:
+    def get_config(self):
+        return SimpleNamespace(
+            active_prompt_id="news-llm-trade-default",
+            subscriptions=[SimpleNamespace(enabled=True, symbol="NQ")],
+            market_data=None,
+            position_data=None,
+        )
+
+
+class _DummyBuilder:
+    async def build_payload(self, **kwargs) -> NewsLlmPayload:
+        return NewsLlmPayload(prompt="NQ", context={"symbol": "NQ"})
+
+
+class _DummyRepository:
+    def list_news(self, **kwargs):
+        return []
+
+
+class _DummyRunStore:
+    def save_run(self, payload):
+        return payload
+
+
+@pytest.mark.asyncio
+async def test_news_llm_prompt_test_endpoint_recovers_partial_chunked_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _MockConcatenatedClient)
+
+    service = LlmService(
+        config_store=_DummyConfigStore(),
+        template_store=_DummyTemplateStore(),
+        log_store=_DummyLogStore(),
+    )
+    app = FastAPI()
+    app.include_router(news_llm_router)
+    app.state.redis_manager = None
+    app.state.settings = SimpleNamespace(
+        publisher=SimpleNamespace(trade_signal_channel=None)
+    )
+    app.dependency_overrides[news_dependencies.get_news_business_config_store] = (
+        lambda: _DummyNewsConfigStore()
+    )
+    app.dependency_overrides[
+        news_dependencies.get_news_llm_payload_builder_from_request
+    ] = lambda: _DummyBuilder()
+    app.dependency_overrides[news_dependencies.get_llm_service] = lambda: service
+    app.dependency_overrides[news_dependencies.get_llm_provider_config_store] = (
+        lambda: _DummyConfigStore()
+    )
+    app.dependency_overrides[news_dependencies.get_llm_prompt_template_store] = (
+        lambda: _DummyTemplateStore()
+    )
+    app.dependency_overrides[news_dependencies.get_repository] = lambda: _DummyRepository()
+    app.dependency_overrides[news_dependencies.get_trade_signal_repository] = lambda: None
+    app.dependency_overrides[news_dependencies.get_news_llm_run_store] = (
+        lambda: _DummyRunStore()
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/news-llm/prompts/test", json={"symbol": "NQ", "runLlm": True})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["llmLogId"] == "mock-log-id"
+    assert payload["llmResponse"]["signals"][0]["symbol"] == "MNQ"

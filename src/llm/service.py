@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
@@ -747,22 +748,20 @@ def extract_json_payload(text: str | None) -> Any:
         return None
     parsed = _safe_parse_json(raw)
     if parsed is not None:
-        if isinstance(parsed, str):
-            nested = _safe_parse_json(parsed.strip())
-            if nested is not None:
-                return nested
-        return parsed
+        return _unwrap_nested_json_text(parsed)
+
+    parsed_values = _parse_json_value_sequence(raw)
+    for value in parsed_values:
+        normalized = _unwrap_nested_json_text(value)
+        if normalized is not None:
+            return normalized
 
     match = re.search(r"\{.*\}|\[.*\]", raw, flags=re.DOTALL)
     if match:
         snippet = match.group(0)
         parsed = _safe_parse_json(snippet)
         if parsed is not None:
-            if isinstance(parsed, str):
-                nested = _safe_parse_json(parsed.strip())
-                if nested is not None:
-                    return nested
-            return parsed
+            return _unwrap_nested_json_text(parsed)
     return None
 
 
@@ -1055,12 +1054,17 @@ async def _request_chat_completion(
             )
             stream_error = holder["value"]
 
+    decoder = codecs.getincrementaldecoder("utf-8")()
+
     async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
                 response.raise_for_status()
                 try:
-                    async for text_part in response.aiter_text():
+                    async for chunk in response.aiter_bytes():
+                        if not chunk:
+                            continue
+                        text_part = decoder.decode(chunk)
                         if not text_part:
                             continue
                         raw_segments.append(text_part)
@@ -1077,21 +1081,23 @@ async def _request_chat_completion(
             if not raw_segments and not text_buffer and not chunks:
                 raise
 
+    trailing_text = decoder.decode(b"", final=True)
+    if trailing_text:
+        raw_segments.append(trailing_text)
+        text_buffer += trailing_text
     _consume_text_buffer(flush=True)
     if not chunks:
         raw_text = "".join(raw_segments).strip()
-        parsed_raw = _safe_parse_json(raw_text)
-        if isinstance(parsed_raw, Mapping):
-            error_text = parsed_raw.get("error")
-            if isinstance(error_text, str) and error_text.strip():
-                stream_error = error_text.strip()
-            else:
-                delta = _extract_delta_text(parsed_raw)
-                if delta:
-                    chunks.append(delta)
-                elif raw_text:
-                    chunks.append(raw_text)
-        elif raw_text:
+        parsed_values = _parse_json_value_sequence(raw_text)
+        for value in parsed_values:
+            holder = {"value": stream_error}
+            _consume_stream_value(
+                value,
+                chunks=chunks,
+                stream_error_holder=holder,
+            )
+            stream_error = holder["value"]
+        if not chunks and raw_text:
             chunks.append(raw_text)
     result = "".join(chunks).strip()
     if not result and stream_error:
@@ -1113,16 +1119,65 @@ def _consume_stream_line(
         if not text or text == "[DONE]":
             return
     event = _safe_parse_json(text)
-    if isinstance(event, Mapping):
-        error_text = event.get("error")
+    if event is not None:
+        _consume_stream_value(
+            event,
+            raw_text=text,
+            chunks=chunks,
+            stream_error_holder=stream_error_holder,
+        )
+        return
+    parsed_values = _parse_json_value_sequence(text)
+    if parsed_values:
+        for value in parsed_values:
+            _consume_stream_value(
+                value,
+                chunks=chunks,
+                stream_error_holder=stream_error_holder,
+            )
+        return
+    chunks.append(text)
+
+
+def _consume_stream_value(
+    value: Any,
+    *,
+    chunks: list[str],
+    stream_error_holder: dict[str, str | None],
+    raw_text: str | None = None,
+) -> None:
+    if isinstance(value, Mapping):
+        error_text = value.get("error")
         if isinstance(error_text, str) and error_text.strip():
             stream_error_holder["value"] = error_text.strip()
             return
-        delta = _extract_delta_text(event)
+        if _is_terminal_stream_event(value):
+            return
+        delta = _extract_delta_text(value)
         if delta:
             chunks.append(delta)
             return
-    chunks.append(text)
+        if raw_text:
+            chunks.append(raw_text)
+            return
+        chunks.append(json.dumps(value, ensure_ascii=False))
+        return
+    if isinstance(value, str):
+        chunks.append(value)
+        return
+    if raw_text:
+        chunks.append(raw_text)
+        return
+    chunks.append(json.dumps(value, ensure_ascii=False))
+
+
+def _is_terminal_stream_event(event: Mapping[str, Any]) -> bool:
+    done_value = event.get("done")
+    if done_value is not True:
+        return False
+    if "error" in event:
+        return False
+    return not _extract_delta_text(event)
 
 
 def _resolve_upstream_chat_url(raw_url: str) -> str:
@@ -1175,6 +1230,14 @@ def _extract_delta_text(event: Mapping[str, Any]) -> str:
     direct = event.get("content")
     if isinstance(direct, str):
         return direct
+    if isinstance(direct, Sequence) and not isinstance(direct, (str, bytes, bytearray)):
+        parts = [
+            str(item.get("text"))
+            for item in direct
+            if isinstance(item, Mapping) and isinstance(item.get("text"), str)
+        ]
+        if parts:
+            return "".join(parts)
     choices = event.get("choices")
     if isinstance(choices, Sequence) and choices:
         first = choices[0]
@@ -1184,12 +1247,52 @@ def _extract_delta_text(event: Mapping[str, Any]) -> str:
                 text = delta.get("content")
                 if isinstance(text, str):
                     return text
+                if isinstance(text, Sequence) and not isinstance(text, (str, bytes, bytearray)):
+                    parts = [
+                        str(item.get("text"))
+                        for item in text
+                        if isinstance(item, Mapping) and isinstance(item.get("text"), str)
+                    ]
+                    if parts:
+                        return "".join(parts)
             message = first.get("message")
             if isinstance(message, Mapping):
                 text = message.get("content")
                 if isinstance(text, str):
                     return text
     return ""
+
+
+def _unwrap_nested_json_text(value: Any) -> Any:
+    if isinstance(value, str):
+        nested = _safe_parse_json(value.strip())
+        if nested is not None:
+            return nested
+    return value
+
+
+def _parse_json_value_sequence(text: str) -> list[Any]:
+    raw = text.strip()
+    if not raw:
+        return []
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    index = 0
+    length = len(raw)
+    while index < length:
+        while index < length and raw[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        try:
+            value, end = decoder.raw_decode(raw, index)
+        except ValueError:
+            break
+        values.append(value)
+        if end <= index:
+            break
+        index = end
+    return values
 
 
 def _extract_health_message(payload: Any) -> str | None:
