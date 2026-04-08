@@ -38,7 +38,6 @@ from src.common.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 
 from .api import router
 from .background.news_fetch_scheduler import NewsFetchScheduler
-from .background.news_llm_scheduler import NewsLlmScheduler
 from .config import NewsServiceSettings, load_settings
 from .dependencies import _create_container
 from .market_data import MarketDataClient
@@ -345,7 +344,6 @@ def create_app(
         service_discovery = None
         market_data_resolver = None
         market_data_client = None
-        scheduler: NewsLlmScheduler | None = None
         fetch_scheduler: NewsFetchScheduler | None = None
         try:
             if manager is not None:
@@ -411,21 +409,16 @@ def create_app(
                 application.state.market_data_client = None
                 application.state.news_llm_payload_builder = NewsLlmPayloadBuilder(None)
 
-            if settings.news_llm_scheduler.enabled:
-                trade_signal_repository = getattr(
-                    application.state, "trade_signal_repository", None
-                )
-                trade_signal_channel = settings.publisher.trade_signal_channel
-                scheduler = NewsLlmScheduler(
-                    app=application,
-                    redis_manager=manager,
-                    trade_signal_repository=trade_signal_repository,
-                    trade_signal_channel=trade_signal_channel,
-                )
-                await scheduler.start()
-                application.state.news_llm_scheduler = scheduler
-
-            fetch_scheduler = NewsFetchScheduler()
+            trade_signal_repository = getattr(
+                application.state, "trade_signal_repository", None
+            )
+            trade_signal_channel = settings.publisher.trade_signal_channel
+            fetch_scheduler = NewsFetchScheduler(
+                app=application,
+                redis_manager=manager,
+                trade_signal_repository=trade_signal_repository,
+                trade_signal_channel=trade_signal_channel,
+            )
             await fetch_scheduler.start()
             application.state.news_fetch_scheduler = fetch_scheduler
 
@@ -437,9 +430,6 @@ def create_app(
             if fetch_scheduler is not None:
                 await fetch_scheduler.stop()
                 application.state.news_fetch_scheduler = None  # type: ignore[attr-defined]
-            if scheduler is not None:
-                await scheduler.stop()
-                application.state.news_llm_scheduler = None  # type: ignore[attr-defined]
             if registrar is not None:
                 try:
                     await registrar.stop()

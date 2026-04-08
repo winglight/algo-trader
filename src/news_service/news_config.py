@@ -363,6 +363,12 @@ def normalize_cron(cron: str | None, *, interval_minutes: int) -> str:
     minutes = max(1, int(interval_minutes))
     if 60 % minutes == 0:
         return f"*/{minutes} * * * 1-5"
+    if minutes % 60 == 0:
+        hours = max(1, minutes // 60)
+        if hours < 24 and 24 % hours == 0:
+            return f"0 */{hours} * * 1-5"
+        if hours == 24:
+            return "0 0 * * 1-5"
     return "*/30 * * * 1-5"
 
 
@@ -403,6 +409,33 @@ def next_non_weekend_cron_time(expression: str, after: datetime) -> datetime:
             return candidate
         cursor = candidate.replace(hour=23, minute=59, second=59, microsecond=0)
     raise ValueError(f"Unable to resolve non-weekend cron time for expression: {expression}")
+
+
+def next_non_weekend_interval_time(interval_minutes: int, after: datetime) -> datetime:
+    interval = max(1, int(interval_minutes))
+    cursor = after.astimezone(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    while True:
+        day_start = cursor.replace(hour=0, minute=0, second=0, microsecond=0)
+        elapsed_minutes = int((cursor - day_start).total_seconds() // 60)
+        remainder = elapsed_minutes % interval
+        if remainder:
+            cursor += timedelta(minutes=interval - remainder)
+        if not is_weekend_utc(cursor):
+            return cursor
+        cursor = _next_weekday_midnight(cursor)
+
+
+def next_non_weekend_schedule_time(
+    *,
+    after: datetime,
+    interval_minutes: int,
+    cron: str | None,
+) -> datetime:
+    normalized_cron = str(cron or "").strip()
+    default_cron = normalize_cron(None, interval_minutes=interval_minutes)
+    if normalized_cron and normalized_cron != default_cron:
+        return next_non_weekend_cron_time(normalized_cron, after)
+    return next_non_weekend_interval_time(interval_minutes, after)
 
 
 def is_within_utc_schedule_window(
@@ -471,6 +504,17 @@ def _compile_cron_part(part: str, minimum: int, maximum: int):
     if not values:
         values.update(range(minimum, maximum + 1))
     return lambda candidate: candidate in values
+
+
+def _next_weekday_midnight(moment: datetime) -> datetime:
+    cursor = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    while is_weekend_utc(cursor):
+        cursor += timedelta(days=1)
+    if cursor <= moment.astimezone(UTC):
+        cursor += timedelta(days=1)
+        while is_weekend_utc(cursor):
+            cursor += timedelta(days=1)
+    return cursor
 
 
 def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
@@ -579,6 +623,8 @@ __all__ = [
     "is_within_utc_schedule_window",
     "next_cron_time",
     "next_non_weekend_cron_time",
+    "next_non_weekend_interval_time",
+    "next_non_weekend_schedule_time",
     "normalize_cron",
     "resolve_news_business_config_path",
 ]

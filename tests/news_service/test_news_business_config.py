@@ -9,6 +9,7 @@ from src.news_service.news_config import (
     NewsSourceDefinition,
     NewsSubscriptionConfig,
     next_non_weekend_cron_time,
+    next_non_weekend_schedule_time,
     normalize_cron,
     _sanitize_business_config,
 )
@@ -38,10 +39,25 @@ def test_normalize_cron_defaults_to_weekdays_only() -> None:
     assert normalize_cron(None, interval_minutes=30) == "*/30 * * * 1-5"
 
 
+def test_normalize_cron_supports_two_hour_interval() -> None:
+    assert normalize_cron(None, interval_minutes=120) == "0 */2 * * 1-5"
+
+
 def test_next_non_weekend_cron_time_skips_weekends() -> None:
     saturday = datetime(2026, 3, 14, 12, 0, tzinfo=UTC)
     next_run = next_non_weekend_cron_time("*/30 * * * *", saturday)
     assert next_run.weekday() == 0
+
+
+def test_next_non_weekend_schedule_time_uses_interval_minutes_for_default_schedule() -> None:
+    moment = datetime(2026, 3, 16, 13, 5, tzinfo=UTC)
+    next_run = next_non_weekend_schedule_time(
+        after=moment,
+        interval_minutes=120,
+        cron=normalize_cron(None, interval_minutes=120),
+    )
+
+    assert next_run == datetime(2026, 3, 16, 14, 0, tzinfo=UTC)
 
 
 def test_is_within_utc_schedule_window_supports_day_window() -> None:
