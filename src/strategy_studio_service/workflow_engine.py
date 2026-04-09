@@ -20,6 +20,7 @@ from .builtin_nodes import (
     AnalysisMarketRegimeNode,
     AnalysisNewsSentimentNode,
     ContentNewsFetchNode,
+    DecisionCodedSignalNode,
     DecisionSignalRuleEngineNode,
     DecisionEESignalEngineNode,
     ExecutionTradeSignalBatchNode,
@@ -477,6 +478,20 @@ class StrategyStudioWorkflowEngine:
                 uiSchema={"fields": []},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
+            "decision.coded_signal": StrategyStudioNodeDefinition(
+                nodeType="decision.coded_signal",
+                title="Coded Signal",
+                category="decision",
+                description="通过可编辑 Python 代码实现自定义交易信号逻辑。",
+                inputKeys=[],
+                configSchema={"required": ["sourceCode"]},
+                uiSchema={"fields": [
+                    {"name": "entryFunction", "component": "text"},
+                    {"name": "promptTemplateId", "component": "text"},
+                    {"name": "sourceCode", "component": "textarea"},
+                ]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
             "decision.ee_signal_engine": StrategyStudioNodeDefinition(
                 nodeType="decision.ee_signal_engine",
                 title="EE Signal Engine",
@@ -560,6 +575,7 @@ class StrategyStudioWorkflowEngine:
             "selector.symbol_ranker": self._execute_symbol_ranker,
             "feature.indicator_pack": self._execute_indicator_pack,
             "decision.signal_rule_engine": self._execute_signal_rule_engine,
+            "decision.coded_signal": self._execute_coded_signal,
             "decision.ee_signal_engine": self._execute_ee_signal_engine,
             "risk.signal_guardrails": self._execute_signal_guardrails,
             "execution.trade_signal_batch": self._execute_trade_signal_batch,
@@ -608,6 +624,9 @@ class StrategyStudioWorkflowEngine:
         )
         self._framework_nodes["decision.signal_rule_engine"] = DecisionSignalRuleEngineNode(
             lambda node_ctx, inputs: self._run_framework_node("decision.signal_rule_engine", node_ctx, inputs)
+        )
+        self._framework_nodes["decision.coded_signal"] = DecisionCodedSignalNode(
+            lambda node_ctx, inputs: self._run_framework_node("decision.coded_signal", node_ctx, inputs)
         )
         self._framework_nodes["decision.ee_signal_engine"] = DecisionEESignalEngineNode(
             lambda node_ctx, inputs: self._run_framework_node("decision.ee_signal_engine", node_ctx, inputs)
@@ -1559,6 +1578,74 @@ class StrategyStudioWorkflowEngine:
             action = "SELL"
             confidence = 0.68
         return self._decision_result(action=action, confidence=confidence, latest=latest, reason="signal_rule_engine")
+
+    async def _execute_coded_signal(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        source_code = str(
+            node.config.get("sourceCode")
+            or node.config.get("code")
+            or ""
+        ).strip()
+        if not source_code:
+            raise RuntimeError("Coded Signal 节点缺少 sourceCode 配置。")
+        entry_function = str(node.config.get("entryFunction") or "generate_signal").strip() or "generate_signal"
+        latest = self._extract_feature_latest(inputs.get("features"))
+        helpers = {
+            "decision_result": self._decision_result,
+            "coerce_float": _coerce_float,
+            "latest": latest,
+        }
+        safe_globals: dict[str, Any] = {
+            "__builtins__": {
+                "abs": abs,
+                "min": min,
+                "max": max,
+                "sum": sum,
+                "len": len,
+                "range": range,
+                "enumerate": enumerate,
+                "sorted": sorted,
+                "round": round,
+                "str": str,
+                "int": int,
+                "float": float,
+                "bool": bool,
+                "dict": dict,
+                "list": list,
+                "set": set,
+                "tuple": tuple,
+            }
+        }
+        local_scope: dict[str, Any] = {}
+        try:
+            exec(source_code, safe_globals, local_scope)
+        except Exception as exc:
+            raise RuntimeError(f"Coded Signal 代码执行失败: {exc}") from exc
+        signal_fn = local_scope.get(entry_function) or safe_globals.get(entry_function)
+        if not callable(signal_fn):
+            raise RuntimeError(f"Coded Signal 未定义入口函数 `{entry_function}`。")
+        try:
+            result = signal_fn(inputs, dict(node.config), helpers)
+        except Exception as exc:
+            raise RuntimeError(f"Coded Signal 运行失败: {exc}") from exc
+        if not isinstance(result, Mapping):
+            raise RuntimeError("Coded Signal 必须返回 dict。")
+        if isinstance(result.get("data"), Mapping) and isinstance(result.get("type"), str):
+            return dict(result)
+        action = str(result.get("action") or "HOLD").upper()
+        confidence = _coerce_float(result.get("confidence")) or (0.0 if action == "HOLD" else 0.5)
+        reason = str(result.get("reason") or "coded_signal")
+        wrapped = self._decision_result(action=action, confidence=confidence, latest=latest, reason=reason)
+        if isinstance(wrapped.get("data"), Mapping):
+            wrapped["data"] = {
+                **dict(wrapped["data"]),
+                **{key: value for key, value in result.items() if key not in {"type", "data"}},
+            }
+        return wrapped
 
     async def _execute_ee_signal_engine(
         self,

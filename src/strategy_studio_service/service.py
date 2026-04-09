@@ -691,6 +691,11 @@ class StrategyStudioService:
             base_workflow.workflow_id = f"{base_workflow.workflow_id}-{uuid4().hex[:6]}"
         else:
             base_workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
+            base_workflow.nodes = []
+            base_workflow.edges = []
+            base_workflow.output_node_id = None
+            base_workflow.layout = {}
+            base_workflow.settings = {}
         if isinstance(name, str) and name.strip():
             base_workflow.name = name.strip()
         if description is not None:

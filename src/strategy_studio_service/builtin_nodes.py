@@ -181,6 +181,24 @@ class DecisionSignalRuleEngineNode(_RunnerBackedNode):
     )
 
 
+class DecisionCodedSignalNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="decision.coded_signal",
+        title="Coded Signal",
+        category="decision",
+        description="通过可编辑 Python 代码实现自定义交易信号逻辑。",
+        inputKeys=[],
+        configSchema={"required": ["sourceCode"]},
+        uiSchema={"fields": [
+            {"name": "entryFunction", "component": "text"},
+            {"name": "promptTemplateId", "component": "text"},
+            {"name": "sourceCode", "component": "textarea"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
 class DecisionEESignalEngineNode(_RunnerBackedNode):
     output_type = "decision_result"
     DEFINITION = StrategyStudioNodeDefinition(
