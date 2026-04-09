@@ -13,6 +13,7 @@ from src.strategy_studio_service.repository import (
     StrategyStudioWorkflowRunStore,
 )
 from src.strategy_studio_service.schemas import (
+    StrategyStudioBinding,
     StrategyStudioNodeDebugRunRequest,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
@@ -274,6 +275,56 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     )
     assert installed.workflow.name == "Installed Trend Tracker"
     assert installed.workflow.execution_profile.symbol == "ES"
+
+
+@pytest.mark.asyncio
+async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    workspace = store.get_workspace()
+    workspace.watchlist_symbols = ["NQ", "ES"]
+    workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    workflow.execution_profile.symbol = "MES"
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    await store.save_workspace(workspace)
+
+    draft = service.build_strategy_draft()
+
+    assert draft.strategy_payload["symbol"] == "MES"
+
+
+@pytest.mark.asyncio
+async def test_update_workflow_binding_requires_workflow_symbol(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    workspace = store.get_workspace()
+    workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    workflow.execution_profile.symbol = None
+    workflow.execution_profile.subscription_targets = []
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    await store.save_workspace(workspace)
+
+    with pytest.raises(ValueError, match="workflow symbol is not configured"):
+        await service.update_workflow_binding(
+            workflow.workflow_id,
+            StrategyStudioBinding(strategyId="strategy-1", strategyName="Strategy 1", online=False),
+        )
 
 
 @pytest.mark.asyncio
