@@ -830,6 +830,7 @@ class StrategyStudioService:
     ) -> StrategyStudioWorkspaceResponse:
         workspace = self._workspace_store.get_workspace(workspace_id)
         workflow = self._resolve_workflow_definition(workspace=workspace, workflow_id=None, inline_workflow=None)
+        self._ensure_workflow_binding_symbol(workflow)
         if self._binding_store is not None:
             await self._binding_store.save_binding(workflow.workflow_id, binding)
         workspace.binding = binding
@@ -851,6 +852,7 @@ class StrategyStudioService:
         binding: StrategyStudioBinding,
     ) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
+        self._ensure_workflow_binding_symbol(workflow)
         if self._binding_store is not None:
             await self._binding_store.save_binding(workflow.workflow_id, binding)
         else:
@@ -1996,7 +1998,8 @@ class StrategyStudioService:
         workspace_id: str | None = None,
     ) -> StrategyStudioStrategyDraftResponse:
         workspace = self._workspace_store.get_workspace(workspace_id)
-        selected_symbol = self._resolve_primary_symbol(workspace, symbol)
+        workflow = self._resolve_selected_workflow(workspace)
+        selected_symbol = self._resolve_primary_symbol(workspace, symbol, workflow=workflow)
         parameters = [
             {
                 "name": "workflow_id",
@@ -2027,7 +2030,7 @@ class StrategyStudioService:
         }
         notes: list[str] = []
         if not selected_symbol:
-            notes.append("当前工作台未指定默认 symbol，创建策略前建议先在 watchlist 中指定主交易标的。")
+            notes.append("当前 workflow 未指定 symbol；绑定策略前请先在 workflow execution profile 中设置主交易标的。")
         if workspace.binding.strategy_id:
             notes.append(f"当前工作台已绑定策略 {workspace.binding.strategy_id}。")
         if workspace.selected_workflow_id:
@@ -3590,13 +3593,38 @@ class StrategyStudioService:
     def _resolve_primary_symbol(
         workspace: StrategyStudioWorkspace,
         preferred: str | None,
+        *,
+        workflow: StrategyStudioWorkflowDefinition | None = None,
     ) -> str | None:
         if isinstance(preferred, str) and preferred.strip():
             return preferred.strip().upper()
+        selected_workflow = workflow or (
+            workspace.workflow_definitions[0] if workspace.workflow_definitions else None
+        )
+        workflow_symbol = (
+            _normalize_symbol(selected_workflow.execution_profile.symbol)
+            if selected_workflow is not None
+            else None
+        )
+        if workflow_symbol:
+            return workflow_symbol
         for symbol in workspace.watchlist_symbols:
             if isinstance(symbol, str) and symbol.strip():
                 return symbol.strip().upper()
         return None
+
+    @staticmethod
+    def _ensure_workflow_binding_symbol(
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> str:
+        workflow_symbol = _normalize_symbol(workflow.execution_profile.symbol)
+        if workflow_symbol:
+            return workflow_symbol
+        workflow_name = workflow.name.strip() if isinstance(workflow.name, str) and workflow.name.strip() else workflow.workflow_id
+        raise ValueError(
+            f"Cannot bind workflow '{workflow_name}': workflow symbol is not configured. "
+            "Please set execution profile symbol before binding."
+        )
 
     def _emit_audit_event(
         self,
