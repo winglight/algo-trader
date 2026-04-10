@@ -9,14 +9,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, Sequence
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import SourceSettings
-
-NEWS_STORAGE_TIMEZONE = UTC
-NEWS_SCHEDULER_TIMEZONE = ZoneInfo("America/New_York")
+from .time_utils import NEWS_SCHEDULER_TIMEZONE, NEWS_STORAGE_TIMEZONE
 
 
 class NewsSubscriptionConfig(BaseModel):
@@ -402,7 +399,7 @@ def next_cron_time(expression: str, after: datetime) -> datetime:
     raise ValueError(f"Unable to resolve next cron time for expression: {expression}")
 
 
-def is_weekend_utc(moment: datetime) -> bool:
+def is_scheduler_weekend(moment: datetime) -> bool:
     return moment.astimezone(NEWS_SCHEDULER_TIMEZONE).weekday() >= 5
 
 
@@ -410,7 +407,7 @@ def next_non_weekend_cron_time(expression: str, after: datetime) -> datetime:
     cursor = after
     for _ in range(32):
         candidate = next_cron_time(expression, cursor)
-        if not is_weekend_utc(candidate):
+        if not is_scheduler_weekend(candidate):
             return candidate
         cursor = candidate.replace(hour=23, minute=59, second=59, microsecond=0)
     raise ValueError(f"Unable to resolve non-weekend cron time for expression: {expression}")
@@ -425,7 +422,7 @@ def next_non_weekend_interval_time(interval_minutes: int, after: datetime) -> da
         remainder = elapsed_minutes % interval
         if remainder:
             cursor += timedelta(minutes=interval - remainder)
-        if not is_weekend_utc(cursor):
+        if not is_scheduler_weekend(cursor):
             return cursor.astimezone(NEWS_STORAGE_TIMEZONE)
         cursor = _next_weekday_midnight(cursor)
 
@@ -443,14 +440,14 @@ def next_non_weekend_schedule_time(
     return next_non_weekend_interval_time(interval_minutes, after)
 
 
-def is_within_utc_schedule_window(
+def is_within_scheduler_window(
     moment: datetime,
     *,
-    start_time_utc: str | None,
-    end_time_utc: str | None,
+    start_time_local: str | None,
+    end_time_local: str | None,
 ) -> bool:
-    start_minutes = _parse_utc_clock_to_minutes(start_time_utc, default_minutes=9 * 60)
-    end_minutes = _parse_utc_clock_to_minutes(end_time_utc, default_minutes=19 * 60)
+    start_minutes = _parse_schedule_clock_to_minutes(start_time_local, default_minutes=9 * 60)
+    end_minutes = _parse_schedule_clock_to_minutes(end_time_local, default_minutes=19 * 60)
     current = moment.astimezone(NEWS_SCHEDULER_TIMEZONE)
     current_minutes = current.hour * 60 + current.minute
     if start_minutes == end_minutes:
@@ -460,7 +457,7 @@ def is_within_utc_schedule_window(
     return current_minutes >= start_minutes or current_minutes < end_minutes
 
 
-def _parse_utc_clock_to_minutes(raw_value: str | None, *, default_minutes: int) -> int:
+def _parse_schedule_clock_to_minutes(raw_value: str | None, *, default_minutes: int) -> int:
     text = str(raw_value or "").strip()
     if not text:
         return default_minutes
@@ -477,8 +474,11 @@ def _parse_utc_clock_to_minutes(raw_value: str | None, *, default_minutes: int) 
     return hour * 60 + minute
 
 
-def _normalize_utc_clock(raw_value: str | None, *, fallback: str) -> str:
-    minutes = _parse_utc_clock_to_minutes(raw_value, default_minutes=_parse_utc_clock_to_minutes(fallback, default_minutes=0))
+def _normalize_schedule_clock(raw_value: str | None, *, fallback: str) -> str:
+    minutes = _parse_schedule_clock_to_minutes(
+        raw_value,
+        default_minutes=_parse_schedule_clock_to_minutes(fallback, default_minutes=0),
+    )
     hour = minutes // 60
     minute = minutes % 60
     return f"{hour:02d}:{minute:02d}"
@@ -513,11 +513,11 @@ def _compile_cron_part(part: str, minimum: int, maximum: int):
 
 def _next_weekday_midnight(moment: datetime) -> datetime:
     cursor = moment.astimezone(NEWS_SCHEDULER_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
-    while is_weekend_utc(cursor):
+    while is_scheduler_weekend(cursor):
         cursor += timedelta(days=1)
     if cursor <= moment.astimezone(NEWS_SCHEDULER_TIMEZONE):
         cursor += timedelta(days=1)
-        while is_weekend_utc(cursor):
+        while is_scheduler_weekend(cursor):
             cursor += timedelta(days=1)
     return cursor
 
@@ -598,11 +598,11 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
     return NewsBusinessConfig(
         subscriptions=subscriptions,
         sources=sources or _default_news_sources(),
-        schedule_start_time_utc=_normalize_utc_clock(
+        schedule_start_time_utc=_normalize_schedule_clock(
             _migrate_legacy_schedule_clock(config.schedule_start_time_utc, legacy_value="13:00", migrated_value="09:00"),
             fallback="09:00",
         ),
-        schedule_end_time_utc=_normalize_utc_clock(
+        schedule_end_time_utc=_normalize_schedule_clock(
             _migrate_legacy_schedule_clock(config.schedule_end_time_utc, legacy_value="23:00", migrated_value="19:00"),
             fallback="19:00",
         ),
@@ -633,6 +633,8 @@ __all__ = [
     "NewsSubscriptionConfig",
     "build_sources_from_business_config",
     "build_subscription_news_urls",
+    "is_scheduler_weekend",
+    "is_within_scheduler_window",
     "is_weekend_utc",
     "is_within_utc_schedule_window",
     "next_cron_time",
@@ -642,3 +644,20 @@ __all__ = [
     "normalize_cron",
     "resolve_news_business_config_path",
 ]
+
+
+def is_weekend_utc(moment: datetime) -> bool:
+    return is_scheduler_weekend(moment)
+
+
+def is_within_utc_schedule_window(
+    moment: datetime,
+    *,
+    start_time_utc: str | None,
+    end_time_utc: str | None,
+) -> bool:
+    return is_within_scheduler_window(
+        moment,
+        start_time_local=start_time_utc,
+        end_time_local=end_time_utc,
+    )

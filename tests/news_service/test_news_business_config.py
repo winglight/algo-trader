@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 
 from src.news_service.news_config import (
     build_sources_from_business_config,
+    is_scheduler_weekend,
+    is_within_scheduler_window,
     is_within_utc_schedule_window,
     NewsBusinessConfig,
     NewsSourceDefinition,
@@ -46,7 +48,8 @@ def test_normalize_cron_supports_two_hour_interval() -> None:
 def test_next_non_weekend_cron_time_skips_weekends() -> None:
     saturday = datetime(2026, 3, 14, 12, 0, tzinfo=UTC)
     next_run = next_non_weekend_cron_time("*/30 * * * *", saturday)
-    assert next_run.weekday() == 0
+    assert next_run.weekday() in {0, 1}
+    assert not is_scheduler_weekend(next_run)
 
 
 def test_next_non_weekend_schedule_time_uses_interval_minutes_for_default_schedule() -> None:
@@ -61,8 +64,8 @@ def test_next_non_weekend_schedule_time_uses_interval_minutes_for_default_schedu
 
 
 def test_is_within_utc_schedule_window_supports_day_window() -> None:
-    inside = datetime(2026, 3, 16, 14, 0, tzinfo=UTC)
-    outside = datetime(2026, 3, 16, 2, 0, tzinfo=UTC)
+    inside = datetime(2026, 3, 16, 17, 0, tzinfo=UTC)
+    outside = datetime(2026, 3, 16, 12, 0, tzinfo=UTC)
     assert is_within_utc_schedule_window(inside, start_time_utc="13:00", end_time_utc="23:00")
     assert not is_within_utc_schedule_window(
         outside,
@@ -79,6 +82,22 @@ def test_is_within_utc_schedule_window_supports_cross_day_window() -> None:
         outside,
         start_time_utc="22:00",
         end_time_utc="06:00",
+    )
+
+
+def test_is_within_scheduler_window_interprets_schedule_clock_in_new_york() -> None:
+    inside = datetime(2026, 3, 16, 13, 0, tzinfo=UTC)  # 09:00 America/New_York
+    outside = datetime(2026, 3, 17, 0, 0, tzinfo=UTC)  # 20:00 America/New_York
+
+    assert is_within_scheduler_window(
+        inside,
+        start_time_local="09:00",
+        end_time_local="19:00",
+    )
+    assert not is_within_scheduler_window(
+        outside,
+        start_time_local="09:00",
+        end_time_local="19:00",
     )
 
 

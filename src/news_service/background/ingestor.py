@@ -8,6 +8,12 @@ from typing import Any, Iterable, Mapping, MutableMapping, MutableSequence, Sequ
 from uuid import uuid4
 
 from src.news_service.config import IngestionSettings, SourceSettings
+from src.news_service.time_utils import (
+    NEWS_PUBLISHED_AT_FALLBACK_TIMEZONE,
+    parse_timestamp,
+    to_utc,
+    utc_now,
+)
 
 
 @dataclass(frozen=True)
@@ -207,14 +213,20 @@ class NewsIngestor:
 
         published = data.get("published_at")
         if isinstance(published, datetime):
-            published_at = published.astimezone(UTC)
+            published_at = to_utc(
+                published,
+                assume_tz=NEWS_PUBLISHED_AT_FALLBACK_TIMEZONE,
+            )
         elif isinstance(published, str) and published:
-            try:
-                published_at = datetime.fromisoformat(published).astimezone(UTC)
-            except ValueError:
-                published_at = datetime.now(UTC)
+            published_at = (
+                parse_timestamp(
+                    published,
+                    assume_tz=NEWS_PUBLISHED_AT_FALLBACK_TIMEZONE,
+                )
+                or utc_now()
+            )
         else:
-            published_at = datetime.now(UTC)
+            published_at = utc_now()
 
         sentiment = float(data.get("sentiment", 0.0))
 

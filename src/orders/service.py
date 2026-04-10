@@ -5025,6 +5025,18 @@ class OrderExecutionService:
             name=f"orders.service.deferred-terminal-flush.{order_id}",
         )
 
+    async def _pull_newly_buffered_updates_for_flush(
+        self,
+        order_id: int,
+        buffered: list[_BufferedOrderUpdate],
+    ) -> list[_BufferedOrderUpdate]:
+        while True:
+            async with self._pending_order_updates_lock:
+                extra = self._pending_order_updates.pop(order_id, None)
+            if not extra:
+                return buffered
+            buffered.extend(extra)
+
     def _merge_buffered_updates(
         self, current: dict[str, Any], incoming: Mapping[str, Any]
     ) -> None:
@@ -5102,20 +5114,31 @@ class OrderExecutionService:
         for order_id, buffered in pending.items():
             if not buffered:
                 continue
-            base_order = next((item.order for item in buffered if item.order is not None), None)
-            if base_order is None:
-                base_order = await self._repository.get_by_id(order_id)
+            while True:
+                buffered = await self._pull_newly_buffered_updates_for_flush(order_id, buffered)
+                base_order = next((item.order for item in buffered if item.order is not None), None)
                 if base_order is None:
-                    continue
+                    base_order = await self._repository.get_by_id(order_id)
+                    if base_order is None:
+                        break
 
-            merged: dict[str, Any] = {}
-            latest_event_time = buffered[0].event_time
-            latest_update = buffered[0].trade_update
-            for item in buffered:
-                if item.event_time >= latest_event_time:
-                    latest_event_time = item.event_time
-                    latest_update = item.trade_update
-                self._merge_buffered_updates(merged, item.updates)
+                merged: dict[str, Any] = {}
+                latest_event_time = buffered[0].event_time
+                latest_update = buffered[0].trade_update
+                for item in buffered:
+                    if item.event_time >= latest_event_time:
+                        latest_event_time = item.event_time
+                        latest_update = item.trade_update
+                    self._merge_buffered_updates(merged, item.updates)
+
+                if not merged:
+                    break
+
+                extra_buffered = await self._pull_newly_buffered_updates_for_flush(order_id, [])
+                if extra_buffered:
+                    buffered.extend(extra_buffered)
+                    continue
+                break
 
             if not merged:
                 continue
