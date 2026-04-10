@@ -48,6 +48,7 @@ from .news_llm import (
 from .schemas import ModelMetadata, NewsItem
 from .sources import NewsSourceRegistry
 from .trade_signal_repository import NewsTradeSignalRepository
+from .time_utils import NEWS_STORAGE_TIMEZONE, to_utc
 
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
@@ -90,6 +91,14 @@ class InMemoryNewsRepository:
         inserted: list[NewsItem] = []
         for payload in items:
             item = NewsItem(**payload)
+            item = item.model_copy(
+                update={
+                    "published_at": to_utc(
+                        item.published_at,
+                        assume_tz=NEWS_STORAGE_TIMEZONE,
+                    )
+                }
+            )
             index = existing_index.get(item.id)
             if index is not None:
                 self._news[index] = item
@@ -254,11 +263,7 @@ class InMemoryNewsRepository:
         cutoff = datetime.now(UTC) - timedelta(days=self._retention_days)
         retained: list[NewsItem] = []
         for item in self._news:
-            published = item.published_at
-            if published.tzinfo is None:
-                published = published.replace(tzinfo=UTC)
-            else:
-                published = published.astimezone(UTC)
+            published = to_utc(item.published_at, assume_tz=NEWS_STORAGE_TIMEZONE)
             if published >= cutoff:
                 retained.append(item)
         if len(retained) != len(self._news):
@@ -402,7 +407,7 @@ def _news_item_fingerprint(item: NewsItem) -> str:
     symbols = ",".join(sorted(sym.strip().upper() for sym in item.symbols if sym.strip()))
     source = str(item.source or "").strip().lower()
     title = item.title.strip().lower()
-    published_at = item.published_at.astimezone(UTC).isoformat()
+    published_at = to_utc(item.published_at, assume_tz=NEWS_STORAGE_TIMEZONE).isoformat()
     return f"{source}|{title}|{published_at}|{symbols}"
 
 
@@ -412,7 +417,7 @@ def _dedupe_news_items(items: Sequence[NewsItem]) -> list[NewsItem]:
     for item in items:
         symbols = ",".join(sorted(sym.strip().upper() for sym in item.symbols if sym.strip()))
         title = item.title.strip().lower()
-        published_at = item.published_at.astimezone(UTC).isoformat()
+        published_at = to_utc(item.published_at, assume_tz=NEWS_STORAGE_TIMEZONE).isoformat()
         fingerprint = f"{title}|{published_at}|{symbols}"
         existing_index = seen.get(fingerprint)
         if existing_index is None:

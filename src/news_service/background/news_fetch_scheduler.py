@@ -19,11 +19,12 @@ from ..dependencies import (
 from ..news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
 from ..news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
 from ..news_config import (
-    is_weekend_utc,
-    is_within_utc_schedule_window,
+    is_scheduler_weekend,
+    is_within_scheduler_window,
     next_non_weekend_schedule_time,
 )
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
+from ..time_utils import NEWS_STORAGE_TIMEZONE, parse_timestamp
 from ..sources import NewsSourceRegistry
 from src.llm import LlmPromptTemplate
 
@@ -82,13 +83,13 @@ class NewsFetchScheduler:
         config = get_news_business_config_store().get_config()
         source_registry: NewsSourceRegistry = get_source_registry()
         sources = {source.source_id: source for source in source_registry.list_sources() if source.enabled}
-        now = datetime.now(UTC)
-        if is_weekend_utc(now):
+        now = datetime.now(NEWS_STORAGE_TIMEZONE)
+        if is_scheduler_weekend(now):
             return
-        if not is_within_utc_schedule_window(
+        if not is_within_scheduler_window(
             now,
-            start_time_utc=config.schedule_start_time_utc,
-            end_time_utc=config.schedule_end_time_utc,
+            start_time_local=config.schedule_start_time_utc,
+            end_time_local=config.schedule_end_time_utc,
         ):
             return
         due_by_symbol: dict[str, list[tuple[str, Any]]] = {}
@@ -245,10 +246,7 @@ class NewsFetchScheduler:
         if isinstance(runtime, dict):
             raw = runtime.get("last_run_at") or runtime.get("lastRunAt")
             if isinstance(raw, str) and raw.strip():
-                try:
-                    last_run_at = datetime.fromisoformat(raw).astimezone(UTC)
-                except ValueError:
-                    last_run_at = None
+                last_run_at = parse_timestamp(raw, assume_tz=UTC)
         started = self._last_started.get(source_id)
         if started is not None and (last_run_at is None or started > last_run_at):
             return started

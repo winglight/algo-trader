@@ -42,6 +42,7 @@ from .news_config import (
 )
 from .llm_logs_router import router as llm_logs_router
 from .news_llm_workflow import run_news_llm_request
+from .time_utils import NEWS_STORAGE_TIMEZONE, parse_timestamp, to_utc
 from .schemas import (
     ModelMetadata,
     ModelRegistrationRequest,
@@ -536,14 +537,7 @@ def get_model_version(version: str, repository=RepositoryDependency) -> ModelMet
 
 
 def _parse_datetime(value: object) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str) and value:
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:  # pragma: no cover - defensive branch
-            return None
-    return None
+    return parse_timestamp(value, assume_tz=NEWS_STORAGE_TIMEZONE)
 
 
 def _to_source_config(source: SourceSettings) -> NewsSourceConfig:
@@ -1430,15 +1424,8 @@ def _resolve_oldest_published_at(source_execution) -> datetime | None:
 
 def _coerce_news_timestamp(value: object) -> datetime | None:
     if isinstance(value, datetime):
-        return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
-    token = str(value or "").strip()
-    if not token:
-        return None
-    try:
-        parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        return to_utc(value, assume_tz=NEWS_STORAGE_TIMEZONE)
+    return parse_timestamp(value, assume_tz=NEWS_STORAGE_TIMEZONE)
 
 
 def _resolve_refresh_fetch_limit(*, requested_new_items: int, source_type: str | None = None) -> int:

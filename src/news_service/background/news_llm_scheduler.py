@@ -21,11 +21,12 @@ from ..news_llm import NEWS_LLM_MODULE, NEWS_LLM_TRADE_GROUP
 from ..news_llm_runs import NewsLlmRunStore, resolve_news_llm_runs_path
 from ..news_config import NewsBusinessConfig
 from ..news_config import (
-    is_weekend_utc,
+    is_scheduler_weekend,
     next_non_weekend_cron_time,
 )
 from src.llm import LlmPromptTemplate
 from ..news_llm_workflow import generate_news_llm_signals, to_news_prompt_template
+from ..time_utils import NEWS_STORAGE_TIMEZONE
 from ..trade_signal_repository import NewsTradeSignalRepository
 
 LOGGER = logging.getLogger(__name__)
@@ -110,7 +111,7 @@ class NewsLlmScheduler:
             if symbol_config is None or not symbol_config.enabled:
                 await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
                 continue
-            if is_weekend_utc(datetime.now(UTC)):
+            if is_scheduler_weekend(datetime.now(NEWS_STORAGE_TIMEZONE)):
                 await _sleep_with_stop(self._stop_event, _DISABLED_POLL_INTERVAL_SECONDS)
                 continue
 
@@ -243,7 +244,7 @@ def _find_symbol_config(config: NewsBusinessConfig, symbol: str):
 
 
 def _seconds_until_next_run(cron_expression: str | None) -> int:
-    now = datetime.now(UTC)
+    now = datetime.now(NEWS_STORAGE_TIMEZONE)
     try:
         next_run = next_non_weekend_cron_time(cron_expression or "", now)
     except Exception:
