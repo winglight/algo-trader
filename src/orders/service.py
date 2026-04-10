@@ -145,6 +145,10 @@ __all__ = [
 ]
 
 _TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS = 1.0
+_TRANSIENT_MARKET_TERMINAL_STATUS_GRACE_SECONDS = 3.0
+_TRANSIENT_TERMINAL_STATUS_SOURCES: frozenset[str] = frozenset(
+    {"orderStatusEvent", "poll.open_orders"}
+)
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
 
@@ -362,6 +366,9 @@ class OrderExecutionService:
         )
         self._transient_terminal_status_grace = timedelta(
             seconds=_TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS
+        )
+        self._transient_market_terminal_status_grace = timedelta(
+            seconds=_TRANSIENT_MARKET_TERMINAL_STATUS_GRACE_SECONDS
         )
 
     @staticmethod
@@ -4951,6 +4958,20 @@ class OrderExecutionService:
             return incoming_status
         return current_status
 
+    def _transient_terminal_status_grace_window(
+        self,
+        *,
+        order: OrderRecord,
+        candidate: OrderStatus | None,
+    ) -> timedelta:
+        if candidate in {
+            OrderStatus.INACTIVE,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+        } and order.order_type is OrderType.MARKET:
+            return self._transient_market_terminal_status_grace
+        return self._transient_terminal_status_grace
+
     def _should_defer_terminal_status(
         self,
         *,
@@ -4972,11 +4993,15 @@ class OrderExecutionService:
         if rejection_reason not in (None, ""):
             return False
         source = self._trade_update_source(latest_update)
-        if source != "orderStatusEvent":
+        if source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
             return False
         if self._is_terminal_order_status(order.status):
             return False
-        return datetime.now(timezone.utc) < (latest_event_time + self._transient_terminal_status_grace)
+        grace_window = self._transient_terminal_status_grace_window(
+            order=order,
+            candidate=candidate,
+        )
+        return datetime.now(timezone.utc) < (latest_event_time + grace_window)
 
     def _schedule_deferred_terminal_flush(self, order_id: int, ready_at: datetime) -> None:
         existing = self._deferred_terminal_flush_tasks.pop(order_id, None)
@@ -5101,7 +5126,10 @@ class OrderExecutionService:
                 latest_update=latest_update,
                 latest_event_time=latest_event_time,
             ):
-                ready_at = latest_event_time + self._transient_terminal_status_grace
+                ready_at = latest_event_time + self._transient_terminal_status_grace_window(
+                    order=base_order,
+                    candidate=self._coerce_status(merged.get("status")),
+                )
                 self._deferred_terminal_updates[order_id] = _DeferredTerminalUpdate(
                     order=self._snapshot_order(base_order),
                     buffered=buffered,
