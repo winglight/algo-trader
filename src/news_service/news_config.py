@@ -9,10 +9,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import SourceSettings
+
+NEWS_STORAGE_TIMEZONE = UTC
+NEWS_SCHEDULER_TIMEZONE = ZoneInfo("America/New_York")
 
 
 class NewsSubscriptionConfig(BaseModel):
@@ -55,8 +59,9 @@ class NewsBusinessConfig(BaseModel):
 
     subscriptions: list[NewsSubscriptionConfig] = Field(default_factory=list)
     sources: list[NewsSourceDefinition] = Field(default_factory=list)
-    schedule_start_time_utc: str = Field(default="13:00", alias="scheduleStartTimeUtc")
-    schedule_end_time_utc: str = Field(default="23:00", alias="scheduleEndTimeUtc")
+    # Historical field names keep API compatibility; values are now interpreted in America/New_York.
+    schedule_start_time_utc: str = Field(default="09:00", alias="scheduleStartTimeUtc")
+    schedule_end_time_utc: str = Field(default="19:00", alias="scheduleEndTimeUtc")
     active_prompt_id: str | None = Field(default=None, alias="activePromptId")
     market_data: dict[str, Any] | None = Field(default=None, alias="marketData")
     position_data: dict[str, Any] | None = Field(default=None, alias="positionData")
@@ -382,7 +387,7 @@ def next_cron_time(expression: str, after: datetime) -> datetime:
     month_matcher = _compile_cron_part(parts[3], 1, 12)
     weekday_matcher = _compile_cron_part(parts[4], 0, 6)
 
-    cursor = after.astimezone(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    cursor = after.astimezone(NEWS_SCHEDULER_TIMEZONE).replace(second=0, microsecond=0) + timedelta(minutes=1)
     deadline = cursor + timedelta(days=366)
     while cursor <= deadline:
         if (
@@ -392,13 +397,13 @@ def next_cron_time(expression: str, after: datetime) -> datetime:
             and month_matcher(cursor.month)
             and weekday_matcher((cursor.weekday() + 1) % 7)
         ):
-            return cursor
+            return cursor.astimezone(NEWS_STORAGE_TIMEZONE)
         cursor += timedelta(minutes=1)
     raise ValueError(f"Unable to resolve next cron time for expression: {expression}")
 
 
 def is_weekend_utc(moment: datetime) -> bool:
-    return moment.astimezone(UTC).weekday() >= 5
+    return moment.astimezone(NEWS_SCHEDULER_TIMEZONE).weekday() >= 5
 
 
 def next_non_weekend_cron_time(expression: str, after: datetime) -> datetime:
@@ -413,7 +418,7 @@ def next_non_weekend_cron_time(expression: str, after: datetime) -> datetime:
 
 def next_non_weekend_interval_time(interval_minutes: int, after: datetime) -> datetime:
     interval = max(1, int(interval_minutes))
-    cursor = after.astimezone(UTC).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    cursor = after.astimezone(NEWS_SCHEDULER_TIMEZONE).replace(second=0, microsecond=0) + timedelta(minutes=1)
     while True:
         day_start = cursor.replace(hour=0, minute=0, second=0, microsecond=0)
         elapsed_minutes = int((cursor - day_start).total_seconds() // 60)
@@ -421,7 +426,7 @@ def next_non_weekend_interval_time(interval_minutes: int, after: datetime) -> da
         if remainder:
             cursor += timedelta(minutes=interval - remainder)
         if not is_weekend_utc(cursor):
-            return cursor
+            return cursor.astimezone(NEWS_STORAGE_TIMEZONE)
         cursor = _next_weekday_midnight(cursor)
 
 
@@ -444,9 +449,9 @@ def is_within_utc_schedule_window(
     start_time_utc: str | None,
     end_time_utc: str | None,
 ) -> bool:
-    start_minutes = _parse_utc_clock_to_minutes(start_time_utc, default_minutes=13 * 60)
-    end_minutes = _parse_utc_clock_to_minutes(end_time_utc, default_minutes=23 * 60)
-    current = moment.astimezone(UTC)
+    start_minutes = _parse_utc_clock_to_minutes(start_time_utc, default_minutes=9 * 60)
+    end_minutes = _parse_utc_clock_to_minutes(end_time_utc, default_minutes=19 * 60)
+    current = moment.astimezone(NEWS_SCHEDULER_TIMEZONE)
     current_minutes = current.hour * 60 + current.minute
     if start_minutes == end_minutes:
         return True
@@ -507,10 +512,10 @@ def _compile_cron_part(part: str, minimum: int, maximum: int):
 
 
 def _next_weekday_midnight(moment: datetime) -> datetime:
-    cursor = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    cursor = moment.astimezone(NEWS_SCHEDULER_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     while is_weekend_utc(cursor):
         cursor += timedelta(days=1)
-    if cursor <= moment.astimezone(UTC):
+    if cursor <= moment.astimezone(NEWS_SCHEDULER_TIMEZONE):
         cursor += timedelta(days=1)
         while is_weekend_utc(cursor):
             cursor += timedelta(days=1)
@@ -594,18 +599,27 @@ def _sanitize_business_config(config: NewsBusinessConfig) -> NewsBusinessConfig:
         subscriptions=subscriptions,
         sources=sources or _default_news_sources(),
         schedule_start_time_utc=_normalize_utc_clock(
-            config.schedule_start_time_utc,
-            fallback="13:00",
+            _migrate_legacy_schedule_clock(config.schedule_start_time_utc, legacy_value="13:00", migrated_value="09:00"),
+            fallback="09:00",
         ),
         schedule_end_time_utc=_normalize_utc_clock(
-            config.schedule_end_time_utc,
-            fallback="23:00",
+            _migrate_legacy_schedule_clock(config.schedule_end_time_utc, legacy_value="23:00", migrated_value="19:00"),
+            fallback="19:00",
         ),
         active_prompt_id=str(config.active_prompt_id or "").strip() or None,
         market_data=dict(config.market_data) if isinstance(config.market_data, Mapping) else None,
         position_data=dict(config.position_data) if isinstance(config.position_data, Mapping) else None,
         strategy_bindings=bindings,
     )
+
+
+def _migrate_legacy_schedule_clock(raw_value: str | None, *, legacy_value: str, migrated_value: str) -> str | None:
+    text = str(raw_value or "").strip()
+    if not text:
+        return raw_value
+    if text == legacy_value:
+        return migrated_value
+    return raw_value
 
 
 __all__ = [
