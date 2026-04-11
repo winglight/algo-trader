@@ -330,6 +330,76 @@ def test_refresh_keeps_summary_fresh_when_positions_timeout() -> None:
     asyncio.run(_run())
 
 
+def test_refresh_preserves_same_day_flat_positions_when_ib_snapshot_omits_them() -> None:
+    class _CurrentOnlyClient:
+        async def get_account_summary(self) -> list[AccountSummaryItem]:
+            return [
+                AccountSummaryItem(
+                    account="DU123456",
+                    tag="NetLiquidation",
+                    value="100000",
+                    currency="USD",
+                )
+            ]
+
+        async def get_account_pnl(
+            self,
+            account: str | None = None,
+            *,
+            model_code: str | None = None,
+            timeout: float = 5.0,
+        ) -> dict[str, float | None] | None:
+            return None
+
+        async def get_positions(self) -> list[PositionItem]:
+            return [
+                PositionItem(
+                    account="DU123456",
+                    contract_id=1,
+                    symbol="MES",
+                    sec_type="FUT",
+                    exchange="CME",
+                    currency="USD",
+                    position=2.0,
+                    avg_cost=5000.0,
+                )
+            ]
+
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        cached_account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"NetLiquidation": 100000.0},
+            updated_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+        cached_flat = PositionSnapshot(
+            account="DU123456",
+            contract_id=2,
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=0.0,
+            avg_cost=0.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            updated_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+        )
+        await service._cache.update(cached_account, (cached_flat,))
+        service._ib_client = _CurrentOnlyClient()  # type: ignore[assignment]
+
+        _account, positions = await service.refresh()
+
+        assert len(positions) == 2
+        symbols = {position.symbol: position.position for position in positions}
+        assert symbols["MES"] == 2.0
+        assert symbols["MNQ"] == 0.0
+
+    asyncio.run(_run())
+
+
 def test_publish_positions_uses_position_snapshot_timestamp() -> None:
     async def _run() -> None:
         service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)

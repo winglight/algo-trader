@@ -7,7 +7,7 @@ from contextlib import suppress
 import logging
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
@@ -585,6 +585,65 @@ class AccountDataService:
         text = str(symbol).strip()
         return text or None
 
+    @staticmethod
+    def _position_snapshot_identity(
+        snapshot: PositionSnapshot,
+    ) -> tuple[str, int | None, str | None, str | None, str | None, str | None]:
+        return (
+            str(snapshot.account or "").strip().upper(),
+            snapshot.contract_id,
+            str(snapshot.symbol or "").strip().upper() or None,
+            str(snapshot.sec_type or "").strip().upper() or None,
+            str(snapshot.exchange or "").strip().upper() or None,
+            str(snapshot.currency or "").strip().upper() or None,
+        )
+
+    @staticmethod
+    def _is_flat_position(snapshot: PositionSnapshot) -> bool:
+        return math.isfinite(snapshot.position) and abs(float(snapshot.position)) <= 1e-9
+
+    def _should_preserve_flat_position(
+        self,
+        snapshot: PositionSnapshot,
+        *,
+        reference_time: datetime,
+    ) -> bool:
+        if not self._is_flat_position(snapshot):
+            return False
+        updated_at = snapshot.updated_at
+        if updated_at is None:
+            return False
+        return updated_at.astimezone(timezone.utc).date() == reference_time.astimezone(
+            timezone.utc
+        ).date()
+
+    async def _merge_preserved_flat_positions(
+        self,
+        positions: Sequence[PositionSnapshot],
+        *,
+        reference_time: datetime,
+    ) -> list[PositionSnapshot]:
+        incoming = list(positions)
+        _cached_account, cached_positions = await self._cache.get()
+        if not cached_positions:
+            return incoming
+
+        incoming_keys = {
+            self._position_snapshot_identity(snapshot) for snapshot in incoming
+        }
+        merged = list(incoming)
+        for cached_snapshot in cached_positions:
+            if not self._should_preserve_flat_position(
+                cached_snapshot, reference_time=reference_time
+            ):
+                continue
+            identity = self._position_snapshot_identity(cached_snapshot)
+            if identity in incoming_keys:
+                continue
+            merged.append(replace(cached_snapshot))
+            incoming_keys.add(identity)
+        return merged
+
     def _position_loss_key(
         self, snapshot: PositionSnapshot
     ) -> tuple[str, int | None, str | None, str | None] | None:
@@ -915,8 +974,11 @@ class AccountDataService:
         refresh_stale_tickers: bool,
         publish: bool,
     ) -> tuple[PositionSnapshot, ...]:
-        position_list = list(positions)
         update_timestamp = _now()
+        position_list = await self._merge_preserved_flat_positions(
+            positions,
+            reference_time=update_timestamp,
+        )
         async with self._price_state_lock:
             for snapshot in position_list:
                 symbol_key = self._normalise_symbol(snapshot.symbol)
