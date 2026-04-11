@@ -516,6 +516,7 @@ async def retry_run_llm(
         news_items=news_items,
         market_data_override=config.market_data,
         position_data=config.position_data,
+        prefer_latest_market_data=True,
         sample=None,
     )
     result = await run_news_llm_request(

@@ -66,6 +66,7 @@ async def generate_news_llm_signals(
         news_items=news_items,
         market_data_override=config.market_data,
         position_data=config.position_data,
+        prefer_latest_market_data=True,
         sample=sample,
     )
     result = await run_news_llm_request(
