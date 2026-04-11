@@ -228,6 +228,7 @@ class NewsLlmPayloadBuilder:
         news_items: Sequence[NewsItem],
         market_data_override: Mapping[str, Any] | None,
         position_data: Mapping[str, Any] | None,
+        prefer_latest_market_data: bool = False,
         sample: str | None = None,
     ) -> NewsLlmPayload:
         context: dict[str, Any] = {}
@@ -243,7 +244,11 @@ class NewsLlmPayloadBuilder:
 
         market_block = None
         if data_blocks.market_data:
-            market_block = await self._resolve_market_data(symbol, market_data_override)
+            market_block = await self._resolve_market_data(
+                symbol,
+                market_data_override,
+                prefer_latest_market_data=prefer_latest_market_data,
+            )
             if market_block:
                 context["market_data"] = market_block
 
@@ -308,7 +313,16 @@ class NewsLlmPayloadBuilder:
         self,
         symbol: str | None,
         override: Mapping[str, Any] | None,
+        *,
+        prefer_latest_market_data: bool = False,
     ) -> dict[str, Any] | None:
+        if prefer_latest_market_data and symbol and self._market_data_client is not None:
+            bars = await self._market_data_client.fetch_recent_bars(
+                symbol,
+                timeframe="5m",
+                duration_hours=4,
+            )
+            return bars or None
         if override:
             return dict(override)
         if not symbol or self._market_data_client is None:

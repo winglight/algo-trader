@@ -7,6 +7,7 @@ import pytest
 
 from src.llm import LlmRunResult
 from src.news_service.news_llm_workflow import (
+    generate_news_llm_signals,
     parse_news_llm_signals_from_result,
     publish_news_llm_failure_notification,
     run_news_llm_request,
@@ -161,3 +162,56 @@ async def test_run_news_llm_request_publishes_notification_when_llm_fails(
     assert recorded[0]["source"] == "news_llm.prompt_test"
     assert recorded[0]["error"] == "incomplete chunked read"
     assert recorded[0]["llm_log_id"] == "log-2"
+
+
+class _BuilderRecordsLatestMarketData:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def build_payload(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.calls.append(dict(kwargs))
+        return SimpleNamespace(context={"symbol": "MNQ"})
+
+
+class _SuccessfulLlmService:
+    async def run(self, **kwargs) -> LlmRunResult:
+        return LlmRunResult(
+            ok=True,
+            text='{"signals":[{"symbol":"MNQ","action":"hold","confidence":0.7,"strategy":"wait"}]}',
+            json_payload={"signals": [{"symbol": "MNQ", "action": "hold", "confidence": 0.7, "strategy": "wait"}]},
+            error=None,
+            duration_ms=8.0,
+            model="test-model",
+            log_id="log-3",
+            request_payload={"hello": "world"},
+            response_payload={"text": "ok"},
+        )
+
+
+class _RepositoryWithNews:
+    def list_news(self, **kwargs):  # type: ignore[no-untyped-def]
+        return []
+
+
+@pytest.mark.asyncio
+async def test_generate_news_llm_signals_prefers_latest_market_data_for_runtime_runs() -> None:
+    builder = _BuilderRecordsLatestMarketData()
+
+    await generate_news_llm_signals(
+        app=None,
+        config=SimpleNamespace(market_data={"bars": [{"timestamp": "2026-03-11T00:00:00Z"}]}, position_data=None),
+        prompt=SimpleNamespace(),
+        prompt_id="news-llm-trade-default",
+        symbol="MNQ",
+        builder=builder,
+        repository=_RepositoryWithNews(),
+        llm_service=_SuccessfulLlmService(),
+        trade_signal_repository=None,
+        redis_manager=None,
+        redis_channel=None,
+        max_news_items=10,
+    )
+
+    assert len(builder.calls) == 1
+    assert builder.calls[0]["market_data_override"] == {"bars": [{"timestamp": "2026-03-11T00:00:00Z"}]}
+    assert builder.calls[0]["prefer_latest_market_data"] is True
