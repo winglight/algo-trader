@@ -193,34 +193,92 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 如果结果不是 `ready`，应优先修复 `market_data` 期权能力；当前页面会直接显示节点失败原因，不再使用降级数据继续执行。
 
-### 6.5 绑定与上线
+### 6.5 Publish 标签页操作顺序
 
-在 `绑定上线` 标签页中，把当前 Studio 策略绑定到 `strategy_service` 中的执行策略。
+`Publish` 标签页现在按真实依赖顺序组织，建议严格按下面顺序操作：
 
-流程：
+1. 确认当前 workflow 的 `publishable=true`
+2. 确认 workflow 已配置主 `symbol`
+3. 绑定一个 `strategy_service` 中的执行策略
+4. 发布当前 Workflow Spec 到运行时
+5. 启动已绑定策略
+6. 查看发布记录与最近运行摘要
 
-1. 先用“生成策略草稿 / 创建策略实例”创建执行策略
-2. 在绑定下拉中选择该策略
-3. 点击“绑定并同步”
-4. 点击“上线”后，Studio 信号会进入执行链路
+这里有三个容易混淆的概念，必须分开理解：
 
-### 6.6 生成策略草稿
+- `绑定策略`：只是把当前 workflow 关联到一个执行策略记录，本身不会启动策略。
+- `发布 Workflow Spec`：把当前 workflow 转成运行时 `Strategy Spec` 并发到部署 topic，供运行时加载最新配置。
+- `启动已绑定策略`：调用 `strategy_service` 的 start/stop，控制的是策略实例是否真的开始接收并执行链路。
 
-点击 `生成策略草稿` 后，页面会调用：
+另外两个页面状态也要分开理解：
+
+- `工作流编辑状态`：表示当前 workflow 在 Studio 里的编辑生命周期，例如草稿、启用、归档。
+- `策略关联状态`：表示当前 workflow 是否已经绑定到某个策略实例，以及该实例是否已启动。
+
+因此，“已绑定”不等于“已启动”，也不等于“最新 Spec 已发布”。
+
+### 6.6 生成策略草稿 / 创建并绑定
+
+当 workflow 还没有绑定策略时，可以用两种方式完成绑定：
+
+- `预览策略草稿`
+- `创建新策略并绑定`
+- `绑定所选现有策略`
+
+它们的关系是：
+
+- `预览策略草稿`：只生成策略创建 payload，便于检查参数，不会创建真实策略记录。
+- `创建新策略并绑定`：先调用草稿接口，再调用现有策略创建接口，最后把新策略绑定到当前 workflow。
+- `绑定所选现有策略`：不创建新策略，直接把下拉框里选中的已有策略绑定到当前 workflow。
+
+当前页面把“创建新策略并绑定”和“绑定所选现有策略”视为互斥的一次性入口；当 workflow 已绑定后，这两个动作会被锁定，避免误以为可以重复绑定。
+
+草稿接口：
 
 - `POST /strategy-studio/strategies/draft`
 
-返回的是一个现有策略中心可直接创建的 payload，模板默认为：
+默认模板：
 
 - `strategy_studio_signal`
 
-### 6.7 创建策略实例
+### 6.7 发布当前 Workflow Spec 到运行时
 
-点击 `创建策略实例` 后，前端会继续调用现有策略创建接口，把草稿真正写入策略服务。
+绑定策略之后，应该发布当前 workflow 对应的运行时配置。
 
-这一步创建的是“执行实例”，不是 Strategy Studio 自己执行。
+这一步会调用：
 
-### 6.8 查看运行状态与日志
+- `POST /strategy-studio/spec/deploy`
+
+作用：
+
+- 把当前 workflow 归一化为 `Strategy Spec`
+- 计算并持久化 `specHash`
+- 生成新的 `deployVersion`
+- 把 spec 发布到 `specDeployTopic`
+- 记录到 Deployment History
+
+只要 workflow 节点、订阅、风险配置或 execution wiring 有变化，都应重新执行一次这一步。
+
+`deployVersion` 表示“运行时配置发布版本”，不是绑定版本，也不是 workflow 编辑版本。
+
+- 绑定策略时不会增加 `deployVersion`
+- 启动/停止策略时不会增加 `deployVersion`
+- 只有发布新的运行时配置时才会增加 `deployVersion`
+
+当前前端会阻止“配置未变化时重复发布”，避免无意义地把版本号不断加 1。
+
+### 6.8 启动或停止已绑定策略
+
+`启动已绑定策略` / `停止已绑定策略` 操作的是 `strategy_service` 中的策略实例，不是 Strategy Studio 自己的 workflow 状态。
+
+对应动作：
+
+- 启动：调用策略服务 `start`
+- 停止：调用策略服务 `stop`
+
+页面要求先完成“绑定策略”和“发布 Workflow Spec”，再允许首次启动，目的是避免策略实例启动后仍使用旧配置或没有运行时配置。
+
+### 6.9 查看运行状态与日志
 
 在 `运行状态` 标签页中可以看到：
 
@@ -232,7 +290,7 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 上线后的每一步都会向 audit 服务提交事件；失败节点会以 `error` 级别写入，便于在 audit 服务里排查。
 
-### 6.9 发布测试信号
+### 6.10 发布测试信号
 
 填写：
 
