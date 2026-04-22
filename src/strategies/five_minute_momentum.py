@@ -28,7 +28,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     name: str = "5m Momentum Trend Following"
     strategy_type: str = "five_minute_momentum"
     _PHASE_EXECUTION = "execution"
-    use_base_exit = True
+    use_base_exit = False
     description: str = (
         "基于1分钟数据聚合多周期，利用EMA顺序与RSI确认趋势后，在5分钟图上寻找动能K线顺势入场"
     )
@@ -97,13 +97,10 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     file_path: str = field(default="src/strategies/five_minute_momentum.py", init=False)
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         # Five-minute momentum always consumes 1m source bars and aggregates locally.
         # Persisted interval values can drift via UI updates; force the runtime source interval.
-        self.interval = "1m"
-        self.intervals = ["1m", "5m", "1h"]
-        super().__post_init__()
-        self.interval = "1m"
-        self.intervals = ["1m", "5m", "1h"]
+        self._force_runtime_intervals(interval="1m", intervals=["1m", "5m", "1h"])
         
         exit_config = getattr(self, "exit_config", None)
         if exit_config is None:
@@ -111,7 +108,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         elif exit_config.mode == ExitMode.NONE:
             exit_config.mode = ExitMode.FIXED_RR
 
-        self._refresh_interval_state()
         self.default_quantity = max(1, int(self.default_quantity))
         self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
         self.rsi_period = max(2, int(self.rsi_period))

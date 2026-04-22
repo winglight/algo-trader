@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
@@ -12,6 +13,8 @@ from src.news_service.news_llm_workflow import (
     publish_news_llm_failure_notification,
     run_news_llm_request,
 )
+from src.news_service.news_llm import NewsLlmPayloadBuilder
+from src.news_service.schemas import NewsItem
 
 
 def test_parse_news_llm_signals_handles_wrapped_json_payload() -> None:
@@ -215,3 +218,24 @@ async def test_generate_news_llm_signals_prefers_latest_market_data_for_runtime_
     assert len(builder.calls) == 1
     assert builder.calls[0]["market_data_override"] == {"bars": [{"timestamp": "2026-03-11T00:00:00Z"}]}
     assert builder.calls[0]["prefer_latest_market_data"] is True
+
+
+def test_news_payload_builder_truncates_large_news_content() -> None:
+    payload = NewsLlmPayloadBuilder._build_news_block(
+        [
+            NewsItem(
+                id="news-1",
+                source="test",
+                title="Long article",
+                summary="summary",
+                content="x" * 5000,
+                symbols=["MNQ"],
+                sentiment=0.0,
+                published_at=datetime(2026, 4, 22, tzinfo=UTC),
+            )
+        ]
+    )
+
+    assert len(payload) == 1
+    assert payload[0]["content"].endswith("...[truncated]")
+    assert len(str(payload[0]["content"])) < 4100

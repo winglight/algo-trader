@@ -94,8 +94,9 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
-        # Explicitly set intervals to [interval] (1m)
-        self.intervals = [self.interval]
+        # ORB FVG relies on 1m candles for the three-bar FVG confirmation sequence.
+        # Persisted interval edits silently starve the setup, so keep the runtime fixed.
+        self._force_runtime_intervals(interval="1m", intervals=["1m"])
         
         self.default_quantity = max(1, int(self.default_quantity))
         self.opening_range_minutes = max(1, int(self.opening_range_minutes))
@@ -231,6 +232,18 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
                 "allow_null": True,
                 "default": symbol_default,
                 "label": "Symbol",
+            },
+            "interval": {
+                "type": "str",
+                "default": "1m",
+                "readonly": True,
+                "label": "Source Interval",
+            },
+            "intervals": {
+                "type": "list",
+                "default": ["1m"],
+                "readonly": True,
+                "label": "Subscribed Intervals",
             },
             "default_quantity": {
                 "type": "int",
@@ -381,11 +394,13 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         self.set_parameter_definitions(definitions)
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
-        applied = super().apply_parameter_updates(updates)
+        sanitized = dict(updates)
+        sanitized.pop("interval", None)
+        sanitized.pop("intervals", None)
+        applied = super().apply_parameter_updates(sanitized)
         if not applied:
             return applied
-        if "interval" in applied:
-            self.intervals = [self.interval]
+        self._force_runtime_intervals(interval="1m", intervals=["1m"])
         if "session_timezone" in applied:
             self._session_tz = self._load_timezone(self.session_timezone)
             self._current_session = None

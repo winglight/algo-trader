@@ -494,7 +494,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     def _resolve_bar_source_interval(self, interval: str) -> str:
         token = _normalize_interval_token(interval) or interval
-        return token or "1m"
+        return _base_interval_token(token)
 
     def _resolve_subscription_intervals(self) -> list[str]:
         source_intervals: list[str] = []
@@ -503,6 +503,33 @@ class CandleSubscriptionStrategy(BaseStrategy):
             if source not in source_intervals:
                 source_intervals.append(source)
         return source_intervals
+
+    def _force_runtime_intervals(
+        self,
+        *,
+        interval: str,
+        intervals: Sequence[str] | None = None,
+    ) -> None:
+        """Override persisted interval drift with strategy-owned runtime intervals."""
+
+        normalized_interval = _normalize_interval_token(interval) or "1m"
+        normalized_intervals = [
+            _normalize_interval_token(item) or normalized_interval
+            for item in (intervals or [normalized_interval])
+        ]
+        if normalized_interval not in normalized_intervals:
+            normalized_intervals.insert(0, normalized_interval)
+        self.interval = normalized_interval
+        self.intervals = list(dict.fromkeys(normalized_intervals))
+        try:
+            self._interval_delta = _interval_to_delta(self.interval)
+        except ValueError:
+            self.interval = "1m"
+            self._interval_delta = _interval_to_delta(self.interval)
+        self._reset_unified_bucket()
+        self._last_processed_candle_start = None
+        self._last_processed_candle_end = None
+        self._refresh_interval_state()
 
     def _aggregate_history_records(
         self,
@@ -1518,29 +1545,22 @@ class CandleSubscriptionStrategy(BaseStrategy):
         for target_interval in candidates:
             # 1. Direct Match
             if interval_hint == target_interval and close_bool:
-                try:
-                    delta = _interval_to_delta(target_interval)
-                except ValueError:
-                    delta = self._interval_delta
-                normalized = MinuteBarAggregator._normalise_record(record)
-                if normalized is not None:
-                    timestamp = normalized["timestamp"]
-                    if _floor_timestamp(timestamp, delta) == timestamp:
-                        if hasattr(self, "_multi_aggregators") and target_interval in self._multi_aggregators:
-                            self._multi_aggregators[target_interval].reset()
-                        events.append({
-                            "symbol": self.symbol,
-                            "interval": target_interval,
-                            "start": _floor_timestamp(timestamp, delta),
-                            "end": _floor_timestamp(timestamp, delta) + delta,
-                            "open": normalized["open"],
-                            "high": normalized["high"],
-                            "low": normalized["low"],
-                            "close": normalized["close"],
-                            "volume": normalized["volume"],
-                            "is_closed": True,
-                            "is_partial": False,
-                        })
+                normalized_candle = self._normalise_candle(
+                    record,
+                    is_closed=True,
+                    interval_label=target_interval,
+                )
+                if normalized_candle is not None:
+                    if (
+                        hasattr(self, "_multi_aggregators")
+                        and target_interval in self._multi_aggregators
+                    ):
+                        self._multi_aggregators[target_interval].reset()
+                    event = dict(normalized_candle)
+                    event["symbol"] = self.symbol
+                    event["interval"] = target_interval
+                    event["is_partial"] = False
+                    events.append(event)
 
             # 2. Aggregation
             target_delta = _interval_to_delta(target_interval)
@@ -1667,7 +1687,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
         interval_label: str | None = None,
     ) -> Mapping[str, Any] | None:
         try:
-            ts = _parse_timestamp(raw.get("start") or raw.get("timestamp"))
             open_ = float(raw["open"])
             high = float(raw["high"])
             low = float(raw["low"])
@@ -1687,16 +1706,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
              # Fallback
              delta = self._interval_delta
              
-        if raw.get("end") or raw.get("close_time"):
-             # If end provided, verify?
-             pass
-             
-        # Floor timestamp logic?
-        # Usually data from service is already floored.
-        # But safety check:
-        # start = _floor_timestamp(ts, delta)
-        # However, _floor_timestamp needs delta.
-        start = _floor_timestamp(ts, delta)
+        start_value = raw.get("start") or raw.get("open_time")
+        end_value = raw.get("end") or raw.get("close_time")
+        timestamp_value = raw.get("timestamp") or raw.get("time")
+
+        if start_value is not None:
+            start = _floor_timestamp(_parse_timestamp(start_value), delta)
+        elif end_value is not None:
+            end = _parse_timestamp(end_value)
+            start = _floor_timestamp(end - delta, delta)
+        else:
+            start = _floor_timestamp(_parse_timestamp(timestamp_value), delta)
         
         return {
             "start": start,

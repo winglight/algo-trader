@@ -65,6 +65,7 @@ async def test_fetch_recent_bars_uses_latest_open_window(monkeypatch: pytest.Mon
     assert recorder["path"] == "/market/historical"
     params = recorder["params"]
     assert isinstance(params, dict)
+    assert params["source"] == "ib"
     assert params["timeframe"] == "5m"
     assert len(result["bars"]) == 48
     assert result["start"] == result["bars"][0]["timestamp"]
@@ -110,4 +111,5 @@ async def test_fetch_recent_bars_uses_previous_open_time_when_market_closed(monk
     assert state["calls"] >= 2
     params = recorder["params"]
     assert isinstance(params, dict)
+    assert params["source"] == "ib"
     assert params["end"].endswith("Z")
