@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.market_data.config import MarketDataSubscription
+from src.market_data.query import MarketDataQueryError
+from src.market_data.routes.market import get_historical
 from src.market_data.routes.subscription import router as subscription_router
 from src.market_data.routes.system import router as system_router
 from src.market_data.service import ActiveSubscriptionSnapshot, SubscriptionUpsertResult
@@ -250,3 +256,149 @@ def test_market_healthz_reports_connected_ib_as_ok() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["upstream"]["ib_connected"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_historical_refreshes_latest_gap_from_ib(monkeypatch) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    cached_items = [
+        {
+            "symbol": "MNQ",
+            "timestamp": (now - timedelta(minutes=30)).isoformat(),
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": 10.0,
+        },
+        {
+            "symbol": "MNQ",
+            "timestamp": (now - timedelta(minutes=25)).isoformat(),
+            "open": 100.5,
+            "high": 101.5,
+            "low": 100.0,
+            "close": 101.0,
+            "volume": 11.0,
+        },
+    ]
+    ib_items = [
+        {
+            "symbol": "MNQ",
+            "timestamp": (now - timedelta(minutes=20)).isoformat(),
+            "open": 101.0,
+            "high": 101.8,
+            "low": 100.8,
+            "close": 101.4,
+            "volume": 12.0,
+        },
+        {
+            "symbol": "MNQ",
+            "timestamp": (now - timedelta(minutes=15)).isoformat(),
+            "open": 101.4,
+            "high": 102.0,
+            "low": 101.2,
+            "close": 101.7,
+            "volume": 13.0,
+        },
+    ]
+
+    class _QueryService:
+        async def fetch_range(self, symbol: str, *, timeframe: str | None = None, start: datetime | None = None, end: datetime | None = None) -> list[dict[str, object]]:
+            assert symbol == "MNQ"
+            assert timeframe == "bar_5m"
+            return cached_items
+
+    provider = SimpleNamespace(cache_bars=AsyncMock())
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
+
+    async def _fake_fetch_ib_bars(
+        _request,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime | None,
+        end: datetime | None,
+        timezone: str | None = None,
+    ) -> list[dict[str, object]]:
+        assert symbol == "MNQ"
+        assert timeframe == "bar_5m"
+        assert start == now - timedelta(minutes=20)
+        assert end == now
+        assert timezone is None
+        return ib_items
+
+    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", _fake_fetch_ib_bars)
+
+    payload = await get_historical(
+        request,
+        symbol="MNQ",
+        timeframe="bar_5m",
+        start=now - timedelta(minutes=30),
+        end=now,
+        source=None,
+        timezone=None,
+        stream=False,
+        service=_QueryService(),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload["count"] == 4
+    assert payload["items"][-1]["timestamp"] == (now - timedelta(minutes=15)).isoformat()
+    provider.cache_bars.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_historical_uses_ib_when_latest_window_missing_from_cache(monkeypatch) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    ib_items = [
+        {
+            "symbol": "MNQ",
+            "timestamp": (now - timedelta(minutes=10)).isoformat(),
+            "open": 200.0,
+            "high": 201.0,
+            "low": 199.5,
+            "close": 200.5,
+            "volume": 20.0,
+        }
+    ]
+
+    class _QueryService:
+        async def fetch_range(self, symbol: str, *, timeframe: str | None = None, start: datetime | None = None, end: datetime | None = None) -> list[dict[str, object]]:
+            raise MarketDataQueryError("missing", status_code=HTTPStatus.NOT_FOUND, reason="window_empty")
+
+    provider = SimpleNamespace(cache_bars=AsyncMock())
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
+
+    async def _fake_fetch_ib_bars(
+        _request,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime | None,
+        end: datetime | None,
+        timezone: str | None = None,
+    ) -> list[dict[str, object]]:
+        assert symbol == "MNQ"
+        assert timeframe == "bar_5m"
+        assert start == now - timedelta(minutes=15)
+        assert end == now
+        return ib_items
+
+    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", _fake_fetch_ib_bars)
+
+    payload = await get_historical(
+        request,
+        symbol="MNQ",
+        timeframe="bar_5m",
+        start=now - timedelta(minutes=15),
+        end=now,
+        source=None,
+        timezone=None,
+        stream=False,
+        service=_QueryService(),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload["count"] == 1
+    assert payload["items"][0]["timestamp"] == (now - timedelta(minutes=10)).isoformat()
+    provider.cache_bars.assert_awaited_once()

@@ -876,6 +876,125 @@ def _merge_bar_records(*collections: list[Mapping[str, Any]]) -> list[dict[str, 
     return [merged[key] for key in sorted(merged)]
 
 
+def _resolve_bar_interval(timeframe: str) -> timedelta | None:
+    try:
+        spec = resolve_interval_spec(timeframe.replace("bar_", ""))
+    except Exception:
+        return None
+    return timedelta(seconds=max(spec.seconds, 1))
+
+
+def _targets_latest_historical_window(
+    *,
+    end: datetime | None,
+    interval: timedelta,
+) -> tuple[bool, datetime]:
+    end_point = ensure_utc_datetime(end) or datetime.now(UTC)
+    latest_threshold = datetime.now(UTC) - (interval * 3)
+    return end is None or end_point >= latest_threshold, end_point
+
+
+def _normalize_ib_cache_records(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        record = dict(item)
+        timestamp = record.get("timestamp")
+        if isinstance(timestamp, str):
+            text = timestamp.strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                continue
+            record["timestamp"] = ensure_utc_datetime(parsed)
+        elif isinstance(timestamp, datetime):
+            record["timestamp"] = ensure_utc_datetime(timestamp)
+        else:
+            continue
+        normalized.append(record)
+    return normalized
+
+
+async def _cache_ib_historical_records(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    items: Sequence[Mapping[str, Any]],
+) -> None:
+    provider = _get_historical_provider(request)
+    if provider is None or not items:
+        return
+    normalized = _normalize_ib_cache_records(items)
+    if not normalized:
+        return
+    try:
+        await provider.cache_bars(symbol, normalized, timeframe=timeframe)
+    except Exception:
+        LOGGER.debug(
+            "Failed to cache IB historical bars locally",
+            extra={"symbol": symbol, "timeframe": timeframe},
+            exc_info=True,
+        )
+
+
+async def _supplement_latest_historical_bars(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    cached_items: Sequence[Mapping[str, Any]],
+    start: datetime | None,
+    end: datetime | None,
+    timezone: str | None = None,
+) -> list[dict[str, Any]]:
+    interval = _resolve_bar_interval(timeframe)
+    if interval is None:
+        return [dict(item) for item in cached_items]
+
+    targets_latest_window, end_point = _targets_latest_historical_window(
+        end=end,
+        interval=interval,
+    )
+    if not targets_latest_window:
+        return [dict(item) for item in cached_items]
+
+    timestamps = sorted(
+        parsed for parsed in (_parse_record_timestamp(item) for item in cached_items) if parsed is not None
+    )
+    tolerance = interval * 2
+    latest_cached = timestamps[-1] if timestamps else None
+    if latest_cached is not None and end_point - latest_cached <= tolerance:
+        return [dict(item) for item in cached_items]
+
+    refresh_start = ensure_utc_datetime(start) if start else None
+    if latest_cached is not None:
+        next_expected = latest_cached + interval
+        refresh_start = max(refresh_start, next_expected) if refresh_start else next_expected
+    if refresh_start is None or refresh_start > end_point:
+        return [dict(item) for item in cached_items]
+
+    refreshed_items = await _fetch_ib_bars(
+        request,
+        symbol=symbol,
+        timeframe=timeframe,
+        start=refresh_start,
+        end=end_point,
+        timezone=timezone,
+    )
+    if not refreshed_items:
+        return [dict(item) for item in cached_items]
+
+    await _cache_ib_historical_records(
+        request,
+        symbol=symbol,
+        timeframe=timeframe,
+        items=refreshed_items,
+    )
+    return _merge_bar_records(list(cached_items), list(refreshed_items))
+
+
 async def _kline_ib_fallback(
     request: Request,
     *,
@@ -1327,8 +1446,34 @@ async def get_historical(
                 start=start,
                 end=end,
             )
+            items = await _supplement_latest_historical_bars(
+                request,
+                symbol=symbol,
+                timeframe=timeframe_value,
+                cached_items=items,
+                start=start,
+                end=end,
+                timezone=timezone,
+            )
         except MarketDataQueryError as exc:
             if _should_use_ib_fallback(exc):
+                items = await _supplement_latest_historical_bars(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    cached_items=[],
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                )
+                if items:
+                    return _build_historical_response(
+                        symbol=symbol,
+                        timeframe=timeframe_value,
+                        items=items,
+                        start=start,
+                        end=end,
+                    )
                 return _build_historical_response(
                     symbol=symbol,
                     timeframe=timeframe_value,

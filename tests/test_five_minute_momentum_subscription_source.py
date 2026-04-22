@@ -1,10 +1,12 @@
 import pytest
 from types import SimpleNamespace
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from src.strategy.exit import ExitConfig, ExitMode
+from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
+from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
 
 
 def test_five_minute_momentum_uses_single_1m_source_interval() -> None:
@@ -16,6 +18,49 @@ def test_five_minute_momentum_uses_single_1m_source_interval() -> None:
     assert strategy._resolve_bar_source_interval("5m") == "1m"
     assert strategy._resolve_bar_source_interval("1h") == "1m"
     assert strategy._resolve_subscription_intervals() == ["1m"]
+
+
+def test_generic_candle_strategy_maps_non_base_intervals_to_supported_source_intervals() -> None:
+    strategy = BuyTheDipStrategy.__new__(BuyTheDipStrategy)
+    strategy.interval = "5m"
+    strategy.intervals = ["5m", "30m", "4h", "1d", "1M"]
+
+    assert strategy._resolve_bar_source_interval("5m") == "1m"
+    assert strategy._resolve_bar_source_interval("30m") == "1m"
+    assert strategy._resolve_bar_source_interval("4h") == "1h"
+    assert strategy._resolve_bar_source_interval("1d") == "1d"
+    assert strategy._resolve_bar_source_interval("1M") == "1mo"
+    assert strategy._resolve_subscription_intervals() == ["1m", "1h", "1d", "1mo"]
+
+
+def test_legacy_templates_do_not_emit_base_exit_orders() -> None:
+    assert BuyTheDipStrategy.use_base_exit is False
+    assert FiveMinuteMomentumStrategy.use_base_exit is False
+
+
+def test_orb_fvg_ignores_interval_drift_and_keeps_1m_runtime() -> None:
+    strategy = OpeningRangeBreakoutStrategy(symbol="MNQ", interval="5m")
+
+    assert strategy.interval == "1m"
+    assert strategy.intervals == ["1m"]
+
+    definitions = strategy.get_parameter_definitions()
+    assert definitions["interval"]["readonly"] is True
+    assert definitions["interval"]["default"] == "1m"
+    assert definitions["intervals"]["readonly"] is True
+    assert definitions["intervals"]["default"] == ["1m"]
+
+
+def test_brr_ignores_interval_drift_and_keeps_1m_source_interval() -> None:
+    strategy = BRRStrategy(symbol="M2K", interval="5m", entry_timeframe="5m")
+
+    assert strategy.interval == "1m"
+    assert set(strategy.intervals) == {"1m", "5m", "30m"}
+    assert strategy._resolve_subscription_intervals() == ["1m"]
+
+    definitions = strategy.get_parameter_definitions()
+    assert definitions["interval"]["readonly"] is True
+    assert definitions["interval"]["default"] == "1m"
 
 
 def test_five_minute_momentum_push_threshold_min_allows_zero() -> None:
@@ -100,7 +145,7 @@ async def test_five_minute_momentum_entry_order_preserves_active_exit_levels() -
         entry=16549.75,
         stop=16589.75,
         target=16469.75,
-        candle={"end": datetime(2024, 1, 4, 8, 55, tzinfo=UTC)},
+        candle={"end": datetime(2024, 1, 4, 8, 55, tzinfo=timezone.utc)},
         reason="test_entry",
         metrics={},
     )
@@ -139,7 +184,7 @@ async def test_close_position_uses_inverse_of_closing_side_when_position_unknown
 @pytest.mark.asyncio
 async def test_generic_candle_handler_uses_simulated_wall_clock_for_backtest_bars() -> None:
     strategy = BuyTheDipStrategy(symbol="MNQ", interval="5m")
-    target_end = datetime(2024, 1, 4, 9, 0, tzinfo=UTC)
+    target_end = datetime(2024, 1, 4, 9, 0, tzinfo=timezone.utc)
     strategy.allow_history_replay_orders = True
     strategy._wall_clock_now = lambda: target_end.timestamp()
 
@@ -148,7 +193,7 @@ async def test_generic_candle_handler_uses_simulated_wall_clock_for_backtest_bar
             "symbol": "MNQ",
             "interval": "5m",
             "timeframe": "5m",
-            "start": datetime(2024, 1, 4, 8, 55, tzinfo=UTC),
+            "start": datetime(2024, 1, 4, 8, 55, tzinfo=timezone.utc),
             "end": target_end,
             "open": 100.0,
             "high": 101.0,
@@ -160,3 +205,26 @@ async def test_generic_candle_handler_uses_simulated_wall_clock_for_backtest_bar
     )
 
     assert strategy._history_replay_in_progress is False
+
+
+def test_buy_the_dip_accepts_closed_bar_with_close_time_only() -> None:
+    strategy = BuyTheDipStrategy(symbol="M2K", interval="5m")
+
+    events = strategy._ingest_bar_payload(
+        {
+            "symbol": "M2K",
+            "interval": "5m",
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.5,
+            "close": 100.5,
+            "volume": 12.0,
+            "close_time": "2024-01-04T09:05:00+00:00",
+            "is_closed": True,
+        }
+    )
+
+    assert len(events) == 1
+    assert events[0]["interval"] == "5m"
+    assert events[0]["start"] == datetime(2024, 1, 4, 9, 0, tzinfo=timezone.utc)
+    assert events[0]["end"] == datetime(2024, 1, 4, 9, 5, tzinfo=timezone.utc)

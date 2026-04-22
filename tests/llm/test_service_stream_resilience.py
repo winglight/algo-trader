@@ -216,6 +216,51 @@ async def test_request_chat_completion_does_not_retry_remote_protocol_error_with
     assert _NoRetryClient.attempts == 1
 
 
+class _TerminalErrorResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+
+    async def __aenter__(self) -> _TerminalErrorResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield b'{"provider":"chatgpt","error":"No valid response found for provider=chatgpt","done":true}'
+
+
+class _TerminalErrorClient:
+    def __init__(self, *args, **kwargs) -> None:
+        self.kwargs = kwargs
+
+    async def __aenter__(self) -> _TerminalErrorClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _TerminalErrorResponse:
+        return _TerminalErrorResponse()
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_raises_terminal_error_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _TerminalErrorClient)
+
+    with pytest.raises(RuntimeError, match="No valid response found for provider=chatgpt"):
+        await _request_chat_completion(
+            config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+            prompt="hello",
+            attachments=None,
+        )
+
+
 class _DummyConfigStore:
     async def refresh(self) -> None:
         return None

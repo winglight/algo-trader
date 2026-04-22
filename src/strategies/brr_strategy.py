@@ -115,9 +115,11 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if self.entry_timeframe not in {"1m", "5m"}:
             self.entry_timeframe = "1m"
         self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
-        self.intervals = [self._entry_interval, self._trend_interval]
         super().__post_init__()
-        self._refresh_interval_state()
+        self._force_runtime_intervals(
+            interval="1m",
+            intervals=[self._entry_interval, self._trend_interval],
+        )
 
         self.default_quantity = max(1, int(self.default_quantity))
         self.entry_timeframe = (self.entry_timeframe or "1m").lower()
@@ -151,15 +153,20 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return max(super()._bar_inactivity_threshold_seconds(), 300.0)
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
-        applied = super().apply_parameter_updates(updates)
+        sanitized = dict(updates)
+        sanitized.pop("interval", None)
+        sanitized.pop("intervals", None)
+        applied = super().apply_parameter_updates(sanitized)
         if "entry_timeframe" in applied:
             self.entry_timeframe = (self.entry_timeframe or "1m").lower()
             if self.entry_timeframe not in {"1m", "5m"}:
                 self.entry_timeframe = "1m"
             self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
-            self.intervals = [self._entry_interval, self._trend_interval]
             try:
-                self._refresh_interval_state()
+                self._force_runtime_intervals(
+                    interval="1m",
+                    intervals=[self._entry_interval, self._trend_interval],
+                )
                 self._setup_state()
             except Exception as exc:
                 self.logger.exception("Failed to re-initialize state after parameter update")
@@ -377,6 +384,18 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "default": symbol_default,
                 "label": "Symbol",
                 "allow_null": True,
+            },
+            "interval": {
+                "type": "str",
+                "default": "1m",
+                "readonly": True,
+                "label": "Source Interval",
+            },
+            "intervals": {
+                "type": "list",
+                "default": [self._entry_interval, self._trend_interval],
+                "readonly": True,
+                "label": "Subscribed Intervals",
             },
             "default_quantity": {
                 "type": "int",

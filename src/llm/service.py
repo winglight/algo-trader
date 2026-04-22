@@ -1023,9 +1023,10 @@ async def _request_chat_completion(
     timeout = httpx.Timeout(
         connect=10.0,
         read=None,
-        write=10.0,
+        write=max(30.0, float(config.timeout_seconds or 30)),
         pool=10.0,
     )
+    limits = httpx.Limits(max_connections=10, max_keepalive_connections=0)
     chunks: list[str] = []
     stream_error: str | None = None
     text_buffer = ""
@@ -1055,7 +1056,7 @@ async def _request_chat_completion(
 
     decoder = codecs.getincrementaldecoder("utf-8")()
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, http2=False, limits=limits) as client:
         try:
             async with client.stream("POST", target_url, headers=headers, json=request_payload) as response:
                 response.raise_for_status()
@@ -1088,6 +1089,7 @@ async def _request_chat_completion(
     if not chunks:
         raw_text = "".join(raw_segments).strip()
         parsed_values = _parse_json_value_sequence(raw_text)
+        parsed_any = bool(parsed_values)
         for value in parsed_values:
             holder = {"value": stream_error}
             _consume_stream_value(
@@ -1096,7 +1098,7 @@ async def _request_chat_completion(
                 stream_error_holder=holder,
             )
             stream_error = holder["value"]
-        if not chunks and raw_text:
+        if not chunks and raw_text and not parsed_any:
             chunks.append(raw_text)
     result = "".join(chunks).strip()
     if not result and stream_error:
@@ -1218,6 +1220,7 @@ def _build_upstream_headers(*, token: str) -> dict[str, str]:
         "Accept": "application/x-ndjson",
         "Content-Type": "application/json",
         "User-Agent": _DEFAULT_USER_AGENT,
+        "Connection": "close",
     }
     authorization = _resolve_authorization_header(token)
     if authorization:

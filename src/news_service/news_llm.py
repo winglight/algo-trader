@@ -19,6 +19,7 @@ LOGGER = logging.getLogger(__name__)
 NEWS_LLM_MODULE = "news"
 NEWS_LLM_TRADE_GROUP = "trade"
 NEWS_LLM_SENTIMENT_GROUP = "sentiment"
+_MAX_NEWS_ITEM_CONTENT_CHARS = 4000
 
 
 class NewsLlmSymbolConfig(BaseModel):
@@ -288,11 +289,12 @@ class NewsLlmPayloadBuilder:
         items: list[dict[str, Any]] = []
         for item in news_items:
             symbol_value = item.symbols[0] if item.symbols else ""
+            content_value = item.content or item.summary or ""
             items.append(
                 {
                     "id": item.id,
                     "title": item.title,
-                    "content": item.content or item.summary,
+                    "content": _truncate_news_content(content_value),
                     "symbol": symbol_value,
                     "published_at": item.published_at.isoformat(),
                 }
@@ -491,6 +493,13 @@ def _get_nested_value(source: Mapping[str, Any], path: str) -> Any:
         else:
             return None
     return current
+
+
+def _truncate_news_content(value: str) -> str:
+    text = str(value or "")
+    if len(text) <= _MAX_NEWS_ITEM_CONTENT_CHARS:
+        return text
+    return text[:_MAX_NEWS_ITEM_CONTENT_CHARS].rstrip() + "...[truncated]"
 
 
 __all__ = [

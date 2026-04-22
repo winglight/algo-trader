@@ -136,8 +136,10 @@ class MarketDataClient:
             "timeframe": timeframe,
             "start": _to_utc_z(start_at),
             "end": _to_utc_z(end_at),
+            "source": "ib",
         }
-        async with httpx.AsyncClient(base_url=base_url, timeout=self._timeout) as client:
+        historical_timeout = max(self._timeout, 30.0)
+        async with httpx.AsyncClient(base_url=base_url, timeout=historical_timeout) as client:
             response = await client.get("/market/historical", params=params)
         if response.status_code == 404:
             return {}
