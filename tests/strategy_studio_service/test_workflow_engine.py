@@ -125,6 +125,10 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
     assert response.run.output is not None
     assert response.run.output["status"] == "ready"
     assert response.run.output["latestSignal"]["action"] == "BUY"
+    trend_output = next(node.output for node in response.run.node_runs if node.node_id == "trend-tracker")
+    assert trend_output["summary"]["trades"] == 0
+    assert trend_output["summary"]["position"] == "flat"
+    assert trend_output["summary"]["entryPrice"] is None
 
     persisted = service.get_workflow_run(response.run.run_id)
     assert persisted.run_id == response.run.run_id

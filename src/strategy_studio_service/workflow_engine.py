@@ -1926,8 +1926,6 @@ class StrategyStudioWorkflowEngine:
         adx_len = max(_coerce_int(config.get("adxLen"), default=14), 1)
         adx_smooth = max(_coerce_int(config.get("adxSmooth"), default=14), 1)
         adx_thresh = _coerce_float(config.get("adxThresh")) or 15.0
-        use_basic_filter = _coerce_bool(config.get("useBasicFilter"), default=True)
-        min_bars_between_sig = max(_coerce_int(config.get("minBarsBetweenSig"), default=8), 0)
         use_atr_norm_slope = _coerce_bool(config.get("useAtrNormSlope"), default=True)
         slope_lookback = max(_coerce_int(config.get("slopeLookback"), default=4), 1)
         atr_len_slope = max(_coerce_int(config.get("atrLenSlope"), default=14), 1)
@@ -1938,20 +1936,11 @@ class StrategyStudioWorkflowEngine:
         cap_floor = _coerce_float(config.get("capFloor")) or 6.0
         strong_slope_pct = _coerce_float(config.get("strongSlopePct")) or 10.0
         trend_hyst_pct = _coerce_float(config.get("trendHystPct")) or 2.0
-        use_reentry = _coerce_bool(config.get("useReentry"), default=False)
-        re_slope_mult = _coerce_float(config.get("reSlopeMult")) or 1.5
-        min_bars_since_last_sig = max(_coerce_int(config.get("minBarsSinceLastSig"), default=1), 0)
-        cooldown_bars = max(_coerce_int(config.get("cooldownBars"), default=24), 0)
-        max_signals_day = max(_coerce_int(config.get("maxSignalsDay"), default=3), 1)
-        rev_slope_mult = _coerce_float(config.get("revSlopeMult")) or 1.2
-        rev_adx_min = _coerce_float(config.get("revAdxMin")) or 18.0
-        rev_pct = _coerce_float(config.get("revPct")) or 60.0
         atr_len_trade = max(_coerce_int(config.get("atrLenTrade"), default=14), 1)
         tp1_mult = _coerce_float(config.get("tp1Mult")) or 0.8
         tp2_mult = _coerce_float(config.get("tp2Mult")) or 1.6
         tp3_mult = _coerce_float(config.get("tp3Mult")) or 2.4
         sl_mult = _coerce_float(config.get("slMult")) or 0.6
-        enter_next_bar_after_close = _coerce_bool(config.get("enterNextBarAfterClose"), default=True)
 
         minimum_bars = max(auto_len + 5, hma_len + slope_lookback + 5, adx_len + adx_smooth + 5, atr_len_trade + 5)
         if len(bars) < minimum_bars:
@@ -1972,18 +1961,11 @@ class StrategyStudioWorkflowEngine:
                 vol_base.append(sum(window) / 20.0)
 
         trend = 0
-        armed = 0
         up_count = 0
         dn_count = 0
-        pending_dir = 0
-        pending_set_bar: int | None = None
-        last_sig_bar: int | None = None
-        sig_count_today = 0
-        position = 0
-        entry_price: float | None = None
         signals: list[dict[str, Any]] = []
-        trades: list[dict[str, Any]] = []
-        last_day: str | None = None
+        previous_long_ready = False
+        previous_short_ready = False
 
         for index, bar in enumerate(bars):
             close = closes[index]
@@ -1995,13 +1977,6 @@ class StrategyStudioWorkflowEngine:
             atr_s = atr_slope[index]
             atr_t = atr_trade[index]
             timestamp = _timestamp_to_iso(bar.get("time")) or _timestamp_to_iso(bar.get("timestamp")) or f"bar-{index}"
-            day_key = timestamp[:10]
-            if last_day is None:
-                last_day = day_key
-            elif day_key != last_day:
-                sig_count_today = 0
-                last_day = day_key
-
             if None in {close, high, low, hma_value, rsi_value}:
                 continue
             adx_ok = (not use_adx_filter) or (adx_value is not None and adx_value >= adx_thresh)
@@ -2034,9 +2009,6 @@ class StrategyStudioWorkflowEngine:
             cap_value = max(cap_floor, (med_abs_slope or 0.0) * cap_mult)
             slope_thresh_eff_raw = auto_t if auto_slope_thresh and auto_t is not None else cap_floor
             slope_thresh_eff = min(slope_thresh_eff_raw, cap_value)
-            rev_t_raw = _percentile_linear(history, rev_pct) if len(history) >= auto_len else None
-            rev_t = min(rev_t_raw if rev_t_raw is not None else cap_floor, cap_value)
-
             want_up = (hma_slope_pct > slope_thresh_eff) and (close >= hma_value) and (rsi_value >= rsi_mid) and adx_ok
             want_down = (hma_slope_pct < -slope_thresh_eff) and (close <= hma_value) and (rsi_value <= rsi_mid) and adx_ok
             up_count = min(up_count + 1, 100000) if want_up else 0
@@ -2061,120 +2033,12 @@ class StrategyStudioWorkflowEngine:
                 if up_confirmed and hyst_up_ok:
                     trend = 2 if cand_up_strong else 1
 
-            bars_since_sig = 100000 if last_sig_bar is None else index - last_sig_bar
-            can_signal = (not use_basic_filter) or (bars_since_sig >= min_bars_between_sig)
-            cooldown_ok = last_sig_bar is None or (index - last_sig_bar) >= cooldown_bars
-            day_limit_ok = sig_count_today < max_signals_day
-            reverse_ok = abs_slope >= (rev_t * rev_slope_mult) and (adx_value is not None and adx_value >= rev_adx_min)
-            buy_signal = False
-            sell_signal = False
-            if can_signal and cooldown_ok and day_limit_ok:
-                if trend > 0 and armed != 1:
-                    allow_buy = armed != -1 or reverse_ok
-                    if allow_buy:
-                        buy_signal = True
-                        armed = 1
-                elif trend < 0 and armed != -1:
-                    force_sell = trend <= -2 and (adx_value is not None and adx_value >= adx_thresh)
-                    allow_sell = armed != 1 or reverse_ok or force_sell
-                    if allow_sell:
-                        sell_signal = True
-                        armed = -1
-                elif trend == 0:
-                    armed = 0
-
-            bars_since_sig_ok = last_sig_bar is None or (index - last_sig_bar) >= min_bars_since_last_sig
-            previous_close = closes[index - 1] if index > 0 else None
-            previous_hma = hma[index - 1] if index > 0 else None
-            crossover = (
-                use_reentry
-                and previous_close is not None
-                and previous_hma is not None
-                and previous_close <= previous_hma
-                and close > hma_value
-            )
-            crossunder = (
-                use_reentry
-                and previous_close is not None
-                and previous_hma is not None
-                and previous_close >= previous_hma
-                and close < hma_value
-            )
-            re_buy = use_reentry and cooldown_ok and day_limit_ok and trend > 0 and bars_since_sig_ok and crossover and (hma_slope_pct > slope_thresh_eff * re_slope_mult)
-            re_sell = use_reentry and cooldown_ok and day_limit_ok and trend < 0 and bars_since_sig_ok and crossunder and (hma_slope_pct < -slope_thresh_eff * re_slope_mult)
-            entry_long_signal = buy_signal or re_buy
-            entry_short_signal = sell_signal or re_sell
-            if entry_long_signal or entry_short_signal:
-                last_sig_bar = index
-                sig_count_today += 1
-
-            if position > 0 and entry_short_signal:
-                trades.append(
-                    {
-                        "timestamp": timestamp,
-                        "event": "close_long",
-                        "price": close,
-                    }
-                )
-                position = 0
-                entry_price = None
-                pending_dir = -1
-                pending_set_bar = index
-            if position < 0 and entry_long_signal:
-                trades.append(
-                    {
-                        "timestamp": timestamp,
-                        "event": "close_short",
-                        "price": close,
-                    }
-                )
-                position = 0
-                entry_price = None
-                pending_dir = 1
-                pending_set_bar = index
-
-            if position == 0:
-                if pending_dir != 0:
-                    if not enter_next_bar_after_close:
-                        position = pending_dir
-                        entry_price = close
-                        trades.append(
-                            {
-                                "timestamp": timestamp,
-                                "event": "enter_long" if pending_dir == 1 else "enter_short",
-                                "price": close,
-                            }
-                        )
-                        pending_dir = 0
-                        pending_set_bar = None
-                else:
-                    if entry_long_signal:
-                        position = 1
-                        entry_price = close
-                        trades.append({"timestamp": timestamp, "event": "enter_long", "price": close})
-                    elif entry_short_signal:
-                        position = -1
-                        entry_price = close
-                        trades.append({"timestamp": timestamp, "event": "enter_short", "price": close})
-
-            if (
-                enter_next_bar_after_close
-                and pending_dir != 0
-                and position == 0
-                and pending_set_bar is not None
-                and index > pending_set_bar
-            ):
-                position = pending_dir
-                entry_price = close
-                trades.append(
-                    {
-                        "timestamp": timestamp,
-                        "event": "enter_long" if pending_dir == 1 else "enter_short",
-                        "price": close,
-                    }
-                )
-                pending_dir = 0
-                pending_set_bar = None
+            long_ready = up_confirmed and adx_ok and close >= hma_value and hma_slope_pct > slope_thresh_eff
+            short_ready = dn_confirmed and adx_ok and close <= hma_value and hma_slope_pct < -slope_thresh_eff
+            entry_long_signal = long_ready and not previous_long_ready
+            entry_short_signal = short_ready and not previous_short_ready
+            previous_long_ready = long_ready
+            previous_short_ready = short_ready
 
             latest_signal_type = None
             if entry_long_signal:
@@ -2225,11 +2089,11 @@ class StrategyStudioWorkflowEngine:
             "summary": {
                 "bars": len(bars),
                 "signals": len(signals),
-                "trades": len(trades),
-                "position": "long" if position > 0 else ("short" if position < 0 else "flat"),
-                "entryPrice": entry_price,
+                "trades": 0,
+                "position": "flat",
+                "entryPrice": None,
             },
-            "trades": trades,
+            "trades": [],
         }
 
     async def _execute_trade_plan(
