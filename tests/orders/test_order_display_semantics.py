@@ -1,0 +1,53 @@
+from src.orders.models import OrderRecord, OrderSource
+from src.orders.service import OrderExecutionService
+
+
+def _build_service() -> OrderExecutionService:
+    return OrderExecutionService.__new__(OrderExecutionService)
+
+
+def test_risk_exit_uses_ee_and_risk_reason_labels() -> None:
+    service = _build_service()
+    order = OrderRecord(
+        order_source=OrderSource.RISK,
+        rule_id="TP",
+        notes="exit_signal:TP",
+        raw_payload={
+            "exit_id": "exit-1",
+            "metadata": {
+                "execution_kind": "exit",
+                "close_position": True,
+                "reason_code": "TP",
+            },
+        },
+    )
+
+    payload = service._resolve_order_display_payload(order)
+
+    assert payload["display_source_label"] == "EE"
+    assert payload["display_action_label"] == "退出-止盈"
+
+
+def test_strategy_intent_exit_uses_ee_with_strategy_name() -> None:
+    service = _build_service()
+    order = OrderRecord(
+        order_source=OrderSource.RISK,
+        strategy="3",
+        strategy_name="Mrs",
+        rule_id="intent_3_MNQ",
+        notes="exit_signal:intent_3_MNQ | Strategy intent requested exit",
+        raw_payload={
+            "exit_id": "exit-2",
+            "metadata": {
+                "execution_kind": "exit",
+                "close_position": True,
+                "reason_code": "intent_3_MNQ",
+                "reason": "Strategy intent requested exit",
+            },
+        },
+    )
+
+    payload = service._resolve_order_display_payload(order)
+
+    assert payload["display_source_label"] == "EE-Mrs"
+    assert payload["display_action_label"] == "平仓"
