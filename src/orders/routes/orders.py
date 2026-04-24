@@ -32,6 +32,7 @@ router = APIRouter(tags=["orders"])
 LOGGER = logging.getLogger(__name__)
 _MARKET_TZ = ZoneInfo("America/New_York")
 _FUTURES_ROOT_PATTERN = re.compile(r"^([A-Z]+)[FGHJKMNQUVXZ]\d{1,4}$")
+_NUMERIC_STRATEGY_LABEL_PATTERN = re.compile(r"^\d+$")
 
 
 class OrderSubmissionPayload(BaseModel):
@@ -424,24 +425,91 @@ def _resolve_strategy_label(trade: Mapping[str, Any]) -> str:
     return ""
 
 
-def _resolve_trade_strategy_labels(trade: Mapping[str, Any]) -> list[str]:
+def _clean_strategy_labels(values: list[str]) -> list[str]:
     labels: list[str] = []
     seen: set[str] = set()
+    for item in values:
+        text = str(item).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        labels.append(text)
+    human_labels = [
+        item for item in labels if _NUMERIC_STRATEGY_LABEL_PATTERN.fullmatch(item) is None
+    ]
+    return human_labels or labels
+
+
+def _resolve_trade_strategy_labels(trade: Mapping[str, Any]) -> list[str]:
+    raw_name_values: list[str] = []
     raw_names = trade.get("AttributedStrategyNames")
     if isinstance(raw_names, list):
         for item in raw_names:
-            text = str(item).strip()
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            labels.append(text)
+            raw_name_values.append(str(item))
+    labels = _clean_strategy_labels(raw_name_values)
+    if labels:
+        return labels
+
+    fallback_name = trade.get("StrategyName")
+    if isinstance(fallback_name, str) and fallback_name.strip():
+        return _clean_strategy_labels([fallback_name])
+
+    raw_ids = trade.get("AttributedStrategyIds")
+    if isinstance(raw_ids, list):
+        labels = _clean_strategy_labels([str(item) for item in raw_ids])
+        if labels:
+            return labels
+
     fallback = _resolve_strategy_label(trade)
-    if fallback and fallback not in seen:
-        labels.append(fallback)
-    return labels
+    if fallback:
+        return _clean_strategy_labels([fallback])
+    return []
 
 
-def _resolve_trade_side(record: OrderRecord) -> str:
+def _coerce_float(value: Any) -> float | None:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed
+
+
+def _resolve_trade_multiplier(record: OrderRecord) -> float:
+    raw_payload = _resolve_raw_mapping(record)
+    raw_multiplier = _resolve_first_mapping_value(
+        raw_payload,
+        ("multiplier", "price_multiplier", "priceMultiplier", "contract_multiplier", "contractMultiplier"),
+    )
+    parsed = _coerce_float(raw_multiplier)
+    if parsed is None or parsed <= 0:
+        return 1.0
+    return parsed
+
+
+def _resolve_trade_amount(record: OrderRecord) -> float | None:
+    quantity = _coerce_float(
+        record.filled_quantity if record.filled_quantity is not None else record.quantity
+    )
+    if quantity is None or quantity <= 0:
+        return None
+    price = None
+    for candidate in (
+        record.avg_fill_price,
+        record.fill_price,
+        record.price,
+        record.limit_price,
+        record.stop_price,
+    ):
+        price = _coerce_float(candidate)
+        if price is not None and price > 0:
+            break
+    if price is None or price <= 0:
+        return None
+    amount = abs(quantity) * abs(price) * _resolve_trade_multiplier(record)
+    return amount if amount > 0 else None
+
+
+
     side_value = getattr(record.side, "value", record.side)
     return "Sell" if str(side_value or "").lower() == "sell" else "Buy"
 
@@ -458,6 +526,7 @@ def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
         "FifoPnlRealized": float(record.realized_pnl if record.realized_pnl is not None else (record.pnl or 0)),
         "Buy/Sell": _resolve_trade_side(record),
         "OpenDateTime": _to_iso_string(record.position_opened_at or _resolve_open_datetime(record)),
+        "TradeAmount": _resolve_trade_amount(record),
         "Instrument": _resolve_instrument(record),
         "Strategy": strategy,
         "StrategyName": strategy_name,
@@ -556,6 +625,7 @@ def _build_pnl_calendar_overview(
                 "netPnl": 0.0,
                 "winCount": 0,
                 "absPnl": 0.0,
+                "tradeAmount": 0.0,
                 "openDateTime": trade.get("OpenDateTime"),
                 "trades": [],
             }
@@ -565,6 +635,7 @@ def _build_pnl_calendar_overview(
         group["netPnl"] += pnl
         group["winCount"] += 1 if pnl > 0 else 0
         group["absPnl"] += abs(pnl)
+        group["tradeAmount"] += float(trade.get("TradeAmount") or 0)
         if not group.get("instrument") and instrument:
             group["instrument"] = instrument
         open_date_time = trade.get("OpenDateTime")
@@ -585,14 +656,14 @@ def _build_pnl_calendar_overview(
                 "groups": [],
                 "_symbolSet": set(),
                 "_winCount": 0,
-                "_absPnl": 0.0,
+                "_tradeAmount": 0.0,
             }
             day_store[trade_date] = day
 
         day["netPnl"] += pnl
         day["tradeCount"] += 1
         day["_winCount"] += 1 if pnl > 0 else 0
-        day["_absPnl"] += abs(pnl)
+        day["_tradeAmount"] += float(trade.get("TradeAmount") or 0)
         day["trades"].append(trade)
         day["_symbolSet"].add(symbol)
 
@@ -606,10 +677,10 @@ def _build_pnl_calendar_overview(
         day = day_store[trade_date]
         symbol_set = day.pop("_symbolSet")
         win_count = day.pop("_winCount")
-        abs_pnl = day.pop("_absPnl")
+        trade_amount = day.pop("_tradeAmount")
         day["symbolCount"] = len(symbol_set)
         day["winRate"] = (win_count / day["tradeCount"]) if day["tradeCount"] else None
-        day["roi"] = (day["netPnl"] / abs_pnl) if abs_pnl else None
+        day["roi"] = (day["netPnl"] / trade_amount) if trade_amount else None
         day["groups"] = sorted(day["groups"], key=lambda item: float(item["netPnl"]), reverse=True)
         day_items.append(day)
 
@@ -619,7 +690,7 @@ def _build_pnl_calendar_overview(
     month_net_pnl = 0.0
     month_trade_count = 0
     month_win_count = 0
-    month_abs_pnl = 0.0
+    month_trade_amount = 0.0
     month_symbols: set[str] = set()
     for day in day_items:
         if not str(day["date"]).startswith(month_label):
@@ -627,7 +698,7 @@ def _build_pnl_calendar_overview(
         month_net_pnl += float(day["netPnl"])
         month_trade_count += int(day["tradeCount"])
         month_win_count += len([trade for trade in day["trades"] if float(trade.get("FifoPnlRealized") or 0) > 0])
-        month_abs_pnl += sum(abs(float(trade.get("FifoPnlRealized") or 0)) for trade in day["trades"])
+        month_trade_amount += sum(float(trade.get("TradeAmount") or 0) for trade in day["trades"])
         month_symbols.update(str(trade.get("Symbol") or "") for trade in day["trades"])
 
     month_summary = {
@@ -635,7 +706,7 @@ def _build_pnl_calendar_overview(
         "tradeCount": month_trade_count,
         "symbolCount": len(month_symbols),
         "winRate": (month_win_count / month_trade_count) if month_trade_count else None,
-        "roi": (month_net_pnl / month_abs_pnl) if month_abs_pnl else None,
+        "roi": (month_net_pnl / month_trade_amount) if month_trade_amount else None,
     }
 
     total_trades = len(filtered_trades)
