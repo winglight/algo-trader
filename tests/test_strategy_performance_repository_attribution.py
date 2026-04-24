@@ -76,6 +76,8 @@ async def test_unattributed_exit_pnl_is_split_across_entry_strategy_owners() -> 
                 "order_source": "risk",
                 "account": "DU1",
                 "realized_pnl": 90.0,
+                "entry_strategy_ids": '["1", "2"]',
+                "entry_strategy_names": '["Dom1", "Dom2"]',
                 "created_at": "2026-03-03 09:32:00",
                 "updated_at": "2026-03-03 09:32:00",
             },
@@ -89,5 +91,5 @@ async def test_unattributed_exit_pnl_is_split_across_entry_strategy_owners() -> 
     assert result.fills[1].pnl == pytest.approx(45.0)
     assert result.fills[1].quantity == pytest.approx(1.0)
     assert result.fills[1].metadata is not None
-    assert result.fills[1].metadata["attribution_mode"] == "entry_owner_fallback"
+    assert result.fills[1].metadata["attribution_mode"] == "persisted_entry_allocation"
     assert result.fills[1].metadata["attributed_owners"] == ["1", "2"]

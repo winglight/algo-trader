@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from src.common.trade_attribution import FilledOrderSnapshot, build_close_order_attributions
+
+
+def _dt(hour: int, minute: int) -> datetime:
+    return datetime(2026, 4, 24, hour, minute, tzinfo=timezone.utc)
+
+
+def test_short_close_order_is_linked_to_latest_short_entry() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=5350,
+            symbol="MNQ",
+            account="DU1",
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(1, 33),
+            realized_pnl=None,
+            strategy_id="18",
+            strategy_name="Short18",
+        ),
+        FilledOrderSnapshot(
+            order_id=5353,
+            symbol="MNQ",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(1, 38),
+            realized_pnl=-25.74,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    attribution = result["5353"]
+    assert attribution.position_side == "Short"
+    assert attribution.opened_at == _dt(1, 33)
+    assert attribution.strategy_ids == ["18"]
+    assert attribution.strategy_names == ["Short18"]
+    assert len(attribution.entry_links) == 1
+    assert attribution.entry_links[0].order_id == "5350"
+    assert attribution.entry_links[0].quantity == 1.0
+
+
+def test_multi_strategy_close_order_keeps_all_opening_links() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=1,
+            symbol="MES",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(9, 30),
+            realized_pnl=None,
+            strategy_id="1",
+            strategy_name="Dom1",
+        ),
+        FilledOrderSnapshot(
+            order_id=2,
+            symbol="MES",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(9, 31),
+            realized_pnl=None,
+            strategy_id="2",
+            strategy_name="Dom2",
+        ),
+        FilledOrderSnapshot(
+            order_id=3,
+            symbol="MES",
+            account="DU1",
+            side="SELL",
+            quantity=2.0,
+            executed_at=_dt(9, 32),
+            realized_pnl=90.0,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    attribution = result["3"]
+    assert attribution.position_side == "Long"
+    assert attribution.opened_at == _dt(9, 30)
+    assert attribution.strategy_ids == ["1", "2"]
+    assert attribution.strategy_names == ["Dom1", "Dom2"]
+    assert [link.order_id for link in attribution.entry_links] == ["1", "2"]
+    assert [link.quantity for link in attribution.entry_links] == [1.0, 1.0]
+
+
+def test_close_order_can_match_accountless_entry_lot() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=5350,
+            symbol="MNQ",
+            account=None,
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(1, 33),
+            realized_pnl=None,
+            strategy_id="18",
+            strategy_name="Short18",
+        ),
+        FilledOrderSnapshot(
+            order_id=5353,
+            symbol="MNQ",
+            account="DU9956252",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(1, 38),
+            realized_pnl=-25.74,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    attribution = result["5353"]
+    assert attribution.position_side == "Short"
+    assert attribution.opened_at == _dt(1, 33)
+    assert attribution.strategy_ids == ["18"]
+    assert [link.order_id for link in attribution.entry_links] == ["5350"]
