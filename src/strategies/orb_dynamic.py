@@ -672,8 +672,8 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             
-            # Calculate time range
-            delta = timedelta(minutes=1)
+            # Calculate time range using the actual subscribed interval.
+            delta = self._interval_delta
             now = datetime.now(timezone.utc)
             missing = required_history - current_count
             start_time = _floor_timestamp(now - (self._interval_delta * missing), delta)
@@ -681,9 +681,9 @@ class DynamicORBStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval="1m",
+                interval=self.interval,
                 options={
-                    "interval": "1m",
+                    "interval": self.interval,
                     "start": start_time,
                     "end": now,
                 },

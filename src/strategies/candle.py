@@ -1,4 +1,4 @@
-"""Candle aggregation helpers for market data driven strategies."""
+"""Candle helpers for market data driven strategies."""
 
 from __future__ import annotations
 
@@ -132,20 +132,9 @@ def _interval_seconds(interval: str | None) -> int | None:
     return value * multiplier
 
 
-def _base_interval_token(interval: str | None) -> str:
-    token = _normalize_interval_token(interval) or "1m"
-    if token.endswith("mo"):
-        unit = "mo"
-    else:
-        unit = token[-1]
-    if unit not in {"s", "m", "h", "d", "mo", "y"}:
-        return "1m"
-    return f"1{unit}"
-
-
 @dataclass
 class CandleSubscriptionStrategy(BaseStrategy):
-    """Base strategy that aggregates ticker updates into candles."""
+    """Base strategy that consumes closed candles from market data."""
 
     strategy_type: ClassVar[str] = "CandleSubscriptionStrategy"
     is_kline_strategy: ClassVar[bool] = True
@@ -494,14 +483,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     def _resolve_bar_source_interval(self, interval: str) -> str:
         token = _normalize_interval_token(interval) or interval
-        return _base_interval_token(token)
+        return token
 
     def _resolve_subscription_intervals(self) -> list[str]:
         source_intervals: list[str] = []
         for interval in self.intervals or [self.interval]:
-            source = self._resolve_bar_source_interval(interval)
-            if source not in source_intervals:
-                source_intervals.append(source)
+            token = self._resolve_bar_source_interval(interval)
+            if token not in source_intervals:
+                source_intervals.append(token)
         return source_intervals
 
     def _force_runtime_intervals(

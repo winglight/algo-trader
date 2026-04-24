@@ -3795,9 +3795,12 @@ class OrderExecutionService:
         updates: dict[str, Any] = {}
         last_fill_time: datetime | None = None
         filled_snapshot: float | None = None
+        pending_status_hint: OrderStatus | None = None
         if aggregated:
-            status_hint = self._infer_trade_metric_status(order, {}, aggregated, None)
-            allow_trade_metrics = force_trade_metrics or self._allow_trade_metric_updates(order, status_hint)
+            pending_status_hint = self._infer_trade_metric_status(order, {}, aggregated, None)
+            allow_trade_metrics = force_trade_metrics or self._allow_trade_metric_updates(
+                order, pending_status_hint
+            )
             updates, last_fill_time = self._build_fill_metric_updates(
                 order,
                 aggregated,
@@ -3809,6 +3812,8 @@ class OrderExecutionService:
                     filled_snapshot = float(updates["filled_quantity"])
                 except (TypeError, ValueError):
                     filled_snapshot = None
+            if pending_status_hint is OrderStatus.FILLED and order.status is not OrderStatus.FILLED:
+                updates["status"] = OrderStatus.FILLED
         else:
             updates = {}
             if order.filled_quantity is None:
@@ -3842,12 +3847,13 @@ class OrderExecutionService:
             return
 
     async def _persist_metric_snapshot(self, order_id: int, fields: Mapping[str, Any]) -> None:
-        """Persist monetary and fill metrics immediately to avoid stale UI values."""
+        """Persist monetary, fill, and derived terminal status snapshots immediately."""
 
         if not fields:
             return
 
         allowed = {
+            "status",
             "filled_quantity",
             "remaining_quantity",
             "avg_fill_price",

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
-from src.common.market_data import MinuteBarAggregator, normalize_interval_token
+from src.common.market_data import normalize_interval_token
 from src.common.pricing_defaults import resolve_index_future_point_value
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
@@ -64,7 +64,6 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     liquidity_invalidate_buffer_ticks: float = 1.0
     liquidity_min_confidence: float = 0.45
 
-    _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
     _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
     _ema_5m: Dict[int, EmaTracker] = field(default_factory=dict, init=False, repr=False)
     _ema_1h: Dict[int, EmaTracker] = field(default_factory=dict, init=False, repr=False)
@@ -98,9 +97,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        # Five-minute momentum always consumes 1m source bars and aggregates locally.
-        # Persisted interval values can drift via UI updates; force the runtime source interval.
-        self._force_runtime_intervals(interval="1m", intervals=["1m", "5m", "1h"])
+        self._force_runtime_intervals(interval="5m", intervals=["5m", "1h"])
         
         exit_config = getattr(self, "exit_config", None)
         if exit_config is None:
@@ -125,7 +122,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.allow_pyramiding = bool(self.allow_pyramiding)
         self._configure_liquidity_filter()
         self.summary_points = [
-            "自适应将1分钟原始数据聚合为5分钟和1小时K线",
+            "直接订阅5分钟与1小时K线，按真实周期运行",
             "以1小时EMA偏向筛选多空方向，并在5分钟EMA顺序与RSI共振时寻找动能K线",
             "自动计算EMA/结构止损与1:2盈亏比目标并结合冷却时间控制频率",
         ]
@@ -134,29 +131,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._register_parameters()
 
     def _setup_state(self) -> None:
-        symbol = (self.symbol or "").upper()
-        token = "1m"
-        unit = token[-1]
-        try:
-            value = int(token[:-1])
-        except ValueError:
-            value = 1
-        multiplier = {"s": 1, "m": 60, "h": 3600, "d": 86400}.get(unit, 60)
-        source_seconds = max(1, value * multiplier)
-        self._aggregators = {
-            "5m": MinuteBarAggregator(
-                "5m",
-                symbol=symbol,
-                interval_label="5m",
-                source_interval_seconds=source_seconds,
-            ),
-            "1h": MinuteBarAggregator(
-                "1h",
-                symbol=symbol,
-                interval_label="1h",
-                source_interval_seconds=source_seconds,
-            ),
-        }
+        self._aggregators = {}
         self._history = {"5m": deque(maxlen=600), "1h": deque(maxlen=600)}
         self._ema_5m = {period: EmaTracker(period) for period in (21, 50, 200)}
         self._ema_1h = {period: EmaTracker(period) for period in (21, 50, 200)}
@@ -182,9 +157,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._active_exit_position_sign = 0
 
     def _resolve_bar_source_interval(self, interval: str) -> str:
-        # Keep a single resilient upstream stream: derive all target frames from 1m.
-        _ = interval
-        return "1m"
+        return normalize_interval_token(interval) or self.interval
 
     def _register_parameters(self) -> None:
         symbol_default = (self.symbol or "").upper()
@@ -197,13 +170,13 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             },
             "interval": {
                 "type": "str",
-                "default": "1m",
+                "default": "5m",
                 "readonly": True,
-                "label": "Source Interval",
+                "label": "Primary Interval",
             },
             "intervals": {
                 "type": "list",
-                "default": ["1m", "5m", "1h"],
+                "default": ["5m", "1h"],
                 "readonly": True,
                 "label": "Subscribed Intervals",
             },
@@ -404,8 +377,8 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         applied = super().apply_parameter_updates(updates)
         if "interval" in updates or "intervals" in updates:
-            self.interval = "1m"
-            self.intervals = ["1m", "5m", "1h"]
+            self.interval = "5m"
+            self.intervals = ["5m", "1h"]
             self._refresh_interval_state()
             applied["interval"] = self.interval
             applied["intervals"] = list(self.intervals)
@@ -623,7 +596,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 getattr(self, "_PHASE_AGGREGATION", "aggregation"),
                 status="running",
                 status_code="idle",
-                status_reason="Waiting for live 1m data",
+                status_reason="Waiting for live candle data",
                 timestamp=timestamp,
             )
              self._telemetry_set_phase_status(
@@ -635,13 +608,11 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
-        self.logger.debug("DEBUG_STRATEGY: on_candle called with interval %s", candle.get("interval"))
         normalized = self._coerce_source_candle(candle)
         if normalized is None:
-            self.logger.debug("DEBUG_STRATEGY: on_candle normalized is None")
             return
-        interval = normalize_interval_token(candle.get("interval")) or "1m"
-        if interval != "1m":
+        interval = normalize_interval_token(candle.get("interval")) or self.interval
+        if interval not in {"5m", "1h"}:
             return
         
         # Send execution heartbeat
@@ -656,7 +627,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         backfill = getattr(self, "_backfill_history_with_fallback", None)
         required_hourly = self._required_hourly_bars()
         if (
-            interval == "1m"
+            interval == "5m"
             and not self._history_replay_in_progress
             and len(self._history.get("1h", [])) < required_hourly
         ):
@@ -697,12 +668,12 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                     backoff = max(1.0, float(getattr(self, "history_retry_backoff", 2.0)))
                     delay = max(30.0, base_delay * (backoff ** max(0, self._hourly_backfill_attempts - 1)))
                     self._hourly_backfill_next_attempt = now_monotonic + delay
-        # For 1m source data, we aggregate
-        closed = self._update_aggregations(normalized)
-        for five in closed.get("5m", []):
-            await self._process_five_minute(five)
-        for hour in closed.get("1h", []):
-            await self._process_hourly(hour)
+        if interval == "5m":
+            self._history["5m"].append(normalized)
+            await self._process_five_minute(normalized)
+            return
+        self._history["1h"].append(normalized)
+        await self._process_hourly(normalized)
 
     def _maybe_execute_base_exit(self, candle: Mapping[str, Any]) -> None:
         interval = normalize_interval_token(candle.get("interval")) or normalize_interval_token(
@@ -770,7 +741,7 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             getattr(self, "_PHASE_AGGREGATION", "aggregation"),
             status="running",
             status_code="active",
-            status_reason="Aggregating 1m bars",
+            status_reason="Processing subscribed candles",
             timestamp=timestamp if isinstance(timestamp, datetime) else None,
         )
         for token, aggregator in self._aggregators.items():
@@ -861,15 +832,17 @@ class FiveMinuteMomentumStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             ingest_limit = max(int(self.history_limit), int(min_bars))
             try:
                 for item in list(records or [])[-ingest_limit:]:
-                    if timeframe == self.interval:
-                        normalized = self._coerce_source_candle(item)
+                    if timeframe in {"5m", "1h"}:
+                        normalized = self._coerce_source_candle(
+                            {**item, "interval": timeframe}
+                        )
                         if normalized is None:
                             continue
-                        closed = self._update_aggregations(normalized)
-                        for hourly in closed.get("1h", []):
-                            await self._process_hourly(hourly)
-                        for five in closed.get("5m", []):
-                            await self._process_five_minute(five)
+                        self._history[timeframe].append(normalized)
+                        if timeframe == "1h":
+                            await self._process_hourly(normalized)
+                        else:
+                            await self._process_five_minute(normalized)
                         continue
                     try:
                         start_ts = parse_timestamp(item.get("timestamp") or item.get("start"))
