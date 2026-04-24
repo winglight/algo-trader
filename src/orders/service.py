@@ -1085,6 +1085,98 @@ class OrderExecutionService:
                 return text
         return None
 
+    def _iter_order_payload_mappings(self, order: OrderRecord) -> list[Mapping[str, Any]]:
+        raw_payload = order.raw_payload
+        if not isinstance(raw_payload, Mapping):
+            return []
+        containers: list[Mapping[str, Any]] = [raw_payload]
+        metadata = raw_payload.get("metadata")
+        if isinstance(metadata, Mapping):
+            containers.append(metadata)
+        return containers
+
+    def _resolve_order_strategy_label(self, order: OrderRecord) -> str | None:
+        return self._normalise_identifier(order.strategy_name) or self._normalise_identifier(
+            order.strategy
+        )
+
+    def _order_is_strategy_intent_exit(self, order: OrderRecord) -> bool:
+        if self._normalise_order_source(order.order_source) is not OrderSource.RISK:
+            return False
+        rule_id = (order.rule_id or "").strip().lower()
+        if rule_id.startswith("intent_"):
+            return True
+        notes = (order.notes or "").strip().lower()
+        if "strategy intent requested exit" in notes:
+            return True
+        for container in self._iter_order_payload_mappings(order):
+            reason_code = self._metadata_text(container, "reason_code", "reasonCode")
+            if reason_code and reason_code.strip().lower().startswith("intent_"):
+                return True
+            reason_text = self._metadata_text(container, "reason")
+            if reason_text and "strategy intent requested exit" in reason_text.strip().lower():
+                return True
+        return False
+
+    def _resolve_order_exit_reason_label(self, order: OrderRecord) -> str | None:
+        notes = (order.notes or "").strip().lower()
+        rule_id = (order.rule_id or "").strip().upper()
+        if (
+            "strategy_exit_take_profit" in notes
+            or "take_profit" in notes
+            or "take-profit" in notes
+            or rule_id == "TP"
+        ):
+            return "止盈"
+        if (
+            "strategy_exit_stop_loss" in notes
+            or "stop_loss" in notes
+            or "stop-loss" in notes
+            or "loss_breach" in notes
+            or "unrealized_loss_threshold" in notes
+            or rule_id == "SL"
+        ):
+            return "止损"
+        if (
+            "strategy_exit_timeout" in notes
+            or "timeout" in notes
+            or "loss_duration_breach" in notes
+            or "unrealized_loss_duration_threshold" in notes
+            or rule_id == "TIME"
+        ):
+            return "超时"
+        return None
+
+    def _resolve_order_display_payload(self, order: OrderRecord) -> dict[str, str | None]:
+        source = self._normalise_order_source(order.order_source)
+        strategy_label = self._resolve_order_strategy_label(order)
+        source_label: str | None = None
+        action_label = "平仓" if self._order_is_exit_submission(order) else "开仓"
+        exit_reason_label = self._resolve_order_exit_reason_label(order)
+        if exit_reason_label:
+            action_label = f"退出-{exit_reason_label}"
+
+        if source is OrderSource.RISK:
+            if self._order_is_strategy_intent_exit(order) and strategy_label:
+                source_label = f"EE-{strategy_label}"
+            else:
+                source_label = "EE"
+        elif source is OrderSource.STRATEGY:
+            source_label = strategy_label or "策略"
+        elif source is OrderSource.MANUAL:
+            source_label = "手动"
+        elif source is OrderSource.SYSTEM:
+            source_label = "系统"
+        elif strategy_label:
+            source_label = strategy_label
+        elif source is not None:
+            source_label = source.value
+
+        return {
+            "display_source_label": source_label,
+            "display_action_label": action_label,
+        }
+
     def _order_is_exit_submission(self, order: OrderRecord | None) -> bool:
         if order is None:
             return False
@@ -1423,6 +1515,11 @@ class OrderExecutionService:
 
         close_side = OrderSide.SELL if position_qty > 0 else OrderSide.BUY
         strategy_id = signal.trace.strategy_id or self._metadata_text(metadata, "strategy_id", "strategyId")
+        strategy_name = self._metadata_text(metadata, "strategy_name", "strategyName") or strategy_id
+        is_strategy_intent_exit = (
+            str(signal.reason_code or "").strip().lower().startswith("intent_")
+            or str(signal.reason or "").strip().lower() == "strategy intent requested exit"
+        )
         exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
         sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
         sec_type = self._metadata_text(metadata, "sec_type", "secType") or getattr(position, "sec_type", None) or "STK"
@@ -1452,8 +1549,8 @@ class OrderExecutionService:
             sec_type=str(sec_type).strip().upper() or "STK",
             command_id=signal.exit_id,
             order_source=OrderSource.RISK,
-            strategy=strategy_id,
-            strategy_name=self._metadata_text(metadata, "strategy_name", "strategyName") or strategy_id,
+            strategy=strategy_id if is_strategy_intent_exit else None,
+            strategy_name=strategy_name if is_strategy_intent_exit else None,
             rule_id=signal.reason_code,
             notes=" | ".join(part for part in notes_parts if part),
             raw_payload={
@@ -2207,6 +2304,9 @@ class OrderExecutionService:
             exec_plan_id=exec_plan_id,
             metrics_owner_id=metrics_owner_value,
         )
+        display_payload = self._resolve_order_display_payload(record)
+        record.display_source_label = display_payload.get("display_source_label")
+        record.display_action_label = display_payload.get("display_action_label")
 
         return await self._repository.create(record)
 
@@ -3741,6 +3841,8 @@ class OrderExecutionService:
             pnl=self._round_currency(fill.realized_pnl),
             realized_pnl=self._round_currency(fill.realized_pnl),
             unrealized_pnl=None,
+            display_source_label=parent.display_source_label,
+            display_action_label=parent.display_action_label,
             invoker=parent.invoker,
             invoker_type=parent.invoker_type,
             invoker_price=parent.invoker_price,
@@ -3848,6 +3950,7 @@ class OrderExecutionService:
 
         if not updates:
             await self._refresh_trade_attribution_if_needed(order)
+            await self._refresh_order_display_labels(order)
             return
 
         await self._persist_metric_snapshot(order_id, updates)
@@ -3869,8 +3972,10 @@ class OrderExecutionService:
         ):
             # Avoid downgrading a filled order to inactive during metric refresh.
             await self._refresh_trade_attribution_if_needed(order)
+            await self._refresh_order_display_labels(order)
             return
         await self._refresh_trade_attribution_if_needed(order)
+        await self._refresh_order_display_labels(order)
 
     async def _refresh_trade_attribution_if_needed(self, order: OrderRecord) -> None:
         if order.id is None or order.status is not OrderStatus.FILLED:
@@ -3878,6 +3983,20 @@ class OrderExecutionService:
         if order.realized_pnl is None:
             return
         await self._refresh_trade_attribution_for_order(order)
+
+    async def _refresh_order_display_labels(self, order: OrderRecord) -> None:
+        if order.id is None:
+            return
+        payload = self._resolve_order_display_payload(order)
+        if (
+            order.display_source_label == payload.get("display_source_label")
+            and order.display_action_label == payload.get("display_action_label")
+        ):
+            return
+        updated = await self._repository.update_fields(order.id, payload)
+        if updated is not None:
+            order.display_source_label = updated.display_source_label
+            order.display_action_label = updated.display_action_label
 
     async def _refresh_trade_attribution_for_order(self, order: OrderRecord) -> None:
         executed_to = self._ensure_aware_datetime(order.executed_at)

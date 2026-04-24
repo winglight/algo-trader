@@ -1045,6 +1045,10 @@ class OrderRepository(BaseRepository):
             alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_ids LONGTEXT NULL")
         if "entry_strategy_names" not in available:
             alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_names LONGTEXT NULL")
+        if "display_source_label" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN display_source_label VARCHAR(255) NULL")
+        if "display_action_label" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN display_action_label VARCHAR(255) NULL")
         for sql in alter_sql:
             try:
                 await self.execute(sql)

@@ -156,6 +156,8 @@ class OrderRecord(BaseModel):
     strategy: str | None = None
     strategy_name: str | None = None
     rule_id: str | None = None
+    display_source_label: str | None = None
+    display_action_label: str | None = None
     parent_order_id: str | None = None
     exchange: str | None = None
     sec_type: str | None = None
@@ -207,6 +209,8 @@ class OrderRecord(BaseModel):
         "strategy": "strategy",
         "strategy_name": "strategy_name",
         "rule_id": "rule_id",
+        "display_source_label": "display_source_label",
+        "display_action_label": "display_action_label",
         "parent_order_id": "parent_order_id",
         "exchange": "exchange",
         "sec_type": "sec_type",

@@ -446,24 +446,7 @@ def _resolve_trade_strategy_labels(trade: Mapping[str, Any]) -> list[str]:
     if isinstance(raw_names, list):
         for item in raw_names:
             raw_name_values.append(str(item))
-    labels = _clean_strategy_labels(raw_name_values)
-    if labels:
-        return labels
-
-    fallback_name = trade.get("StrategyName")
-    if isinstance(fallback_name, str) and fallback_name.strip():
-        return _clean_strategy_labels([fallback_name])
-
-    raw_ids = trade.get("AttributedStrategyIds")
-    if isinstance(raw_ids, list):
-        labels = _clean_strategy_labels([str(item) for item in raw_ids])
-        if labels:
-            return labels
-
-    fallback = _resolve_strategy_label(trade)
-    if fallback:
-        return _clean_strategy_labels([fallback])
-    return []
+    return _clean_strategy_labels(raw_name_values)
 
 
 def _coerce_float(value: Any) -> float | None:
@@ -533,6 +516,8 @@ def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
         "PositionSide": record.position_side,
         "AttributedStrategyIds": list(record.entry_strategy_ids or []),
         "AttributedStrategyNames": list(record.entry_strategy_names or []),
+        "DisplaySourceLabel": record.display_source_label,
+        "DisplayActionLabel": record.display_action_label,
     }
 
 
