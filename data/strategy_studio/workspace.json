@@ -1,5 +1,5 @@
 {
-  "selectedWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
+  "selectedWorkspaceId": "strategy-studio-20260424122950-c8a04c",
   "items": [
     {
       "workspaceId": "strategy-studio-20260422233852-fa19b5",
@@ -27443,7 +27443,795 @@
       "strategySpecHash": "57272135f0fb8bf144c8f09d49b53a8474827dc660c212f43fcd57eac3a35e46",
       "strategySpecUpdatedAt": "2026-04-24T09:40:20.410488+00:00",
       "specDeployments": []
+    },
+    {
+      "workspaceId": "strategy-studio-20260424122950-c8a04c",
+      "name": "Options Key Level Retest",
+      "strategyName": "Options Key Level Retest",
+      "notes": null,
+      "watchlistSymbols": [],
+      "screener": {
+        "instrument": "STK",
+        "locationCode": "STK.US.MAJOR",
+        "abnormalOptionsActivity": true,
+        "monthlyChangeThresholdPct": 5.0,
+        "topCandidates": 10,
+        "shortlistSize": 3
+      },
+      "technical": {
+        "primaryInterval": "1d",
+        "executionInterval": "1h",
+        "holdingPeriodDays": 5,
+        "allowLlmOverride": true
+      },
+      "options": {
+        "targetDteDays": 7,
+        "maxDteDays": 10,
+        "minOpenInterest": 500,
+        "minVolume": 100,
+        "requireGammaLevels": true
+      },
+      "signal": {
+        "channel": "strategy_studio.trade_signals",
+        "strategyTemplate": "stage_graph_spec",
+        "defaultQuantity": 1,
+        "mode": "paper"
+      },
+      "binding": {
+        "strategyId": null,
+        "strategyName": null,
+        "templateId": "stage_graph_spec",
+        "online": false,
+        "lastSyncedAt": null
+      },
+      "workflowNodes": [
+        {
+          "nodeId": "flow-momentum-screener",
+          "stageId": "screener",
+          "title": "选标的",
+          "description": "Flow + Momentum 条件筛出候选标的。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-screener-default",
+          "config": {
+            "abnormal_options_activity": true,
+            "monthly_change_threshold_pct": 5,
+            "top_candidates": 10,
+            "shortlist_size": 3,
+            "measurement_limit": 5,
+            "scanner_subscription": {
+              "instrument": "STK",
+              "location_code": "STK.US.MAJOR",
+              "scan_code": "TOP_PERC_GAIN",
+              "number_of_rows": 10
+            }
+          }
+        },
+        {
+          "nodeId": "technical-ranking",
+          "stageId": "technical",
+          "title": "技术面筛选",
+          "description": "技术评分后保留前 3 名标的。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-technical-default",
+          "config": {
+            "indicators": [
+              "ma",
+              "rsi",
+              "macd",
+              "volume",
+              "bollinger"
+            ],
+            "score_threshold": 70,
+            "top_ranked": 3
+          }
+        },
+        {
+          "nodeId": "options-pricing",
+          "stageId": "options",
+          "title": "定价",
+          "description": "结合一周后到期的期权链、Gamma 与风险收益做定价。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-options-default",
+          "config": {
+            "target_dte_days": 7,
+            "sort_by": [
+              "risk_reward",
+              "gamma_levels",
+              "likelihood_to_hit"
+            ],
+            "use_gamma_levels": true
+          }
+        },
+        {
+          "nodeId": "signal-plan",
+          "stageId": "signal",
+          "title": "交易信号",
+          "description": "为排名第一的机会生成买卖方向、买入价、止盈价、止损价。",
+          "enabled": true,
+          "promptTemplateId": "strategy-studio-signal-default",
+          "config": {
+            "emit_fields": [
+              "action",
+              "entry_price",
+              "take_profit",
+              "stop_loss",
+              "reason"
+            ]
+          }
+        }
+      ],
+      "stageRuns": {},
+      "workflowDefinitions": [
+        {
+          "workflowId": "wf-3f9e024ed7",
+          "name": "Options Key Level Retest",
+          "category": "signal",
+          "description": "SPY/QQQ/IWM options workflow using PDH/PDL/PMH/PML levels, EMA trend alignment, break-and-retest/rejection confirmation, option selection and guardrails.",
+          "tags": [
+            "demo",
+            "options",
+            "key-levels",
+            "break-retest",
+            "ema"
+          ],
+          "status": "draft",
+          "entryWorkflow": true,
+          "executionProfile": {
+            "mode": "paper",
+            "symbol": "SPY",
+            "timeframe": "2m",
+            "duration": "5d",
+            "timezone": "America/New_York",
+            "maxConcurrency": 1,
+            "subscriptionTargets": [
+              {
+                "subscriptionId": null,
+                "symbol": "SPY",
+                "stream": "bars",
+                "timeframe": "2m",
+                "historyLookback": "5d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "options_key_level_retest",
+                  "includeExtendedHours": true
+                }
+              },
+              {
+                "subscriptionId": null,
+                "symbol": "SPY",
+                "stream": "ticker",
+                "timeframe": null,
+                "historyLookback": null,
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "options_key_level_retest"
+                }
+              },
+              {
+                "subscriptionId": null,
+                "symbol": "SPY",
+                "stream": "custom",
+                "timeframe": null,
+                "historyLookback": null,
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "options_key_level_retest",
+                  "dataType": "option_chain"
+                }
+              }
+            ]
+          },
+          "outputContract": {
+            "type": "trade_signal_batch",
+            "publishable": true
+          },
+          "nodes": [
+            {
+              "nodeId": "underlying-bars",
+              "type": "source.market_bars",
+              "title": "Underlying Bars",
+              "description": "读取包含盘前和常规时段的 ETF K 线。",
+              "enabled": true,
+              "config": {
+                "symbol": "SPY",
+                "timeframe": "2m",
+                "lookbackBars": 720,
+                "includeExtendedHours": true,
+                "levels": [
+                  "PDH",
+                  "PDL",
+                  "PMH",
+                  "PML"
+                ]
+              }
+            },
+            {
+              "nodeId": "ema-features",
+              "type": "feature.indicator_pack",
+              "title": "EMA / Momentum Features",
+              "description": "计算基础动量特征，并为 Coded Signal 提供 bars artifacts。",
+              "enabled": true,
+              "config": {
+                "hmaLen": 30,
+                "rsiLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "emaPeriods": [
+                  13,
+                  48,
+                  200
+                ],
+                "primaryTimeframe": "2m"
+              }
+            },
+            {
+              "nodeId": "option-chain",
+              "type": "source.option_chain",
+              "title": "Option Chain",
+              "description": "读取近 ATM/轻度 ITM 的 0DTE/1DTE 期权链快照。",
+              "enabled": true,
+              "config": {
+                "symbol": "SPY",
+                "expirations": [
+                  "0DTE",
+                  "1DTE"
+                ],
+                "strikeWindowPct": 2,
+                "includeGreeks": true,
+                "maxBidAskSpreadPct": 8,
+                "minVolume": 500,
+                "minOpenInterest": 1000
+              }
+            },
+            {
+              "nodeId": "market-quote",
+              "type": "source.market_quote",
+              "title": "Underlying Quote",
+              "description": "读取 ETF 实时报价，用于风控和审计。",
+              "enabled": true,
+              "config": {
+                "symbol": "SPY"
+              }
+            },
+            {
+              "nodeId": "account-positions",
+              "type": "source.account_positions",
+              "title": "Account Positions",
+              "description": "读取账户持仓，限制单标的重复开仓。",
+              "enabled": true,
+              "config": {
+                "maxPositionsPerSymbol": 1
+              }
+            },
+            {
+              "nodeId": "key-level-options-signal",
+              "type": "decision.coded_signal",
+              "title": "Key Level Options Signal",
+              "description": "实现 PDH/PDL/PMH/PML + EMA + break/retest/rejection + option selector 逻辑。",
+              "enabled": true,
+              "config": {
+                "entryFunction": "generate_signal",
+                "promptTemplateId": "strategy-studio-coded-signal-default",
+                "symbol": "SPY",
+                "underlyingSymbol": "SPY",
+                "tradableUnderlyings": [
+                  "SPY",
+                  "QQQ",
+                  "IWM"
+                ],
+                "primaryTimeframe": "2m",
+                "secondaryTimeframes": [
+                  "5m",
+                  "15m"
+                ],
+                "levels": [
+                  "PDH",
+                  "PDL",
+                  "PMH",
+                  "PML"
+                ],
+                "emaPeriods": [
+                  13,
+                  48,
+                  200
+                ],
+                "preferredDte": 0,
+                "sourceCode": "def _num(value, default=None):\n    try:\n        if value is None:\n            return default\n        return float(value)\n    except:\n        return default\n\n\ndef _ema(values, period):\n    if not values:\n        return None\n    alpha = 2.0 / (period + 1.0)\n    current = values[0]\n    for value in values[1:]:\n        current = (value * alpha) + (current * (1.0 - alpha))\n    return current\n\n\ndef _contract_delta(contract):\n    greeks = contract.get(\"greeks\")\n    if not isinstance(greeks, dict):\n        greeks = {}\n    return _num(contract.get(\"delta\") or contract.get(\"Delta\") or greeks.get(\"delta\"), 0.0)\n\n\ndef _contract_mid(contract):\n    bid = _num(contract.get(\"bid\"))\n    ask = _num(contract.get(\"ask\"))\n    mark = _num(contract.get(\"mark\") or contract.get(\"last\"))\n    if bid is not None and ask is not None and ask > 0:\n        return (bid + ask) / 2.0\n    return mark\n\n\ndef _pick_contract(contracts, direction):\n    right = \"C\" if direction == \"CALL\" else \"P\"\n    best = None\n    best_score = None\n    for contract in contracts:\n        contract_right = str(contract.get(\"right\") or contract.get(\"type\") or contract.get(\"putCall\") or \"\").upper()\n        if direction == \"CALL\" and contract_right not in (\"C\", \"CALL\"):\n            continue\n        if direction == \"PUT\" and contract_right not in (\"P\", \"PUT\"):\n            continue\n        delta = _contract_delta(contract)\n        if direction == \"CALL\" and not (0.45 <= delta <= 0.70):\n            continue\n        if direction == \"PUT\" and not (-0.70 <= delta <= -0.45):\n            continue\n        volume = _num(contract.get(\"volume\"), 0.0)\n        open_interest = _num(contract.get(\"openInterest\") or contract.get(\"open_interest\"), 0.0)\n        bid = _num(contract.get(\"bid\"))\n        ask = _num(contract.get(\"ask\"))\n        mid = _contract_mid(contract)\n        if volume < 500 or open_interest < 1000 or mid is None or mid <= 0:\n            continue\n        spread_pct = ((ask - bid) / mid * 100.0) if bid is not None and ask is not None else 999.0\n        if spread_pct > 8.0:\n            continue\n        score = abs(abs(delta) - 0.55) + (spread_pct / 100.0)\n        if best is None or score < best_score:\n            best = contract\n            best_score = score\n    return best\n\n\ndef generate_signal(inputs, config, helpers):\n    features = inputs.get(\"features\") or {}\n    feature_data = features.get(\"data\") if isinstance(features, dict) else {}\n    latest = feature_data.get(\"latest\") if isinstance(feature_data, dict) else {}\n    bars = features.get(\"artifacts\", {}).get(\"bars\") if isinstance(features, dict) else []\n    if not isinstance(bars, list) or len(bars) < 60:\n        return {\"action\": \"HOLD\", \"confidence\": 0.0, \"reason\": \"insufficient bars for PDH/PDL/PMH/PML retest model\"}\n\n    closes = [_num(bar.get(\"close\")) for bar in bars]\n    highs = [_num(bar.get(\"high\")) for bar in bars]\n    lows = [_num(bar.get(\"low\")) for bar in bars]\n    closes = [value for value in closes if value is not None]\n    highs = [value for value in highs if value is not None]\n    lows = [value for value in lows if value is not None]\n    if len(closes) < 60 or not highs or not lows:\n        return {\"action\": \"HOLD\", \"confidence\": 0.0, \"reason\": \"missing OHLC fields for key level model\"}\n\n    close = _num(latest.get(\"close\"), closes[-1])\n    atr = _num(latest.get(\"atr\"), 0.0)\n    ema13 = _ema(closes[-60:], 13)\n    ema48 = _ema(closes[-120:] if len(closes) >= 120 else closes, 48)\n    ema200 = _ema(closes[-240:] if len(closes) >= 240 else closes, 200)\n    if close is None or ema13 is None or ema48 is None or ema200 is None:\n        return {\"action\": \"HOLD\", \"confidence\": 0.0, \"reason\": \"EMA trend state unavailable\"}\n\n    regular_window = min(195, len(highs) - 1)\n    premarket_window = min(165, max(len(highs) - regular_window - 1, 20))\n    previous_highs = highs[-regular_window - premarket_window:-premarket_window] if premarket_window else highs[:-1]\n    previous_lows = lows[-regular_window - premarket_window:-premarket_window] if premarket_window else lows[:-1]\n    premarket_highs = highs[-premarket_window - 1:-1]\n    premarket_lows = lows[-premarket_window - 1:-1]\n    levels = {\n        \"PDH\": max(previous_highs) if previous_highs else max(highs[:-1]),\n        \"PDL\": min(previous_lows) if previous_lows else min(lows[:-1]),\n        \"PMH\": max(premarket_highs) if premarket_highs else max(highs[:-1]),\n        \"PML\": min(premarket_lows) if premarket_lows else min(lows[:-1]),\n    }\n    zone = max(close * 0.0008, atr * 0.25 if atr else 0.0)\n    recent_high = max(highs[-4:])\n    recent_low = min(lows[-4:])\n    prior_high = max(highs[-12:-4]) if len(highs) >= 12 else max(highs[:-4])\n    prior_low = min(lows[-12:-4]) if len(lows) >= 12 else min(lows[:-4])\n    bullish_trend = close > ema13 and ema13 > ema48 and ema48 > ema200\n    bearish_trend = close < ema13 and ema13 < ema48 and ema48 < ema200\n\n    direction = None\n    trigger_level = None\n    structure = None\n    for name in (\"PMH\", \"PDH\"):\n        level = levels[name]\n        if bullish_trend and prior_high > level and recent_low <= level + zone and close > level and close > ema13:\n            direction = \"CALL\"\n            trigger_level = name\n            structure = \"bullish_break_retest\"\n            break\n        if bullish_trend and recent_low < level - zone and close > level and close > ema13:\n            direction = \"CALL\"\n            trigger_level = name\n            structure = \"bullish_rejection\"\n            break\n    if direction is None:\n        for name in (\"PML\", \"PDL\"):\n            level = levels[name]\n            if bearish_trend and prior_low < level and recent_high >= level - zone and close < level and close < ema13:\n                direction = \"PUT\"\n                trigger_level = name\n                structure = \"bearish_break_retest\"\n                break\n            if bearish_trend and recent_high > level + zone and close < level and close < ema13:\n                direction = \"PUT\"\n                trigger_level = name\n                structure = \"bearish_rejection\"\n                break\n    if direction is None:\n        return {\n            \"action\": \"HOLD\",\n            \"confidence\": 0.35,\n            \"symbol\": config.get(\"underlyingSymbol\") or config.get(\"symbol\") or \"SPY\",\n            \"reason\": \"waiting for key-level break/retest or rejection confirmation\",\n            \"levels\": levels,\n            \"ema\": {\"ema13\": ema13, \"ema48\": ema48, \"ema200\": ema200},\n        }\n\n    option_chain = inputs.get(\"option_chain\") or {}\n    option_data = option_chain.get(\"data\") if isinstance(option_chain, dict) else {}\n    contracts = option_data.get(\"contracts\") if isinstance(option_data, dict) else []\n    if not isinstance(contracts, list):\n        contracts = []\n    selected = _pick_contract(contracts, direction)\n    if selected is None:\n        return {\n            \"action\": \"HOLD\",\n            \"confidence\": 0.45,\n            \"symbol\": config.get(\"underlyingSymbol\") or config.get(\"symbol\") or \"SPY\",\n            \"reason\": \"no liquid option contract matched delta, volume, open-interest and spread filters\",\n            \"direction\": direction,\n            \"triggerLevel\": trigger_level,\n            \"structure\": structure,\n        }\n\n    option_symbol = selected.get(\"localSymbol\") or selected.get(\"symbol\") or selected.get(\"contractSymbol\")\n    confidence = 0.78 if structure and \"retest\" in structure else 0.72\n    return {\n        \"action\": \"BUY\",\n        \"confidence\": confidence,\n        \"symbol\": option_symbol,\n        \"underlyingSymbol\": config.get(\"underlyingSymbol\") or config.get(\"symbol\") or \"SPY\",\n        \"direction\": direction,\n        \"contract\": selected,\n        \"entryPrice\": _contract_mid(selected),\n        \"reason\": \"options_key_level_\" + str(structure) + \"_\" + str(trigger_level),\n        \"levels\": levels,\n        \"ema\": {\"ema13\": ema13, \"ema48\": ema48, \"ema200\": ema200},\n        \"risk\": {\n            \"premiumStopLossPct\": 35,\n            \"maxAccountRiskPct\": 1.0,\n            \"exitBeforeCloseMinutes\": 10,\n        },\n    }"
+              }
+            },
+            {
+              "nodeId": "signal-guardrails",
+              "type": "risk.signal_guardrails",
+              "title": "Risk Guardrails",
+              "description": "过滤最大持仓、单笔风险、时间窗口和基础行情约束。",
+              "enabled": true,
+              "config": {
+                "maxPositions": 1,
+                "maxTradesPerDay": 3,
+                "maxAccountRiskPerTradePct": 1,
+                "maxPremiumRiskPerTradePct": 0.5,
+                "avoidFirstMinutesAfterOpen": 5,
+                "avoidNewTradeAfterTime": "15:30:00"
+              }
+            },
+            {
+              "nodeId": "trade-signal-batch",
+              "type": "execution.trade_signal_batch",
+              "title": "Trade Signal Batch",
+              "description": "输出可发布并可绑定 strategy_service 的标准信号批次。",
+              "enabled": true,
+              "config": {
+                "defaultOrderType": "LIMIT",
+                "limitPriceMode": "mid_or_mark_plus_slippage",
+                "maxEntrySlippagePct": 3
+              }
+            }
+          ],
+          "edges": [
+            {
+              "fromNodeId": "underlying-bars",
+              "toNodeId": "ema-features",
+              "toInputKey": "bars",
+              "fromPath": "$.data.rows"
+            },
+            {
+              "fromNodeId": "ema-features",
+              "toNodeId": "key-level-options-signal",
+              "toInputKey": "features",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "option-chain",
+              "toNodeId": "key-level-options-signal",
+              "toInputKey": "option_chain",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "key-level-options-signal",
+              "toNodeId": "signal-guardrails",
+              "toInputKey": "decision",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "market-quote",
+              "toNodeId": "signal-guardrails",
+              "toInputKey": "market",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "account-positions",
+              "toNodeId": "signal-guardrails",
+              "toInputKey": "account",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "signal-guardrails",
+              "toNodeId": "trade-signal-batch",
+              "toInputKey": "decision",
+              "fromPath": "$"
+            }
+          ],
+          "outputNodeId": "trade-signal-batch",
+          "layout": {},
+          "settings": {
+            "orderRouting": {
+              "instrument": "OPT",
+              "underlyingAssetClass": "equity_etf",
+              "allowedUnderlyings": [
+                "SPY",
+                "QQQ",
+                "IWM"
+              ]
+            },
+            "riskManagement": {
+              "strategyRules": [
+                {
+                  "name": "premium_stop_loss_pct",
+                  "value": 35
+                },
+                {
+                  "name": "partial_take_profit_pct",
+                  "value": [
+                    30,
+                    60
+                  ]
+                },
+                {
+                  "name": "exit_before_close_minutes",
+                  "value": 10
+                },
+                {
+                  "name": "one_position_per_symbol",
+                  "value": true
+                }
+              ]
+            },
+            "audit": {
+              "namespace": "strategy.key_level_retest_options",
+              "storeDecisionTrace": true,
+              "storeRejectedSignals": true
+            }
+          },
+          "metadata": {
+            "starter": "options_key_level_retest",
+            "conceptDoc": "docs/strategy/strategy_idea/options_support_resistence.md",
+            "workflowDoc": "docs/strategy/strategy_idea/options_support_resistence_workflow.md",
+            "autoBindStrategyService": true
+          }
+        }
+      ],
+      "selectedWorkflowId": "wf-3f9e024ed7",
+      "workflowRuns": {},
+      "strategySpec": {
+        "apiVersion": "winglight.trade/v0",
+        "kind": "StrategySpec",
+        "metadata": {
+          "workflowId": "wf-3f9e024ed7",
+          "name": "Options Key Level Retest",
+          "schemaVersion": "2020-12",
+          "sourceWorkspaceId": "strategy-studio-20260424122950-c8a04c",
+          "owner": "strategy_studio",
+          "tags": [
+            "demo",
+            "options",
+            "key-levels",
+            "break-retest",
+            "ema"
+          ],
+          "generatedAt": "2026-04-24T12:29:50.685399+00:00"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": "SPY:bars:2m",
+              "symbol": "SPY",
+              "stream": "bars",
+              "timeframe": "2m",
+              "historyLookback": "5d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "options_key_level_retest",
+                "includeExtendedHours": true
+              }
+            },
+            {
+              "subscriptionId": "SPY:ticker",
+              "symbol": "SPY",
+              "stream": "ticker",
+              "timeframe": null,
+              "historyLookback": "5d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "options_key_level_retest"
+              }
+            },
+            {
+              "subscriptionId": "SPY:custom",
+              "symbol": "SPY",
+              "stream": "custom",
+              "timeframe": null,
+              "historyLookback": "5d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "options_key_level_retest",
+                "dataType": "option_chain"
+              }
+            },
+            {
+              "subscriptionId": "SPY:bars:1d",
+              "symbol": "SPY",
+              "stream": "bars",
+              "timeframe": "1d",
+              "historyLookback": "5d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "technical.primary_interval"
+              }
+            },
+            {
+              "subscriptionId": "SPY:bars:1h",
+              "symbol": "SPY",
+              "stream": "bars",
+              "timeframe": "1h",
+              "historyLookback": "5d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "technical.execution_interval"
+              }
+            }
+          ]
+        },
+        "historicalStorageSpec": {
+          "rootPath": "data/market-data",
+          "partitioning": "natural_month",
+          "filenamePattern": "{yyyymm}_{symbol}_{timeframe}.parquet",
+          "enforceFullMonthForPast": true,
+          "allowCurrentMonthIncremental": true
+        },
+        "realtimeCacheSpec": {
+          "rules": [
+            {
+              "stream": "bars",
+              "keyTemplate": "md:bars:{symbol}:{timeframe}",
+              "ttlSeconds": 7200,
+              "maxItems": 2000
+            },
+            {
+              "stream": "ticker",
+              "keyTemplate": "md:ticker:{symbol}",
+              "ttlSeconds": 300,
+              "maxItems": null
+            },
+            {
+              "stream": "dom",
+              "keyTemplate": "md:dom:{symbol}",
+              "ttlSeconds": 60,
+              "maxItems": 200
+            }
+          ]
+        },
+        "codeInjectionSpec": {
+          "plugins": []
+        },
+        "stageGraphSpec": {
+          "nodes": [
+            {
+              "nodeId": "underlying-bars",
+              "type": "source.market_bars",
+              "title": "Underlying Bars",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "symbol": "SPY",
+                "timeframe": "2m",
+                "lookbackBars": 720,
+                "includeExtendedHours": true,
+                "levels": [
+                  "PDH",
+                  "PDL",
+                  "PMH",
+                  "PML"
+                ]
+              }
+            },
+            {
+              "nodeId": "ema-features",
+              "type": "feature.indicator_pack",
+              "title": "EMA / Momentum Features",
+              "enabled": true,
+              "inputKeys": [
+                "bars"
+              ],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "hmaLen": 30,
+                "rsiLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "emaPeriods": [
+                  13,
+                  48,
+                  200
+                ],
+                "primaryTimeframe": "2m"
+              }
+            },
+            {
+              "nodeId": "option-chain",
+              "type": "source.option_chain",
+              "title": "Option Chain",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "symbol": "SPY",
+                "expirations": [
+                  "0DTE",
+                  "1DTE"
+                ],
+                "strikeWindowPct": 2,
+                "includeGreeks": true,
+                "maxBidAskSpreadPct": 8,
+                "minVolume": 500,
+                "minOpenInterest": 1000
+              }
+            },
+            {
+              "nodeId": "market-quote",
+              "type": "source.market_quote",
+              "title": "Underlying Quote",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "symbol": "SPY"
+              }
+            },
+            {
+              "nodeId": "account-positions",
+              "type": "source.account_positions",
+              "title": "Account Positions",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "maxPositionsPerSymbol": 1
+              }
+            },
+            {
+              "nodeId": "key-level-options-signal",
+              "type": "decision.coded_signal",
+              "title": "Key Level Options Signal",
+              "enabled": true,
+              "inputKeys": [
+                "features",
+                "option_chain"
+              ],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "entryFunction": "generate_signal",
+                "promptTemplateId": "strategy-studio-coded-signal-default",
+                "symbol": "SPY",
+                "underlyingSymbol": "SPY",
+                "tradableUnderlyings": [
+                  "SPY",
+                  "QQQ",
+                  "IWM"
+                ],
+                "primaryTimeframe": "2m",
+                "secondaryTimeframes": [
+                  "5m",
+                  "15m"
+                ],
+                "levels": [
+                  "PDH",
+                  "PDL",
+                  "PMH",
+                  "PML"
+                ],
+                "emaPeriods": [
+                  13,
+                  48,
+                  200
+                ],
+                "preferredDte": 0,
+                "sourceCode": "def _num(value, default=None):\n    try:\n        if value is None:\n            return default\n        return float(value)\n    except:\n        return default\n\n\ndef _ema(values, period):\n    if not values:\n        return None\n    alpha = 2.0 / (period + 1.0)\n    current = values[0]\n    for value in values[1:]:\n        current = (value * alpha) + (current * (1.0 - alpha))\n    return current\n\n\ndef _contract_delta(contract):\n    greeks = contract.get(\"greeks\")\n    if not isinstance(greeks, dict):\n        greeks = {}\n    return _num(contract.get(\"delta\") or contract.get(\"Delta\") or greeks.get(\"delta\"), 0.0)\n\n\ndef _contract_mid(contract):\n    bid = _num(contract.get(\"bid\"))\n    ask = _num(contract.get(\"ask\"))\n    mark = _num(contract.get(\"mark\") or contract.get(\"last\"))\n    if bid is not None and ask is not None and ask > 0:\n        return (bid + ask) / 2.0\n    return mark\n\n\ndef _pick_contract(contracts, direction):\n    right = \"C\" if direction == \"CALL\" else \"P\"\n    best = None\n    best_score = None\n    for contract in contracts:\n        contract_right = str(contract.get(\"right\") or contract.get(\"type\") or contract.get(\"putCall\") or \"\").upper()\n        if direction == \"CALL\" and contract_right not in (\"C\", \"CALL\"):\n            continue\n        if direction == \"PUT\" and contract_right not in (\"P\", \"PUT\"):\n            continue\n        delta = _contract_delta(contract)\n        if direction == \"CALL\" and not (0.45 <= delta <= 0.70):\n            continue\n        if direction == \"PUT\" and not (-0.70 <= delta <= -0.45):\n            continue\n        volume = _num(contract.get(\"volume\"), 0.0)\n        open_interest = _num(contract.get(\"openInterest\") or contract.get(\"open_interest\"), 0.0)\n        bid = _num(contract.get(\"bid\"))\n        ask = _num(contract.get(\"ask\"))\n        mid = _contract_mid(contract)\n        if volume < 500 or open_interest < 1000 or mid is None or mid <= 0:\n            continue\n        spread_pct = ((ask - bid) / mid * 100.0) if bid is not None and ask is not None else 999.0\n        if spread_pct > 8.0:\n            continue\n        score = abs(abs(delta) - 0.55) + (spread_pct / 100.0)\n        if best is None or score < best_score:\n            best = contract\n            best_score = score\n    return best\n\n\ndef generate_signal(inputs, config, helpers):\n    features = inputs.get(\"features\") or {}\n    feature_data = features.get(\"data\") if isinstance(features, dict) else {}\n    latest = feature_data.get(\"latest\") if isinstance(feature_data, dict) else {}\n    bars = features.get(\"artifacts\", {}).get(\"bars\") if isinstance(features, dict) else []\n    if not isinstance(bars, list) or len(bars) < 60:\n        return {\"action\": \"HOLD\", \"confidence\": 0.0, \"reason\": \"insufficient bars for PDH/PDL/PMH/PML retest model\"}\n\n    closes = [_num(bar.get(\"close\")) for bar in bars]\n    highs = [_num(bar.get(\"high\")) for bar in bars]\n    lows = [_num(bar.get(\"low\")) for bar in bars]\n    closes = [value for value in closes if value is not None]\n    highs = [value for value in highs if value is not None]\n    lows = [value for value in lows if value is not None]\n    if len(closes) < 60 or not highs or not lows:\n        return {\"action\": \"HOLD\", \"confidence\": 0.0, \"reason\": \"missing OHLC fields for key level model\"}\n\n    close = _num(latest.get(\"close\"), closes[-1])\n    atr = _num(latest.get(\"atr\"), 0.0)\n    ema13 = _ema(closes[-60:], 13)\n    ema48 = _ema(closes[-120:] if len(closes) >= 120 else closes, 48)\n    ema200 = _ema(closes[-240:] if len(closes) >= 240 else closes, 200)\n    if close is None or ema13 is None or ema48 is None or ema200 is None:\n        return {\"action\": \"HOLD\", \"confidence\": 0.0, \"reason\": \"EMA trend state unavailable\"}\n\n    regular_window = min(195, len(highs) - 1)\n    premarket_window = min(165, max(len(highs) - regular_window - 1, 20))\n    previous_highs = highs[-regular_window - premarket_window:-premarket_window] if premarket_window else highs[:-1]\n    previous_lows = lows[-regular_window - premarket_window:-premarket_window] if premarket_window else lows[:-1]\n    premarket_highs = highs[-premarket_window - 1:-1]\n    premarket_lows = lows[-premarket_window - 1:-1]\n    levels = {\n        \"PDH\": max(previous_highs) if previous_highs else max(highs[:-1]),\n        \"PDL\": min(previous_lows) if previous_lows else min(lows[:-1]),\n        \"PMH\": max(premarket_highs) if premarket_highs else max(highs[:-1]),\n        \"PML\": min(premarket_lows) if premarket_lows else min(lows[:-1]),\n    }\n    zone = max(close * 0.0008, atr * 0.25 if atr else 0.0)\n    recent_high = max(highs[-4:])\n    recent_low = min(lows[-4:])\n    prior_high = max(highs[-12:-4]) if len(highs) >= 12 else max(highs[:-4])\n    prior_low = min(lows[-12:-4]) if len(lows) >= 12 else min(lows[:-4])\n    bullish_trend = close > ema13 and ema13 > ema48 and ema48 > ema200\n    bearish_trend = close < ema13 and ema13 < ema48 and ema48 < ema200\n\n    direction = None\n    trigger_level = None\n    structure = None\n    for name in (\"PMH\", \"PDH\"):\n        level = levels[name]\n        if bullish_trend and prior_high > level and recent_low <= level + zone and close > level and close > ema13:\n            direction = \"CALL\"\n            trigger_level = name\n            structure = \"bullish_break_retest\"\n            break\n        if bullish_trend and recent_low < level - zone and close > level and close > ema13:\n            direction = \"CALL\"\n            trigger_level = name\n            structure = \"bullish_rejection\"\n            break\n    if direction is None:\n        for name in (\"PML\", \"PDL\"):\n            level = levels[name]\n            if bearish_trend and prior_low < level and recent_high >= level - zone and close < level and close < ema13:\n                direction = \"PUT\"\n                trigger_level = name\n                structure = \"bearish_break_retest\"\n                break\n            if bearish_trend and recent_high > level + zone and close < level and close < ema13:\n                direction = \"PUT\"\n                trigger_level = name\n                structure = \"bearish_rejection\"\n                break\n    if direction is None:\n        return {\n            \"action\": \"HOLD\",\n            \"confidence\": 0.35,\n            \"symbol\": config.get(\"underlyingSymbol\") or config.get(\"symbol\") or \"SPY\",\n            \"reason\": \"waiting for key-level break/retest or rejection confirmation\",\n            \"levels\": levels,\n            \"ema\": {\"ema13\": ema13, \"ema48\": ema48, \"ema200\": ema200},\n        }\n\n    option_chain = inputs.get(\"option_chain\") or {}\n    option_data = option_chain.get(\"data\") if isinstance(option_chain, dict) else {}\n    contracts = option_data.get(\"contracts\") if isinstance(option_data, dict) else []\n    if not isinstance(contracts, list):\n        contracts = []\n    selected = _pick_contract(contracts, direction)\n    if selected is None:\n        return {\n            \"action\": \"HOLD\",\n            \"confidence\": 0.45,\n            \"symbol\": config.get(\"underlyingSymbol\") or config.get(\"symbol\") or \"SPY\",\n            \"reason\": \"no liquid option contract matched delta, volume, open-interest and spread filters\",\n            \"direction\": direction,\n            \"triggerLevel\": trigger_level,\n            \"structure\": structure,\n        }\n\n    option_symbol = selected.get(\"localSymbol\") or selected.get(\"symbol\") or selected.get(\"contractSymbol\")\n    confidence = 0.78 if structure and \"retest\" in structure else 0.72\n    return {\n        \"action\": \"BUY\",\n        \"confidence\": confidence,\n        \"symbol\": option_symbol,\n        \"underlyingSymbol\": config.get(\"underlyingSymbol\") or config.get(\"symbol\") or \"SPY\",\n        \"direction\": direction,\n        \"contract\": selected,\n        \"entryPrice\": _contract_mid(selected),\n        \"reason\": \"options_key_level_\" + str(structure) + \"_\" + str(trigger_level),\n        \"levels\": levels,\n        \"ema\": {\"ema13\": ema13, \"ema48\": ema48, \"ema200\": ema200},\n        \"risk\": {\n            \"premiumStopLossPct\": 35,\n            \"maxAccountRiskPct\": 1.0,\n            \"exitBeforeCloseMinutes\": 10,\n        },\n    }"
+              }
+            },
+            {
+              "nodeId": "signal-guardrails",
+              "type": "risk.signal_guardrails",
+              "title": "Risk Guardrails",
+              "enabled": true,
+              "inputKeys": [
+                "decision",
+                "market",
+                "account"
+              ],
+              "outputObjectType": "RiskScore",
+              "config": {
+                "maxPositions": 1,
+                "maxTradesPerDay": 3,
+                "maxAccountRiskPerTradePct": 1,
+                "maxPremiumRiskPerTradePct": 0.5,
+                "avoidFirstMinutesAfterOpen": 5,
+                "avoidNewTradeAfterTime": "15:30:00"
+              }
+            },
+            {
+              "nodeId": "trade-signal-batch",
+              "type": "execution.trade_signal_batch",
+              "title": "Trade Signal Batch",
+              "enabled": true,
+              "inputKeys": [
+                "decision"
+              ],
+              "outputObjectType": "OrderIntent",
+              "config": {
+                "defaultOrderType": "LIMIT",
+                "limitPriceMode": "mid_or_mark_plus_slippage",
+                "maxEntrySlippagePct": 3
+              }
+            }
+          ],
+          "edges": [
+            {
+              "fromNodeId": "underlying-bars",
+              "toNodeId": "ema-features",
+              "toInputKey": "bars",
+              "fromPath": "$.data.rows"
+            },
+            {
+              "fromNodeId": "ema-features",
+              "toNodeId": "key-level-options-signal",
+              "toInputKey": "features",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "option-chain",
+              "toNodeId": "key-level-options-signal",
+              "toInputKey": "option_chain",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "key-level-options-signal",
+              "toNodeId": "signal-guardrails",
+              "toInputKey": "decision",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "market-quote",
+              "toNodeId": "signal-guardrails",
+              "toInputKey": "market",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "account-positions",
+              "toNodeId": "signal-guardrails",
+              "toInputKey": "account",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "signal-guardrails",
+              "toNodeId": "trade-signal-batch",
+              "toInputKey": "decision",
+              "fromPath": "$"
+            }
+          ],
+          "outputNodeId": "trade-signal-batch"
+        },
+        "riskManagementSpec": {
+          "strategyRules": [
+            {
+              "ruleId": "strategy-1",
+              "scope": "strategy",
+              "symbol": null,
+              "config": {}
+            },
+            {
+              "ruleId": "strategy-2",
+              "scope": "strategy",
+              "symbol": null,
+              "config": {}
+            },
+            {
+              "ruleId": "strategy-3",
+              "scope": "strategy",
+              "symbol": null,
+              "config": {}
+            },
+            {
+              "ruleId": "strategy-4",
+              "scope": "strategy",
+              "symbol": null,
+              "config": {}
+            }
+          ],
+          "assetRules": [],
+          "globalRules": []
+        },
+        "executionWiringSpec": {
+          "specDeployTopic": "studio.spec.deploy",
+          "riskScoreTopic": "risk.score",
+          "exitSignalTopic": "risk.exit",
+          "orderIntentRoute": "/orders/intent",
+          "exitSignalRoute": "/orders/exit",
+          "marketDataTopicPrefix": "md",
+          "marketDataCacheKeyPrefix": "md",
+          "barsTopicTemplate": "md.bar.{symbol}.{timeframe}",
+          "tickerTopicTemplate": "md.ticker.{symbol}",
+          "domTopicTemplate": "md.dom.{symbol}",
+          "barsCacheKeyTemplate": "md:bars:{symbol}:{timeframe}",
+          "tickerCacheKeyTemplate": "md:ticker:{symbol}",
+          "domCacheKeyTemplate": "md:dom:{symbol}"
+        },
+        "specHash": "420baa410a3e4ba15c3bc76d599df5ec0e4ccff3b57fa59fa155b0b4287c995f"
+      },
+      "strategySpecHash": "420baa410a3e4ba15c3bc76d599df5ec0e4ccff3b57fa59fa155b0b4287c995f",
+      "strategySpecUpdatedAt": "2026-04-24T12:29:50.685776+00:00",
+      "specDeployments": []
     }
   ],
-  "updatedAt": "2026-04-24T09:40:20.410511+00:00"
+  "updatedAt": "2026-04-24T12:29:50.685788+00:00"
 }

@@ -647,12 +647,17 @@ class StrategyStudioWorkflowEngine:
         node_ctx: RuntimeNodeContext,
         inputs: dict[str, Any],
     ) -> dict[str, Any]:
-        workflow_ctx = WorkflowExecutionContext(
-            workflow=StrategyStudioWorkflowDefinition(
+        workflow_definition = node_ctx.variables.get("__workflow_definition__")
+        if isinstance(workflow_definition, StrategyStudioWorkflowDefinition):
+            workflow = workflow_definition
+        else:
+            workflow = StrategyStudioWorkflowDefinition(
                 workflowId=node_ctx.workflow_id,
                 name=node_ctx.workflow_id,
                 executionProfile={"mode": node_ctx.mode},
-            ),
+            )
+        workflow_ctx = WorkflowExecutionContext(
+            workflow=workflow,
             inputs=node_ctx.runtime_inputs,
             variables=node_ctx.variables,
             market_data_client=self._market_data_client,
@@ -678,6 +683,8 @@ class StrategyStudioWorkflowEngine:
         workflow_inputs: Mapping[str, Any],
         variables: Mapping[str, Any],
     ) -> RuntimeNodeContext:
+        runtime_variables = dict(variables)
+        runtime_variables["__workflow_definition__"] = workflow
         return RuntimeNodeContext(
             workflow_id=workflow.workflow_id,
             workflow_version="1",
@@ -687,7 +694,7 @@ class StrategyStudioWorkflowEngine:
             mode=workflow.execution_profile.mode,
             config=dict(node.config),
             runtime_inputs=dict(workflow_inputs),
-            variables=dict(variables),
+            variables=runtime_variables,
         )
 
     def validate(self, workflow: StrategyStudioWorkflowDefinition) -> list[StrategyStudioWorkflowValidationIssue]:
@@ -1618,6 +1625,7 @@ class StrategyStudioWorkflowEngine:
                 "list": list,
                 "set": set,
                 "tuple": tuple,
+                "isinstance": isinstance,
             }
         }
         local_scope: dict[str, Any] = {}
@@ -1625,6 +1633,7 @@ class StrategyStudioWorkflowEngine:
             exec(source_code, safe_globals, local_scope)
         except Exception as exc:
             raise RuntimeError(f"Coded Signal 代码执行失败: {exc}") from exc
+        safe_globals.update(local_scope)
         signal_fn = local_scope.get(entry_function) or safe_globals.get(entry_function)
         if not callable(signal_fn):
             raise RuntimeError(f"Coded Signal 未定义入口函数 `{entry_function}`。")
@@ -1883,6 +1892,24 @@ class StrategyStudioWorkflowEngine:
             target = nodes_by_id.get(target_id)
             if target is None:
                 continue
+            if target.type == "feature.indicator_pack":
+                config = dict(target.config)
+                hma_len = max(_coerce_int(config.get("hmaLen"), default=30), 1)
+                rsi_len = max(_coerce_int(config.get("rsiLen"), default=14), 1)
+                adx_len = max(_coerce_int(config.get("adxLen"), default=14), 1)
+                adx_smooth = max(_coerce_int(config.get("adxSmooth"), default=14), 1)
+                ema_periods = [
+                    _coerce_int(item, default=0)
+                    for item in config.get("emaPeriods", [])
+                    if item is not None
+                ]
+                required = max(
+                    required,
+                    hma_len * 3,
+                    rsi_len + 20,
+                    adx_len + adx_smooth + 20,
+                    max(ema_periods, default=0),
+                )
             if target.type == "strategy.trend_tracker":
                 config = dict(target.config)
                 auto_len = max(_coerce_int(config.get("autoLen"), default=600), 10)
