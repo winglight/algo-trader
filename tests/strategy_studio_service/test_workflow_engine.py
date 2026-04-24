@@ -303,6 +303,15 @@ async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -
     draft = service.build_strategy_draft()
 
     assert draft.strategy_payload["symbol"] == "MES"
+    assert draft.strategy_payload["templateId"] == "stage_graph_spec"
+    assert draft.strategy_payload["strategyType"] == "stage_graph_spec"
+    assert draft.strategy_payload["strategy_type"] == "stage_graph_spec"
+    params = {
+        item["name"]: item["value"]
+        for item in draft.strategy_payload["parameters"]
+    }
+    assert params["workflow_id"] == workflow.workflow_id
+    assert params["strategy_spec"]["stageGraphSpec"]["nodes"]
 
 
 @pytest.mark.asyncio
@@ -329,6 +338,45 @@ async def test_update_workflow_binding_requires_workflow_symbol(tmp_path) -> Non
             workflow.workflow_id,
             StrategyStudioBinding(strategyId="strategy-1", strategyName="Strategy 1", online=False),
         )
+
+
+@pytest.mark.asyncio
+async def test_update_workflow_binding_migrates_legacy_strategy_template(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    binding_store = StrategyStudioBindingStore(
+        tmp_path / "bindings.json",
+        workspace_store=store,
+    )
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=store,
+    )
+    await workflow_store.initialize()
+    await binding_store.initialize(workflow_store)
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=workflow_store,
+        binding_store=binding_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    workflow = store.get_workspace().workflow_definitions[0]
+
+    response = await service.update_workflow_binding(
+        workflow.workflow_id,
+        StrategyStudioBinding(
+            strategyId="strategy-1",
+            strategyName="Strategy 1",
+            templateId="strategy_studio_signal",
+            online=False,
+        ),
+    )
+
+    assert response.binding.template_id == "stage_graph_spec"
+    assert binding_store.get_binding(workflow.workflow_id).template_id == "stage_graph_spec"
 
 
 @pytest.mark.asyncio
