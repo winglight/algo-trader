@@ -154,9 +154,16 @@ CREATE TABLE IF NOT EXISTS orders (
     strategy_name VARCHAR(191) NULL,
     metrics_owner_id VARCHAR(191) NULL,
     rule_id VARCHAR(191) NULL,
+    display_source_label VARCHAR(255) NULL,
+    display_action_label VARCHAR(255) NULL,
     parent_order_id VARCHAR(191) NULL,
     exchange VARCHAR(64) NULL,
     sec_type VARCHAR(64) NULL,
+    position_side VARCHAR(16) NULL,
+    position_opened_at DATETIME NULL,
+    entry_order_links LONGTEXT NULL,
+    entry_strategy_ids LONGTEXT NULL,
+    entry_strategy_names LONGTEXT NULL,
     notes TEXT NULL,
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
@@ -177,54 +184,6 @@ CREATE TABLE IF NOT EXISTS orders (
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
-
-SET @col_exists = (
-    SELECT COUNT(*)
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'orders'
-      AND COLUMN_NAME = 'decision_trace_id'
-);
-SET @sql = IF(
-    @col_exists = 0,
-    'ALTER TABLE orders ADD COLUMN decision_trace_id VARCHAR(191) NULL AFTER raw_payload',
-    'DO 0'
-);
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
-
-SET @col_exists = (
-    SELECT COUNT(*)
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'orders'
-      AND COLUMN_NAME = 'sim_run_id'
-);
-SET @sql = IF(
-    @col_exists = 0,
-    'ALTER TABLE orders ADD COLUMN sim_run_id VARCHAR(191) NULL AFTER decision_trace_id',
-    'DO 0'
-);
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
-
-SET @col_exists = (
-    SELECT COUNT(*)
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'orders'
-      AND COLUMN_NAME = 'exec_plan_id'
-);
-SET @sql = IF(
-    @col_exists = 0,
-    'ALTER TABLE orders ADD COLUMN exec_plan_id VARCHAR(191) NULL AFTER sim_run_id',
-    'DO 0'
-);
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
 
 SET @idx_exists = (
     SELECT COUNT(*)
