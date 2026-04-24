@@ -43,6 +43,7 @@ from .repository import (
     StrategyStudioWorkspaceStore,
 )
 from .schemas import (
+    STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
     StrategyStudioArtifactChartResponse,
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactPreviewResponse,
@@ -96,6 +97,7 @@ from .schemas import (
     StrategyStudioWorkspace,
     StrategyStudioWorkspaceListResponse,
     StrategyStudioWorkspaceResponse,
+    normalize_strategy_studio_template_id,
 )
 from .workflow_engine import StrategyStudioWorkflowEngine
 
@@ -831,10 +833,20 @@ class StrategyStudioService:
         workspace = self._workspace_store.get_workspace(workspace_id)
         workflow = self._resolve_workflow_definition(workspace=workspace, workflow_id=None, inline_workflow=None)
         self._ensure_workflow_binding_symbol(workflow)
+        binding = binding.model_copy(
+            update={
+                "template_id": (
+                    normalize_strategy_studio_template_id(binding.template_id)
+                    or STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+                )
+            }
+        )
         if self._binding_store is not None:
             await self._binding_store.save_binding(workflow.workflow_id, binding)
         workspace.binding = binding
-        saved = await self._workspace_store.save_workspace(workspace)
+        saved = await self._workspace_store.save_workspace(
+            self._hydrate_workspace_strategy_spec(workspace)
+        )
         self._emit_audit_event(
             "strategy_studio.binding.updated",
             strategy_id=workspace.workspace_id,
@@ -853,11 +865,21 @@ class StrategyStudioService:
     ) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
         self._ensure_workflow_binding_symbol(workflow)
+        binding = binding.model_copy(
+            update={
+                "template_id": (
+                    normalize_strategy_studio_template_id(binding.template_id)
+                    or STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+                )
+            }
+        )
         if self._binding_store is not None:
             await self._binding_store.save_binding(workflow.workflow_id, binding)
         else:
             workspace.binding = binding
-            await self._workspace_store.save_workspace(workspace)
+            await self._workspace_store.save_workspace(
+                self._hydrate_workspace_strategy_spec(workspace)
+            )
         self._emit_audit_event(
             "strategy_studio.binding.updated",
             strategy_id=workflow.workflow_id,
@@ -940,10 +962,14 @@ class StrategyStudioService:
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkspace:
         migrated = workspace.model_copy(deep=True)
-        if migrated.signal.strategy_template == "strategy_studio_signal":
-            migrated.signal.strategy_template = "stage_graph_spec"
-        if migrated.binding.template_id == "strategy_studio_signal":
-            migrated.binding.template_id = "stage_graph_spec"
+        migrated.signal.strategy_template = (
+            normalize_strategy_studio_template_id(migrated.signal.strategy_template)
+            or STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+        )
+        migrated.binding.template_id = (
+            normalize_strategy_studio_template_id(migrated.binding.template_id)
+            or STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+        )
         return migrated
 
     def _strategy_spec_needs_refresh(
@@ -2067,7 +2093,9 @@ class StrategyStudioService:
             "name": workspace.strategy_name,
             "symbol": selected_symbol or "",
             "mode": workspace.signal.mode,
-            "templateId": "stage_graph_spec",
+            "templateId": STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
+            "strategyType": STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
+            "strategy_type": STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
             "description": "Strategy Studio StrategySpec runtime strategy.",
             "enabled": True,
             "active": False,

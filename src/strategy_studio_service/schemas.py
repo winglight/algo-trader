@@ -7,6 +7,20 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from src.common.schemas import StrategySpecDocument
 
+STRATEGY_STUDIO_SPEC_TEMPLATE_ID = "stage_graph_spec"
+_LEGACY_STRATEGY_STUDIO_TEMPLATE_IDS = {"strategy_studio_signal"}
+
+
+def normalize_strategy_studio_template_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return text
+    if text in _LEGACY_STRATEGY_STUDIO_TEMPLATE_IDS:
+        return STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+    return text
+
 
 class StrategyStudioSubscriptionTarget(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -347,9 +361,15 @@ class StrategyStudioSignalProfile(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     channel: str = "strategy_studio.trade_signals"
-    strategy_template: str = Field(default="stage_graph_spec", alias="strategyTemplate")
+    strategy_template: str = Field(default=STRATEGY_STUDIO_SPEC_TEMPLATE_ID, alias="strategyTemplate")
     default_quantity: int = Field(default=1, alias="defaultQuantity")
     mode: Literal["paper", "live"] = "paper"
+
+    @model_validator(mode="after")
+    def _normalize_template(self) -> "StrategyStudioSignalProfile":
+        normalized = normalize_strategy_studio_template_id(self.strategy_template)
+        self.strategy_template = normalized or STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+        return self
 
 
 class StrategyStudioBinding(BaseModel):
@@ -357,9 +377,17 @@ class StrategyStudioBinding(BaseModel):
 
     strategy_id: str | None = Field(default=None, alias="strategyId")
     strategy_name: str | None = Field(default=None, alias="strategyName")
-    template_id: str | None = Field(default="stage_graph_spec", alias="templateId")
+    template_id: str | None = Field(default=STRATEGY_STUDIO_SPEC_TEMPLATE_ID, alias="templateId")
     online: bool = False
     last_synced_at: str | None = Field(default=None, alias="lastSyncedAt")
+
+    @model_validator(mode="after")
+    def _normalize_template(self) -> "StrategyStudioBinding":
+        self.template_id = (
+            normalize_strategy_studio_template_id(self.template_id)
+            or STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+        )
+        return self
 
 
 class StrategyStudioNodeRunState(BaseModel):

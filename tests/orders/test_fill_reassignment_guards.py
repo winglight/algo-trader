@@ -666,6 +666,76 @@ async def test_apply_trade_update_does_not_estimate_metrics_without_ib_payload()
 
 
 @pytest.mark.asyncio
+async def test_apply_trade_update_accumulates_partial_commission_reports_by_exec_id() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=9011,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.FILLED,
+        quantity=4.0,
+        filled_quantity=4.0,
+        remaining_quantity=0.0,
+    )
+    first = TradeUpdate(
+        ib_order_id="9011",
+        status="Filled",
+        event_time=datetime.now(timezone.utc),
+        message={
+            "commissionReport": {
+                "execId": "exec-close-1",
+                "commission": 0.62,
+                "realizedPNL": 32.01,
+            }
+        },
+    )
+    second = TradeUpdate(
+        ib_order_id="9011",
+        status="Filled",
+        event_time=datetime.now(timezone.utc) + timedelta(seconds=1),
+        message={
+            "commissionReport": {
+                "execId": "exec-close-2",
+                "commission": 1.86,
+                "realizedPNL": 258.03,
+            }
+        },
+    )
+    duplicate_second = TradeUpdate(
+        ib_order_id="9011",
+        status="Filled",
+        event_time=datetime.now(timezone.utc) + timedelta(seconds=2),
+        message={
+            "commissionReport": {
+                "execId": "exec-close-2",
+                "commission": 1.86,
+                "realizedPNL": 258.03,
+            }
+        },
+    )
+
+    after_first = await service._apply_trade_update(order, first)
+    after_second = await service._apply_trade_update(after_first, second)
+    after_duplicate = await service._apply_trade_update(after_second, duplicate_second)
+
+    assert after_first.realized_pnl == pytest.approx(32.01)
+    assert after_first.commission == pytest.approx(0.62)
+    assert after_second.realized_pnl == pytest.approx(290.04)
+    assert after_second.commission == pytest.approx(2.48)
+    assert after_second.pnl == pytest.approx(290.04)
+    assert after_duplicate.realized_pnl == pytest.approx(290.04)
+    assert after_duplicate.commission == pytest.approx(2.48)
+    assert after_duplicate.pnl == pytest.approx(290.04)
+
+
+@pytest.mark.asyncio
 async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_present() -> None:
     service = OrderExecutionService(
         repository=_MinimalApplyRepository(),  # type: ignore[arg-type]

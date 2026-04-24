@@ -996,48 +996,58 @@ class OrderExecutionService:
         if not isinstance(message, Mapping):
             return None
 
-        fill_section = message.get("fill")
-        if not isinstance(fill_section, Mapping):
-            return None
-
         def _stringify(value: Any) -> str | None:
             if value in (None, ""):
                 return None
             text = str(value).strip()
             return text or None
 
-        commission_report = fill_section.get("commissionReport")
-        if isinstance(commission_report, Mapping):
-            exec_id = _stringify(commission_report.get("execId"))
-            if exec_id:
-                return f"commission:{exec_id}"
+        def _marker_from_payload(
+            execution: Mapping[str, Any] | None,
+            commission_report: Mapping[str, Any] | None,
+        ) -> str | None:
+            if isinstance(commission_report, Mapping):
+                exec_id = _stringify(commission_report.get("execId"))
+                if exec_id:
+                    return f"commission:{exec_id}"
 
-        execution = fill_section.get("execution")
-        if isinstance(execution, Mapping):
-            exec_id = _stringify(execution.get("execId"))
-            if exec_id:
-                return f"execution:{exec_id}"
+            if isinstance(execution, Mapping):
+                exec_id = _stringify(execution.get("execId"))
+                if exec_id:
+                    return f"execution:{exec_id}"
 
-            perm_id = _stringify(execution.get("permId"))
-            if perm_id:
-                return f"perm:{perm_id}"
+                perm_id = _stringify(execution.get("permId"))
+                if perm_id:
+                    return f"perm:{perm_id}"
 
-            order_id = _stringify(execution.get("orderId"))
-            cumulative = _stringify(execution.get("cumQty"))
-            if order_id and cumulative:
-                avg_price = _stringify(execution.get("avgPrice"))
-                marker = f"order:{order_id}|cum:{cumulative}"
-                if avg_price:
-                    marker += f"|avg:{avg_price}"
+                order_id = _stringify(execution.get("orderId"))
+                cumulative = _stringify(execution.get("cumQty"))
+                if order_id and cumulative:
+                    avg_price = _stringify(execution.get("avgPrice"))
+                    marker = f"order:{order_id}|cum:{cumulative}"
+                    if avg_price:
+                        marker += f"|avg:{avg_price}"
+                    return marker
+
+            if isinstance(commission_report, Mapping):
+                perm_id = _stringify(commission_report.get("permId"))
+                if perm_id:
+                    return f"commissionPerm:{perm_id}"
+            return None
+
+        fill_section = message.get("fill")
+        if isinstance(fill_section, Mapping):
+            marker = _marker_from_payload(
+                fill_section.get("execution") if isinstance(fill_section.get("execution"), Mapping) else None,
+                fill_section.get("commissionReport") if isinstance(fill_section.get("commissionReport"), Mapping) else None,
+            )
+            if marker:
                 return marker
 
-        commission_exec = None
-        if isinstance(commission_report, Mapping):
-            commission_exec = _stringify(commission_report.get("permId"))
-        if commission_exec:
-            return f"commissionPerm:{commission_exec}"
-
-        return None
+        return _marker_from_payload(
+            message.get("execution") if isinstance(message.get("execution"), Mapping) else None,
+            message.get("commissionReport") if isinstance(message.get("commissionReport"), Mapping) else None,
+        )
 
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
         if isinstance(side, OrderSide):
@@ -5909,8 +5919,9 @@ class OrderExecutionService:
 
             return None
 
+        metric_details_present = _has_commission_details(message_mapping) or _has_pnl_details(message_mapping)
         marker_registered = False
-        if fill_level_update and order_pk is not None:
+        if order_pk is not None and (fill_level_update or metric_details_present):
             marker = self._extract_fill_marker(message_mapping)
             if not marker:
                 marker = _derive_fallback_fill_marker()
@@ -5921,7 +5932,7 @@ class OrderExecutionService:
         elif fill_tracked:
             accumulate_metrics = fill_recorded
         else:
-            accumulate_metrics = marker_registered
+            accumulate_metrics = marker_registered and (fill_level_update or metric_details_present)
 
         # Backfill monetary metrics when aggregation did not provide them.
         pending_status_hint = self._infer_trade_metric_status(order, updates, aggregated_metrics, update)
@@ -5936,12 +5947,11 @@ class OrderExecutionService:
             if realized is None:
                 realized = _extract_pnl_value(update.message, "realized")
             existing_realized = _coerce_float(order.realized_pnl)
-            realized_missing = order.realized_pnl is None
             if (
                 realized is not None
                 and not out_of_order
                 and "realized_pnl" not in aggregated_metric_fields
-                and realized_missing
+                and (order.realized_pnl is None or accumulate_metrics)
             ):
                 realised_float = _coerce_float(realized)
                 if realised_float is not None:
@@ -5979,12 +5989,11 @@ class OrderExecutionService:
             if unrealized is None:
                 unrealized = _extract_pnl_value(update.message, "unrealized")
             existing_unrealized = _coerce_float(order.unrealized_pnl)
-            unrealized_missing = order.unrealized_pnl is None
             if (
                 unrealized is not None
                 and not out_of_order
                 and "unrealized_pnl" not in aggregated_metric_fields
-                and unrealized_missing
+                and (order.unrealized_pnl is None or accumulate_metrics)
             ):
                 unrealised_float = _coerce_float(unrealized)
                 if unrealised_float is not None:
@@ -6034,7 +6043,14 @@ class OrderExecutionService:
                 realised_float = _coerce_float(realised_component) or 0.0
                 unrealised_float = _coerce_float(unrealised_component) or 0.0
                 pnl_total = realised_float + unrealised_float
-                if order.pnl is None:
+                existing_pnl = _coerce_float(order.pnl)
+                if (
+                    order.pnl is None
+                    or (
+                        accumulate_metrics
+                        and (existing_pnl is None or abs(existing_pnl - pnl_total) > tolerance)
+                    )
+                ):
                     updates["pnl"] = pnl_total
                     trade_metrics_applied = True
 
@@ -6043,11 +6059,10 @@ class OrderExecutionService:
             if commission_value is None:
                 commission_value = _extract_commission_value(update.message)
             existing_commission = _coerce_float(order.commission)
-            commission_missing = order.commission is None
             if (
                 commission_value is not None
                 and "commission" not in aggregated_metric_fields
-                and commission_missing
+                and (order.commission is None or accumulate_metrics)
             ):
                 if not out_of_order:
                     commission_float = _coerce_float(commission_value)
