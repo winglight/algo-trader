@@ -492,7 +492,7 @@ def _resolve_trade_amount(record: OrderRecord) -> float | None:
     return amount if amount > 0 else None
 
 
-
+def _resolve_trade_side(record: OrderRecord) -> str:
     side_value = getattr(record.side, "value", record.side)
     return "Sell" if str(side_value or "").lower() == "sell" else "Buy"
 
