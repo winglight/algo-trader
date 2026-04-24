@@ -30,6 +30,10 @@ from src.common.orders import OrderSide
 from src.common.order_submission_validation import normalize_order_submission_payload
 from src.common.schemas import ExitSignal as RuntimeExitSignal
 from src.common.schemas import OrderIntent as RuntimeOrderIntent
+from src.common.trade_attribution import (
+    FilledOrderSnapshot,
+    build_close_order_attributions,
+)
 from .config import OrdersServiceSettings
 from .models import (
     OrderFillRecord,
@@ -1232,6 +1236,22 @@ class OrderExecutionService:
             self._startup_reconcile_task = asyncio.create_task(
                 self._reconcile_market_timeouts_on_startup(), name="orders_startup_reconcile"
             )
+
+    async def backfill_missing_trade_attributions(self, *, refresh_all: bool = False) -> int:
+        records = await self._repository.list_filled_orders_for_attribution(
+            only_missing=not refresh_all
+        )
+        attributions = build_close_order_attributions(
+            [self._to_filled_order_snapshot(record) for record in records]
+        )
+        updated = 0
+        for record in records:
+            if record.id is None:
+                continue
+            attribution = attributions.get(str(record.id))
+            if await self._persist_trade_attribution(record, attribution):
+                updated += 1
+        return updated
 
     async def shutdown(self) -> None:
         """Release resources held by the service."""
@@ -3827,9 +3847,13 @@ class OrderExecutionService:
                 updates["remaining_quantity"] = qty_value
 
         if not updates:
+            await self._refresh_trade_attribution_if_needed(order)
             return
 
         await self._persist_metric_snapshot(order_id, updates)
+        refreshed = await self._repository.get_by_id(order_id)
+        if refreshed is not None:
+            order = refreshed
 
         tolerance = 1e-9
         if filled_snapshot is None:
@@ -3844,7 +3868,95 @@ class OrderExecutionService:
             and (filled_snapshot is None or filled_snapshot <= tolerance)
         ):
             # Avoid downgrading a filled order to inactive during metric refresh.
+            await self._refresh_trade_attribution_if_needed(order)
             return
+        await self._refresh_trade_attribution_if_needed(order)
+
+    async def _refresh_trade_attribution_if_needed(self, order: OrderRecord) -> None:
+        if order.id is None or order.status is not OrderStatus.FILLED:
+            return
+        if order.realized_pnl is None:
+            return
+        await self._refresh_trade_attribution_for_order(order)
+
+    async def _refresh_trade_attribution_for_order(self, order: OrderRecord) -> None:
+        executed_to = self._ensure_aware_datetime(order.executed_at)
+        if executed_to is None:
+            executed_to = self._ensure_aware_datetime(order.updated_at)
+        if executed_to is None:
+            executed_to = self._ensure_aware_datetime(order.created_at)
+        if executed_to is None:
+            return
+        records = await self._repository.list_filled_orders_for_attribution(
+            symbol=order.symbol,
+            account=order.account,
+            executed_to=executed_to,
+            only_missing=False,
+        )
+        attributions = build_close_order_attributions(
+            [self._to_filled_order_snapshot(record) for record in records]
+        )
+        attribution = attributions.get(str(order.id))
+        await self._persist_trade_attribution(order, attribution)
+
+    def _to_filled_order_snapshot(self, record: OrderRecord) -> FilledOrderSnapshot:
+        executed_at = self._ensure_aware_datetime(record.executed_at)
+        if executed_at is None:
+            executed_at = self._ensure_aware_datetime(record.order_timestamp)
+        if executed_at is None:
+            executed_at = self._ensure_aware_datetime(record.created_at)
+        quantity = self._safe_float(record.filled_quantity)
+        if quantity is None:
+            quantity = self._safe_float(record.quantity)
+        side_value = getattr(record.side, "value", record.side) or record.action
+        return FilledOrderSnapshot(
+            order_id=record.id,
+            symbol=record.symbol,
+            account=record.account,
+            side=side_value,
+            quantity=quantity,
+            executed_at=executed_at,
+            realized_pnl=record.realized_pnl,
+            strategy_id=self._normalise_identifier(record.metrics_owner_id)
+            or self._normalise_identifier(record.strategy),
+            strategy_name=self._normalise_identifier(record.strategy_name),
+        )
+
+    async def _persist_trade_attribution(
+        self,
+        order: OrderRecord,
+        attribution,
+    ) -> bool:
+        if order.id is None:
+            return False
+        if attribution is None:
+            payload = {
+                "position_side": None,
+                "position_opened_at": None,
+                "entry_order_links": None,
+                "entry_strategy_ids": None,
+                "entry_strategy_names": None,
+            }
+        else:
+            payload = attribution.as_persistence_payload()
+        current_links = list(order.entry_order_links or [])
+        current_strategy_ids = list(order.entry_strategy_ids or [])
+        current_strategy_names = list(order.entry_strategy_names or [])
+        current_opened_at = self._ensure_aware_datetime(order.position_opened_at)
+        target_opened_at = self._ensure_aware_datetime(payload.get("position_opened_at"))
+        target_links = list(payload.get("entry_order_links") or [])
+        target_strategy_ids = list(payload.get("entry_strategy_ids") or [])
+        target_strategy_names = list(payload.get("entry_strategy_names") or [])
+        if (
+            order.position_side == payload.get("position_side")
+            and current_opened_at == target_opened_at
+            and current_links == target_links
+            and current_strategy_ids == target_strategy_ids
+            and current_strategy_names == target_strategy_names
+        ):
+            return False
+        await self._repository.update_fields(order.id, payload)
+        return True
 
     async def _persist_metric_snapshot(self, order_id: int, fields: Mapping[str, Any]) -> None:
         """Persist monetary, fill, and derived terminal status snapshots immediately."""

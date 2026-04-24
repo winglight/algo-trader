@@ -159,6 +159,11 @@ class OrderRecord(BaseModel):
     parent_order_id: str | None = None
     exchange: str | None = None
     sec_type: str | None = None
+    position_side: str | None = None
+    position_opened_at: datetime | None = None
+    entry_order_links: Sequence[Mapping[str, Any]] | None = None
+    entry_strategy_ids: Sequence[str] | None = None
+    entry_strategy_names: Sequence[str] | None = None
     notes: str | None = None
     commission: float | None = None
     pnl: float | None = None
@@ -205,6 +210,11 @@ class OrderRecord(BaseModel):
         "parent_order_id": "parent_order_id",
         "exchange": "exchange",
         "sec_type": "sec_type",
+        "position_side": "position_side",
+        "position_opened_at": "position_opened_at",
+        "entry_order_links": "entry_order_links",
+        "entry_strategy_ids": "entry_strategy_ids",
+        "entry_strategy_names": "entry_strategy_names",
         "notes": "notes",
         "commission": "commission",
         "pnl": "pnl",
@@ -231,7 +241,13 @@ class OrderRecord(BaseModel):
         data: MutableMapping[str, Any] = {}
         for field_name, column in cls._COLUMN_MAP.items():
             value = row_map.get(column)
-            if field_name in {"executed_at", "order_timestamp", "created_at", "updated_at"}:
+            if field_name in {
+                "executed_at",
+                "order_timestamp",
+                "created_at",
+                "updated_at",
+                "position_opened_at",
+            }:
                 data[field_name] = _parse_datetime(value)
             elif field_name == "side" and value is not None:
                 try:
@@ -253,7 +269,12 @@ class OrderRecord(BaseModel):
                     data[field_name] = OrderSource(value)
                 except ValueError:
                     data[field_name] = None
-            elif field_name == "raw_payload":
+            elif field_name in {
+                "raw_payload",
+                "entry_order_links",
+                "entry_strategy_ids",
+                "entry_strategy_names",
+            }:
                 data[field_name] = _load_json(value)
             elif field_name == "is_deleted":
                 data[field_name] = bool(value)
@@ -278,7 +299,12 @@ class OrderRecord(BaseModel):
                 payload[column] = value.value
             elif isinstance(value, datetime):
                 payload[column] = _format_datetime(value)
-            elif field_name == "raw_payload":
+            elif field_name in {
+                "raw_payload",
+                "entry_order_links",
+                "entry_strategy_ids",
+                "entry_strategy_names",
+            }:
                 if value is None:
                     payload[column] = None
                 else:
@@ -303,7 +329,12 @@ class OrderRecord(BaseModel):
                 value = value.value
             elif isinstance(value, datetime):
                 value = _format_datetime(value)
-            elif field_name == "raw_payload":
+            elif field_name in {
+                "raw_payload",
+                "entry_order_links",
+                "entry_strategy_ids",
+                "entry_strategy_names",
+            }:
                 value = _dump_json(value)
             elif field_name == "is_deleted":
                 value = int(bool(value))
@@ -408,6 +439,7 @@ class OrderQuery:
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
     metrics_owner_id: str | None = None
+    attributed_strategy_id: str | None = None
     order_source: OrderSource | None = None
     rule_id: str | None = None
     account: str | None = None

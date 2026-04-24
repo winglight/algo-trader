@@ -163,6 +163,8 @@ def _record_payload(record: OrderRecord) -> dict[str, Any]:
             exit_id = metadata.get("exit_id") or metadata.get("exitId")
         if exit_id is not None:
             payload["exit_id"] = str(exit_id)
+    if isinstance(record.position_opened_at, datetime):
+        payload["position_opened_at"] = _to_iso_string(record.position_opened_at)
     return payload
 
 
@@ -422,6 +424,23 @@ def _resolve_strategy_label(trade: Mapping[str, Any]) -> str:
     return ""
 
 
+def _resolve_trade_strategy_labels(trade: Mapping[str, Any]) -> list[str]:
+    labels: list[str] = []
+    seen: set[str] = set()
+    raw_names = trade.get("AttributedStrategyNames")
+    if isinstance(raw_names, list):
+        for item in raw_names:
+            text = str(item).strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            labels.append(text)
+    fallback = _resolve_strategy_label(trade)
+    if fallback and fallback not in seen:
+        labels.append(fallback)
+    return labels
+
+
 def _resolve_trade_side(record: OrderRecord) -> str:
     side_value = getattr(record.side, "value", record.side)
     return "Sell" if str(side_value or "").lower() == "sell" else "Buy"
@@ -438,10 +457,13 @@ def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
         "Quantity": record.filled_quantity if record.filled_quantity is not None else (record.quantity or 0),
         "FifoPnlRealized": float(record.realized_pnl if record.realized_pnl is not None else (record.pnl or 0)),
         "Buy/Sell": _resolve_trade_side(record),
-        "OpenDateTime": _to_iso_string(_resolve_open_datetime(record)),
+        "OpenDateTime": _to_iso_string(record.position_opened_at or _resolve_open_datetime(record)),
         "Instrument": _resolve_instrument(record),
         "Strategy": strategy,
         "StrategyName": strategy_name,
+        "PositionSide": record.position_side,
+        "AttributedStrategyIds": list(record.entry_strategy_ids or []),
+        "AttributedStrategyNames": list(record.entry_strategy_names or []),
     }
 
 
@@ -484,8 +506,14 @@ def _build_pnl_calendar_overview(
     month_anchor: date,
 ) -> dict[str, Any]:
     mapped_trades = [_build_pnl_calendar_trade(record) for record in records]
-    _infer_open_datetimes(mapped_trades)
-    strategy_options = sorted({label for label in (_resolve_strategy_label(trade) for trade in mapped_trades) if label})
+    strategy_options = sorted(
+        {
+            label
+            for trade in mapped_trades
+            for label in _resolve_trade_strategy_labels(trade)
+            if label
+        }
+    )
     base_symbol_options = sorted({_extract_base_symbol(str(trade.get("Symbol") or "")) for trade in mapped_trades if _extract_base_symbol(str(trade.get("Symbol") or ""))})
 
     filtered_trades: list[dict[str, Any]] = []
@@ -499,7 +527,7 @@ def _build_pnl_calendar_overview(
             continue
         if not _matches_symbol_filter(symbol_filter, str(trade.get("Symbol") or "")):
             continue
-        if strategy_filter and strategy_filter != "all" and _resolve_strategy_label(trade) != strategy_filter:
+        if strategy_filter and strategy_filter != "all" and strategy_filter not in _resolve_trade_strategy_labels(trade):
             continue
         filtered_trades.append(trade)
 
@@ -514,7 +542,7 @@ def _build_pnl_calendar_overview(
         instrument = trade.get("Instrument")
         key = f"{trade_date}__{symbol}"
         pnl = float(trade.get("FifoPnlRealized") or 0)
-        side = "Long" if trade.get("Buy/Sell") == "Buy" else "Short"
+        side = str(trade.get("PositionSide") or ("Long" if trade.get("Buy/Sell") == "Buy" else "Short"))
 
         group = group_map.get(key)
         if group is None:

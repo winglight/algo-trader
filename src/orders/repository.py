@@ -28,6 +28,12 @@ class OrderRepository(BaseRepository):
 
     _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
     _LOGGER = logging.getLogger(__name__)
+    _JSON_ORDER_COLUMNS = {
+        "raw_payload",
+        "entry_order_links",
+        "entry_strategy_ids",
+        "entry_strategy_names",
+    }
 
     def __init__(
         self,
@@ -122,7 +128,7 @@ class OrderRepository(BaseRepository):
                 value = value.value
             elif isinstance(value, datetime):
                 value = self._format_datetime(value)
-            elif field_name == "raw_payload" and isinstance(value, Mapping):
+            elif field_name in self._JSON_ORDER_COLUMNS and isinstance(value, (Mapping, list, tuple)):
                 value = json.dumps(value)
             elif field_name == "is_deleted":
                 value = int(bool(value))
@@ -275,7 +281,7 @@ class OrderRepository(BaseRepository):
                 value = value.value
             elif column == "order_source" and isinstance(value, OrderSource):
                 value = value.value
-            elif column == "raw_payload" and isinstance(value, Mapping):
+            elif column in self._JSON_ORDER_COLUMNS and isinstance(value, (Mapping, list, tuple)):
                 value = json.dumps(value)
             elif isinstance(value, datetime):
                 value = self._format_datetime(value)
@@ -633,6 +639,12 @@ class OrderRepository(BaseRepository):
         elif owner_value and "strategy" in available and not query.strategy:
             identifier_conditions.append("strategy = ?")
             identifier_params.append(owner_value)
+        attributed_strategy_value = self._normalise_identifier(
+            getattr(query, "attributed_strategy_id", None)
+        )
+        if attributed_strategy_value and "entry_strategy_ids" in available:
+            identifier_conditions.append("entry_strategy_ids LIKE ?")
+            identifier_params.append(f'%{json.dumps(attributed_strategy_value)}%')
         if identifier_conditions:
             condition_sql = " OR ".join(identifier_conditions)
             if len(identifier_conditions) > 1:
@@ -1017,6 +1029,82 @@ class OrderRepository(BaseRepository):
 
         self._orders_columns = None
         await self._get_available_columns()
+
+    async def ensure_trade_attribution_columns(self) -> None:
+        """Ensure explicit trade attribution columns exist for close-order persistence."""
+
+        available = await self._get_available_columns()
+        alter_sql: list[str] = []
+        if "position_side" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN position_side VARCHAR(16) NULL")
+        if "position_opened_at" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN position_opened_at DATETIME NULL")
+        if "entry_order_links" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN entry_order_links LONGTEXT NULL")
+        if "entry_strategy_ids" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_ids LONGTEXT NULL")
+        if "entry_strategy_names" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_names LONGTEXT NULL")
+        for sql in alter_sql:
+            try:
+                await self.execute(sql)
+            except Exception:
+                self._LOGGER.exception(
+                    "Failed to apply trade attribution schema migration sql=%s",
+                    sql,
+                )
+
+        self._orders_columns = None
+        await self._get_available_columns()
+
+    async def list_filled_orders_for_attribution(
+        self,
+        *,
+        symbol: str | None = None,
+        account: str | None = None,
+        executed_to: datetime | None = None,
+        only_missing: bool = False,
+    ) -> List[OrderRecord]:
+        available = await self._get_available_columns()
+        conditions: List[str] = ["status = ?"]
+        params: List[Any] = [OrderStatus.FILLED.value]
+
+        if "is_deleted" in available:
+            conditions.append("is_deleted = 0")
+        if "parent_order_id" in available:
+            conditions.append("(parent_order_id IS NULL OR parent_order_id = '')")
+        if symbol and "symbol" in available:
+            conditions.append("symbol = ?")
+            params.append(symbol)
+        if account and "account" in available:
+            conditions.append("account = ?")
+            params.append(account)
+        if executed_to is not None and "executed_at" in available:
+            conditions.append("executed_at <= ?")
+            params.append(self._format_datetime(executed_to))
+        if only_missing:
+            missing_conditions: List[str] = []
+            if "position_opened_at" in available:
+                missing_conditions.append("position_opened_at IS NULL")
+            if "position_side" in available:
+                missing_conditions.append("(position_side IS NULL OR position_side = '')")
+            if "entry_order_links" in available:
+                missing_conditions.append("(entry_order_links IS NULL OR entry_order_links = '')")
+            if missing_conditions:
+                conditions.append("(" + " OR ".join(missing_conditions) + ")")
+
+        sql = "SELECT * FROM orders"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        order_parts: List[str] = []
+        for column in ("executed_at", "created_at", "id"):
+            if column in available and column not in order_parts:
+                order_parts.append(f"{column} ASC")
+        if order_parts:
+            sql += " ORDER BY " + ", ".join(order_parts)
+
+        rows = await self.fetch_all(sql, params)
+        return [OrderRecord.from_row(row) for row in rows]
 
     async def _get_fill_table_columns(self) -> set[str]:
         columns: set[str] = set()

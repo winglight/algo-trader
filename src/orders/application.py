@@ -420,6 +420,10 @@ def create_app(
             await repository_obj.ensure_sim_persistence_columns()
         except Exception:
             LOGGER.exception("Failed to ensure simulation persistence columns on orders table")
+        try:
+            await repository_obj.ensure_trade_attribution_columns()
+        except Exception:
+            LOGGER.exception("Failed to ensure trade attribution columns on orders table")
 
         service = OrderExecutionService(
             repository_obj,

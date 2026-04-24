@@ -97,6 +97,24 @@ def _coerce_float(value: Any) -> float | None:
     return number if number == number else None
 
 
+def _normalise_string_list(value: Any) -> list[str]:
+    loaded = _load_json(value)
+    if not isinstance(loaded, list):
+        if isinstance(value, list):
+            loaded = value
+        else:
+            return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in loaded:
+        text = _normalise_identifier(item)
+        if text is None or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return result
+
+
 @dataclass(slots=True)
 class FillQueryResult:
     """Collection of fills retrieved for a strategy/period combination."""
@@ -144,7 +162,6 @@ class StrategyPerformanceRepository:
         target_owner = _normalise_strategy(strategy_id)
         fills: list[FillEvent] = []
         last_fill: datetime | None = None
-        open_lots: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for row in rows:
             record = OrderRecord.from_row(row)
             timestamp = (
@@ -161,38 +178,10 @@ class StrategyPerformanceRepository:
                 continue
             side = record.side.value if record.side is not None else (record.action or "")
             side_value = str(side or "").upper() or "BUY"
-            signed_quantity = abs(float(quantity)) if side_value == "BUY" else -abs(float(quantity))
-            symbol_key = str(record.symbol or "").strip().upper()
-            account_key = _normalise_identifier(record.account) or ""
-            lot_key = (symbol_key, account_key)
-            lots = open_lots.setdefault(lot_key, [])
             owner_identifier = (
                 _normalise_identifier(record.metrics_owner_id)
                 or _normalise_identifier(record.strategy)
             )
-            closing_owners: set[str] = set()
-            remaining = signed_quantity
-            while lots and abs(remaining) > 1e-9:
-                lot = lots[0]
-                lot_remaining = _coerce_float(lot.get("remaining")) or 0.0
-                if abs(lot_remaining) <= 1e-9:
-                    lots.pop(0)
-                    continue
-                if lot_remaining * remaining >= 0:
-                    break
-                matched = min(abs(remaining), abs(lot_remaining))
-                lot_owner = _normalise_identifier(lot.get("owner_id"))
-                if lot_owner is not None:
-                    closing_owners.add(lot_owner)
-                if lot_remaining > 0:
-                    lot_remaining -= matched
-                    remaining += matched
-                else:
-                    lot_remaining += matched
-                    remaining -= matched
-                lot["remaining"] = lot_remaining
-                if abs(lot_remaining) <= 1e-9:
-                    lots.pop(0)
             price = (
                 record.fill_price
                 or record.avg_fill_price
@@ -217,6 +206,16 @@ class StrategyPerformanceRepository:
             }
             if record.metrics_owner_id is not None:
                 metadata["metrics_owner_id"] = record.metrics_owner_id
+            entry_strategy_ids = list(record.entry_strategy_ids or [])
+            if not entry_strategy_ids:
+                entry_strategy_ids = _normalise_string_list(row.get("entry_strategy_ids"))
+            if entry_strategy_ids:
+                metadata["attributed_owners"] = list(entry_strategy_ids)
+            entry_strategy_names = list(record.entry_strategy_names or [])
+            if not entry_strategy_names:
+                entry_strategy_names = _normalise_string_list(row.get("entry_strategy_names"))
+            if entry_strategy_names:
+                metadata["attributed_strategy_names"] = list(entry_strategy_names)
             raw_payload = row.get("raw_payload")
             payload = _load_json(raw_payload)
             if payload:
@@ -236,11 +235,16 @@ class StrategyPerformanceRepository:
                         strategy_name=record.strategy_name,
                     )
                 )
-            elif owner_identifier is None and closing_owners and target_owner in closing_owners:
-                owner_count = max(1, len(closing_owners))
+            elif record.realized_pnl is not None and target_owner in entry_strategy_ids:
+                owner_count = max(1, len(entry_strategy_ids))
                 synthetic_metadata = dict(clean_metadata)
-                synthetic_metadata["attribution_mode"] = "entry_owner_fallback"
-                synthetic_metadata["attributed_owners"] = sorted(closing_owners)
+                synthetic_metadata["attribution_mode"] = "persisted_entry_allocation"
+                strategy_name = None
+                if entry_strategy_names and len(entry_strategy_names) == len(entry_strategy_ids):
+                    try:
+                        strategy_name = entry_strategy_names[entry_strategy_ids.index(target_owner)]
+                    except ValueError:
+                        strategy_name = None
                 fills.append(
                     FillEvent(
                         strategy_id=strategy_id,
@@ -251,15 +255,8 @@ class StrategyPerformanceRepository:
                         pnl=float(pnl or 0.0) / owner_count,
                         order_id=str(record.id) if record.id is not None else None,
                         metadata=synthetic_metadata,
-                        strategy_name=None,
+                        strategy_name=strategy_name,
                     )
-                )
-            if abs(remaining) > 1e-9:
-                lots.append(
-                    {
-                        "remaining": remaining,
-                        "owner_id": owner_identifier,
-                    }
                 )
             last_fill = _ensure_timezone(last_fill)
             if last_fill is None or timestamp > last_fill:
@@ -459,6 +456,7 @@ class StrategyPerformanceRepository:
         query = OrderQuery(
             strategy=strategy_value,
             metrics_owner_id=strategy_value,
+            attributed_strategy_id=strategy_value,
             statuses=statuses,
             include_deleted=False,
         )
