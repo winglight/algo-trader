@@ -107,12 +107,12 @@
 
 ## 市场数据与Candle约定
 
-- 市场数据服务只订阅并持久化以下K线周期：`1m`、`1h`、`1d`、`1w`、`1M`、`1y`。
+- 市场数据服务按客户端请求的实际 `timeframe` 订阅、缓存、持久化并推送 K 线；策略端不得再假设只有基础周期可用。
 - K线 pub/sub 主题格式：`market.bar-<SYMBOL>-<INTERVAL>`（例如 `market.bar-MNQ-1m`、`market.bar-MNQ-1h`、`market.bar-MNQ-1d`）。
 - K线 payload 必须包含 `timeframe`/`interval` 字段；`bar` 或 `bars[]` 条目内也需要携带 `timeframe`/`interval`，确保策略端无需兜底即可判定周期。
-- Candle 策略只订阅上述基础周期；当策略需要 `5m` 等非基础周期时，Candle 基类用 `1m` 数据聚合生成目标周期并分发给策略。
-- Candle 策略允许订阅多个目标周期（不超过 10 个），通过 `intervals` 参数声明；基类负责计算源周期订阅并按周期聚合推送。
-- 历史查询与回放/backfill 统一使用基础周期；若请求为 `5m` 等非基础周期，自动映射到 `1m` 源数据后再聚合。
+- Candle 策略按自身真实需要直接声明并订阅 `interval` / `intervals`；例如需要 `5m`、`15m`、`1h` 时，必须直接向市场数据服务请求这些周期，而不是在策略内用 `1m` 再聚合。
+- Candle 策略允许订阅多个目标周期（不超过 10 个），通过 `intervals` 参数声明；运行时展示的 `interval` / `intervals` 必须与真实订阅一致，不允许再出现“主周期是 5m，但订阅还是 1m”的漂移状态。
+- 历史查询与回放/backfill 必须使用策略实际请求的 `timeframe`，不得自动映射到更小周期后再由策略侧聚合。
 
 ## 容器化运行
 

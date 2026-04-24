@@ -347,7 +347,7 @@ class StrategyStudioSignalProfile(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     channel: str = "strategy_studio.trade_signals"
-    strategy_template: str = Field(default="strategy_studio_signal", alias="strategyTemplate")
+    strategy_template: str = Field(default="stage_graph_spec", alias="strategyTemplate")
     default_quantity: int = Field(default=1, alias="defaultQuantity")
     mode: Literal["paper", "live"] = "paper"
 
@@ -357,7 +357,7 @@ class StrategyStudioBinding(BaseModel):
 
     strategy_id: str | None = Field(default=None, alias="strategyId")
     strategy_name: str | None = Field(default=None, alias="strategyName")
-    template_id: str | None = Field(default="strategy_studio_signal", alias="templateId")
+    template_id: str | None = Field(default="stage_graph_spec", alias="templateId")
     online: bool = False
     last_synced_at: str | None = Field(default=None, alias="lastSyncedAt")
 

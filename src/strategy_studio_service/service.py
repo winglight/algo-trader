@@ -935,6 +935,57 @@ class StrategyStudioService:
             name=workspace.strategy_name or workspace.name or workspace.workspace_id,
         )
 
+    @staticmethod
+    def _migrate_workspace_runtime_binding(
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategyStudioWorkspace:
+        migrated = workspace.model_copy(deep=True)
+        if migrated.signal.strategy_template == "strategy_studio_signal":
+            migrated.signal.strategy_template = "stage_graph_spec"
+        if migrated.binding.template_id == "strategy_studio_signal":
+            migrated.binding.template_id = "stage_graph_spec"
+        return migrated
+
+    def _strategy_spec_needs_refresh(
+        self,
+        workspace: StrategyStudioWorkspace,
+        spec: StrategySpecDocument | None,
+    ) -> bool:
+        if spec is None:
+            return True
+        workflow = self._resolve_selected_workflow(workspace)
+        if spec.metadata.workflow_id != workflow.workflow_id:
+            return True
+        expected_node_ids = {
+            node.node_id
+            for node in workflow.nodes
+            if node.enabled
+        }
+        spec_node_ids = {
+            node.node_id
+            for node in spec.stage_graph_spec.nodes
+            if node.enabled
+        }
+        if expected_node_ids != spec_node_ids:
+            return True
+        expected_edges = {
+            (edge.from_node_id, edge.to_node_id, edge.to_input_key, edge.from_path)
+            for edge in workflow.edges
+        }
+        spec_edges = {
+            (edge.from_node_id, edge.to_node_id, edge.to_input_key, edge.from_path)
+            for edge in spec.stage_graph_spec.edges
+        }
+        if expected_edges != spec_edges:
+            return True
+        expected_output_node = _coerce_non_empty_str(workflow.output_node_id)
+        spec_output_node = _coerce_non_empty_str(spec.stage_graph_spec.output_node_id)
+        if expected_output_node != spec_output_node:
+            return True
+        if not spec.data_subscription_spec.subscriptions:
+            return True
+        return False
+
     def _build_strategy_spec(
         self,
         workspace: StrategyStudioWorkspace,
@@ -1137,10 +1188,10 @@ class StrategyStudioService:
         self,
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkspace:
-        hydrated = workspace.model_copy(deep=True)
+        hydrated = self._migrate_workspace_runtime_binding(workspace)
         selected_workflow = self._resolve_selected_workflow(hydrated)
         strategy_spec = hydrated.strategy_spec
-        if strategy_spec is None or strategy_spec.metadata.workflow_id != selected_workflow.workflow_id:
+        if self._strategy_spec_needs_refresh(hydrated, strategy_spec):
             strategy_spec = self._build_strategy_spec(hydrated)
         strategy_spec.spec_hash = compute_strategy_spec_hash(strategy_spec)
         hydrated.strategy_spec = strategy_spec
@@ -1997,32 +2048,27 @@ class StrategyStudioService:
         *,
         workspace_id: str | None = None,
     ) -> StrategyStudioStrategyDraftResponse:
-        workspace = self._workspace_store.get_workspace(workspace_id)
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=self._workspace_store.get_workspace(workspace_id)
+        )
         workflow = self._resolve_selected_workflow(workspace)
+        spec = workspace.strategy_spec
         selected_symbol = self._resolve_primary_symbol(workspace, symbol, workflow=workflow)
         parameters = [
             {
                 "name": "workflow_id",
                 "type": "str",
-                "value": workspace.selected_workflow_id or workspace.workspace_id,
+                "value": workflow.workflow_id,
             },
-            {"name": "signal_source", "type": "str", "value": "strategy_studio"},
             {"name": "default_quantity", "type": "int", "value": workspace.signal.default_quantity},
-            {"name": "holding_period_days", "type": "int", "value": workspace.technical.holding_period_days},
-            {"name": "execution_interval", "type": "str", "value": workspace.technical.execution_interval},
-            {"name": "analysis_interval", "type": "str", "value": workspace.technical.primary_interval},
-            {
-                "name": "symbol_whitelist",
-                "type": "list",
-                "value": list(dict.fromkeys(workspace.watchlist_symbols)),
-            },
+            {"name": "strategy_spec", "type": "dict", "value": spec.model_dump(by_alias=True, mode="json") if spec is not None else None},
         ]
         payload = {
             "name": workspace.strategy_name,
             "symbol": selected_symbol or "",
             "mode": workspace.signal.mode,
-            "templateId": workspace.signal.strategy_template,
-            "description": "Strategy Studio workflow execution strategy.",
+            "templateId": "stage_graph_spec",
+            "description": "Strategy Studio StrategySpec runtime strategy.",
             "enabled": True,
             "active": False,
             "tags": ["strategy-studio", "ai", "workflow"],
@@ -2035,7 +2081,7 @@ class StrategyStudioService:
             notes.append(f"当前工作台已绑定策略 {workspace.binding.strategy_id}。")
         if workspace.selected_workflow_id:
             notes.append(f"当前工作台默认工作流为 {workspace.selected_workflow_id}。")
-        notes.append("该策略实例只消费 Strategy Studio 信号，不会绕过 strategy_service 直接访问 orders。")
+        notes.append("该策略草稿将把 StrategySpec 交给 strategy_service 运行，而不是依赖工作台直接持续产出 trade signals。")
         return StrategyStudioStrategyDraftResponse(strategyPayload=payload, notes=notes)
 
     async def publish_signal(

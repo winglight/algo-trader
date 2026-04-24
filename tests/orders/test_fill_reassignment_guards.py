@@ -145,6 +145,17 @@ class _FlushRepository:
         return None
 
 
+class _RefreshMetricsRepository(_FlushRepository):
+    def __init__(self, record: OrderRecord, aggregated: dict[str, object] | None) -> None:
+        super().__init__(record)
+        self._aggregated = aggregated
+
+    async def aggregate_fill_metrics(self, order_id: int):
+        if self.record.id != order_id:
+            return None
+        return self._aggregated
+
+
 class _Publisher:
     def __init__(self) -> None:
         self.messages: list[tuple[str, dict[str, object]]] = []
@@ -924,6 +935,44 @@ async def test_flush_keeps_market_inactive_deferred_long_enough_for_fill_recover
     status_events = [message for channel, message in publisher.messages if channel == "orders.status"]
     assert len(status_events) == 1
     assert status_events[0]["status"] == OrderStatus.FILLED.value
+
+
+@pytest.mark.asyncio
+async def test_refresh_order_metrics_promotes_inactive_filled_order_to_filled() -> None:
+    fill_time = datetime.now(timezone.utc)
+    record = OrderRecord(
+        id=5358,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.INACTIVE,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+    )
+    repository = _RefreshMetricsRepository(
+        record,
+        {
+            "filled_quantity": 1.0,
+            "avg_price": 27110.75,
+            "costs_total": None,
+            "realized_pnl": None,
+            "last_fill_time": fill_time,
+        },
+    )
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    await service._refresh_order_metrics(record.id)  # noqa: SLF001
+
+    assert repository.record.status == OrderStatus.FILLED
+    assert repository.record.filled_quantity == 1.0
+    assert repository.record.remaining_quantity == 0.0
+    assert repository.updated_payloads
+    assert repository.updated_payloads[-1]["status"] == OrderStatus.FILLED
 
 
 @pytest.mark.asyncio

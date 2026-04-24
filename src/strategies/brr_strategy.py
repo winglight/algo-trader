@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Mapping, Optional
 
-from src.common.market_data import MinuteBarAggregator, normalize_interval_token
+from src.common.market_data import normalize_interval_token
 from src.strategy.base import StrategyError
 from src.data_layer import DataSubscriptionRequest
 from src.common.market_data.aggregation import floor_timestamp as _floor_timestamp
@@ -78,7 +78,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     debug: bool = True
     signal_frequency_seconds: float = 0.0  # Disable frequency check for scalping
 
-    _aggregators: Dict[str, MinuteBarAggregator] = field(default_factory=dict, init=False, repr=False)
     _history: Dict[str, Deque[Dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
     _trend_trackers: Dict[str, Dict[int, EmaTracker]] = field(default_factory=dict, init=False, repr=False)
     _trend_bias: Dict[str, Optional[str]] = field(default_factory=dict, init=False, repr=False)
@@ -117,7 +116,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
         super().__post_init__()
         self._force_runtime_intervals(
-            interval="1m",
+            interval=self._entry_interval,
             intervals=[self._entry_interval, self._trend_interval],
         )
 
@@ -141,7 +140,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.stop_buffer_pct = max(0.0, float(self.stop_buffer_pct))
         self.risk_reward_ratio = max(0.0, float(self.risk_reward_ratio))
         self.summary_points = [
-            "1分钟原始数据本地聚合出5/15/30分钟级别并实时跟踪趋势偏向",
+            "直接订阅入场周期与趋势周期K线，并按真实周期跟踪趋势偏向",
             "突破K线需具备强实体与有效突破缓冲，随后等待弱势回测与拒绝信号",
             "结合斐波那契50%/61.8%汇合与1:2风险回报控制入场，并对多空各自维护状态机",
         ]
@@ -164,7 +163,7 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
             try:
                 self._force_runtime_intervals(
-                    interval="1m",
+                    interval=self._entry_interval,
                     intervals=[self._entry_interval, self._trend_interval],
                 )
                 self._setup_state()
@@ -228,8 +227,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 },
             )
             
-            # Calculate time range
-            delta = timedelta(minutes=1)
+            # Calculate time range using the actual entry interval.
+            delta = _interval_to_delta(entry_interval)
             now = datetime.now(timezone.utc)
             missing = required_history - current_count
             start_time = _floor_timestamp(now - (delta * missing), delta)
@@ -237,9 +236,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             request = DataSubscriptionRequest(
                 channel=self._resolve_bar_channel(),
                 symbol=self.symbol,
-                interval="1m",
+                interval=entry_interval,
                 options={
-                    "interval": "1m",
+                    "interval": entry_interval,
                     "start": start_time,
                     "end": now,
                 },
@@ -265,27 +264,12 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         
                         # Normalize and ingest
                         # BRR uses _coerce_source_candle and _update_aggregations
-                        normalized = self._coerce_source_candle(item)
+                        normalized = self._coerce_source_candle(
+                            {**item, "interval": entry_interval}
+                        )
                         if normalized is None:
                             continue
-                            
-                        if entry_interval == "1m":
-                            self._history[entry_interval].append(normalized)
-
-                        closed = self._update_aggregations(normalized)
-                        for token, buckets in closed.items():
-                            if token not in self._history:
-                                continue
-                            for bucket in buckets:
-                                self._history[token].append(bucket)
-                            if token == trend_interval:
-                                for bucket in buckets:
-                                    self._update_trend(trend_interval, bucket)
-                            
-                        # We do NOT trigger entry logic during backfill usually
-                        # unless we want to simulate signals. 
-                        # For initialization, we just want to fill state.
-                        
+                        self._history[entry_interval].append(normalized)
                         ingested_count += 1
                 
                 self.logger.info(
@@ -340,17 +324,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return f"{_fmt(current)} {op} {_fmt(threshold)} -> {'PASS' if passed else 'FAIL'}"
 
     def _setup_state(self) -> None:
-        symbol = (self.symbol or "").upper()
         self._entry_interval, self._trend_interval = self._resolve_mode_intervals()
         entry_interval, trend_interval = self._entry_interval, self._trend_interval
-        self._aggregators = {}
-        if entry_interval != "1m":
-            self._aggregators[entry_interval] = MinuteBarAggregator(
-                entry_interval, symbol=symbol, interval_label=entry_interval
-            )
-        self._aggregators[trend_interval] = MinuteBarAggregator(
-            trend_interval, symbol=symbol, interval_label=trend_interval
-        )
         self._history = {
             entry_interval: deque(maxlen=1200),
             trend_interval: deque(maxlen=400),
@@ -387,9 +362,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             },
             "interval": {
                 "type": "str",
-                "default": "1m",
+                "default": self._entry_interval,
                 "readonly": True,
-                "label": "Source Interval",
+                "label": "Primary Interval",
             },
             "intervals": {
                 "type": "list",
@@ -554,23 +529,9 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         if interval == entry_interval:
             self._history[entry_interval].append(normalized)
             await self._handle_entry_candle(entry_interval, normalized)
-            # Continue to aggregation
         elif interval == trend_interval:
             self._history[trend_interval].append(normalized)
             self._update_trend(trend_interval, normalized)
-            # Continue to aggregation (though usually not needed for trend interval)
-
-        # Handle aggregation for 1m source data
-        closed = self._update_aggregations(normalized)
-        for token, buckets in closed.items():
-            if token not in self._history:
-                continue
-            for bucket in buckets:
-                self._history[token].append(bucket)
-                if token == entry_interval:
-                    await self._handle_entry_candle(entry_interval, bucket)
-                elif token == trend_interval:
-                    self._update_trend(trend_interval, bucket)
 
     def _coerce_source_candle(self, candle: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         try:
@@ -594,50 +555,6 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "low": low_price,
             "close": close_price,
             "volume": volume,
-            "interval": interval,
-        }
-
-    def _update_aggregations(self, candle: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
-        timestamp = candle.get("start")
-        if not isinstance(timestamp, datetime):
-            timestamp = candle.get("end")
-        record = {
-            "timestamp": timestamp,
-            "open": candle["open"],
-            "high": candle["high"],
-            "low": candle["low"],
-            "close": candle["close"],
-            "volume": candle["volume"],
-        }
-        closed: Dict[str, List[Dict[str, Any]]] = {}
-        # self.logger.info(f"DEBUG: Aggregators keys: {list(self._aggregators.keys())}")
-        for token, aggregator in self._aggregators.items():
-            buckets = aggregator.push(record, close_hint=True)
-            if not buckets:
-                continue
-            formatted: List[Dict[str, Any]] = []
-            for bucket in buckets:
-                formatted.append(self._format_bucket(bucket, token))
-            closed[token] = formatted
-            if token == "15m":
-                 self.logger.debug(f"Closed candle for {token}: {formatted[-1]['start']} - {formatted[-1]['end']}")
-        return closed
-
-    def _format_bucket(self, bucket: Mapping[str, Any], interval: str) -> Dict[str, Any]:
-        start = bucket.get("start")
-        if not isinstance(start, datetime):
-            start = parse_timestamp(start)
-        end = bucket.get("end")
-        if not isinstance(end, datetime):
-            end = parse_timestamp(end)
-        return {
-            "start": start,
-            "end": end,
-            "open": coerce_float(bucket.get("open")),
-            "high": coerce_float(bucket.get("high")),
-            "low": coerce_float(bucket.get("low")),
-            "close": coerce_float(bucket.get("close")),
-            "volume": coerce_float(bucket.get("volume")),
             "interval": interval,
         }
 

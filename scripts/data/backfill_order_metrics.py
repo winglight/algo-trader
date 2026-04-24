@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from src.database import DatabaseSettings, create_async_engine
+from src.orders.models import OrderStatus
 from src.orders.repository import OrderRepository
 
 
@@ -71,6 +72,10 @@ async def main() -> None:
             commission = aggregated.get("costs_total")
             realized = aggregated.get("realized_pnl")
             last_fill = _ensure_aware(aggregated.get("last_fill_time"))
+            filled_total = _float_or_none(aggregated.get("filled_quantity"))
+            avg_price = _float_or_none(aggregated.get("avg_price"))
+            quantity_total = _float_or_none(order.quantity)
+            tolerance = 1e-6
 
             if "commission" in available and commission is not None:
                 existing = _float_or_none(order.commission)
@@ -94,6 +99,41 @@ async def main() -> None:
                 executed_at = _ensure_aware(order.executed_at)
                 if executed_at is None or executed_at < last_fill:
                     updates["executed_at"] = last_fill
+
+            if "filled_quantity" in available and filled_total is not None:
+                existing = _float_or_none(order.filled_quantity)
+                if existing is None or abs(filled_total - existing) > tolerance:
+                    updates["filled_quantity"] = filled_total
+
+            if (
+                "remaining_quantity" in available
+                and quantity_total is not None
+                and filled_total is not None
+            ):
+                remaining = max(quantity_total - filled_total, 0.0)
+                existing = _float_or_none(order.remaining_quantity)
+                if existing is None or abs(remaining - existing) > tolerance:
+                    updates["remaining_quantity"] = remaining
+
+            if "avg_fill_price" in available and avg_price is not None:
+                existing = _float_or_none(order.avg_fill_price)
+                if existing is None or abs(avg_price - existing) > tolerance:
+                    updates["avg_fill_price"] = avg_price
+
+            if "fill_price" in available and avg_price is not None:
+                existing = _float_or_none(order.fill_price)
+                if existing is None or abs(avg_price - existing) > tolerance:
+                    updates["fill_price"] = avg_price
+
+            if (
+                "status" in available
+                and filled_total is not None
+                and filled_total > tolerance
+                and quantity_total is not None
+                and filled_total >= max(quantity_total - tolerance, 0.0)
+                and order.status != OrderStatus.FILLED
+            ):
+                updates["status"] = OrderStatus.FILLED
 
             if updates:
                 await repo.update_fields(int(order_id), updates)

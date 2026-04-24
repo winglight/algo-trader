@@ -7,30 +7,30 @@ from src.strategies.brr_strategy import BRRStrategy
 from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.strategies.five_minute_momentum import FiveMinuteMomentumStrategy
 from src.strategies.orb_fvg import OpeningRangeBreakoutStrategy
+from src.strategies.stage_graph_spec_strategy import StageGraphSpecStrategy
 
 
-def test_five_minute_momentum_uses_single_1m_source_interval() -> None:
+def test_five_minute_momentum_subscribes_direct_execution_intervals() -> None:
     strategy = FiveMinuteMomentumStrategy.__new__(FiveMinuteMomentumStrategy)
-    strategy.interval = "1m"
-    strategy.intervals = ["1m", "5m", "1h"]
+    strategy.interval = "5m"
+    strategy.intervals = ["5m", "1h"]
 
-    assert strategy._resolve_bar_source_interval("1m") == "1m"
-    assert strategy._resolve_bar_source_interval("5m") == "1m"
-    assert strategy._resolve_bar_source_interval("1h") == "1m"
-    assert strategy._resolve_subscription_intervals() == ["1m"]
+    assert strategy._resolve_bar_source_interval("5m") == "5m"
+    assert strategy._resolve_bar_source_interval("1h") == "1h"
+    assert strategy._resolve_subscription_intervals() == ["5m", "1h"]
 
 
-def test_generic_candle_strategy_maps_non_base_intervals_to_supported_source_intervals() -> None:
+def test_generic_candle_strategy_subscribes_requested_intervals_directly() -> None:
     strategy = BuyTheDipStrategy.__new__(BuyTheDipStrategy)
     strategy.interval = "5m"
     strategy.intervals = ["5m", "30m", "4h", "1d", "1M"]
 
-    assert strategy._resolve_bar_source_interval("5m") == "1m"
-    assert strategy._resolve_bar_source_interval("30m") == "1m"
-    assert strategy._resolve_bar_source_interval("4h") == "1h"
+    assert strategy._resolve_bar_source_interval("5m") == "5m"
+    assert strategy._resolve_bar_source_interval("30m") == "30m"
+    assert strategy._resolve_bar_source_interval("4h") == "4h"
     assert strategy._resolve_bar_source_interval("1d") == "1d"
     assert strategy._resolve_bar_source_interval("1M") == "1mo"
-    assert strategy._resolve_subscription_intervals() == ["1m", "1h", "1d", "1mo"]
+    assert strategy._resolve_subscription_intervals() == ["5m", "30m", "4h", "1d", "1mo"]
 
 
 def test_legacy_templates_do_not_emit_base_exit_orders() -> None:
@@ -50,17 +50,61 @@ def test_orb_fvg_ignores_interval_drift_and_keeps_1m_runtime() -> None:
     assert definitions["intervals"]["readonly"] is True
     assert definitions["intervals"]["default"] == ["1m"]
 
-
-def test_brr_ignores_interval_drift_and_keeps_1m_source_interval() -> None:
+def test_brr_subscribes_direct_entry_and_trend_intervals() -> None:
     strategy = BRRStrategy(symbol="M2K", interval="5m", entry_timeframe="5m")
 
-    assert strategy.interval == "1m"
-    assert set(strategy.intervals) == {"1m", "5m", "30m"}
-    assert strategy._resolve_subscription_intervals() == ["1m"]
+    assert strategy.interval == "5m"
+    assert set(strategy.intervals) == {"5m", "30m"}
+    assert strategy._resolve_subscription_intervals() == ["5m", "30m"]
 
     definitions = strategy.get_parameter_definitions()
     assert definitions["interval"]["readonly"] is True
-    assert definitions["interval"]["default"] == "1m"
+    assert definitions["interval"]["default"] == "5m"
+
+
+def test_stage_graph_spec_strategy_uses_spec_subscriptions_directly() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-trend-coded",
+                    "name": "Trend Coded Signal",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "10d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [
+                        {
+                            "nodeId": "bars-source",
+                            "type": "source.market_bars",
+                            "title": "Market Bars",
+                            "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 20},
+                        }
+                    ],
+                    "edges": [],
+                    "outputNodeId": "bars-source",
+                },
+            }
+        }
+    )
+
+    assert strategy.symbol == "MNQ"
+    assert strategy.interval == "5m"
+    assert strategy.intervals == ["5m"]
+    assert strategy._resolve_subscription_intervals() == ["5m"]
 
 
 def test_five_minute_momentum_push_threshold_min_allows_zero() -> None:

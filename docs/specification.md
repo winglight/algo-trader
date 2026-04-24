@@ -95,10 +95,11 @@
   - `skip_weekends` 默认开启，周末（星期六、星期日）自动视为非交易日；如需周末运行可显式关闭。
   - 运行时可序列化导出时间窗口列表，便于前端展示与远程配置同步。
   - 相关主程序聚合流程详见《Strategy 服务主程序聚合与推送对接说明》，环境变量与模板生成指引参见《Strategy 服务环境生成说明》。
-  - 新增 `strategy_studio_signal` 策略模板，用于消费 `strategy_studio.trade_signals`；相关频道通过 `STRATEGY_STRATEGY_STUDIO_SIGNAL_CHANNEL` 配置，Strategy Studio 输出必须继续经过该策略模板进入风控与订单链路。
+  - Candle/Spec 策略必须直接订阅其实际需要的 K 线周期；Strategy 服务不得再默认把 `5m/15m/4h` 等请求折叠为 `1m/1h` 后在策略内本地聚合。
+  - Strategy Service 必须消费 `studio.spec.deploy` 并将已部署 `StrategySpec` 挂载为运行中的策略实例；Strategy Studio workflow 不负责直接在工作台侧持续运行并产出实盘信号。
 - **Strategy Studio 服务**：负责 AI 策略 setup 的前两段流程，即“选标的”和“生成 setup”，默认端口 `8112`，主程序通过 `/strategy-studio/*` 代理其接口。
   - Strategy Studio 在 `stage run` 中优先走 `market_data + LLM`；若 `market_data`、历史行情或 LLM 调用失败，则直接返回错误，并继续持久化 `stageRuns / audit / llm log id` 供页面与审计查看。
-  - 输出必须是发往 `strategy_service` 的交易信号，不得直接调用 `orders_service`。
+  - Strategy Studio 的上线链路是“生成/部署 `StrategySpec` -> 发布 `studio.spec.deploy` -> Strategy Service 运行 Spec 策略”；不得再依赖工作台直接持续运行 workflow 并向 `strategy_studio.trade_signals` 推送实盘信号。
   - 系统层面的抽象是通用 workflow nodes，而不是“帖子页面”；当前首个策略只是预置了一组节点组合：`screener -> technical -> options -> signal`。
   - 期权相关能力必须优先由 `market_data` 提供，当前 readiness 接口为 `GET /market/options/capabilities`。
   - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
@@ -246,7 +247,7 @@
   - `screener`：异常期权活跃度 + 近 1 月价格变化
   - `technical`：1m/1h/1d/1w K 线与技术面 thesis
   - `options`：近端期权链 / Greeks / gamma / risk-reward
-  - `signal`：发布到 `strategy_studio.trade_signals`
+  - `signal`：生成可部署的 `StrategySpec` / StageGraph 节点定义，由 Strategy Service 在运行时执行
 - `screener` 与 `options` 阶段应优先调用 `market_data` 的真实期权接口；当 IB 原生缺少完全等价字段时，允许使用基于期权链 snapshot 的派生指标，但必须在结果或 notes 中显式说明该字段为代理值。
 - `screener` 阶段允许在 scanner 返回候选后，为每个 symbol 拉取日线历史 K 线以计算 `月涨跌幅 / relative volume`；若单个 symbol 缺少历史数据或期权链快照，应将该 symbol 标记为 skipped 并在结果中展示原因，不得让整个阶段因此失败。
 - 阶段执行必须分为：
