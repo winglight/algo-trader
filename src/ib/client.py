@@ -36,7 +36,7 @@ from .market_data import (
     TickByTickLast,
     TickByTickMidPoint,
 )
-from .orders import FutureOrderRequest, OrderResult, StockOrderRequest
+from .orders import FutureOrderRequest, OptionOrderRequest, OrderResult, StockOrderRequest
 from src.common.trade_update import TradeUpdate
 
 try:  # pragma: no cover - optional IB scanner types
@@ -1166,6 +1166,21 @@ class IBAsyncClient:
         except Exception as exc:
             raise IBOrderError(
                 f"Failed to qualify futures contract before submit: {_contract_to_dict(contract)}"
+            ) from exc
+        return await self._submit_order(contract, order)
+
+    async def place_option_order(self, request: OptionOrderRequest) -> OrderResult:
+        """Submit an order for an option contract."""
+
+        try:
+            contract, order = request.build()
+        except ValueError as exc:
+            raise IBOrderError(str(exc)) from exc
+        try:
+            contract = await self.qualify_contract(contract)
+        except Exception as exc:
+            raise IBOrderError(
+                f"Failed to qualify option contract before submit: {_contract_to_dict(contract)}"
             ) from exc
         return await self._submit_order(contract, order)
 

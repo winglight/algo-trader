@@ -39,7 +39,11 @@ from src.common.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from .api import router
 from .background.news_fetch_scheduler import NewsFetchScheduler
 from .config import NewsServiceSettings, load_settings
-from .dependencies import _create_container
+from .dependencies import (
+    _create_container,
+    configure_llm_store_repositories,
+    initialize_llm_store_state,
+)
 from .market_data import MarketDataClient
 from .news_llm import NewsLlmPayloadBuilder
 from .trade_signal_repository import NewsTradeSignalRepository
@@ -332,12 +336,15 @@ def create_app(
         application.state.settings = settings
 
         database_engine = _resolve_database_engine(env_map)
+        session_factory = None
         if database_engine is not None:
             session_factory = create_session_factory(database_engine)
             trade_signal_repository = NewsTradeSignalRepository(session_factory)
             await trade_signal_repository.ensure_schema()
             application.state.trade_signal_repository = trade_signal_repository
             application.state.database_engine = database_engine
+        configure_llm_store_repositories(session_factory)
+        await initialize_llm_store_state()
 
         registrar: ServiceRegistrar | None = None
         redis_client = None

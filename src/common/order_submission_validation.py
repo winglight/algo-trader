@@ -10,6 +10,7 @@ _VALID_ORDER_TYPES: frozenset[str] = frozenset({"MKT", "LMT", "STP", "STP LMT", 
 _VALID_SIDES: frozenset[str] = frozenset({"BUY", "SELL"})
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
 _INDEX_FUTURE_ROOTS: tuple[str, ...] = ("MES", "MNQ", "ES", "NQ", "YM", "MYM", "RTY", "M2K")
+_VALID_OPTION_RIGHTS: frozenset[str] = frozenset({"C", "P"})
 
 
 def normalize_order_submission_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -19,11 +20,16 @@ def normalize_order_submission_payload(payload: Mapping[str, Any]) -> dict[str, 
         raise ValueError("symbol must not be empty")
 
     sec_type = _coerce_text(payload.get("sec_type") or "STK").upper() or "STK"
-    local_symbol = _normalize_contract_local_symbol(_coerce_nullable_text(payload.get("local_symbol")))
+    raw_local_symbol = _coerce_nullable_text(payload.get("local_symbol")) or None
+    local_symbol = raw_local_symbol.upper() if raw_local_symbol is not None else None
+    strike = _coerce_optional_number(payload.get("strike"), field="strike")
+    right: str | None = None
+    underlying_symbol = _coerce_nullable_text(payload.get("underlying_symbol")).upper() or None
 
     if _FUTURE_SYMBOL_CODE_PATTERN.match(symbol):
         sec_type = "FUT"
     if sec_type == "FUT":
+        local_symbol = _normalize_contract_local_symbol(raw_local_symbol)
         symbol, local_symbol = _normalize_future_identity(symbol, local_symbol)
 
     side = _coerce_text(payload.get("side")).upper()
@@ -55,6 +61,14 @@ def normalize_order_submission_payload(payload: Mapping[str, Any]) -> dict[str, 
             and not _is_index_future_symbol(symbol)
         ):
             raise ValueError("FUT order must provide local_symbol or last_trade_date")
+    if sec_type in {"OPT", "IOPT"}:
+        right = _normalize_option_right(payload.get("right"))
+        if local_symbol is None and (
+            last_trade_date is None or strike is None or right is None
+        ):
+            raise ValueError(
+                "OPT order must provide local_symbol or explicit last_trade_date, strike, and right"
+            )
 
     normalized["symbol"] = symbol
     normalized["sec_type"] = sec_type
@@ -65,6 +79,9 @@ def normalize_order_submission_payload(payload: Mapping[str, Any]) -> dict[str, 
     normalized["limit_price"] = limit_price
     normalized["stop_price"] = stop_price
     normalized["last_trade_date"] = last_trade_date
+    normalized["strike"] = strike
+    normalized["right"] = right
+    normalized["underlying_symbol"] = underlying_symbol
     normalized["exchange"] = _coerce_nullable_text(payload.get("exchange")).upper() or None
     normalized["currency"] = _coerce_nullable_text(payload.get("currency")).upper() or None
     return normalized
@@ -134,6 +151,17 @@ def _normalize_last_trade_date(value: Any) -> str | None:
     text = _coerce_nullable_text(value)
     if not text:
         return None
+    return text
+
+
+def _normalize_option_right(value: Any) -> str | None:
+    text = _coerce_nullable_text(value).upper()
+    if not text:
+        return None
+    aliases = {"CALL": "C", "PUT": "P"}
+    text = aliases.get(text, text)
+    if text not in _VALID_OPTION_RIGHTS:
+        raise ValueError("right must be CALL/PUT or C/P for OPT")
     return text
 
 

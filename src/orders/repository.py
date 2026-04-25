@@ -1061,6 +1061,35 @@ class OrderRepository(BaseRepository):
         self._orders_columns = None
         await self._get_available_columns()
 
+    async def ensure_option_contract_columns(self) -> None:
+        """Ensure option contract identity columns exist for order persistence."""
+
+        available = await self._get_available_columns()
+        desired_columns = {
+            "last_trade_date": "VARCHAR(32) NULL",
+            "strike": "DOUBLE NULL",
+            "option_right": "VARCHAR(8) NULL",
+            "underlying_symbol": "VARCHAR(64) NULL",
+            "primary_exchange": "VARCHAR(64) NULL",
+            "local_symbol": "VARCHAR(191) NULL",
+            "trading_class": "VARCHAR(64) NULL",
+            "contract_fingerprint": "VARCHAR(191) NULL",
+        }
+        for column, definition in desired_columns.items():
+            if column in available:
+                continue
+            sql = f"ALTER TABLE orders ADD COLUMN {column} {definition}"
+            try:
+                await self.execute(sql)
+            except Exception:
+                self._LOGGER.exception(
+                    "Failed to apply option contract schema migration sql=%s",
+                    sql,
+                )
+
+        self._orders_columns = None
+        await self._get_available_columns()
+
     async def list_filled_orders_for_attribution(
         self,
         *,
@@ -1081,7 +1110,7 @@ class OrderRepository(BaseRepository):
             conditions.append("symbol = ?")
             params.append(symbol)
         if account and "account" in available:
-            conditions.append("account = ?")
+            conditions.append("(account = ? OR account IS NULL OR account = '')")
             params.append(account)
         if executed_to is not None and "executed_at" in available:
             conditions.append("executed_at <= ?")

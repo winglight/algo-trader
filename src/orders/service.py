@@ -23,7 +23,7 @@ from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
 from src.ib.exceptions import IBOrderError
 from src.ib.contract_builder import normalize_index_future_exchange
-from src.ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
+from src.ib.orders import FutureOrderRequest, OptionOrderRequest, OrderResult, StockOrderRequest
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide
@@ -191,9 +191,14 @@ class OrderSubmission:
     account: str | None = None
     sec_type: str = "STK"
     last_trade_date: str | None = None
+    strike: float | None = None
+    right: str | None = None
+    underlying_symbol: str | None = None
     multiplier: str | None = None
+    primary_exchange: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
+    contract_fingerprint: str | None = None
     command_id: str | None = None
     client_order_id: str | None = None
     order_source: OrderSource | None = None
@@ -1595,6 +1600,9 @@ class OrderExecutionService:
         submission.sec_type = str(normalized_payload["sec_type"])
         submission.local_symbol = normalized_payload.get("local_symbol")
         submission.last_trade_date = normalized_payload.get("last_trade_date")
+        submission.strike = normalized_payload.get("strike")
+        submission.right = normalized_payload.get("right")
+        submission.underlying_symbol = normalized_payload.get("underlying_symbol")
         submission.side = OrderSide(str(normalized_payload["side"]))
         submission.order_type = OrderType(str(normalized_payload["order_type"]))
         submission.quantity = float(normalized_payload["quantity"])
@@ -1661,6 +1669,9 @@ class OrderExecutionService:
         if normalized_sec_type == "FUT":
             sec_type = "FUT"
             currency = (submission.currency or self._settings.default_future_currency).strip().upper()
+        elif normalized_sec_type in {"OPT", "IOPT"}:
+            sec_type = "OPT"
+            currency = (submission.currency or self._settings.default_stock_currency).strip().upper()
         else:
             sec_type = "STK"
             currency = (submission.currency or self._settings.default_stock_currency).strip().upper()
@@ -1709,6 +1720,28 @@ class OrderExecutionService:
                     client_order_id=submission.client_order_id,
                 )
                 result = await client.place_future_order(request)
+            elif sec_type == "OPT":
+                request = OptionOrderRequest(
+                    symbol=submission.underlying_symbol or submission.symbol,
+                    side=submission.side.value,
+                    quantity=submission.quantity,
+                    order_type=submission.order_type.value,
+                    limit_price=submission.limit_price,
+                    last_trade_date=submission.last_trade_date or "",
+                    strike=submission.strike,
+                    right=submission.right,
+                    exchange=exchange,
+                    currency=currency,
+                    multiplier=submission.multiplier,
+                    primary_exchange=submission.primary_exchange,
+                    local_symbol=submission.local_symbol,
+                    trading_class=submission.trading_class,
+                    tif=tif,
+                    account=submission.account,
+                    client_order_id=submission.client_order_id,
+                    outside_rth=submission.outside_rth,
+                )
+                result = await client.place_option_order(request)
             else:
                 request = StockOrderRequest(
                     symbol=submission.symbol,
@@ -2282,6 +2315,13 @@ class OrderExecutionService:
         invoker_value = _truncate_varchar(submission.invoker)
         invoker_type_value = _truncate_varchar(submission.invoker_type)
         metrics_owner_value = _truncate_varchar(metrics_owner_id)
+        last_trade_date_value = _truncate_varchar(submission.last_trade_date)
+        right_value = _truncate_varchar(submission.right)
+        underlying_symbol_value = _truncate_varchar(submission.underlying_symbol)
+        primary_exchange_value = _truncate_varchar(submission.primary_exchange)
+        local_symbol_value = _truncate_varchar(submission.local_symbol)
+        trading_class_value = _truncate_varchar(submission.trading_class)
+        contract_fingerprint_value = _truncate_varchar(submission.contract_fingerprint)
 
         record = OrderRecord(
             command_id=command_id_value,
@@ -2303,6 +2343,14 @@ class OrderExecutionService:
             parent_order_id=parent_order_id_value,
             exchange=exchange,
             sec_type=sec_type,
+            last_trade_date=last_trade_date_value,
+            strike=submission.strike,
+            right=right_value,
+            underlying_symbol=underlying_symbol_value,
+            primary_exchange=primary_exchange_value,
+            local_symbol=local_symbol_value,
+            trading_class=trading_class_value,
+            contract_fingerprint=contract_fingerprint_value,
             notes=submission.notes,
             account=account_value,
             invoker=invoker_value,

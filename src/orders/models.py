@@ -161,6 +161,14 @@ class OrderRecord(BaseModel):
     parent_order_id: str | None = None
     exchange: str | None = None
     sec_type: str | None = None
+    last_trade_date: str | None = None
+    strike: float | None = None
+    right: str | None = None
+    underlying_symbol: str | None = None
+    primary_exchange: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+    contract_fingerprint: str | None = None
     position_side: str | None = None
     position_opened_at: datetime | None = None
     entry_order_links: Sequence[Mapping[str, Any]] | None = None
@@ -214,6 +222,14 @@ class OrderRecord(BaseModel):
         "parent_order_id": "parent_order_id",
         "exchange": "exchange",
         "sec_type": "sec_type",
+        "last_trade_date": "last_trade_date",
+        "strike": "strike",
+        "right": "option_right",
+        "underlying_symbol": "underlying_symbol",
+        "primary_exchange": "primary_exchange",
+        "local_symbol": "local_symbol",
+        "trading_class": "trading_class",
+        "contract_fingerprint": "contract_fingerprint",
         "position_side": "position_side",
         "position_opened_at": "position_opened_at",
         "entry_order_links": "entry_order_links",
@@ -242,6 +258,8 @@ class OrderRecord(BaseModel):
     @classmethod
     def from_row(cls, row: Mapping[str, Any]):
         row_map = dict(row)
+        if "option_right" not in row_map and "right" in row_map:
+            row_map["option_right"] = row_map.get("right")
         data: MutableMapping[str, Any] = {}
         for field_name, column in cls._COLUMN_MAP.items():
             value = row_map.get(column)

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
 import json
+import math
 from typing import Any, Mapping, Sequence
 
 from src.common.schemas import StrategySpecDocument, compute_strategy_spec_hash
@@ -32,6 +33,90 @@ def _coerce_non_empty_str(value: Any) -> str | None:
     return text or None
 
 
+def _coerce_positive_float(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _normalise_option_right(value: Any) -> str | None:
+    text = _coerce_non_empty_str(value)
+    if text is None:
+        return None
+    token = text.upper()
+    if token in {"C", "CALL"}:
+        return "C"
+    if token in {"P", "PUT"}:
+        return "P"
+    return None
+
+
+def _normalise_execution_target(
+    contract: Mapping[str, Any] | None,
+    *,
+    fallback_symbol: str,
+) -> dict[str, Any] | None:
+    if not isinstance(contract, Mapping):
+        return None
+    explicit_underlying = _coerce_non_empty_str(contract.get("underlyingSymbol") or contract.get("underlying_symbol"))
+    raw_symbol = _coerce_non_empty_str(contract.get("symbol"))
+    symbol = explicit_underlying or raw_symbol
+    if symbol is not None:
+        token = symbol.strip().upper()
+        if any(ch.isdigit() for ch in token) or " " in token:
+            symbol = fallback_symbol
+    if symbol is None:
+        symbol = fallback_symbol
+    expiry = (
+        _coerce_non_empty_str(contract.get("lastTradeDateOrContractMonth"))
+        or _coerce_non_empty_str(contract.get("expiry"))
+        or _coerce_non_empty_str(contract.get("expiration"))
+        or _coerce_non_empty_str(contract.get("expiryDate"))
+    )
+    strike = _coerce_positive_float(contract.get("strike"))
+    right = _normalise_option_right(contract.get("right") or contract.get("putCall") or contract.get("type"))
+    local_symbol = _coerce_non_empty_str(
+        contract.get("localSymbol") or contract.get("local_symbol") or contract.get("contractSymbol")
+    )
+    trading_class = _coerce_non_empty_str(contract.get("tradingClass") or contract.get("trading_class"))
+    exchange = _coerce_non_empty_str(contract.get("exchange")) or "SMART"
+    currency = _coerce_non_empty_str(contract.get("currency")) or "USD"
+    multiplier = _coerce_non_empty_str(contract.get("multiplier")) or "100"
+    if local_symbol is None and (expiry is None or strike is None or right is None):
+        return None
+    fingerprint = "|".join(
+        str(part or "")
+        for part in (
+            symbol.upper(),
+            expiry,
+            strike,
+            right,
+            local_symbol,
+        )
+    )
+    return {
+        "sec_type": "OPT",
+        "symbol": symbol.upper(),
+        "underlying_symbol": symbol.upper(),
+        "expiry": expiry,
+        "lastTradeDateOrContractMonth": expiry,
+        "strike": strike,
+        "right": right,
+        "local_symbol": local_symbol,
+        "trading_class": trading_class or fallback_symbol.upper(),
+        "exchange": exchange.upper(),
+        "currency": currency.upper(),
+        "multiplier": multiplier,
+        "contract_fingerprint": fingerprint,
+    }
+
+
 @dataclass
 class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     """Runtime strategy that executes a deployed StrategySpec inside strategy_service."""
@@ -46,6 +131,9 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     workflow_id: str = ""
     spec_hash: str = ""
     strategy_spec: dict[str, Any] | str | None = None
+    underlying_symbol: str | None = None
+    execution_target: dict[str, Any] | None = None
+    execution_target_sync_enabled: bool = True
 
     _spec_document: StrategySpecDocument | None = field(default=None, init=False, repr=False)
     _workflow_definition: StrategyStudioWorkflowDefinition | None = field(default=None, init=False, repr=False)
@@ -70,6 +158,21 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             "min": 1,
             "label": "Default Quantity",
         },
+        "execution_target": {
+            "type": "dict",
+            "default": None,
+            "label": "Execution Target",
+        },
+        "underlying_symbol": {
+            "type": "str",
+            "default": "",
+            "label": "Underlying Symbol",
+        },
+        "execution_target_sync_enabled": {
+            "type": "bool",
+            "default": True,
+            "label": "Execution Target Sync Enabled",
+        },
     }
 
     def __post_init__(self) -> None:
@@ -82,7 +185,19 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
         if name == "default_quantity":
             return max(1, int(value))
+        if name == "execution_target_sync_enabled":
+            return bool(value)
+        if name == "underlying_symbol":
+            text = str(value or "").strip().upper()
+            return text or None
         if name == "strategy_spec" and isinstance(value, str):
+            text = value.strip()
+            if text:
+                try:
+                    return json.loads(text)
+                except json.JSONDecodeError:
+                    return value
+        if name == "execution_target" and isinstance(value, str):
             text = value.strip()
             if text:
                 try:
@@ -93,7 +208,17 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> dict[str, Any]:
         applied = super().apply_parameter_updates(updates)
-        if any(key in applied for key in {"strategy_spec", "workflow_id", "default_quantity"}):
+        if any(
+            key in applied
+            for key in {
+                "strategy_spec",
+                "workflow_id",
+                "default_quantity",
+                "underlying_symbol",
+                "execution_target",
+                "execution_target_sync_enabled",
+            }
+        ):
             self._refresh_spec_runtime()
             if self.active and self._use_unified_data:
                 self._schedule_coroutine(self._resubscribe_unified(reason="strategy_spec_updated"))
@@ -141,6 +266,8 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         )
         primary_interval = intervals[0] if intervals else "5m"
         self.symbol = primary_symbol.upper()
+        if not self.underlying_symbol:
+            self.underlying_symbol = self.symbol
         self._force_runtime_intervals(interval=primary_interval, intervals=intervals)
 
         self._workflow_definition = self._build_workflow_definition(spec, bar_subscriptions)
@@ -261,7 +388,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         run = await self._workflow_engine.run(
             self._workflow_definition,
             inputs=runtime_inputs,
-            variables={"symbol": self.symbol, "timeframe": interval},
+            variables={"symbol": self.underlying_symbol or self.symbol, "timeframe": interval},
         )
         if run.status != "completed" or not isinstance(run.output, Mapping):
             self.logger.warning(
@@ -296,11 +423,23 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             if action not in {"BUY", "SELL"}:
                 continue
             symbol = (_coerce_non_empty_str(signal.get("symbol")) or self.symbol).upper()
+            raw_contract = signal.get("contract")
+            if not isinstance(raw_contract, Mapping):
+                raw_contract = signal.get("executionTarget")
+            underlying_symbol = self.underlying_symbol or self.symbol
+            execution_target = _normalise_execution_target(
+                raw_contract if isinstance(raw_contract, Mapping) else None,
+                fallback_symbol=underlying_symbol,
+            )
+            target_symbol = (
+                _coerce_non_empty_str(execution_target.get("symbol")) if execution_target else None
+            ) or self.symbol
             fingerprint = hashlib.sha1(
                 json.dumps(
                     {
                         "workflow_id": self.workflow_id,
                         "symbol": symbol,
+                        "target_symbol": target_symbol,
                         "action": action,
                         "reason": signal.get("reason"),
                         "timestamp": signal.get("timestamp"),
@@ -320,8 +459,27 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 "confidence": signal.get("confidence"),
                 "entry_price_hint": signal.get("entryPrice"),
                 "symbol": symbol,
+                "underlying_symbol": underlying_symbol,
                 "strategy_type": self.strategy_type,
             }
+            if execution_target is not None:
+                metadata["execution_target"] = execution_target
+                metadata["sec_type"] = execution_target.get("sec_type")
+                metadata["symbol"] = execution_target.get("symbol") or target_symbol
+                metadata["underlying_symbol"] = execution_target.get("underlying_symbol") or underlying_symbol
+                metadata["last_trade_date"] = (
+                    execution_target.get("lastTradeDateOrContractMonth") or execution_target.get("expiry")
+                )
+                metadata["strike"] = execution_target.get("strike")
+                metadata["right"] = execution_target.get("right")
+                metadata["local_symbol"] = execution_target.get("local_symbol")
+                metadata["trading_class"] = execution_target.get("trading_class")
+                metadata["exchange"] = execution_target.get("exchange")
+                metadata["currency"] = execution_target.get("currency")
+                metadata["multiplier"] = execution_target.get("multiplier")
+                metadata["contract_fingerprint"] = execution_target.get("contract_fingerprint")
+                if self.execution_target_sync_enabled:
+                    self.execution_target = dict(execution_target)
             strategy_id = normalize_strategy_identifier(getattr(self, "identifier", None))
             if strategy_id is not None:
                 metadata["strategy_id"] = strategy_id
