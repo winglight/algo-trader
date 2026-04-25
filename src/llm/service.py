@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import json
 import logging
@@ -36,6 +37,14 @@ _DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/122.0.0.0 Safari/537.36"
+)
+_LLM_REQUEST_MAX_ATTEMPTS = 3
+_LLM_REQUEST_RETRYABLE_STATUS_CODES = {502, 503, 504}
+_LLM_REQUEST_RETRYABLE_MESSAGE_FRAGMENTS = (
+    "all connection attempts failed",
+    "incomplete chunked read",
+    "peer closed connection without sending complete message body",
+    "no valid response found for provider=",
 )
 
 
@@ -1006,6 +1015,42 @@ async def _request_chat_completion(
     prompt: str,
     attachments: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
+    last_error: Exception | None = None
+    for attempt in range(1, _LLM_REQUEST_MAX_ATTEMPTS + 1):
+        try:
+            return await _request_chat_completion_once(
+                config=config,
+                prompt=prompt,
+                attachments=attachments,
+            )
+        except Exception as exc:
+            last_error = exc
+            if attempt >= _LLM_REQUEST_MAX_ATTEMPTS or not _should_retry_llm_request(exc):
+                raise
+            delay_seconds = min(2.0, 0.5 * (2 ** (attempt - 1)))
+            LOGGER.warning(
+                "Retrying LLM request after transient upstream failure",
+                extra={
+                    "event": "llm.request.retry",
+                    "attempt": attempt,
+                    "max_attempts": _LLM_REQUEST_MAX_ATTEMPTS,
+                    "delay_seconds": delay_seconds,
+                    "error": str(exc),
+                    "url": config.url,
+                },
+            )
+            await asyncio.sleep(delay_seconds)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("LLM request failed without an explicit error")
+
+
+async def _request_chat_completion_once(
+    *,
+    config: LlmProviderConfig,
+    prompt: str,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
     target_url = _resolve_upstream_chat_url(config.url)
     headers = _build_upstream_headers(token=config.token)
     message: dict[str, Any] = {"role": "user", "content": prompt}
@@ -1022,7 +1067,7 @@ async def _request_chat_completion(
 
     timeout = httpx.Timeout(
         connect=10.0,
-        read=None,
+        read=max(30.0, float(config.timeout_seconds or 30)),
         write=max(30.0, float(config.timeout_seconds or 30)),
         pool=10.0,
     )
@@ -1104,6 +1149,25 @@ async def _request_chat_completion(
     if not result and stream_error:
         raise RuntimeError(stream_error)
     return result
+
+
+def _should_retry_llm_request(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _LLM_REQUEST_RETRYABLE_STATUS_CODES
+    if isinstance(
+        exc,
+        (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.ReadError,
+            httpx.ReadTimeout,
+            httpx.RemoteProtocolError,
+            httpx.PoolTimeout,
+        ),
+    ):
+        return True
+    error_text = str(exc or "").strip().lower()
+    return any(fragment in error_text for fragment in _LLM_REQUEST_RETRYABLE_MESSAGE_FRAGMENTS)
 
 
 def _consume_stream_line(

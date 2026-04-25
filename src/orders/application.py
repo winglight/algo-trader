@@ -424,6 +424,10 @@ def create_app(
             await repository_obj.ensure_trade_attribution_columns()
         except Exception:
             LOGGER.exception("Failed to ensure trade attribution columns on orders table")
+        try:
+            await repository_obj.ensure_option_contract_columns()
+        except Exception:
+            LOGGER.exception("Failed to ensure option contract columns on orders table")
 
         service = OrderExecutionService(
             repository_obj,

@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal, Tuple
 
-from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
+from ib_async import Future, LimitOrder, MarketOrder, Option, Order, Stock
 
 from .contract_builder import (
     ContractParams,
@@ -139,6 +139,62 @@ class FutureOrderRequest:
             tif=self.tif,
             account=self.account,
             client_order_id=self.client_order_id,
+        )
+        return contract, order
+
+
+@dataclass(slots=True)
+class OptionOrderRequest:
+    """Parameters required to submit an options order."""
+
+    symbol: str
+    side: OrderSide
+    quantity: float
+    order_type: OrderType
+    limit_price: float | None = None
+    last_trade_date: str = ""
+    strike: float | None = None
+    right: str | None = None
+    exchange: str = "SMART"
+    currency: str = "USD"
+    multiplier: str | None = None
+    primary_exchange: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+    tif: str = "DAY"
+    account: str | None = None
+    client_order_id: str | None = None
+    outside_rth: bool | None = None
+
+    def build(self) -> Tuple[Option, Order]:
+        """Create the :class:`Option` contract and :class:`Order`."""
+
+        exchange = (self.exchange or "SMART").strip() or "SMART"
+        currency = (self.currency or "USD").strip() or "USD"
+        params = ContractParams(
+            symbol=self.symbol,
+            sec_type="OPT",
+            exchange=exchange,
+            currency=currency,
+            primary_exchange=self.primary_exchange,
+            local_symbol=self.local_symbol,
+            trading_class=self.trading_class,
+            multiplier=self.multiplier,
+            last_trade_date_or_contract_month=self.last_trade_date,
+            strike=self.strike,
+            right=self.right,
+        )
+        result = _CONTRACT_FACTORY.build(params)
+        contract = result.contract
+        order = _build_order(
+            side=self.side,
+            quantity=self.quantity,
+            order_type=self.order_type,
+            limit_price=self.limit_price,
+            tif=self.tif,
+            account=self.account,
+            client_order_id=self.client_order_id,
+            outside_rth=self.outside_rth,
         )
         return contract, order
 

@@ -30,7 +30,9 @@ from .news_config import (
 from src.llm import (
     LlmLogStore,
     LlmPromptTemplate,
+    LlmPromptTemplateRepository,
     LlmPromptTemplateStore,
+    LlmProviderConfigRepository,
     LlmProviderConfigStore,
     LlmService,
     default_prompt_templates,
@@ -53,6 +55,8 @@ from .time_utils import NEWS_STORAGE_TIMEZONE, to_utc
 _NEWS_SENTIMENT_TEMPLATE_ID = "news-sentiment-default"
 _NEWS_TRADE_TEMPLATE_ID = "news-llm-trade-default"
 LOGGER = logging.getLogger(__name__)
+_LLM_PROVIDER_CONFIG_REPOSITORY: LlmProviderConfigRepository | None = None
+_LLM_PROMPT_TEMPLATE_REPOSITORY: LlmPromptTemplateRepository | None = None
 
 
 class InMemoryNewsRepository:
@@ -527,9 +531,13 @@ def _create_container() -> _Container:
         )
     source_registry.set_market_data_client(market_data_client)
     llm_payload_builder = NewsLlmPayloadBuilder(market_data_client)
-    llm_provider_config_store = LlmProviderConfigStore(resolve_llm_provider_config_path())
+    llm_provider_config_store = LlmProviderConfigStore(
+        resolve_llm_provider_config_path(),
+        repository=_LLM_PROVIDER_CONFIG_REPOSITORY,
+    )
     llm_prompt_template_store = LlmPromptTemplateStore(
         resolve_llm_prompt_templates_path(),
+        repository=_LLM_PROMPT_TEMPLATE_REPOSITORY,
         defaults=[*default_prompt_templates(), *news_prompts],
     )
     existing_templates = llm_prompt_template_store.list_templates()
@@ -600,6 +608,24 @@ def reset_container_for_tests() -> None:
     except Exception:
         pass
     _create_container.cache_clear()
+
+
+def configure_llm_store_repositories(session_factory) -> None:
+    global _LLM_PROVIDER_CONFIG_REPOSITORY, _LLM_PROMPT_TEMPLATE_REPOSITORY
+
+    if session_factory is None:
+        _LLM_PROVIDER_CONFIG_REPOSITORY = None
+        _LLM_PROMPT_TEMPLATE_REPOSITORY = None
+    else:
+        _LLM_PROVIDER_CONFIG_REPOSITORY = LlmProviderConfigRepository(session_factory)
+        _LLM_PROMPT_TEMPLATE_REPOSITORY = LlmPromptTemplateRepository(session_factory)
+    _create_container.cache_clear()
+
+
+async def initialize_llm_store_state() -> None:
+    container = _create_container()
+    await container.llm_provider_config_store.initialize()
+    await container.llm_prompt_template_store.initialize()
 
 
 def get_settings() -> NewsServiceSettings:
@@ -729,6 +755,8 @@ __all__ = [
     "get_source_registry",
     "get_news_business_config_store",
     "get_trade_signal_repository",
+    "configure_llm_store_repositories",
+    "initialize_llm_store_state",
     "reset_container_for_tests",
     "SettingsDependency",
     "RepositoryDependency",

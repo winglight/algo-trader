@@ -48,9 +48,14 @@ class OrderSubmissionPayload(BaseModel):
     account: str | None = None
     sec_type: str = "STK"
     last_trade_date: str | None = None
+    strike: float | None = None
+    right: str | None = None
+    underlying_symbol: str | None = None
     multiplier: str | None = None
+    primary_exchange: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
+    contract_fingerprint: str | None = None
     command_id: str | None = None
     client_order_id: str | None = None
     order_source: OrderSource | None = None

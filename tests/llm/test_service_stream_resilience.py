@@ -200,11 +200,14 @@ class _NoRetryClient:
 
 
 @pytest.mark.asyncio
-async def test_request_chat_completion_does_not_retry_remote_protocol_error_without_partial_body(
+async def test_request_chat_completion_retries_remote_protocol_error_without_partial_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _NoRetryClient.attempts = 0
     monkeypatch.setattr(httpx, "AsyncClient", _NoRetryClient)
+    async def _sleep(*_args, **_kwargs) -> None:
+        return None
+    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
 
     with pytest.raises(httpx.RemoteProtocolError):
         await _request_chat_completion(
@@ -213,7 +216,7 @@ async def test_request_chat_completion_does_not_retry_remote_protocol_error_with
             attachments=None,
         )
 
-    assert _NoRetryClient.attempts == 1
+    assert _NoRetryClient.attempts == 3
 
 
 class _TerminalErrorResponse:
@@ -252,6 +255,9 @@ async def test_request_chat_completion_raises_terminal_error_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(httpx, "AsyncClient", _TerminalErrorClient)
+    async def _sleep(*_args, **_kwargs) -> None:
+        return None
+    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
 
     with pytest.raises(RuntimeError, match="No valid response found for provider=chatgpt"):
         await _request_chat_completion(
@@ -259,6 +265,67 @@ async def test_request_chat_completion_raises_terminal_error_payload(
             prompt="hello",
             attachments=None,
         )
+
+
+class _RetryThenSuccessResponse:
+    def __init__(self, payload: bytes) -> None:
+        self.status_code = 200
+        self._payload = payload
+
+    async def __aenter__(self) -> _RetryThenSuccessResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield self._payload
+
+
+class _RetryThenSuccessClient:
+    attempts = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _RetryThenSuccessClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs):
+        type(self).attempts += 1
+        if type(self).attempts == 1:
+            return _RetryThenSuccessResponse(
+                b'{"provider":"chatgpt","error":"No valid response found for provider=chatgpt","done":true}'
+            )
+        return _RetryThenSuccessResponse(
+            b'{"choices":[{"message":{"content":"{\\"signals\\":[{\\"symbol\\":\\"MNQ\\",\\"action\\":\\"buy\\"}]}"}}]}'
+        )
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_retries_terminal_provider_error_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _RetryThenSuccessClient.attempts = 0
+    monkeypatch.setattr(httpx, "AsyncClient", _RetryThenSuccessClient)
+    async def _sleep(*_args, **_kwargs) -> None:
+        return None
+    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
+
+    result = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+    )
+
+    assert _RetryThenSuccessClient.attempts == 2
+    assert '"action":"buy"' in result
 
 
 class _DummyConfigStore:

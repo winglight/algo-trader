@@ -159,6 +159,14 @@ CREATE TABLE IF NOT EXISTS orders (
     parent_order_id VARCHAR(191) NULL,
     exchange VARCHAR(64) NULL,
     sec_type VARCHAR(64) NULL,
+    last_trade_date VARCHAR(32) NULL,
+    strike DOUBLE NULL,
+    option_right VARCHAR(8) NULL,
+    underlying_symbol VARCHAR(64) NULL,
+    primary_exchange VARCHAR(64) NULL,
+    local_symbol VARCHAR(191) NULL,
+    trading_class VARCHAR(64) NULL,
+    contract_fingerprint VARCHAR(191) NULL,
     position_side VARCHAR(16) NULL,
     position_opened_at DATETIME NULL,
     entry_order_links LONGTEXT NULL,
@@ -184,6 +192,15 @@ CREATE TABLE IF NOT EXISTS orders (
     CONSTRAINT uq_orders_ib_perm_id UNIQUE KEY (ib_perm_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
+
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_trade_date VARCHAR(32) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS strike DOUBLE NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS option_right VARCHAR(8) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS underlying_symbol VARCHAR(64) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS primary_exchange VARCHAR(64) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS local_symbol VARCHAR(191) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS trading_class VARCHAR(64) NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS contract_fingerprint VARCHAR(191) NULL;
 
 SET @idx_exists = (
     SELECT COUNT(*)

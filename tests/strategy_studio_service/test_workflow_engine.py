@@ -573,6 +573,71 @@ async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_trade_signal_batch_preserves_option_contract(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-option-contract",
+        name="Option Contract Signal",
+        category="signal",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "sourceCode": """
+def generate_signal(inputs, config, helpers):
+    return {
+        "action": "BUY",
+        "symbol": "SPY",
+        "confidence": 0.75,
+        "contract": {
+            "symbol": "SPY",
+            "lastTradeDateOrContractMonth": "20260424",
+            "strike": 520,
+            "right": "CALL",
+            "localSymbol": "SPY   260424C00520000",
+        },
+    }
+""",
+                },
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="signals",
+                type="execution.trade_signal_batch",
+                title="Signals",
+                config={},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="decision",
+                toNodeId="signals",
+                toInputKey="decision",
+                fromPath="$",
+            ),
+        ],
+        outputNodeId="signals",
+    )
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(workflow=workflow)
+    )
+
+    signals = response.run.output["data"]["signals"]
+    assert response.run.status == "completed"
+    assert signals[0]["contract"]["lastTradeDateOrContractMonth"] == "20260424"
+    assert signals[0]["contract"]["localSymbol"] == "SPY   260424C00520000"
+
+
+@pytest.mark.asyncio
 async def test_second_phase_nodes_can_run_news_sentiment_workflow(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(

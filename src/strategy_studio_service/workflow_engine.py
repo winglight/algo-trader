@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 import hashlib
 import json
 import os
@@ -12,6 +12,7 @@ from math import sqrt
 from statistics import pstdev
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
@@ -42,6 +43,39 @@ from .schemas import (
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowValidationIssue,
 )
+
+_US_EASTERN = ZoneInfo("America/New_York")
+_OPTION_LATE_CLOSE_UNDERLYINGS = frozenset({"SPY", "QQQ", "IWM"})
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    normalized = text.replace("Z", "+00:00") if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _is_us_equity_option_session(timestamp: Any, symbol: Any = None) -> bool:
+    parsed = _parse_timestamp(timestamp)
+    if parsed is None:
+        return False
+    eastern = parsed.astimezone(_US_EASTERN)
+    if eastern.weekday() >= 5:
+        return False
+    start = time(9, 30)
+    symbol_token = str(symbol or "").strip().upper()
+    end = time(16, 15) if symbol_token in _OPTION_LATE_CLOSE_UNDERLYINGS else time(16, 0)
+    current = eastern.time()
+    return start <= current <= end
 
 
 def _coerce_float(value: Any) -> float | None:
@@ -1604,6 +1638,7 @@ class StrategyStudioWorkflowEngine:
         helpers = {
             "decision_result": self._decision_result,
             "coerce_float": _coerce_float,
+            "is_us_equity_option_session": _is_us_equity_option_session,
             "latest": latest,
         }
         safe_globals: dict[str, Any] = {
@@ -1738,14 +1773,26 @@ class StrategyStudioWorkflowEngine:
             raise RuntimeError("Trade signal batch requires decision_result.data.")
         action = str(data.get("action") or "HOLD").upper()
         timestamp = _timestamp_to_iso(data.get("timestamp")) or datetime.now(UTC).isoformat()
-        signals = [] if action == "HOLD" else [{
+        signal = {
             "symbol": data.get("symbol"),
             "action": action,
             "timestamp": timestamp,
             "entryPrice": data.get("entryPrice") or data.get("price"),
             "reason": data.get("reason"),
             "confidence": data.get("confidence"),
-        }]
+        }
+        for key in (
+            "contract",
+            "direction",
+            "secType",
+            "underlyingSymbol",
+            "executionTarget",
+            "metadata",
+            "limitPrice",
+        ):
+            if key in data:
+                signal[key] = data.get(key)
+        signals = [] if action == "HOLD" else [signal]
         return {
             "type": "trade_signal_batch",
             "data": {"signals": signals},

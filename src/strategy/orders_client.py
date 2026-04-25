@@ -82,9 +82,15 @@ RAW_PAYLOAD_ALLOWED_TOP_LEVEL_KEYS = frozenset(
         "account",
         "sec_type",
         "last_trade_date",
+        "strike",
+        "right",
+        "underlying_symbol",
         "multiplier",
+        "primary_exchange",
         "local_symbol",
         "trading_class",
+        "contract_fingerprint",
+        "execution_target",
         "command_id",
         "client_order_id",
         "order_source",
@@ -273,9 +279,14 @@ class OrderSubmissionRequest:
     account: str | None = None
     sec_type: str = "STK"
     last_trade_date: str | None = None
+    strike: float | None = None
+    right: str | None = None
+    underlying_symbol: str | None = None
     multiplier: str | None = None
+    primary_exchange: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
+    contract_fingerprint: str | None = None
     command_id: str | None = None
     client_order_id: str | None = None
     order_source: OrderSource = OrderSource.STRATEGY
@@ -2550,6 +2561,45 @@ class StrategyOrderExecutor:
         order_sec_type = order.get("sec_type") or _get_metadata_value(order, "sec_type")
         if order_sec_type:
             submission.sec_type = str(order_sec_type)
+        execution_target = _ensure_mapping(order.get("execution_target") or _get_metadata_value(order, "execution_target"))
+        option_source: Mapping[str, Any] = execution_target or {}
+        if str(submission.sec_type or "").strip().upper() in {"OPT", "IOPT"}:
+            target_symbol = (
+                option_source.get("symbol")
+                or option_source.get("underlying_symbol")
+                or option_source.get("underlyingSymbol")
+                or _get_metadata_value(order, "symbol")
+            )
+            if target_symbol:
+                submission.symbol = str(target_symbol)
+        for attr, keys in {
+            "last_trade_date": ("last_trade_date", "lastTradeDateOrContractMonth", "expiry"),
+            "strike": ("strike",),
+            "right": ("right",),
+            "underlying_symbol": ("underlying_symbol", "underlyingSymbol"),
+            "multiplier": ("multiplier",),
+            "primary_exchange": ("primary_exchange", "primaryExchange"),
+            "local_symbol": ("local_symbol", "localSymbol"),
+            "trading_class": ("trading_class", "tradingClass"),
+            "contract_fingerprint": ("contract_fingerprint", "contractFingerprint"),
+        }.items():
+            value = order.get(attr)
+            if value is None:
+                value = _get_metadata_value(order, attr)
+            if value is None:
+                for key in keys:
+                    if key in option_source:
+                        value = option_source.get(key)
+                        break
+            if value is None:
+                continue
+            if attr == "strike":
+                value = _coerce_float(value)
+                if value is None:
+                    continue
+            else:
+                value = str(value)
+            setattr(submission, attr, value)
 
         return submission, None
 

@@ -69,3 +69,42 @@ def test_non_index_future_order_requires_explicit_contract_identifier():
                 "sec_type": "FUT",
             }
         )
+
+
+def test_option_order_requires_explicit_contract_identifier():
+    with pytest.raises(ValueError, match="OPT order must provide local_symbol"):
+        normalize_order_submission_payload(
+            {
+                "symbol": "SPY",
+                "side": "BUY",
+                "quantity": 1,
+                "order_type": "MKT",
+                "sec_type": "OPT",
+            }
+        )
+
+
+def test_option_order_normalizes_explicit_contract_fields():
+    payload = normalize_order_submission_payload(
+        {
+            "symbol": "spy",
+            "underlying_symbol": "spy",
+            "side": "buy",
+            "quantity": 1,
+            "order_type": "lmt",
+            "limit_price": 1.25,
+            "sec_type": "opt",
+            "last_trade_date": "20260424",
+            "strike": "520",
+            "right": "call",
+            "local_symbol": "SPY   260424C00520000",
+        }
+    )
+
+    assert payload["symbol"] == "SPY"
+    assert payload["sec_type"] == "OPT"
+    assert payload["underlying_symbol"] == "SPY"
+    assert payload["last_trade_date"] == "20260424"
+    assert payload["strike"] == 520.0
+    assert payload["right"] == "C"
+    assert payload["local_symbol"] == "SPY   260424C00520000"

@@ -2089,6 +2089,18 @@ class StrategyStudioService:
             {"name": "default_quantity", "type": "int", "value": workspace.signal.default_quantity},
             {"name": "strategy_spec", "type": "dict", "value": spec.model_dump(by_alias=True, mode="json") if spec is not None else None},
         ]
+        is_options_workflow = any(
+            node.type == "source.option_chain" or "option" in str(node.type).lower()
+            for node in workflow.nodes
+        )
+        if is_options_workflow:
+            parameters.extend(
+                [
+                    {"name": "underlying_symbol", "type": "str", "value": selected_symbol or ""},
+                    {"name": "execution_target", "type": "dict", "value": None},
+                    {"name": "execution_target_sync_enabled", "type": "bool", "value": True},
+                ]
+            )
         payload = {
             "name": workspace.strategy_name,
             "symbol": selected_symbol or "",
