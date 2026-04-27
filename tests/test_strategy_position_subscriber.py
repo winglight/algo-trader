@@ -255,6 +255,64 @@ async def test_zero_position_does_not_release_active_strategy_subscription():
 
 
 @pytest.mark.asyncio
+async def test_zero_position_clears_risk_manager_state() -> None:
+    strategy = _DummyStrategy("demo-strategy", "s-1", "MNQ")
+    resources = StrategyServiceResources()
+    resources._settings = SimpleNamespace(
+        account_positions_channel="positions",
+        redis_positions_channel=None,
+        account_channel_prefix="",
+        market_timezone="UTC",
+    )
+    resources.manager = _DummyManager(strategy)
+    resources.pubsub_channel = _FakePubSub(
+        [
+            {
+                "positions": [
+                    {
+                        "symbol": "MNQ",
+                        "position": 0,
+                    }
+                ]
+            }
+        ]
+    )
+    resources.risk_manager = _DummyRiskManager()
+    resources._strategies_by_symbol = {"MNQ": {1}}
+    resources._position_cache["MNQ"] = SimpleNamespace(
+        position=-5.0,
+        unrealized_pnl=-120.0,
+        loss_duration=3600.0,
+        loss_started_at=datetime.now(timezone.utc),
+        avg_entry_price=20123.5,
+        observed_at=datetime.now(timezone.utc),
+    )
+
+    config = StrategyConfigModel(
+        id=1,
+        strategy_type="demo",
+        title=strategy.name,
+        description=None,
+        enabled=True,
+        parameters={},
+        primary_symbol="MNQ",
+    )
+    resources._strategy_configs[strategy.name] = config
+    resources._index_strategy_config(config)
+    resources._record_strategy_identity(strategy.name, config.id)
+
+    resources.position_subscriber = resources._create_position_subscriber()
+    await resources.start_position_subscriber()
+    await asyncio.wait_for(resources.position_subscriber._listener_task, timeout=1)
+
+    assert resources.risk_manager.record_execution.await_count == 1
+    assert resources.risk_manager.record_execution.await_args.kwargs["net_position"] == 0.0
+    assert resources.risk_manager.record_execution.await_args.kwargs["unrealized_pnl"] is None
+    assert resources.risk_manager.record_execution.await_args.kwargs["loss_duration"] == 0.0
+    assert resources.risk_manager.record_execution.await_args.kwargs["avg_entry_price"] is None
+
+
+@pytest.mark.asyncio
 async def test_start_position_subscriber_retries_account_subscribe_on_5xx():
     resources = StrategyServiceResources()
     resources._settings = SimpleNamespace(
