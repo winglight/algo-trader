@@ -562,6 +562,19 @@ class GlobalRiskHaltTriggers(BaseModel):
     loss_streak_days: bool
 
 
+class GlobalRiskHaltSnapshot(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    captured_at: str | None = None
+    scope: str | None = None
+    halt_until: str | None = None
+    halt_reason_summary: str | None = None
+    active_reasons: Sequence[str] = ()
+    thresholds: GlobalRiskHaltThresholds | None = None
+    metrics: GlobalRiskHaltMetrics | None = None
+    triggers: GlobalRiskHaltTriggers | None = None
+
+
 class GlobalRiskHaltDiagnosticsResponse(BaseModel):
     """Diagnostics payload for global halt evaluation."""
 
@@ -579,6 +592,7 @@ class GlobalRiskHaltDiagnosticsResponse(BaseModel):
     thresholds: GlobalRiskHaltThresholds
     metrics: GlobalRiskHaltMetrics
     triggers: GlobalRiskHaltTriggers
+    trigger_snapshot: GlobalRiskHaltSnapshot | None = None
 
 
 class RiskServiceError(RuntimeError):

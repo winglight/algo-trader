@@ -1,357 +1,143 @@
-"""Proxy routes aggregating unified LLM operations."""
+"""Proxy routes aggregating unified LLM operations through Agents Service."""
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Mapping
+from typing import Mapping
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
+from src.server.discovery import ServiceDiscoveryError
 from src.server.security import AuthenticatedUser, get_current_user
-from src.server.strategy import StrategyServiceResponseError, StrategyServiceUnavailable
-
-from .strategy import _get_strategy_client, _handle_response_error, _watchlist_fallback_request
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 
 
-class LlmProviderConfigRequest(BaseModel):
-    url: str = Field(default="")
-    token: str = Field(default="")
-    model: str = Field(default="gpt-4o-mini")
-    timeout_seconds: int = Field(default=90, ge=1, le=600)
-    is_new_session: bool = Field(default=True)
+def _normalize_base_url(value: str | None) -> str | None:
+    if not value:
+        return None
+    stripped = value.strip().rstrip("/")
+    return stripped or None
 
 
-class LlmProviderConfigUpdateRequest(BaseModel):
-    config: LlmProviderConfigRequest
-
-
-class LlmProviderHealthCheckRequest(BaseModel):
-    config: LlmProviderConfigRequest
-
-
-class LlmPromptTemplateRequest(BaseModel):
-    id: str
-    module: str
-    group: str = Field(default="default")
-    name: str
-    template: str
-    description: str | None = None
-    output_schema_hint: str | None = None
-    enabled: bool = True
-    updated_at: str | None = None
-
-
-class LlmPromptTemplateUpdateRequest(BaseModel):
-    templates: list[LlmPromptTemplateRequest] = Field(default_factory=list)
-
-
-class LlmRunRequest(BaseModel):
-    module: str
-    template_id: str | None = None
-    variables: dict[str, Any] = Field(default_factory=dict)
-    request_id: str | None = None
-
-
-async def _publish_llm_notification(
-    request: Request,
-    *,
-    title: str,
-    message: str,
-    level: str = "warning",
-    metadata: Mapping[str, Any] | None = None,
-) -> None:
-    manager = getattr(request.app.state, "notifications", None)
-    if manager is None:
-        return
-    try:
-        notification = await manager.push(
-            message,
-            level=level,
-            category="system",
-            title=title,
-            metadata=dict(metadata or {}),
-        )
-        hub = getattr(request.app.state, "websocket_hub", None)
-        if hub is not None:
-            await hub.broadcast("notifications", notification.to_dict())
-    except Exception:
-        return
-
-
-def _looks_like_upstream_llm_503(detail: str | None) -> bool:
-    text = str(detail or "").strip().lower()
-    if not text:
+def _is_localhost_url(value: str | None) -> bool:
+    if not value:
         return False
-    return "503" in text and (
-        "service unavailable" in text
-        or "for url" in text
-        or "upstream ai" in text
-        or "llm" in text
+    lowered = value.strip().lower()
+    return (
+        lowered.startswith("http://localhost")
+        or lowered.startswith("https://localhost")
+        or lowered.startswith("http://127.0.0.1")
+        or lowered.startswith("https://127.0.0.1")
     )
 
 
-@router.get("/config", summary="Fetch unified LLM provider configuration")
-async def get_llm_config(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    try:
-        payload = await client.get_llm_config()
-    except StrategyServiceUnavailable as exc:
+def _base_url_from_health(health_url: str | None) -> str | None:
+    if not health_url:
+        return None
+    parsed = urlparse(health_url)
+    if not parsed.scheme or not parsed.netloc:
+        return None
+    path = (parsed.path or "").rstrip("/")
+    if path.endswith("/healthz"):
+        path = path[:-len("/healthz")]
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
+async def _resolve_service_url(request: Request) -> tuple[str | None, float, str | None]:
+    settings = getattr(request.app.state, "settings", None)
+    timeout = getattr(settings, "agents_request_timeout", 10.0)
+    base_url = _normalize_base_url(getattr(settings, "agents_service_url", None))
+    if base_url and not _is_localhost_url(base_url):
+        return base_url, timeout, None
+
+    registry = getattr(request.app.state, "service_registry", None)
+    if registry is not None:
+        try:
+            service = registry.get("agents")
+        except Exception:
+            service = None
+        if service is not None:
+            registry_url = _base_url_from_health(getattr(service, "health_url", None))
+            if registry_url and (not base_url or _is_localhost_url(base_url)):
+                return registry_url, timeout, None
+
+    discovery = getattr(request.app.state, "service_discovery", None)
+    if discovery is None:
+        if base_url:
+            return base_url, timeout, None
+        return None, timeout, "Agents service discovery is not configured"
+
+    last_error: str | None = None
+    for name in ("agents", "agents-service"):
+        try:
+            instance = await discovery.get_service(name)
+        except ServiceDiscoveryError as exc:
+            last_error = str(exc)
+            continue
+        if instance is not None and instance.url:
+            resolved = _normalize_base_url(instance.url)
+            if resolved:
+                return resolved, timeout, None
+
+    if last_error:
+        if base_url:
+            return base_url, timeout, None
+        return None, timeout, last_error
+    if base_url:
+        return base_url, timeout, None
+    return None, timeout, "Agents service endpoint is not registered"
+
+
+def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    allowed = {"content-type", "accept", "x-request-id"}
+    return {key: value for key, value in headers.items() if key.lower() in allowed}
+
+
+async def _proxy_request(request: Request, path: str) -> Response:
+    base_url, timeout, warning = await _resolve_service_url(request)
+    if not base_url:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        payload = await _watchlist_fallback_request(
-            client, method="GET", path="/strategies/llm/config"
+            detail=warning or "Agents service is unavailable",
         )
-    if not isinstance(payload, Mapping):
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Strategy service returned invalid LLM config payload",
-        )
-    return dict(payload)
 
+    normalized = path.strip("/")
+    upstream_path = f"/agents/llm/{normalized}" if normalized else "/agents/llm"
+    payload = await request.body()
+    headers = _filter_headers(request.headers)
 
-@router.put("/config", summary="Update unified LLM provider configuration")
-async def update_llm_config(
-    payload: LlmProviderConfigUpdateRequest,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    body = payload.model_dump()
     try:
-        result = await client.update_llm_config(body)
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        result = await _watchlist_fallback_request(
-            client,
-            method="PUT",
-            path="/strategies/llm/config",
-            body=body,
-        )
-    return dict(result)
-
-
-@router.post("/healthz", summary="Test unified LLM provider health")
-async def test_llm_health(
-    payload: LlmProviderHealthCheckRequest,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    body = payload.model_dump()
-    try:
-        result = await client.check_llm_health(body)
-    except StrategyServiceUnavailable as exc:
-        detail = str(exc)
-        await _publish_llm_notification(
-            request,
-            title="AI 服务提醒",
-            message=f"AI 服务健康检查失败：{detail}",
-            metadata={"source": "llm.healthz", "status": "unavailable", "detail": detail},
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=detail,
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        detail = str(exc.detail or exc)
-        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE or _looks_like_upstream_llm_503(detail):
-            await _publish_llm_notification(
-                request,
-                title="AI 服务提醒",
-                message=f"AI 服务健康检查返回 503：{detail}",
-                metadata={"source": "llm.healthz", "status": "503", "detail": detail},
+        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
+            response = await client.request(
+                request.method,
+                upstream_path,
+                params=request.query_params,
+                content=payload,
+                headers=headers or None,
             )
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        result = await _watchlist_fallback_request(
-            client,
-            method="POST",
-            path="/strategies/llm/healthz",
-            body=body,
-        )
-    if not isinstance(result, Mapping):
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Strategy service returned invalid LLM health payload",
-        )
-    if not bool(result.get("ok", False)) and _looks_like_upstream_llm_503(str(result.get("message") or "")):
-        await _publish_llm_notification(
-            request,
-            title="AI 服务提醒",
-            message=f"AI 服务健康检查失败：{result.get('message')}",
-            metadata={
-                "source": "llm.healthz",
-                "status": result.get("status_code"),
-                "detail": result.get("message"),
-            },
-        )
-    return dict(result)
+    except httpx.RequestError as exc:
+        detail = str(exc).strip() or f"Agents LLM request failed via {base_url}{upstream_path}"
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+
+    content_type = response.headers.get("content-type")
+    response_headers = {"content-type": content_type} if content_type else None
+    return Response(content=response.content, status_code=response.status_code, headers=response_headers)
 
 
-@router.get("/templates", summary="List unified LLM templates")
-async def list_llm_templates(
+@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def proxy_llm(
+    path: str,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    try:
-        payload = await client.list_llm_templates()
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        payload = await _watchlist_fallback_request(
-            client, method="GET", path="/strategies/llm/templates"
-        )
-    if not isinstance(payload, Mapping):
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Strategy service returned invalid LLM templates payload",
-        )
-    return dict(payload)
+) -> Response:
+    return await _proxy_request(request, path)
 
 
-@router.put("/templates", summary="Update unified LLM templates")
-async def update_llm_templates(
-    payload: LlmPromptTemplateUpdateRequest,
+@router.api_route("", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def proxy_llm_root(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    body = payload.model_dump()
-    try:
-        result = await client.update_llm_templates(body)
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        result = await _watchlist_fallback_request(
-            client,
-            method="PUT",
-            path="/strategies/llm/templates",
-            body=body,
-        )
-    return dict(result)
-
-
-@router.get("/logs", summary="List unified LLM logs")
-async def list_llm_logs(
-    request: Request,
-    limit: int = Query(20, ge=1, le=200),
-    day: str | None = Query(default=None),
-    module: str | None = Query(default=None),
-    template_id: str | None = Query(default=None),
-    group: str | None = Query(default=None),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    try:
-        payload = await client.list_llm_logs(
-            limit=limit,
-            day=day,
-            module=module,
-            group=group,
-            template_id=template_id,
-        )
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        query = f"?limit={int(limit)}"
-        if day:
-            query += f"&day={day}"
-        if module:
-            query += f"&module={module}"
-        if group:
-            query += f"&group={group}"
-        if template_id:
-            query += f"&template_id={template_id}"
-        payload = await _watchlist_fallback_request(
-            client, method="GET", path=f"/strategies/llm/logs{query}"
-        )
-    if not isinstance(payload, Mapping):
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Strategy service returned invalid LLM logs payload",
-        )
-    return dict(payload)
-
-
-@router.post("/run", summary="Run unified LLM template")
-async def run_llm_template(
-    payload: LlmRunRequest,
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, Any]:
-    client = _get_strategy_client(request)
-    body = payload.model_dump()
-    try:
-        result = await client.run_llm(body)
-    except StrategyServiceUnavailable as exc:
-        detail = str(exc)
-        await _publish_llm_notification(
-            request,
-            title="AI 服务提醒",
-            message=f"AI 服务当前不可用：{detail}",
-            metadata={"source": "llm.run", "status": "unavailable", "detail": detail},
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=detail,
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        detail = str(exc.detail or exc)
-        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE or _looks_like_upstream_llm_503(detail):
-            await _publish_llm_notification(
-                request,
-                title="AI 服务提醒",
-                message=f"AI 服务返回 503：{detail}",
-                metadata={"source": "llm.run", "status": "503", "detail": detail},
-            )
-        raise _handle_response_error(exc) from exc
-    except AttributeError:
-        result = await _watchlist_fallback_request(
-            client,
-            method="POST",
-            path="/strategies/llm/run",
-            body=body,
-        )
-    if isinstance(result, Mapping):
-        error_text = str(result.get("error") or "").strip()
-        if error_text and _looks_like_upstream_llm_503(error_text):
-            await _publish_llm_notification(
-                request,
-                title="AI 服务提醒",
-                message=f"AI 服务返回 503：{error_text}",
-                metadata={"source": "llm.run", "status": "503", "detail": error_text},
-            )
-    return dict(result)
+) -> Response:
+    return await _proxy_request(request, "")
