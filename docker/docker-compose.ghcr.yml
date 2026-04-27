@@ -172,6 +172,23 @@ services:
       STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
     command: ["./docker/start_strategy_studio_service.sh"]
     restart: unless-stopped
+
+  agents-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.agents-service
+    container_name: algo-trader-agents
+    ports:
+      - "8113:8113"
+    volumes:
+      - ../:/app
+    environment:
+      AGENTS_STRATEGY_STUDIO_URL: http://strategy-studio-service:8112
+      AGENTS_SERVICE_REGISTRY_RESTART_MODE: docker
+      AGENTS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-agents
+      AGENTS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
+    command: ["./docker/start_agents_service.sh"]
+    restart: unless-stopped
     networks:
       default:
         ipv4_address: 172.21.0.18

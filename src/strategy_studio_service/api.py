@@ -47,10 +47,14 @@ from .schemas import (
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
-    StrategyStudioWorkflowTemplateDetailResponse,
-    StrategyStudioWorkflowTemplateInstallRequest,
-    StrategyStudioWorkflowTemplateInstallResponse,
-    StrategyStudioWorkflowTemplateListResponse,
+    StrategyStudioPresetDetailResponse,
+    StrategyStudioPresetImportRequest,
+    StrategyStudioPresetImportResponse,
+    StrategyStudioPresetListResponse,
+    StrategyStudioPresetValidateRequest,
+    StrategyStudioPresetValidateResponse,
+    StrategyStudioWorkflowFromPresetRequest,
+    StrategyStudioWorkflowFromPresetResponse,
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
 )
@@ -640,40 +644,73 @@ async def list_workflow_run_events(
 
 
 @router.get(
-    "/strategy-studio/templates",
-    response_model=StrategyStudioWorkflowTemplateListResponse,
+    "/strategy-studio/presets",
+    response_model=StrategyStudioPresetListResponse,
 )
-async def list_workflow_templates(request: Request) -> StrategyStudioWorkflowTemplateListResponse:
-    return _get_service(request).list_workflow_templates()
+async def list_presets(request: Request) -> StrategyStudioPresetListResponse:
+    return _get_service(request).list_presets()
 
 
 @router.get(
-    "/strategy-studio/templates/{template_id}",
-    response_model=StrategyStudioWorkflowTemplateDetailResponse,
+    "/strategy-studio/presets/{preset_id}",
+    response_model=StrategyStudioPresetDetailResponse,
 )
-async def get_workflow_template(
-    template_id: str,
+async def get_preset(
+    preset_id: str,
     request: Request,
-) -> StrategyStudioWorkflowTemplateDetailResponse:
+) -> StrategyStudioPresetDetailResponse:
     try:
-        return _get_service(request).get_workflow_template(template_id)
+        return _get_service(request).get_preset(preset_id)
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow template not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
 
 
 @router.post(
-    "/strategy-studio/templates/{template_id}/install",
-    response_model=StrategyStudioWorkflowTemplateInstallResponse,
+    "/strategy-studio/presets/validate",
+    response_model=StrategyStudioPresetValidateResponse,
 )
-async def install_workflow_template(
-    template_id: str,
-    payload: StrategyStudioWorkflowTemplateInstallRequest,
+async def validate_preset(
     request: Request,
-) -> StrategyStudioWorkflowTemplateInstallResponse:
+    payload: StrategyStudioPresetValidateRequest,
+) -> StrategyStudioPresetValidateResponse:
+    return _get_service(request).validate_preset(payload)
+
+
+@router.post(
+    "/strategy-studio/presets/import",
+    response_model=StrategyStudioPresetImportResponse,
+)
+async def import_preset(
+    request: Request,
+    payload: StrategyStudioPresetImportRequest,
+) -> StrategyStudioPresetImportResponse:
     try:
-        return await _get_service(request).install_workflow_template(template_id, payload)
+        return await _get_service(request).import_preset(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.delete("/strategy-studio/presets/{preset_id}")
+async def delete_preset(
+    preset_id: str,
+    request: Request,
+) -> dict[str, bool]:
+    deleted = await _get_service(request).delete_preset(preset_id)
+    return {"deleted": deleted}
+
+
+@router.post(
+    "/strategy-studio/workflows/from-preset",
+    response_model=StrategyStudioWorkflowFromPresetResponse,
+)
+async def create_workflow_from_preset(
+    request: Request,
+    payload: StrategyStudioWorkflowFromPresetRequest,
+) -> StrategyStudioWorkflowFromPresetResponse:
+    try:
+        return await _get_service(request).create_workflow_from_preset(payload)
     except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow template not found") from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
 
 
 @router.get(

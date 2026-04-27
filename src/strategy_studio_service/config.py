@@ -16,7 +16,7 @@ class StrategyStudioServiceSettings:
     openapi_url: str | None = "/openapi.json"
     api_prefix: str = ""
     workspace_path: str = "data/strategy_studio/workspace.json"
-    template_path: str = "data/strategy_studio/templates.json"
+    preset_path: str = "data/strategy_studio/presets.json"
     # Runtime service endpoints must come from Redis service discovery.
     # This field is kept only for explicit in-process wiring in tests.
     market_data_service_url: str | None = None
@@ -94,9 +94,9 @@ def load_strategy_studio_service_settings(
             env_map.get("STRATEGY_STUDIO_WORKSPACE_PATH", defaults.workspace_path)
             or defaults.workspace_path
         ),
-        template_path=(
-            env_map.get("STRATEGY_STUDIO_TEMPLATE_PATH", defaults.template_path)
-            or defaults.template_path
+        preset_path=(
+            env_map.get("STRATEGY_STUDIO_PRESET_PATH", defaults.preset_path)
+            or defaults.preset_path
         ),
         market_data_service_url=defaults.market_data_service_url,
         market_data_request_timeout=_coerce_float(

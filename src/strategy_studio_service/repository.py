@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+import yaml
+
 from src.database import BaseRepository
 
 from .schemas import (
     StrategyStudioBinding,
-    StrategyStudioWorkflowTemplate,
+    StrategyStudioPreset,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowNodeRun,
@@ -35,8 +37,8 @@ _DB_BINDING_CONFIG_KEY = "strategy_studio.publish_bindings"
 _DB_BINDING_DESCRIPTION = "Strategy Studio publish bindings"
 _DB_RUN_CONFIG_KEY = "strategy_studio.workflow_runs"
 _DB_RUN_DESCRIPTION = "Strategy Studio workflow runs"
-_DB_TEMPLATE_CONFIG_KEY = "strategy_studio.workflow_templates"
-_DB_TEMPLATE_DESCRIPTION = "Strategy Studio workflow templates"
+_DB_PRESET_CONFIG_KEY = "strategy_studio.workflow_presets"
+_DB_PRESET_DESCRIPTION = "Strategy Studio workflow presets"
 
 
 class StrategyStudioWorkspaceRepository(BaseRepository):
@@ -320,93 +322,13 @@ class StrategyStudioBindingRepository(BaseRepository):
         return bool(getattr(result, "rowcount", 0))
 
 
-class StrategyStudioWorkflowTemplateRepository(BaseRepository):
-    async def load(self) -> tuple[dict[str, StrategyStudioWorkflowTemplate], str | None] | None:
-        rows = await self.fetch_all(
-            """
-            SELECT template_id, name, category, description, workflow_json, parameter_schema_json,
-                   preview_image, author_name, version, installed_count, tags_json, updated_at
-            FROM studio_workflow_templates
-            ORDER BY updated_at DESC, template_id ASC
-            """
+class StrategyStudioPresetRepository(_StrategyStudioJsonConfigRepository):
+    def __init__(self, session_factory) -> None:
+        super().__init__(
+            session_factory,
+            config_key=_DB_PRESET_CONFIG_KEY,
+            description=_DB_PRESET_DESCRIPTION,
         )
-        if not rows:
-            return None
-        items: dict[str, StrategyStudioWorkflowTemplate] = {}
-        updated_at: str | None = None
-        for row in rows:
-            workflow_payload = _parse_config_value(row.get("workflow_json"))
-            parameter_schema = _parse_config_value(row.get("parameter_schema_json"))
-            tags_payload = _parse_json_value(row.get("tags_json"))
-            try:
-                template = StrategyStudioWorkflowTemplate(
-                    templateId=str(row["template_id"]),
-                    name=str(row.get("name") or "Untitled Template"),
-                    category=str(row.get("category") or "general"),
-                    description=row.get("description"),
-                    workflowJson=StrategyStudioWorkflowDefinition.model_validate(workflow_payload),
-                    parameterSchema=parameter_schema,
-                    previewImage=row.get("preview_image"),
-                    author=row.get("author_name"),
-                    version=str(row.get("version") or "1.0.0"),
-                    installCount=int(row.get("installed_count") or 0),
-                    tags=list(tags_payload) if isinstance(tags_payload, list) else [],
-                )
-            except Exception:
-                continue
-            items[template.template_id] = template
-            if updated_at is None:
-                updated_at = _normalize_timestamp(row.get("updated_at"))
-        if not items:
-            return None
-        return items, updated_at
-
-    async def save_template(self, template: StrategyStudioWorkflowTemplate) -> str:
-        await self.execute(
-            """
-            INSERT INTO studio_workflow_templates
-            (template_id, name, category, description, workflow_json, parameter_schema_json,
-             preview_image, author_name, version, installed_count, tags_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                name = VALUES(name),
-                category = VALUES(category),
-                description = VALUES(description),
-                workflow_json = VALUES(workflow_json),
-                parameter_schema_json = VALUES(parameter_schema_json),
-                preview_image = VALUES(preview_image),
-                author_name = VALUES(author_name),
-                version = VALUES(version),
-                installed_count = VALUES(installed_count),
-                tags_json = VALUES(tags_json),
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (
-                template.template_id,
-                template.name,
-                template.category,
-                template.description,
-                json.dumps(template.workflow_json.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":")),
-                json.dumps(template.parameter_schema, ensure_ascii=False, separators=(",", ":")),
-                template.preview_image,
-                template.author,
-                template.version,
-                template.install_count,
-                json.dumps(template.tags, ensure_ascii=False, separators=(",", ":")),
-            ),
-        )
-        row = await self.fetch_one(
-            "SELECT updated_at FROM studio_workflow_templates WHERE template_id = ?",
-            (template.template_id,),
-        )
-        return _normalize_timestamp(row.get("updated_at") if row else None) or datetime.now(UTC).isoformat()
-
-    async def delete_template(self, template_id: str) -> bool:
-        result = await self.execute(
-            "DELETE FROM studio_workflow_templates WHERE template_id = ?",
-            (template_id,),
-        )
-        return bool(getattr(result, "rowcount", 0))
 
 
 class StrategyStudioWorkflowRunRepository(BaseRepository):
@@ -1160,18 +1082,16 @@ class StrategyStudioWorkflowRunStore:
             self._updated_at = updated_at.strip()
 
 
-class StrategyStudioWorkflowTemplateStore:
+class StrategyStudioPresetStore:
     def __init__(
         self,
         path: Path,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
-        workflow_store: StrategyStudioWorkflowDefinitionStore | None = None,
     ) -> None:
         self._path = path
         self._repository = repository
-        self._workflow_store = workflow_store
-        self._templates: dict[str, StrategyStudioWorkflowTemplate] = {}
+        self._presets: dict[str, StrategyStudioPreset] = {}
         self._updated_at: str | None = None
         self._load_from_file()
 
@@ -1181,64 +1101,55 @@ class StrategyStudioWorkflowTemplateStore:
 
     async def initialize(self) -> None:
         if self._repository is not None:
-            if isinstance(self._repository, StrategyStudioWorkflowTemplateRepository):
-                loaded = await self._repository.load()
-                if loaded is not None:
-                    self._templates, self._updated_at = loaded
-            else:
-                loaded = await self._repository.load()
-                if loaded is not None:
-                    payload, updated_at = loaded
-                    self._decode_payload(payload)
-                    self._updated_at = updated_at
-        if not self._templates and self._workflow_store is not None:
-            self._seed_default_templates()
+            loaded = await self._repository.load()
+            if loaded is not None:
+                payload, updated_at = loaded
+                self._decode_payload(payload)
+                self._updated_at = updated_at
+        if not self._presets:
+            self._seed_default_presets()
         await self._persist()
 
-    def list_templates(self) -> list[StrategyStudioWorkflowTemplate]:
-        return [item.model_copy(deep=True) for item in self._templates.values()]
+    def list_presets(self) -> list[StrategyStudioPreset]:
+        return [item.model_copy(deep=True) for item in self._presets.values()]
 
-    def get_template(self, template_id: str) -> StrategyStudioWorkflowTemplate:
-        if template_id not in self._templates:
-            raise KeyError(template_id)
-        return self._templates[template_id].model_copy(deep=True)
+    def get_preset(self, preset_id: str) -> StrategyStudioPreset:
+        if preset_id not in self._presets:
+            raise KeyError(preset_id)
+        return self._presets[preset_id].model_copy(deep=True)
 
-    async def save_template(self, template: StrategyStudioWorkflowTemplate) -> str:
-        self._templates[template.template_id] = template.model_copy(deep=True)
+    async def save_preset(self, preset: StrategyStudioPreset) -> str:
+        self._presets[preset.preset_id] = preset.model_copy(deep=True)
         return await self._persist()
 
-    async def increment_install_count(self, template_id: str) -> None:
-        template = self.get_template(template_id)
-        template.install_count += 1
-        self._templates[template_id] = template
+    async def delete_preset(self, preset_id: str) -> bool:
+        if preset_id not in self._presets:
+            return False
+        self._presets.pop(preset_id, None)
+        await self._persist()
+        return True
+
+    async def increment_install_count(self, preset_id: str) -> None:
+        preset = self.get_preset(preset_id)
+        preset.install_count += 1
+        self._presets[preset_id] = preset
         await self._persist()
 
-    def _seed_default_templates(self) -> None:
-        if self._workflow_store is None:
+    def _seed_default_presets(self) -> None:
+        preset_dir = Path(__file__).resolve().parents[2] / "data" / "strategy_studio" / "presets"
+        if not preset_dir.exists():
             return
-        for workflow, _source_workspace_id in self._workflow_store.list_items():
-            if workflow.workflow_id != "trend-tracker-v1":
+        for preset_path in sorted(preset_dir.glob("*.yaml")):
+            try:
+                payload = yaml.safe_load(preset_path.read_text(encoding="utf-8")) or {}
+                preset = _preset_from_payload(payload)
+            except Exception:
+                LOGGER.warning("Failed to load Strategy Studio preset from %s", preset_path)
                 continue
-            self._templates["tpl_trend_tracker"] = StrategyStudioWorkflowTemplate(
-                templateId="tpl_trend_tracker",
-                name="Trend Tracker",
-                category="signal",
-                description="趋势跟踪信号模板，输出 trade_signal_batch。",
-                workflowJson=workflow,
-                parameterSchema={
-                    "fields": [
-                        {"name": "symbol", "label": "Symbol", "component": "text", "default": workflow.execution_profile.symbol or "MNQ"},
-                        {"name": "timeframe", "label": "Timeframe", "component": "select", "options": ["1m", "5m", "15m", "1h", "1d"], "default": workflow.execution_profile.timeframe or "5m"},
-                        {"name": "duration", "label": "Duration", "component": "duration_input", "default": workflow.execution_profile.duration or "30d"},
-                    ]
-                },
-                author="system",
-                version="1.0.0",
-                tags=["signal", "trend", "starter"],
-            )
+            self._presets[preset.preset_id] = preset
 
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:
-        self._templates = {}
+        self._presets = {}
         items = payload.get("items")
         if not isinstance(items, list):
             return
@@ -1246,25 +1157,19 @@ class StrategyStudioWorkflowTemplateStore:
             if not isinstance(item, Mapping):
                 continue
             try:
-                template = StrategyStudioWorkflowTemplate.model_validate(item)
+                preset = StrategyStudioPreset.model_validate(item)
             except Exception:
                 continue
-            self._templates[template.template_id] = template
+            self._presets[preset.preset_id] = preset
 
     async def _persist(self) -> str:
         self._updated_at = datetime.now(UTC).isoformat()
         payload = {
-            "items": [item.model_dump(by_alias=True) for item in self._templates.values()],
+            "items": [item.model_dump(by_alias=True) for item in self._presets.values()],
             "updatedAt": self._updated_at,
         }
         if self._repository is not None:
-            if isinstance(self._repository, StrategyStudioWorkflowTemplateRepository):
-                latest_updated_at: str | None = None
-                for template in self._templates.values():
-                    latest_updated_at = await self._repository.save_template(template)
-                self._updated_at = latest_updated_at or self._updated_at
-            else:
-                self._updated_at = await self._repository.save(payload)
+            self._updated_at = await self._repository.save(payload)
             payload["updatedAt"] = self._updated_at
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1276,7 +1181,7 @@ class StrategyStudioWorkflowTemplateStore:
         try:
             payload = json.loads(self._path.read_text(encoding="utf-8"))
         except Exception:
-            LOGGER.warning("Failed to load Strategy Studio templates from %s", self._path)
+            LOGGER.warning("Failed to load Strategy Studio presets from %s", self._path)
             return
         if not isinstance(payload, Mapping):
             return
@@ -1318,8 +1223,8 @@ def resolve_strategy_studio_run_path(path_value: str | None = None) -> Path:
     return path
 
 
-def resolve_strategy_studio_template_path(path_value: str | None = None) -> Path:
-    candidate = path_value or os.environ.get("STRATEGY_STUDIO_TEMPLATE_PATH") or "data/strategy_studio/templates.json"
+def resolve_strategy_studio_preset_path(path_value: str | None = None) -> Path:
+    candidate = path_value or os.environ.get("STRATEGY_STUDIO_PRESET_PATH") or "data/strategy_studio/presets.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
@@ -1354,6 +1259,30 @@ def _parse_json_value(value: Any) -> Any:
         except json.JSONDecodeError:
             return text
     return value
+
+
+def _preset_from_payload(payload: Mapping[str, Any]) -> StrategyStudioPreset:
+    candidate = payload.get("preset") if isinstance(payload.get("preset"), Mapping) else payload
+    if not isinstance(candidate, Mapping):
+        raise ValueError("invalid preset payload")
+    lifecycle = candidate.get("lifecycle")
+    normalized = dict(candidate)
+    if not isinstance(lifecycle, Mapping):
+        normalized["lifecycle"] = {}
+    workflow = normalized.get("workflow")
+    if isinstance(workflow, Mapping) and "workflowId" not in workflow and "workflow_id" not in workflow:
+        preset_id = str(normalized.get("presetId") or normalized.get("preset_id") or normalized.get("id") or "").strip()
+        workflow_name = str(normalized.get("name") or preset_id or "Preset Workflow").strip() or "Preset Workflow"
+        normalized["workflow"] = {
+            **dict(workflow),
+            "workflowId": preset_id or f"preset-{uuid4().hex[:8]}",
+            "name": workflow_name,
+        }
+    if "presetId" not in normalized and "preset_id" not in normalized:
+        raw_id = normalized.get("id")
+        if raw_id is not None:
+            normalized["presetId"] = raw_id
+    return StrategyStudioPreset.model_validate(normalized)
 
 
 def _coerce_float(value: Any) -> float | None:

@@ -122,6 +122,8 @@ class AppSettings:
     news_service_request_timeout: float = 5.0
     audit_service_url: str | None = None
     audit_request_timeout: float = 20.0
+    agents_service_url: str | None = None
+    agents_request_timeout: float = 10.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -303,6 +305,13 @@ class AppSettings:
                     docs.append(ServiceDocConfig(name="audit", openapi_url=openapi_url))
         websocket_channels.add("audit.signal_monitor")
         channel_mappings.setdefault("audit.signal_monitor", "audit.signal_monitor")
+
+        if self.agents_service_url:
+            base_url = self.agents_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "agents" for doc in docs):
+                    docs.append(ServiceDocConfig(name="agents", openapi_url=openapi_url))
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -858,6 +867,14 @@ def load_app_settings(
         env.get("AUDIT_SERVICE_TIMEOUT"),
         defaults.audit_request_timeout,
     )
+    agents_fallback = env.get("AGENTS_SERVICE_URL") or None
+    agents_service_url = _service_url_from_discovery(
+        "agents", discovered_services, agents_fallback
+    )
+    agents_request_timeout = _coerce_float(
+        env.get("AGENTS_SERVICE_TIMEOUT"),
+        defaults.agents_request_timeout,
+    )
 
     price_normalization_rules = _parse_price_normalization_rules(
         env.get("APP_PRICE_NORMALIZATION_RULES"),
@@ -937,5 +954,7 @@ def load_app_settings(
         news_service_request_timeout=news_service_request_timeout,
         audit_service_url=audit_service_url,
         audit_request_timeout=audit_request_timeout,
+        agents_service_url=agents_service_url,
+        agents_request_timeout=agents_request_timeout,
         price_normalization_rules=price_normalization_rules,
     )

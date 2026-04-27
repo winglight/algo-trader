@@ -62,8 +62,8 @@ from .config import (
 from .repository import (
     StrategyStudioBindingStore,
     StrategyStudioBindingRepository,
-    StrategyStudioWorkflowTemplateStore,
-    StrategyStudioWorkflowTemplateRepository,
+    StrategyStudioPresetStore,
+    StrategyStudioPresetRepository,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowDefinitionRepository,
     StrategyStudioWorkflowRunStore,
@@ -72,7 +72,7 @@ from .repository import (
     StrategyStudioWorkspaceStore,
     resolve_strategy_studio_binding_path,
     resolve_strategy_studio_run_path,
-    resolve_strategy_studio_template_path,
+    resolve_strategy_studio_preset_path,
     resolve_strategy_studio_workflow_path,
     resolve_strategy_studio_workspace_path,
 )
@@ -241,12 +241,12 @@ def create_app(
         workflow_repository: StrategyStudioWorkflowDefinitionRepository | None = None
         binding_repository: StrategyStudioBindingRepository | None = None
         run_repository: StrategyStudioWorkflowRunRepository | None = None
-        template_repository: StrategyStudioWorkflowTemplateRepository | None = None
+        preset_repository: StrategyStudioPresetRepository | None = None
         workspace_store: StrategyStudioWorkspaceStore | None = None
         workflow_store: StrategyStudioWorkflowDefinitionStore | None = None
         binding_store: StrategyStudioBindingStore | None = None
         run_store: StrategyStudioWorkflowRunStore | None = None
-        template_store: StrategyStudioWorkflowTemplateStore | None = None
+        preset_store: StrategyStudioPresetStore | None = None
         redis_manager: RedisClientManager | None = None
         publisher: PubSubChannel | None = None
         llm_service: LlmService | None = None
@@ -273,7 +273,7 @@ def create_app(
                     run_repository = StrategyStudioWorkflowRunRepository(
                         database_engine.session_factory()
                     )
-                    template_repository = StrategyStudioWorkflowTemplateRepository(
+                    preset_repository = StrategyStudioPresetRepository(
                         database_engine.session_factory()
                     )
                 except Exception:
@@ -302,12 +302,11 @@ def create_app(
                 workspace_store=workspace_store,
             )
             await run_store.initialize()
-            template_store = StrategyStudioWorkflowTemplateStore(
-                resolve_strategy_studio_template_path(settings.template_path),
-                repository=template_repository,
-                workflow_store=workflow_store,
+            preset_store = StrategyStudioPresetStore(
+                resolve_strategy_studio_preset_path(settings.preset_path),
+                repository=preset_repository,
             )
-            await template_store.initialize()
+            await preset_store.initialize()
 
             try:
                 llm_config_repository = (
@@ -407,7 +406,7 @@ def create_app(
                 workflow_store=workflow_store,
                 binding_store=binding_store,
                 run_store=run_store,
-                template_store=template_store,
+                preset_store=preset_store,
                 signal_channel=settings.signal_channel,
                 stage_job_channel=settings.stage_job_channel,
                 workflow_run_channel=settings.workflow_run_channel,

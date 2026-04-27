@@ -11,6 +11,7 @@ from typing import Any, Literal, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
+import yaml
 
 from src.common.audit import AuditEventReporter
 from src.common.schemas import (
@@ -37,10 +38,11 @@ from src.llm import LlmService
 
 from .repository import (
     StrategyStudioBindingStore,
-    StrategyStudioWorkflowTemplateStore,
+    StrategyStudioPresetStore,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowRunStore,
     StrategyStudioWorkspaceStore,
+    _preset_from_payload,
 )
 from .schemas import (
     STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
@@ -80,11 +82,16 @@ from .schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowBindingResolutionResponse,
-    StrategyStudioWorkflowTemplateDetailResponse,
-    StrategyStudioWorkflowTemplateInstallRequest,
-    StrategyStudioWorkflowTemplateInstallResponse,
-    StrategyStudioWorkflowTemplateListResponse,
-    StrategyStudioWorkflowTemplateSummary,
+    StrategyStudioPreset,
+    StrategyStudioPresetDetailResponse,
+    StrategyStudioPresetImportRequest,
+    StrategyStudioPresetImportResponse,
+    StrategyStudioPresetListResponse,
+    StrategyStudioPresetSummary,
+    StrategyStudioPresetValidateRequest,
+    StrategyStudioPresetValidateResponse,
+    StrategyStudioWorkflowFromPresetRequest,
+    StrategyStudioWorkflowFromPresetResponse,
     StrategyStudioWorkflowNodeRunListResponse,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
@@ -251,6 +258,15 @@ def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -
     if isinstance(value, Mapping):
         return {str(key): _deep_apply_template_parameters(item, parameters) for key, item in value.items()}
     return value
+
+
+def _increment_semver_patch(version: str | None) -> str:
+    token = str(version or "1.0.0").strip() or "1.0.0"
+    parts = token.split(".")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return "1.0.1"
+    major, minor, patch = [int(part) for part in parts]
+    return f"{major}.{minor}.{patch + 1}"
 
 
 def _default_scanner_scan_code(instrument: str) -> str:
@@ -488,7 +504,7 @@ class StrategyStudioService:
         workflow_store: StrategyStudioWorkflowDefinitionStore | None = None,
         binding_store: StrategyStudioBindingStore | None = None,
         run_store: StrategyStudioWorkflowRunStore | None = None,
-        template_store: StrategyStudioWorkflowTemplateStore | None = None,
+        preset_store: StrategyStudioPresetStore | None = None,
         signal_channel: str,
         stage_job_channel: str,
         workflow_run_channel: str = _WORKFLOW_RUN_TOPIC,
@@ -503,7 +519,7 @@ class StrategyStudioService:
         self._workflow_store = workflow_store
         self._binding_store = binding_store
         self._run_store = run_store
-        self._template_store = template_store
+        self._preset_store = preset_store
         self._signal_channel = signal_channel.strip() or "strategy_studio.trade_signals"
         self._stage_job_channel = stage_job_channel.strip() or _STAGE_JOB_TOPIC
         self._workflow_run_channel = workflow_run_channel.strip() or _WORKFLOW_RUN_TOPIC
@@ -587,55 +603,149 @@ class StrategyStudioService:
     def get_workflow_binding(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
         return self.get_workflow(workflow_id)
 
-    def list_workflow_templates(self) -> StrategyStudioWorkflowTemplateListResponse:
-        if self._template_store is None:
-            return StrategyStudioWorkflowTemplateListResponse(items=[])
+    def list_presets(self) -> StrategyStudioPresetListResponse:
+        if self._preset_store is None:
+            return StrategyStudioPresetListResponse(items=[])
         items = [
-            StrategyStudioWorkflowTemplateSummary(
-                templateId=template.template_id,
-                name=template.name,
-                category=template.category,
-                description=template.description,
-                previewImage=template.preview_image,
-                author=template.author,
-                version=template.version,
-                installCount=template.install_count,
-                tags=template.tags,
+            StrategyStudioPresetSummary(
+                presetId=preset.preset_id,
+                version=preset.version,
+                name=preset.name,
+                category=preset.category,
+                description=preset.description,
+                source=preset.source,
+                status=str((preset.lifecycle or {}).get("status") or "draft"),
+                requiresReview=bool((preset.lifecycle or {}).get("requires_review", True)),
+                tags=preset.tags,
+                installCount=preset.install_count,
             )
-            for template in self._template_store.list_templates()
+            for preset in self._preset_store.list_presets()
         ]
-        items.sort(key=lambda item: (item.category.lower(), item.name.lower()))
-        return StrategyStudioWorkflowTemplateListResponse(items=items)
+        items.sort(key=lambda item: (item.category.lower(), item.name.lower(), item.version))
+        return StrategyStudioPresetListResponse(items=items)
 
-    def get_workflow_template(self, template_id: str) -> StrategyStudioWorkflowTemplateDetailResponse:
-        if self._template_store is None:
-            raise KeyError(template_id)
-        return StrategyStudioWorkflowTemplateDetailResponse(
-            template=self._template_store.get_template(template_id),
-            updatedAt=self._template_store.updated_at,
+    def get_preset(self, preset_id: str) -> StrategyStudioPresetDetailResponse:
+        if self._preset_store is None:
+            raise KeyError(preset_id)
+        return StrategyStudioPresetDetailResponse(
+            preset=self._preset_store.get_preset(preset_id),
+            updatedAt=self._preset_store.updated_at,
         )
 
-    async def install_workflow_template(
+    def validate_preset(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPresetValidateResponse:
+        try:
+            preset = self._parse_preset_request(request)
+        except Exception as exc:
+            return StrategyStudioPresetValidateResponse(
+                ok=False,
+                issues=[StrategyStudioWorkflowValidationIssue(severity="error", message=str(exc), path="preset")],
+            )
+        issues = self.validate_workflow(
+            StrategyStudioWorkflowValidateRequest(workflow=preset.workflow)
+        ).issues
+        return StrategyStudioPresetValidateResponse(
+            ok=not any(item.severity == "error" for item in issues),
+            presetId=preset.preset_id,
+            issues=issues,
+            normalizedPreset=preset,
+        )
+
+    async def import_preset(self, request: StrategyStudioPresetImportRequest) -> StrategyStudioPresetImportResponse:
+        if self._preset_store is None:
+            raise RuntimeError("preset store unavailable")
+        validation = self.validate_preset(request)
+        if not validation.ok or validation.normalized_preset is None:
+            raise ValueError("preset validation failed")
+        preset = validation.normalized_preset
+        created = True
+        if request.conflict_policy == "reject":
+            try:
+                self._preset_store.get_preset(preset.preset_id)
+            except KeyError:
+                pass
+            else:
+                raise ValueError(f"preset already exists: {preset.preset_id}")
+        elif request.conflict_policy == "version":
+            preset.version = _increment_semver_patch(preset.version)
+        else:
+            try:
+                self._preset_store.get_preset(preset.preset_id)
+            except KeyError:
+                created = True
+            else:
+                created = False
+        updated_at = await self._preset_store.save_preset(preset)
+        return StrategyStudioPresetImportResponse(
+            preset=preset,
+            created=created,
+            updatedAt=updated_at,
+        )
+
+    async def delete_preset(self, preset_id: str) -> bool:
+        if self._preset_store is None:
+            return False
+        return await self._preset_store.delete_preset(preset_id)
+
+    async def create_workflow_from_preset(
         self,
-        template_id: str,
-        request: StrategyStudioWorkflowTemplateInstallRequest,
-    ) -> StrategyStudioWorkflowTemplateInstallResponse:
-        if self._template_store is None:
-            raise KeyError(template_id)
-        template = self._template_store.get_template(template_id)
+        request: StrategyStudioWorkflowFromPresetRequest,
+    ) -> StrategyStudioWorkflowFromPresetResponse:
+        if self._preset_store is None:
+            raise KeyError(request.preset_id)
+        preset = self._preset_store.get_preset(request.preset_id)
         workflow_payload = _deep_apply_template_parameters(
-            template.workflow_json.model_dump(by_alias=True),
+            preset.workflow.model_dump(by_alias=True),
             request.parameters,
         )
         workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
         workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
-        workflow.name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else f"{template.name} Workflow"
-        if isinstance(request.parameters.get("symbol"), str):
-            workflow.execution_profile.symbol = str(request.parameters["symbol"]).strip() or None
-        if isinstance(request.parameters.get("timeframe"), str):
-            workflow.execution_profile.timeframe = str(request.parameters["timeframe"]).strip() or None
-        if isinstance(request.parameters.get("duration"), str):
-            workflow.execution_profile.duration = str(request.parameters["duration"]).strip() or None
+        workflow.name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else f"{preset.name} Workflow"
+        self._sync_execution_profile_from_preset_parameters(workflow, request.parameters)
+        workspace_id = request.workspace_id or self._workspace_store.selected_workspace_id
+        if workspace_id is None:
+            created = await self.create_workflow(
+                name=workflow.name,
+                description=workflow.description,
+                category=workflow.category,
+            )
+            source_workspace_id = created.source_workspace_id
+        else:
+            source_workspace_id = workspace_id
+        saved = await self.save_workflow(workflow, source_workspace_id=source_workspace_id)
+        await self._preset_store.increment_install_count(request.preset_id)
+        return StrategyStudioWorkflowFromPresetResponse(
+            presetId=request.preset_id,
+            workflow=saved.workflow,
+            sourceWorkspaceId=saved.source_workspace_id,
+            updatedAt=saved.updated_at,
+        )
+
+    def _parse_preset_request(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPreset:
+        if request.content_type == "json":
+            if not isinstance(request.content, Mapping):
+                raise ValueError("preset json payload must be an object")
+            return _preset_from_payload(request.content)
+        if not isinstance(request.content, str):
+            raise ValueError("preset yaml payload must be text")
+        try:
+            payload = yaml.safe_load(request.content) or {}
+        except Exception as exc:
+            raise ValueError(f"invalid preset yaml: {exc}") from exc
+        if not isinstance(payload, Mapping):
+            raise ValueError("preset yaml must decode to an object")
+        return _preset_from_payload(payload)
+
+    @staticmethod
+    def _sync_execution_profile_from_preset_parameters(
+        workflow: StrategyStudioWorkflowDefinition,
+        parameters: Mapping[str, Any],
+    ) -> None:
+        if isinstance(parameters.get("symbol"), str):
+            workflow.execution_profile.symbol = str(parameters["symbol"]).strip() or None
+        if isinstance(parameters.get("timeframe"), str):
+            workflow.execution_profile.timeframe = str(parameters["timeframe"]).strip() or None
+        if isinstance(parameters.get("duration"), str):
+            workflow.execution_profile.duration = str(parameters["duration"]).strip() or None
         if workflow.execution_profile.symbol and workflow.execution_profile.timeframe:
             workflow.execution_profile.subscription_targets = [
                 StrategyStudioSubscriptionTarget(
@@ -652,19 +762,6 @@ class StrategyStudioService:
                     metadata={"source": "execution_profile"},
                 )
             ]
-        created = await self.create_workflow(
-            name=workflow.name,
-            description=workflow.description,
-            category=workflow.category,
-        )
-        saved = await self.save_workflow(workflow, source_workspace_id=created.source_workspace_id)
-        await self._template_store.increment_install_count(template_id)
-        return StrategyStudioWorkflowTemplateInstallResponse(
-            templateId=template_id,
-            workflow=saved.workflow,
-            sourceWorkspaceId=saved.source_workspace_id,
-            updatedAt=saved.updated_at,
-        )
 
     def get_workspace(self, workspace_id: str | None = None) -> StrategyStudioWorkspaceResponse:
         workspace = self._hydrate_workspace_strategy_spec(self._workspace_store.get_workspace(workspace_id))

@@ -233,60 +233,95 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
-class StrategyStudioWorkflowTemplate(BaseModel):
+class StrategyStudioPreset(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    template_id: str = Field(alias="templateId")
+    preset_id: str = Field(alias="presetId")
+    version: str = "1.0.0"
     name: str
     category: str = "general"
     description: str | None = None
-    workflow_json: StrategyStudioWorkflowDefinition = Field(alias="workflowJson")
-    parameter_schema: dict[str, Any] = Field(default_factory=dict, alias="parameterSchema")
-    preview_image: str | None = Field(default=None, alias="previewImage")
-    author: str | None = None
-    version: str = "1.0.0"
-    install_count: int = Field(default=0, alias="installCount")
+    lifecycle: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    workflow: StrategyStudioWorkflowDefinition
+    source: str | None = None
+    created_by: str | None = Field(default=None, alias="createdBy")
+    install_count: int = Field(default=0, alias="installCount")
 
 
-class StrategyStudioWorkflowTemplateSummary(BaseModel):
+class StrategyStudioPresetSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    template_id: str = Field(alias="templateId")
+    preset_id: str = Field(alias="presetId")
+    version: str = "1.0.0"
     name: str
     category: str = "general"
     description: str | None = None
-    preview_image: str | None = Field(default=None, alias="previewImage")
-    author: str | None = None
-    version: str = "1.0.0"
-    install_count: int = Field(default=0, alias="installCount")
+    source: str | None = None
+    status: str = "draft"
+    requires_review: bool = Field(default=True, alias="requiresReview")
     tags: list[str] = Field(default_factory=list)
+    install_count: int = Field(default=0, alias="installCount")
 
 
-class StrategyStudioWorkflowTemplateListResponse(BaseModel):
+class StrategyStudioPresetListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    items: list[StrategyStudioWorkflowTemplateSummary] = Field(default_factory=list)
+    items: list[StrategyStudioPresetSummary] = Field(default_factory=list)
 
 
-class StrategyStudioWorkflowTemplateDetailResponse(BaseModel):
+class StrategyStudioPresetDetailResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    template: StrategyStudioWorkflowTemplate
+    preset: StrategyStudioPreset
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
-class StrategyStudioWorkflowTemplateInstallRequest(BaseModel):
+class StrategyStudioPresetValidateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    content_type: Literal["yaml", "json"] = Field(default="yaml", alias="contentType")
+    content: str | dict[str, Any]
+
+
+class StrategyStudioPresetValidateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool
+    preset_id: str | None = Field(default=None, alias="presetId")
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    normalized_preset: StrategyStudioPreset | None = Field(default=None, alias="normalizedPreset")
+
+
+class StrategyStudioPresetImportRequest(StrategyStudioPresetValidateRequest):
+    model_config = ConfigDict(populate_by_name=True)
+
+    conflict_policy: Literal["reject", "overwrite", "version"] = Field(default="reject", alias="conflictPolicy")
+
+
+class StrategyStudioPresetImportResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    preset: StrategyStudioPreset
+    created: bool = True
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioWorkflowFromPresetRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    preset_id: str = Field(alias="presetId")
+    version: str | None = None
     name: str | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
+    workspace_id: str | None = Field(default=None, alias="workspaceId")
 
 
-class StrategyStudioWorkflowTemplateInstallResponse(BaseModel):
+class StrategyStudioWorkflowFromPresetResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    template_id: str = Field(alias="templateId")
+    preset_id: str = Field(alias="presetId")
     workflow: StrategyStudioWorkflowDefinition
     source_workspace_id: str = Field(alias="sourceWorkspaceId")
     updated_at: str | None = Field(default=None, alias="updatedAt")

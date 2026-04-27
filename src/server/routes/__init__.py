@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from . import (
     account,
+    agents,
     audit,
     llm,
     ai_model_ops,
@@ -46,6 +47,8 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(docs.router)
     app.include_router(data.router)
     app.include_router(notifications.router)
+    app.include_router(agents.router)
+    app.include_router(agents.compat_router)
     app.include_router(audit.router)
     app.include_router(audit.compat_router)
     app.include_router(llm.router)

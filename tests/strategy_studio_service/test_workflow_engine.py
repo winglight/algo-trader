@@ -8,7 +8,7 @@ import pytest
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
-    StrategyStudioWorkflowTemplateStore,
+    StrategyStudioPresetStore,
     StrategyStudioWorkflowDefinitionStore,
     StrategyStudioWorkflowRunStore,
 )
@@ -18,10 +18,12 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowExecutionProfile,
+    StrategyStudioWorkflowFromPresetRequest,
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
     StrategyStudioWorkflowRunRequest,
-    StrategyStudioWorkflowTemplateInstallRequest,
+    StrategyStudioPresetImportRequest,
+    StrategyStudioPresetValidateRequest,
     StrategyStudioWorkflowValidateRequest,
 )
 from src.strategy_studio_service.service import StrategyStudioService
@@ -202,9 +204,8 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
         tmp_path / "workflows.json",
         workspace_store=store,
     )
-    template_store = StrategyStudioWorkflowTemplateStore(
-        tmp_path / "templates.json",
-        workflow_store=workflow_store,
+    preset_store = StrategyStudioPresetStore(
+        tmp_path / "presets.json",
     )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
@@ -215,7 +216,7 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
         workspace_store=store,
     )
     await workflow_store.initialize()
-    await template_store.initialize()
+    await preset_store.initialize()
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
@@ -223,7 +224,7 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
-        template_store=template_store,
+        preset_store=preset_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
@@ -268,14 +269,14 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     with pytest.raises(KeyError):
         service.get_workflow(created.workflow.workflow_id)
 
-    template_list = service.list_workflow_templates()
-    assert template_list.items
-    installed = await service.install_workflow_template(
-        "tpl_trend_tracker",
-        StrategyStudioWorkflowTemplateInstallRequest(
+    preset_list = service.list_presets()
+    assert preset_list.items
+    installed = await service.create_workflow_from_preset(
+        StrategyStudioWorkflowFromPresetRequest(
+            presetId="trend_coded",
             name="Installed Trend Tracker",
             parameters={"symbol": "ES", "timeframe": "15m", "duration": "20d"},
-        ),
+        )
     )
     assert installed.workflow.name == "Installed Trend Tracker"
     assert installed.workflow.execution_profile.symbol == "ES"
@@ -312,6 +313,88 @@ async def test_build_strategy_draft_prefers_selected_workflow_symbol(tmp_path) -
     }
     assert params["workflow_id"] == workflow.workflow_id
     assert params["strategy_spec"]["stageGraphSpec"]["nodes"]
+
+
+@pytest.mark.asyncio
+async def test_preset_validate_and_import_round_trip(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    preset_store = StrategyStudioPresetStore(tmp_path / "presets.json")
+    await preset_store.initialize()
+    service = StrategyStudioService(
+        workspace_store=store,
+        preset_store=preset_store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    yaml_payload = """
+preset:
+  id: test_preset_import
+  version: 1.0.0
+  name: Test Preset Import
+  category: signal
+  lifecycle:
+    status: draft
+    requires_review: true
+  workflow:
+    name: Test Preset Import
+    category: signal
+    executionProfile:
+      mode: research
+      symbol: MNQ
+      timeframe: 5m
+      duration: 10d
+    outputContract:
+      type: trade_signal_batch
+      publishable: true
+    nodes:
+      - nodeId: bars-source
+        type: source.market_bars
+        title: Market Bars
+        config:
+          symbol: MNQ
+          timeframe: 5m
+          lookbackBars: 200
+      - nodeId: coded-signal
+        type: decision.coded_signal
+        title: Coded Signal
+        config:
+          entryFunction: generate_signal
+          sourceCode: |
+            def generate_signal(inputs, config, helpers):
+                return {"action": "BUY", "symbol": "MNQ", "confidence": 0.5, "reason": "test"}
+      - nodeId: trade-signal-batch
+        type: execution.trade_signal_batch
+        title: Trade Signal Batch
+        config: {}
+    edges:
+      - fromNodeId: bars-source
+        toNodeId: coded-signal
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: coded-signal
+        toNodeId: trade-signal-batch
+        toInputKey: decision
+        fromPath: $
+    outputNodeId: trade-signal-batch
+"""
+    validation = service.validate_preset(
+        StrategyStudioPresetValidateRequest(contentType="yaml", content=yaml_payload)
+    )
+    assert validation.ok is True
+    assert validation.normalized_preset is not None
+
+    imported = await service.import_preset(
+        StrategyStudioPresetImportRequest(
+            contentType="yaml",
+            content=yaml_payload,
+            conflictPolicy="overwrite",
+        )
+    )
+    assert imported.preset.preset_id == "test_preset_import"
+    assert service.get_preset("test_preset_import").preset.name == "Test Preset Import"
 
 
 @pytest.mark.asyncio
@@ -386,9 +469,8 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         tmp_path / "workflows.json",
         workspace_store=store,
     )
-    template_store = StrategyStudioWorkflowTemplateStore(
-        tmp_path / "templates.json",
-        workflow_store=workflow_store,
+    preset_store = StrategyStudioPresetStore(
+        tmp_path / "presets.json",
     )
     binding_store = StrategyStudioBindingStore(
         tmp_path / "bindings.json",
@@ -399,7 +481,7 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         workspace_store=store,
     )
     await workflow_store.initialize()
-    await template_store.initialize()
+    await preset_store.initialize()
     await binding_store.initialize(workflow_store)
     await run_store.initialize()
     service = StrategyStudioService(
@@ -407,7 +489,7 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
         workflow_store=workflow_store,
         binding_store=binding_store,
         run_store=run_store,
-        template_store=template_store,
+        preset_store=preset_store,
         signal_channel="strategy_studio.trade_signals",
         stage_job_channel="strategy_studio.job",
         market_data_service_url=None,
