@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -22,6 +23,7 @@ _KEY_HALT_DAILY = "risk:global:halt:daily_active"
 _KEY_HALT_UNTIL = "risk:global:halt:until"
 _KEY_DAY_DATE = "risk:global:day:date"
 _KEY_HALT_NOTIFY = "risk:global:halt:notify"
+_KEY_HALT_SNAPSHOT = "risk:global:halt:snapshot"
 _KEY_WEEKEND_FORCE_CLOSE_TOKEN = "risk:global:weekend_force_close:token"
 
 
@@ -49,7 +51,6 @@ class GlobalRiskCache:
         if not raw:
             return None
         try:
-            import json
             data = json.loads(raw)
             return GlobalRiskSettings(
                 max_drawdown_ratio=float(data.get("max_drawdown_ratio", 0.05)),
@@ -74,7 +75,6 @@ class GlobalRiskCache:
             "daily_max_loss": settings.daily_max_loss,
             "weekend_force_close": settings.weekend_force_close,
         }
-        import json
         await client.set(_KEY_SETTINGS, json.dumps(payload))
 
     async def set_day_initial_equity(self, value: float) -> None:
@@ -174,6 +174,38 @@ class GlobalRiskCache:
             raw = raw.decode("utf-8", errors="ignore")
         text = str(raw).strip()
         return text or None
+
+    async def save_halt_snapshot(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        until: datetime | None = None,
+        until_iso: str | None = None,
+    ) -> None:
+        client = await self._client()
+        await client.set(_KEY_HALT_SNAPSHOT, json.dumps(dict(payload)))
+        ttl_seconds = self._ttl_until(until)
+        if ttl_seconds is None and until_iso:
+            ttl_seconds = self._ttl_from_iso(until_iso)
+        if ttl_seconds is not None:
+            await client.expire(_KEY_HALT_SNAPSHOT, ttl_seconds)
+
+    async def load_halt_snapshot(self) -> dict[str, Any] | None:
+        client = await self._client()
+        raw = await client.get(_KEY_HALT_SNAPSHOT)
+        if not raw:
+            return None
+        try:
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="ignore")
+            data = json.loads(str(raw))
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
+
+    async def clear_halt_snapshot(self) -> None:
+        client = await self._client()
+        await client.delete(_KEY_HALT_SNAPSHOT)
 
     async def set_day_date(self, date_key: str) -> None:
         client = await self._client()
@@ -348,6 +380,7 @@ class GlobalRiskRuntime:
             metrics_payload,
             triggers_payload,
         )
+        halt_reason_summary = "；".join(active_reasons) if active_reasons else None
         halt_until_active, remaining_seconds, remaining_duration = (
             self._resolve_halt_window(halt_until)
         )
@@ -355,6 +388,26 @@ class GlobalRiskRuntime:
         halt_scope = None
         if halt_active:
             halt_scope = "daily" if daily_halt else "global"
+        snapshot = await self._cache.load_halt_snapshot() if halt_active else None
+        snapshot_thresholds = snapshot.get("thresholds") if isinstance(snapshot, Mapping) else None
+        snapshot_metrics = snapshot.get("metrics") if isinstance(snapshot, Mapping) else None
+        snapshot_triggers = snapshot.get("triggers") if isinstance(snapshot, Mapping) else None
+        snapshot_reasons_raw = snapshot.get("active_reasons") if isinstance(snapshot, Mapping) else None
+        if isinstance(snapshot_reasons_raw, Sequence) and not isinstance(snapshot_reasons_raw, (str, bytes)):
+            snapshot_reasons = [str(item).strip() for item in snapshot_reasons_raw if str(item).strip()]
+        else:
+            snapshot_reasons = []
+        snapshot_reason_summary = None
+        if isinstance(snapshot, Mapping):
+            raw_summary = snapshot.get("halt_reason_summary")
+            if raw_summary is not None and str(raw_summary).strip():
+                snapshot_reason_summary = str(raw_summary).strip()
+        effective_reason_summary = halt_reason_summary
+        effective_reasons = active_reasons
+        if halt_active and not effective_reasons and snapshot_reasons:
+            effective_reasons = snapshot_reasons
+        if halt_active and not effective_reason_summary and snapshot_reason_summary:
+            effective_reason_summary = snapshot_reason_summary
         return {
             "daily_halt": daily_halt,
             "halt_active": halt_active,
@@ -362,12 +415,24 @@ class GlobalRiskRuntime:
             "halt_until": halt_until,
             "remaining_seconds": remaining_seconds,
             "remaining_duration": remaining_duration,
-            "halt_reason_summary": "；".join(active_reasons) if active_reasons else None,
-            "active_reasons": active_reasons,
+            "halt_reason_summary": effective_reason_summary,
+            "active_reasons": effective_reasons,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "thresholds": thresholds_payload,
             "metrics": metrics_payload,
             "triggers": triggers_payload,
+            "trigger_snapshot": {
+                "captured_at": snapshot.get("captured_at") if isinstance(snapshot, Mapping) else None,
+                "scope": snapshot.get("scope") if isinstance(snapshot, Mapping) else None,
+                "halt_until": snapshot.get("halt_until") if isinstance(snapshot, Mapping) else None,
+                "halt_reason_summary": snapshot_reason_summary,
+                "active_reasons": snapshot_reasons,
+                "thresholds": snapshot_thresholds if isinstance(snapshot_thresholds, Mapping) else None,
+                "metrics": snapshot_metrics if isinstance(snapshot_metrics, Mapping) else None,
+                "triggers": snapshot_triggers if isinstance(snapshot_triggers, Mapping) else None,
+            }
+            if snapshot is not None
+            else None,
         }
 
     async def _consume_account_snapshots(self, channel: str) -> None:
@@ -550,6 +615,12 @@ class GlobalRiskRuntime:
                         except Exception:
                             until_dt = None
                         await self._cache.set_daily_halt_with_ttl(True, until=until_dt)
+                        await self._persist_halt_snapshot(
+                            scope="global",
+                            until=until_dt,
+                            until_iso=until,
+                            reason_override="周末强制平仓后暂停交易",
+                        )
                         
                         if self._orders_client:
                             await self._orders_client.cancel_all(reason="weekend_force_close")
@@ -560,6 +631,7 @@ class GlobalRiskRuntime:
 
     async def _reset_daily_halt(self) -> None:
         await self._cache.set_daily_halt(False)
+        await self._cache.clear_halt_snapshot()
         await self._cache.set_loss_streak_trades(0)
         await self._cache.set_drawdown_ratio(0.0)
         await self._cache.clear_day_initial_equity()
@@ -595,6 +667,11 @@ class GlobalRiskRuntime:
         halt_ttl_until = self._next_day_boundary_utc() if should_halt else None
         await self._cache.set_daily_halt_with_ttl(should_halt, until=halt_ttl_until)
         if should_halt and not was_halted:
+            await self._persist_halt_snapshot(
+                scope="daily",
+                until=halt_ttl_until,
+                until_iso=halt_ttl_until.isoformat() if halt_ttl_until is not None else None,
+            )
             await self._publish_global_halt_notification(
                 "daily",
                 halt_ttl_until.isoformat() if halt_ttl_until is not None else None,
@@ -674,7 +751,67 @@ class GlobalRiskRuntime:
             previous_until = await self._cache.get_halt_until()
             await self._cache.set_halt_until(until)
             if previous_until != until:
+                await self._persist_halt_snapshot(
+                    scope="global",
+                    until_iso=until,
+                )
                 await self._publish_global_halt_notification("global", until)
+
+    async def _persist_halt_snapshot(
+        self,
+        *,
+        scope: str,
+        until: datetime | None = None,
+        until_iso: str | None = None,
+        reason_override: str | None = None,
+    ) -> None:
+        settings = await self._cache.load_settings()
+        if settings is None:
+            settings = GlobalRiskSettings(0.05, 3, 2, 1)
+        drawdown_ratio = await self._cache.get_drawdown_ratio()
+        loss_streak_trades = await self._cache.get_loss_streak_trades()
+        loss_streak_days = await self._cache.get_loss_streak_days()
+        daily_pnl = await self._calculate_daily_pnl()
+        thresholds_payload = {
+            "max_drawdown_ratio": settings.max_drawdown_ratio,
+            "max_loss_streak_trades": settings.max_loss_streak_trades,
+            "consecutive_loss_days_threshold": settings.consecutive_loss_days_threshold,
+            "daily_max_loss": settings.daily_max_loss,
+            "single_trade_max_loss": settings.single_trade_max_loss,
+        }
+        metrics_payload = {
+            "drawdown_ratio": drawdown_ratio,
+            "daily_pnl": daily_pnl,
+            "loss_streak_trades": loss_streak_trades,
+            "loss_streak_days": loss_streak_days,
+        }
+        triggers_payload = {
+            "drawdown": drawdown_ratio >= settings.max_drawdown_ratio,
+            "loss_streak_trades": loss_streak_trades >= settings.max_loss_streak_trades,
+            "daily_max_loss": (
+                settings.daily_max_loss is not None
+                and daily_pnl < -abs(settings.daily_max_loss)
+            ),
+            "loss_streak_days": loss_streak_days >= settings.consecutive_loss_days_threshold,
+        }
+        active_reasons = self._build_halt_reasons(
+            thresholds_payload,
+            metrics_payload,
+            triggers_payload,
+        )
+        if reason_override:
+            active_reasons = [reason_override]
+        payload = {
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "scope": scope,
+            "halt_until": until.isoformat() if until is not None else until_iso,
+            "halt_reason_summary": "；".join(active_reasons) if active_reasons else reason_override,
+            "active_reasons": active_reasons,
+            "thresholds": thresholds_payload,
+            "metrics": metrics_payload,
+            "triggers": triggers_payload,
+        }
+        await self._cache.save_halt_snapshot(payload, until=until, until_iso=until_iso)
 
     @staticmethod
     def _fmt_percent(value: Any) -> str:

@@ -163,6 +163,7 @@ async def clear_global_halt(request: Request) -> dict[str, Any]:
     cache = _get_cache(request)
     await cache.set_halt_until(None)
     await cache.set_daily_halt(False)
+    await cache.clear_halt_snapshot()
     return {"cleared": True}
 
 

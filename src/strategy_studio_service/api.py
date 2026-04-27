@@ -50,6 +50,7 @@ from .schemas import (
     StrategyStudioPresetDetailResponse,
     StrategyStudioPresetImportRequest,
     StrategyStudioPresetImportResponse,
+    StrategyStudioPresetInstallRequest,
     StrategyStudioPresetListResponse,
     StrategyStudioPresetValidateRequest,
     StrategyStudioPresetValidateResponse,
@@ -697,6 +698,38 @@ async def delete_preset(
 ) -> dict[str, bool]:
     deleted = await _get_service(request).delete_preset(preset_id)
     return {"deleted": deleted}
+
+
+@router.put(
+    "/strategy-studio/presets/{preset_id}",
+    response_model=StrategyStudioPresetImportResponse,
+)
+async def update_preset(
+    preset_id: str,
+    request: Request,
+    payload: StrategyStudioPresetImportRequest,
+) -> StrategyStudioPresetImportResponse:
+    try:
+        return await _get_service(request).update_preset(preset_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/presets/{preset_id}/install",
+    response_model=StrategyStudioWorkflowFromPresetResponse,
+)
+async def install_preset(
+    preset_id: str,
+    request: Request,
+    payload: StrategyStudioPresetInstallRequest,
+) -> StrategyStudioWorkflowFromPresetResponse:
+    try:
+        return await _get_service(request).install_preset(preset_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
 
 
 @router.post(

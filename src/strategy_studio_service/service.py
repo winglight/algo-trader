@@ -86,6 +86,7 @@ from .schemas import (
     StrategyStudioPresetDetailResponse,
     StrategyStudioPresetImportRequest,
     StrategyStudioPresetImportResponse,
+    StrategyStudioPresetInstallRequest,
     StrategyStudioPresetListResponse,
     StrategyStudioPresetSummary,
     StrategyStudioPresetValidateRequest,
@@ -617,6 +618,7 @@ class StrategyStudioService:
                 status=str((preset.lifecycle or {}).get("status") or "draft"),
                 requiresReview=bool((preset.lifecycle or {}).get("requires_review", True)),
                 tags=preset.tags,
+                updatedAt=preset.updated_at,
                 installCount=preset.install_count,
             )
             for preset in self._preset_store.list_presets()
@@ -627,8 +629,10 @@ class StrategyStudioService:
     def get_preset(self, preset_id: str) -> StrategyStudioPresetDetailResponse:
         if self._preset_store is None:
             raise KeyError(preset_id)
+        preset = self._preset_store.get_preset(preset_id)
         return StrategyStudioPresetDetailResponse(
-            preset=self._preset_store.get_preset(preset_id),
+            preset=preset,
+            presetYaml=self._serialize_preset_yaml(preset),
             updatedAt=self._preset_store.updated_at,
         )
 
@@ -686,6 +690,47 @@ class StrategyStudioService:
             return False
         return await self._preset_store.delete_preset(preset_id)
 
+    async def update_preset(
+        self,
+        preset_id: str,
+        request: StrategyStudioPresetImportRequest,
+    ) -> StrategyStudioPresetImportResponse:
+        if self._preset_store is None:
+            raise RuntimeError("preset store unavailable")
+        validation = self.validate_preset(request)
+        if not validation.ok or validation.normalized_preset is None:
+            raise ValueError("preset validation failed")
+        preset = validation.normalized_preset
+        if preset.preset_id != preset_id:
+            raise ValueError("preset id mismatch")
+        try:
+            existing = self._preset_store.get_preset(preset_id)
+        except KeyError as exc:
+            raise KeyError(preset_id) from exc
+        if not preset.created_by:
+            preset.created_by = existing.created_by
+        updated_at = await self._preset_store.save_preset(preset)
+        return StrategyStudioPresetImportResponse(
+            preset=preset,
+            created=False,
+            updatedAt=updated_at,
+        )
+
+    async def install_preset(
+        self,
+        preset_id: str,
+        request: StrategyStudioPresetInstallRequest,
+    ) -> StrategyStudioWorkflowFromPresetResponse:
+        return await self.create_workflow_from_preset(
+            StrategyStudioWorkflowFromPresetRequest(
+                presetId=preset_id,
+                version=request.version,
+                name=request.name,
+                parameters=request.parameters,
+                workspaceId=request.workspace_id,
+            )
+        )
+
     async def create_workflow_from_preset(
         self,
         request: StrategyStudioWorkflowFromPresetRequest,
@@ -734,6 +779,11 @@ class StrategyStudioService:
         if not isinstance(payload, Mapping):
             raise ValueError("preset yaml must decode to an object")
         return _preset_from_payload(payload)
+
+    @staticmethod
+    def _serialize_preset_yaml(preset: StrategyStudioPreset) -> str:
+        payload = {"preset": preset.model_dump(by_alias=True, exclude_none=True)}
+        return yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
 
     @staticmethod
     def _sync_execution_profile_from_preset_parameters(

@@ -247,6 +247,7 @@ class StrategyStudioPreset(BaseModel):
     workflow: StrategyStudioWorkflowDefinition
     source: str | None = None
     created_by: str | None = Field(default=None, alias="createdBy")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
     install_count: int = Field(default=0, alias="installCount")
 
 
@@ -262,6 +263,7 @@ class StrategyStudioPresetSummary(BaseModel):
     status: str = "draft"
     requires_review: bool = Field(default=True, alias="requiresReview")
     tags: list[str] = Field(default_factory=list)
+    updated_at: str | None = Field(default=None, alias="updatedAt")
     install_count: int = Field(default=0, alias="installCount")
 
 
@@ -275,6 +277,7 @@ class StrategyStudioPresetDetailResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     preset: StrategyStudioPreset
+    preset_yaml: str | None = Field(default=None, alias="presetYaml")
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
@@ -306,6 +309,15 @@ class StrategyStudioPresetImportResponse(BaseModel):
     preset: StrategyStudioPreset
     created: bool = True
     updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioPresetInstallRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    version: str | None = None
+    name: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    workspace_id: str | None = Field(default=None, alias="workspaceId")
 
 
 class StrategyStudioWorkflowFromPresetRequest(BaseModel):

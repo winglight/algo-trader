@@ -96,6 +96,10 @@ class _SpyCache:
         self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
         self.cleared_initial_equity = False
         self.halt_until: str | None = None
+        self.halt_snapshot: dict[str, Any] | None = None
+        self.drawdown_ratio = 0.2
+        self.loss_streak_trades = 0
+        self.loss_streak_days = 0
 
     async def load_settings(self):
         return SimpleNamespace(
@@ -107,19 +111,34 @@ class _SpyCache:
         )
 
     async def get_drawdown_ratio(self) -> float:
-        return 0.2
+        return self.drawdown_ratio
 
     async def get_loss_streak_trades(self) -> int:
-        return 0
+        return self.loss_streak_trades
 
     async def get_loss_streak_days(self) -> int:
-        return 0
+        return self.loss_streak_days
 
     async def is_daily_halt(self) -> bool:
         return False
 
     async def get_halt_until(self) -> str | None:
         return self.halt_until
+
+    async def save_halt_snapshot(
+        self,
+        payload: dict[str, Any],
+        *,
+        until: datetime | None = None,
+        until_iso: str | None = None,
+    ) -> None:
+        self.halt_snapshot = dict(payload)
+
+    async def load_halt_snapshot(self) -> dict[str, Any] | None:
+        return self.halt_snapshot
+
+    async def clear_halt_snapshot(self) -> None:
+        self.halt_snapshot = None
 
     async def set_daily_halt(self, active: bool) -> None:
         self.daily_halt_calls.append((active, None))
@@ -249,6 +268,79 @@ async def test_describe_halt_status_includes_remaining_duration_and_reason_summa
     assert payload["remaining_duration"]
     assert payload["active_reasons"] == ["回撤率 20.00% ≥ 阈值 5.00%"]
     assert payload["halt_reason_summary"] == "回撤率 20.00% ≥ 阈值 5.00%"
+
+
+@pytest.mark.asyncio
+async def test_describe_halt_status_falls_back_to_trigger_snapshot_when_window_still_active() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.halt_until = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat()
+    spy_cache.drawdown_ratio = 0.0
+    spy_cache.loss_streak_trades = 0
+    spy_cache.loss_streak_days = 0
+    spy_cache.halt_snapshot = {
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "scope": "global",
+        "halt_until": spy_cache.halt_until,
+        "halt_reason_summary": "连续亏损天数 2.00 ≥ 阈值 2.00",
+        "active_reasons": ["连续亏损天数 2.00 ≥ 阈值 2.00"],
+        "thresholds": {
+            "max_drawdown_ratio": 0.05,
+            "max_loss_streak_trades": 3,
+            "consecutive_loss_days_threshold": 2,
+            "daily_max_loss": None,
+            "single_trade_max_loss": None,
+        },
+        "metrics": {
+            "drawdown_ratio": 0.0,
+            "daily_pnl": -1200.0,
+            "loss_streak_trades": 0,
+            "loss_streak_days": 2,
+        },
+        "triggers": {
+            "drawdown": False,
+            "loss_streak_trades": False,
+            "daily_max_loss": False,
+            "loss_streak_days": True,
+        },
+    }
+    runtime._cache = spy_cache  # type: ignore[assignment]
+    runtime._calculate_daily_pnl = lambda: asyncio.sleep(0, result=0.0)  # type: ignore[method-assign]
+
+    payload = await runtime.describe_halt_status()
+
+    assert payload["halt_active"] is True
+    assert payload["active_reasons"] == ["连续亏损天数 2.00 ≥ 阈值 2.00"]
+    assert payload["halt_reason_summary"] == "连续亏损天数 2.00 ≥ 阈值 2.00"
+    assert payload["trigger_snapshot"]["metrics"]["loss_streak_days"] == 2
+    assert payload["triggers"]["loss_streak_days"] is False
+
+
+@pytest.mark.asyncio
+async def test_persist_halt_snapshot_records_current_trigger_metrics() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    runtime._cache = spy_cache  # type: ignore[assignment]
+    runtime._calculate_daily_pnl = lambda: asyncio.sleep(0, result=-1500.0)  # type: ignore[method-assign]
+
+    until = datetime.now(timezone.utc) + timedelta(hours=2)
+    await runtime._persist_halt_snapshot(scope="daily", until=until, until_iso=until.isoformat())
+
+    assert spy_cache.halt_snapshot is not None
+    assert spy_cache.halt_snapshot["scope"] == "daily"
+    assert spy_cache.halt_snapshot["metrics"]["drawdown_ratio"] == 0.2
+    assert spy_cache.halt_snapshot["triggers"]["drawdown"] is True
+    assert "回撤率 20.00% ≥ 阈值 5.00%" in spy_cache.halt_snapshot["active_reasons"]
 
 
 def test_next_trading_day_boundary_skips_weekend(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -20,8 +21,22 @@ from src.common.service_config import (
     resolve_service_base_url,
 )
 from src.redis_client.manager import RedisClientManager
-from src.redis_client.service_registry import ServiceRegistrar, ServiceRegistrationConfig
+from src.redis_client.service_registry import (
+    ServiceRegistrar,
+    ServiceRegistrationConfig,
+    ServiceRegistrationError,
+)
 from src.redis_client.settings import RedisSettings
+from src.llm import (
+    LlmLogStore,
+    LlmPromptTemplateStore,
+    LlmProviderConfigStore,
+    LlmService,
+    default_prompt_templates,
+    resolve_llm_log_path,
+    resolve_llm_prompt_templates_path,
+    resolve_llm_provider_config_path,
+)
 
 from .api import router
 from .config import AgentsServiceSettings, load_agents_service_settings
@@ -55,16 +70,51 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
         settings.port = parsed.port
     if parsed.password:
         settings.password = parsed.password
+    if parsed.username and parsed.password:
+        settings.extra_options["username"] = parsed.username
     if parsed.path and parsed.path.strip("/"):
-        settings.db = int(parsed.path.strip("/"))
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:
+            raise ValueError("Redis URL database must be an integer") from exc
     settings.use_ssl = parsed.scheme == "rediss"
     query = parse_qs(parsed.query, keep_blank_values=True)
     for key, values in query.items():
+        if not key:
+            continue
         value = values[-1] if values else ""
         lowered = key.strip().lower()
         bool_value = _parse_bool(value)
         if lowered in {"ssl", "tls"} and bool_value is not None:
             settings.use_ssl = bool_value
+            continue
+        if lowered == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if lowered == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if lowered == "socket_connect_timeout":
+            try:
+                settings.socket_connect_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_connect_timeout value in REDIS_URL: %s", value)
+            continue
+        if lowered == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid health_check_interval value in REDIS_URL: %s", value)
+            continue
+        if lowered == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
             continue
         settings.extra_options[key] = value
     return settings
@@ -117,6 +167,19 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
     registry_store = AgentsRegistryStore(_resolve_path(settings.agent_registry_path))
     session_store = AgentChatSessionStore(_resolve_path(settings.chat_session_path))
     run_store = AgentRunStore(_resolve_path(settings.action_run_path))
+    llm_config_store = LlmProviderConfigStore(
+        resolve_llm_provider_config_path(settings.llm_provider_config_path)
+    )
+    llm_template_store = LlmPromptTemplateStore(
+        resolve_llm_prompt_templates_path(settings.prompt_templates_path),
+        defaults=default_prompt_templates(),
+    )
+    llm_log_store = LlmLogStore(resolve_llm_log_path(f"{settings.log_dir}/llm_requests.log"))
+    llm_service = LlmService(
+        config_store=llm_config_store,
+        template_store=llm_template_store,
+        log_store=llm_log_store,
+    )
 
     redis_manager: RedisClientManager | None = None
     redis_url = (env_map.get("REDIS_URL") or "").strip()
@@ -135,31 +198,82 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
         app.state.audit_reporter = audit_reporter
 
         await registry_store.initialize()
+        await llm_config_store.initialize()
+        await llm_template_store.initialize()
 
         registrar: ServiceRegistrar | None = None
+        registration_config: ServiceRegistrationConfig | None = None
+        background_tasks: list[asyncio.Task[None]] = []
         if redis_manager is not None:
             try:
-                await redis_manager.init_pool()
-                app.state.redis_client = await redis_manager.get_client()
-                if settings.service_registry_enabled:
-                    registrar = ServiceRegistrar(
-                        redis_manager,
-                        ServiceRegistrationConfig(
-                            name=settings.service_registry_name,
-                            registry_key=settings.service_registry_key,
-                            url=settings.service_registry_url,
-                            scheme=settings.service_registry_scheme,
-                            host=settings.service_registry_host,
-                            port=settings.service_registry_port,
-                            metadata=_build_registration_metadata(settings),
-                            heartbeat_interval=settings.service_registry_heartbeat,
-                        ),
-                        retry_attempts=settings.service_registry_registration_attempts,
+                redis_client = await redis_manager.init_pool()
+            except Exception:
+                LOGGER.exception(
+                    "Failed to initialise Redis client; agents service will continue and retry in background"
+                )
+                redis_client = None
+            app.state.redis_client = redis_client
+            if settings.service_registry_enabled:
+                if hasattr(redis_manager, "get_client"):
+                    registration_config = ServiceRegistrationConfig(
+                        name=settings.service_registry_name,
+                        registry_key=settings.service_registry_key,
+                        url=settings.service_registry_url,
+                        scheme=settings.service_registry_scheme,
+                        host=settings.service_registry_host,
+                        port=settings.service_registry_port,
+                        metadata=_build_registration_metadata(settings),
+                        heartbeat_interval=settings.service_registry_heartbeat,
                     )
+                else:  # pragma: no cover - defensive branch for stubs
+                    LOGGER.warning(
+                        "Redis manager does not expose get_client(); skipping service discovery registration"
+                    )
+            if redis_client is not None and registration_config is not None:
+                registrar = ServiceRegistrar(
+                    redis_manager,
+                    registration_config,
+                    retry_attempts=settings.service_registry_registration_attempts,
+                )
+                try:
                     await registrar.start()
                     app.state.service_registrar = registrar
-            except Exception:
-                LOGGER.exception("Failed to initialize Agents Redis/service registry")
+                except Exception:
+                    LOGGER.exception("Failed to start agents service registrar")
+                    registrar = None
+
+            async def _bootstrap_redis() -> None:
+                nonlocal registrar
+                delay = 1.0
+                max_delay = 30.0
+                while True:
+                    ok = await redis_manager.ensure_connected()
+                    if ok:
+                        try:
+                            app.state.redis_client = await redis_manager.get_client()
+                        except Exception:
+                            await asyncio.sleep(0.5)
+                            continue
+                        if (
+                            registration_config is not None
+                            and settings.service_registry_enabled
+                            and registrar is None
+                        ):
+                            registrar = ServiceRegistrar(
+                                redis_manager,
+                                registration_config,
+                                retry_attempts=settings.service_registry_registration_attempts,
+                            )
+                            try:
+                                await registrar.start()
+                                app.state.service_registrar = registrar
+                            except Exception:
+                                LOGGER.exception("Failed to start agents service registrar")
+                        break
+                    await asyncio.sleep(delay)
+                    delay = min(max_delay, delay * 2)
+
+            background_tasks.append(asyncio.create_task(_bootstrap_redis()))
 
         app.state.agents_service = AgentsService(
             settings,
@@ -167,15 +281,23 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             session_store=session_store,
             run_store=run_store,
         )
+        app.state.llm_config_store = llm_config_store
+        app.state.llm_template_store = llm_template_store
+        app.state.llm_log_store = llm_log_store
+        app.state.llm_service = llm_service
         app.state.settings = settings
 
         yield
 
+        for task in background_tasks:
+            task.cancel()
+        if background_tasks:
+            await asyncio.gather(*background_tasks, return_exceptions=True)
         if registrar is not None:
             try:
                 await registrar.stop()
-            except Exception:
-                LOGGER.exception("Failed to unregister Agents service")
+            except ServiceRegistrationError:
+                LOGGER.exception("Failed to unregister agents service from Redis")
         if audit_reporter is not None:
             await audit_reporter.aclose()
         if redis_manager is not None:

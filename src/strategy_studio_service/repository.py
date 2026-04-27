@@ -1119,6 +1119,7 @@ class StrategyStudioPresetStore:
         return self._presets[preset_id].model_copy(deep=True)
 
     async def save_preset(self, preset: StrategyStudioPreset) -> str:
+        preset.updated_at = datetime.now(UTC).isoformat()
         self._presets[preset.preset_id] = preset.model_copy(deep=True)
         return await self._persist()
 
@@ -1132,6 +1133,7 @@ class StrategyStudioPresetStore:
     async def increment_install_count(self, preset_id: str) -> None:
         preset = self.get_preset(preset_id)
         preset.install_count += 1
+        preset.updated_at = datetime.now(UTC).isoformat()
         self._presets[preset_id] = preset
         await self._persist()
 
@@ -1146,6 +1148,8 @@ class StrategyStudioPresetStore:
             except Exception:
                 LOGGER.warning("Failed to load Strategy Studio preset from %s", preset_path)
                 continue
+            if not preset.updated_at:
+                preset.updated_at = datetime.now(UTC).isoformat()
             self._presets[preset.preset_id] = preset
 
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:

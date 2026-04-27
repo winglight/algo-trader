@@ -22,6 +22,8 @@ LOGGER = logging.getLogger(__name__)
 _CANONICAL_SERVICE_NAME_MAP = {
     "account": "account",
     "account-service": "account",
+    "agents": "agents",
+    "agents-service": "agents",
     "ai-model-ops": "ai-model-ops",
     "ai-model-ops-service": "ai-model-ops",
     "audit": "audit",

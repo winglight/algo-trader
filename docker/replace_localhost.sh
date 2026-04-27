@@ -30,6 +30,7 @@ ${BASE_DIR}/.env \
 ${BASE_DIR}/.env.example \
 ${BASE_DIR}/${ENV_CONTAINER_NAME} \
 ${BASE_DIR}/config/account_service.env \
+${BASE_DIR}/config/agents_service.env \
 ${BASE_DIR}/config/orders_service.env \
 ${BASE_DIR}/config/market_data_service.env \
 ${BASE_DIR}/config/risk_service.env \
@@ -126,6 +127,7 @@ for file in $files_to_process; do
     sedi '/^REDIS_URL=/ s|192.168.50.70:6379|redis:6379|g' "$file"
 
     sedi 's|^ACCOUNT_SERVICE_REGISTRY_HOST=.*|ACCOUNT_SERVICE_REGISTRY_HOST=account-service|g' "$file"
+    sedi 's|^AGENTS_SERVICE_REGISTRY_HOST=.*|AGENTS_SERVICE_REGISTRY_HOST=agents-service|g' "$file"
     sedi 's|^ORDERS_SERVICE_REGISTRY_HOST=.*|ORDERS_SERVICE_REGISTRY_HOST=orders-service|g' "$file"
     sedi 's|^MARKET_DATA_SERVICE_REGISTRY_HOST=.*|MARKET_DATA_SERVICE_REGISTRY_HOST=market-data-service|g' "$file"
     sedi 's|^RISK_SERVICE_REGISTRY_HOST=.*|RISK_SERVICE_REGISTRY_HOST=risk-service|g' "$file"

@@ -1,0 +1,20 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from scripts.env.generate_agents_service_env import generate_agents_service_env
+
+
+def test_generate_agents_service_env_uses_docker_registry_hostname(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOCKER_CONTAINER", "1")
+
+    output = tmp_path / "agents_service.env"
+    generate_agents_service_env(output, overwrite=True)
+    content = output.read_text(encoding="utf-8")
+
+    assert 'AGENTS_SERVICE_REGISTRY_HOST="agents-service"' in content
+    assert 'REDIS_URL="redis://' in content
+    assert '@redis:6379/0' in content

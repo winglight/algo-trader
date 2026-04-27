@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "agentId": "strategy_studio_agent",
+      "name": "Strategy Studio Agent",
+      "description": "Generate and operate Strategy Studio presets and workflows.",
+      "status": "enabled",
+      "capabilities": [
+        "strategy_intent.generate",
+        "preset_yaml.generate",
+        "preset.validate",
+        "preset.import",
+        "workflow.from_preset",
+        "workflow.run",
+        "strategy.bind_draft"
+      ],
+      "examples": [
+        "帮我创建一个 MNQ 5m 趋势 preset，只做多，ADX>30，最多每天 3 笔。",
+        "基于 SPY 2m 的关键位回踩生成一个 0DTE 期权 workflow。"
+      ],
+      "createdAt": "2026-04-27T02:25:14.229849+00:00",
+      "updatedAt": "2026-04-27T02:25:14.229849+00:00"
+    }
+  ],
+  "updatedAt": "2026-04-27T04:06:39.828796+00:00"
+}
