@@ -1,0 +1,15 @@
+{
+  "items": [
+    {
+      "sessionId": "agent-session-6ac24661050e",
+      "agentId": "strategy_studio_agent",
+      "title": "New strategy_studio_agent",
+      "messages": [],
+      "state": "draft",
+      "artifacts": [],
+      "createdAt": "2026-04-27T06:43:40.972830+00:00",
+      "updatedAt": "2026-04-27T06:43:40.972830+00:00"
+    }
+  ],
+  "updatedAt": "2026-04-27T06:43:40.973194+00:00"
+}

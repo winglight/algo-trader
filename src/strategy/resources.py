@@ -4434,6 +4434,209 @@ class StrategyServiceResources:
                 self.position_cache = resources._position_cache
                 self._listener_task: asyncio.Task[None] | None = None
 
+            async def _sync_entry_to_risk_manager(
+                self,
+                *,
+                normalized_symbol: str,
+                root_key: str,
+                entry: _CachedPositionEntry,
+            ) -> None:
+                strategies = self._resources._strategies_for_symbol(root_key)
+                if not strategies:
+                    fallback: set[StrategyIdentifier] = set()
+                    try:
+                        configs = getattr(self._resources.risk_manager, "_configs", {})
+                    except Exception:
+                        configs = {}
+                    for sid in list(configs.keys()):
+                        cfg_model = self._resources.get_strategy_config(sid)
+                        sym = self._resources._resolve_strategy_symbol(cfg_model)
+                        sym_key = _normalise_symbol(sym)
+                        if not sym_key:
+                            continue
+                        sym_root = _extract_future_root(sym_key)
+                        if sym_key == root_key or sym_root == root_key:
+                            fallback.add(sid)
+                    try:
+                        for strategy in self._resources.manager.iter_strategies():
+                            identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+                            if identifier is None:
+                                continue
+                            runtime_sym = _normalise_symbol(getattr(getattr(strategy, "runtime_config", None), "primary_symbol", None))
+                            if not runtime_sym:
+                                runtime_sym = _normalise_symbol(getattr(strategy, "symbol", None))
+                            if not runtime_sym:
+                                continue
+                            runtime_root = _extract_future_root(runtime_sym)
+                            if runtime_sym == root_key or runtime_root == root_key:
+                                fallback.add(identifier)
+                    except Exception:
+                        pass
+                    if fallback:
+                        exact: list[StrategyIdentifier] = []
+                        for sid in fallback:
+                            cfg_model = self._resources.get_strategy_config(sid)
+                            sym = _normalise_symbol(self._resources._resolve_strategy_symbol(cfg_model))
+                            if sym == normalized_symbol:
+                                exact.append(sid)
+                        preferred: StrategyIdentifier | None = None
+                        if exact:
+                            preferred = min(exact, key=lambda s: str(s))
+                        else:
+                            preferred = min(fallback, key=lambda s: str(s))
+                        chosen = {preferred} if preferred is not None else set(fallback)
+                        mapped = self._resources._strategies_by_symbol.get(root_key, set())
+                        merged = set(mapped) | set(chosen)
+                        self._resources._strategies_by_symbol[root_key] = merged
+                        strategies = set(chosen)
+                    else:
+                        try:
+                            has_configs = bool(getattr(self._resources.risk_manager, "_configs", {}))
+                        except Exception:
+                            has_configs = False
+                        try:
+                            any_strategies = any(True for _ in self._resources.manager.iter_strategies())
+                        except Exception:
+                            any_strategies = False
+                        if any_strategies or has_configs:
+                            logged = self._resources._risk_symbol_no_mapping_logged
+                            key = f"{normalized_symbol}:{root_key}"
+                            if key not in logged:
+                                logged.add(key)
+                                LOGGER.warning(
+                                    "No strategies mapped for symbol",
+                                    extra={
+                                        "event": "strategy.risk.no_mapping",
+                                        "payload": {
+                                            "symbol": normalized_symbol,
+                                            "root": root_key,
+                                        },
+                                    },
+                                )
+                for strategy_id in strategies:
+                    alias_key = f"{strategy_id}:{root_key}"
+                    self.position_cache[alias_key] = entry
+                risk_manager = getattr(self._resources, "risk_manager", None)
+                if risk_manager is None:
+                    try:
+                        self._resources.risk_manager = StrategyRiskManager()
+                        risk_manager = self._resources.risk_manager
+                        if (
+                            risk_manager is not None
+                            and self._resources.stop_handler is not None
+                        ):
+                            risk_manager.set_stop_handler(self._resources.stop_handler)
+                        if self._resources.risk_repository is not None:
+                            await self._resources.refresh_risk_settings()
+                    except Exception:
+                        LOGGER.exception("Failed to initialise risk manager in subscriber")
+                if risk_manager is not None and strategies:
+                    for strategy_id in strategies:
+                        try:
+                            cfg_model = self._resources.get_strategy_config(strategy_id)
+                            runtime_name = getattr(cfg_model, "title", None) if cfg_model is not None else None
+                            strategy_obj = None
+                            is_active = False
+                            is_available = True
+                            tz_name = None
+                            if runtime_name:
+                                try:
+                                    strategy_obj = self._resources.manager.get(runtime_name)
+                                    is_active = bool(getattr(strategy_obj, "active", False))
+                                    try:
+                                        is_available = bool(strategy_obj.runtime_config.is_available())
+                                    except Exception:
+                                        is_available = True
+                                    tz_name = getattr(getattr(strategy_obj, "runtime_config", None), "schedule", None)
+                                    tz_name = getattr(tz_name, "timezone", None)
+                                except Exception:
+                                    strategy_obj = None
+                            if tz_name is None:
+                                try:
+                                    tz_name = getattr(getattr(cfg_model, "schedule", None), "timezone", None)
+                                except Exception:
+                                    tz_name = None
+                            if tz_name is None:
+                                tz_name = getattr(self._resources._settings, "market_timezone", "UTC")
+                            try:
+                                from zoneinfo import ZoneInfo
+                                now_local = datetime.now(ZoneInfo(tz_name))
+                            except Exception:
+                                now_local = datetime.now(timezone.utc)
+                            is_weekend = now_local.weekday() >= 5
+                            if not is_active or not is_available or is_weekend:
+                                try:
+                                    await risk_manager.suspend_strategy(strategy_id)
+                                except Exception:
+                                    LOGGER.debug(
+                                        "Failed to suspend risk manager for strategy %s",
+                                        strategy_id,
+                                        exc_info=True,
+                                    )
+                            else:
+                                try:
+                                    await risk_manager.resume_strategy(strategy_id)
+                                except Exception:
+                                    LOGGER.debug(
+                                        "Failed to resume risk manager for strategy %s",
+                                        strategy_id,
+                                        exc_info=True,
+                                    )
+                            try:
+                                if getattr(risk_manager, "_stop_handler", None) is None and self._resources.stop_handler is not None:
+                                    risk_manager.set_stop_handler(self._resources.stop_handler)
+                            except Exception:
+                                LOGGER.debug(
+                                    "Failed to attach stop handler for strategy %s",
+                                    strategy_id,
+                                    exc_info=True,
+                                )
+                            LOGGER.debug(
+                                "Updating risk state",
+                                extra={
+                                    "event": "strategy.risk.update",
+                                    "payload": {
+                                        "strategy_id": str(strategy_id),
+                                        "symbol": root_key,
+                                        "net_position": entry.position,
+                                        "unrealized_pnl": entry.unrealized_pnl,
+                                        "loss_duration": entry.loss_duration,
+                                        "avg_entry_price": entry.avg_entry_price,
+                                    },
+                                },
+                            )
+                            if strategy_obj is None:
+                                try:
+                                    strategy_obj = self._resources.manager.get(strategy_id)
+                                except Exception:
+                                    strategy_obj = None
+                            if strategy_obj is not None:
+                                try:
+                                    strategy_obj.avg_entry_price = entry.avg_entry_price
+                                    strategy_obj.entry_price = entry.avg_entry_price
+                                except Exception:
+                                    pass
+                            await risk_manager.record_execution(
+                                strategy_id,
+                                symbol=root_key,
+                                net_position=entry.position,
+                                unrealized_pnl=entry.unrealized_pnl,
+                                loss_duration=entry.loss_duration,
+                                avg_entry_price=entry.avg_entry_price,
+                            )
+                        except Exception:
+                            LOGGER.exception(
+                                "Failed to update risk manager for strategy %s",
+                                strategy_id,
+                            )
+                elif risk_manager is None:
+                    LOGGER.warning(
+                        "Risk manager not initialized",
+                        extra={
+                            "event": "strategy.risk.unavailable",
+                        },
+                    )
+
             async def start(self, channel: str) -> None:
                 """Start listening to position updates."""
                 if (
@@ -4617,6 +4820,9 @@ class StrategyServiceResources:
                                 },
                             )
                             if abs(entry.position) < 1e-9:
+                                entry.unrealized_pnl = None
+                                entry.loss_duration = 0.0
+                                entry.loss_started_at = None
                                 entry.avg_entry_price = None
                                 entry.observed_at = now
                                 try:
@@ -4659,6 +4865,11 @@ class StrategyServiceResources:
                                 for cache_key in list(self.position_cache.keys()):
                                     if cache_key.endswith(f":{root_key}"):
                                         self.position_cache[cache_key] = entry
+                                await self._sync_entry_to_risk_manager(
+                                    normalized_symbol=normalized_symbol,
+                                    root_key=root_key,
+                                    entry=entry,
+                                )
                                 continue
                             unrealized = _coerce_float(position.get("unrealized_pnl"))
                             if unrealized is None:
@@ -4783,205 +4994,11 @@ class StrategyServiceResources:
                             for cache_key in list(self.position_cache.keys()):
                                 if cache_key.endswith(f":{root_key}"):
                                     self.position_cache[cache_key] = entry
-                            strategies = self._resources._strategies_for_symbol(
-                                root_key
+                            await self._sync_entry_to_risk_manager(
+                                normalized_symbol=normalized_symbol,
+                                root_key=root_key,
+                                entry=entry,
                             )
-                            if not strategies:
-                                fallback: set[StrategyIdentifier] = set()
-                                try:
-                                    configs = getattr(self._resources.risk_manager, "_configs", {})
-                                except Exception:
-                                    configs = {}
-                                for sid in list(configs.keys()):
-                                    cfg_model = self._resources.get_strategy_config(sid)
-                                    sym = self._resources._resolve_strategy_symbol(cfg_model)
-                                    sym_key = _normalise_symbol(sym)
-                                    if not sym_key:
-                                        continue
-                                    sym_root = _extract_future_root(sym_key)
-                                    if sym_key == root_key or sym_root == root_key:
-                                        fallback.add(sid)
-                                try:
-                                    for strategy in self._resources.manager.iter_strategies():
-                                        identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
-                                        if identifier is None:
-                                            continue
-                                        runtime_sym = _normalise_symbol(getattr(getattr(strategy, "runtime_config", None), "primary_symbol", None))
-                                        if not runtime_sym:
-                                            runtime_sym = _normalise_symbol(getattr(strategy, "symbol", None))
-                                        if not runtime_sym:
-                                            continue
-                                        runtime_root = _extract_future_root(runtime_sym)
-                                        if runtime_sym == root_key or runtime_root == root_key:
-                                            fallback.add(identifier)
-                                except Exception:
-                                    pass
-                                if fallback:
-                                    exact: list[StrategyIdentifier] = []
-                                    for sid in fallback:
-                                        cfg_model = self._resources.get_strategy_config(sid)
-                                        sym = _normalise_symbol(self._resources._resolve_strategy_symbol(cfg_model))
-                                        if sym == normalized_symbol:
-                                            exact.append(sid)
-                                    preferred: StrategyIdentifier | None = None
-                                    if exact:
-                                        preferred = min(exact, key=lambda s: str(s))
-                                    else:
-                                        preferred = min(fallback, key=lambda s: str(s))
-                                    chosen = {preferred} if preferred is not None else set(fallback)
-                                    mapped = self._resources._strategies_by_symbol.get(root_key, set())
-                                    merged = set(mapped) | set(chosen)
-                                    self._resources._strategies_by_symbol[root_key] = merged
-                                    strategies = set(chosen)
-                                else:
-                                    try:
-                                        has_configs = bool(getattr(self._resources.risk_manager, "_configs", {}))
-                                    except Exception:
-                                        has_configs = False
-                                    try:
-                                        any_strategies = any(True for _ in self._resources.manager.iter_strategies())
-                                    except Exception:
-                                        any_strategies = False
-                                    if any_strategies or has_configs:
-                                        logged = self._resources._risk_symbol_no_mapping_logged
-                                        key = f"{normalized_symbol}:{root_key}"
-                                        if key not in logged:
-                                            logged.add(key)
-                                            LOGGER.warning(
-                                                "No strategies mapped for symbol",
-                                                extra={
-                                                    "event": "strategy.risk.no_mapping",
-                                                    "payload": {
-                                                        "symbol": normalized_symbol,
-                                                        "root": root_key,
-                                                    },
-                                                },
-                                            )
-                                    else:
-                                        pass
-                            for strategy_id in strategies:
-                                alias_key = f"{strategy_id}:{root_key}"
-                                self.position_cache[alias_key] = entry
-                            risk_manager = getattr(self._resources, "risk_manager", None)
-                            if risk_manager is None:
-                                try:
-                                    self._resources.risk_manager = StrategyRiskManager()
-                                    risk_manager = self._resources.risk_manager
-                                    if (
-                                        risk_manager is not None
-                                        and self._resources.stop_handler is not None
-                                    ):
-                                        risk_manager.set_stop_handler(self._resources.stop_handler)
-                                    if self._resources.risk_repository is not None:
-                                        await self._resources.refresh_risk_settings()
-                                except Exception:
-                                    LOGGER.exception("Failed to initialise risk manager in subscriber")
-                            if risk_manager is not None and strategies:
-                                for strategy_id in strategies:
-                                    try:
-                                        cfg_model = self._resources.get_strategy_config(strategy_id)
-                                        runtime_name = getattr(cfg_model, "title", None) if cfg_model is not None else None
-                                        strategy_obj = None
-                                        is_active = False
-                                        is_available = True
-                                        tz_name = None
-                                        if runtime_name:
-                                            try:
-                                                strategy_obj = self._resources.manager.get(runtime_name)
-                                                is_active = bool(getattr(strategy_obj, "active", False))
-                                                try:
-                                                    is_available = bool(strategy_obj.runtime_config.is_available())
-                                                except Exception:
-                                                    is_available = True
-                                                tz_name = getattr(getattr(strategy_obj, "runtime_config", None), "schedule", None)
-                                                tz_name = getattr(tz_name, "timezone", None)
-                                            except Exception:
-                                                strategy_obj = None
-                                        if tz_name is None:
-                                            try:
-                                                tz_name = getattr(getattr(cfg_model, "schedule", None), "timezone", None)
-                                            except Exception:
-                                                tz_name = None
-                                        if tz_name is None:
-                                            tz_name = getattr(self._resources._settings, "market_timezone", "UTC")
-                                        try:
-                                            from zoneinfo import ZoneInfo
-                                            now_local = datetime.now(ZoneInfo(tz_name))
-                                        except Exception:
-                                            now_local = datetime.now(timezone.utc)
-                                        is_weekend = now_local.weekday() >= 5
-                                        if not is_active or not is_available or is_weekend:
-                                            try:
-                                                await risk_manager.suspend_strategy(strategy_id)
-                                            except Exception:
-                                                LOGGER.debug(
-                                                    "Failed to suspend risk manager for strategy %s",
-                                                    strategy_id,
-                                                    exc_info=True,
-                                                )
-                                        else:
-                                            try:
-                                                await risk_manager.resume_strategy(strategy_id)
-                                            except Exception:
-                                                LOGGER.debug(
-                                                    "Failed to resume risk manager for strategy %s",
-                                                    strategy_id,
-                                                    exc_info=True,
-                                                )
-                                        try:
-                                            if getattr(risk_manager, "_stop_handler", None) is None and self._resources.stop_handler is not None:
-                                                risk_manager.set_stop_handler(self._resources.stop_handler)
-                                        except Exception:
-                                            LOGGER.debug(
-                                                "Failed to attach stop handler for strategy %s",
-                                                strategy_id,
-                                                exc_info=True,
-                                            )
-                                        LOGGER.debug(
-                                            "Updating risk state",
-                                            extra={
-                                                "event": "strategy.risk.update",
-                                                "payload": {
-                                                    "strategy_id": str(strategy_id),
-                                                    "symbol": root_key,
-                                                    "net_position": entry.position,
-                                                    "unrealized_pnl": entry.unrealized_pnl,
-                                                    "loss_duration": entry.loss_duration,
-                                                    "avg_entry_price": entry.avg_entry_price,
-                                                },
-                                            },
-                                        )
-                                        if strategy_obj is None:
-                                            try:
-                                                strategy_obj = self._resources.manager.get(strategy_id)
-                                            except Exception:
-                                                strategy_obj = None
-                                        if strategy_obj is not None:
-                                            try:
-                                                strategy_obj.avg_entry_price = entry.avg_entry_price
-                                                strategy_obj.entry_price = entry.avg_entry_price
-                                            except Exception:
-                                                pass
-                                        await risk_manager.record_execution(
-                                            strategy_id,
-                                            symbol=root_key,
-                                            net_position=entry.position,
-                                            unrealized_pnl=entry.unrealized_pnl,
-                                            loss_duration=entry.loss_duration,
-                                            avg_entry_price=entry.avg_entry_price,
-                                        )
-                                    except Exception:
-                                        LOGGER.exception(
-                                            "Failed to update risk manager for strategy %s",
-                                            strategy_id,
-                                        )
-                            elif risk_manager is None:
-                                LOGGER.warning(
-                                    "Risk manager not initialized",
-                                    extra={
-                                        "event": "strategy.risk.unavailable",
-                                    },
-                                )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
