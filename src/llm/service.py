@@ -50,6 +50,10 @@ _LLM_REQUEST_RETRYABLE_MESSAGE_FRAGMENTS = (
 
 @dataclass(slots=True, frozen=True)
 class LlmProviderConfig:
+    provider_id: str = "web-ai"
+    provider: str = "local_http"
+    name: str = "Web AI"
+    enabled: bool = True
     url: str = ""
     token: str = ""
     model: str = "gpt-4o-mini"
@@ -58,11 +62,18 @@ class LlmProviderConfig:
 
     def to_payload(self) -> dict[str, Any]:
         return {
+            "providerId": self.provider_id,
+            "provider": self.provider,
+            "name": self.name,
+            "enabled": bool(self.enabled),
             "url": self.url,
+            "baseUrl": self.url,
             "token": self.token,
             "model": self.model,
             "timeout_seconds": int(max(self.timeout_seconds, 1)),
+            "timeoutSeconds": int(max(self.timeout_seconds, 1)),
             "is_new_session": bool(self.is_new_session),
+            "isNewSession": bool(self.is_new_session),
         }
 
     @classmethod
@@ -75,13 +86,56 @@ class LlmProviderConfig:
         except (TypeError, ValueError):
             timeout_seconds = 90
         is_new_session_raw = payload.get("is_new_session", payload.get("isNewSession", True))
+        provider_id = str(payload.get("providerId") or payload.get("provider_id") or "web-ai").strip() or "web-ai"
+        provider = str(payload.get("provider") or payload.get("provider_type") or "local_http").strip().lower() or "local_http"
+        default_name = "Web AI" if provider_id == "web-ai" else provider_id
+        url = str(payload.get("url") or payload.get("baseUrl") or "").strip()
         return cls(
-            url=str(payload.get("url") or "").strip(),
+            provider_id=provider_id,
+            provider=provider,
+            name=str(payload.get("name") or default_name).strip() or default_name,
+            enabled=_coerce_bool(payload.get("enabled"), default=True),
+            url=url,
             token=str(payload.get("token") or "").strip(),
             model=str(payload.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini",
             timeout_seconds=max(timeout_seconds, 1),
             is_new_session=_coerce_bool(is_new_session_raw, default=True),
         )
+
+
+@dataclass(slots=True, frozen=True)
+class LlmProviderRegistry:
+    providers: tuple[LlmProviderConfig, ...]
+    active_provider_id: str | None = None
+
+    def normalized(self) -> "LlmProviderRegistry":
+        providers = list(self.providers)
+        if not providers:
+            providers = [LlmProviderConfig()]
+        deduped: list[LlmProviderConfig] = []
+        seen: set[str] = set()
+        for item in providers:
+            provider_id = item.provider_id.strip() or f"provider-{len(deduped) + 1}"
+            if provider_id in seen:
+                continue
+            seen.add(provider_id)
+            deduped.append(
+                LlmProviderConfig(
+                    provider_id=provider_id,
+                    provider=item.provider.strip().lower() or "local_http",
+                    name=item.name.strip() or provider_id,
+                    enabled=bool(item.enabled),
+                    url=item.url.strip(),
+                    token=item.token.strip(),
+                    model=item.model.strip() or "gpt-4o-mini",
+                    timeout_seconds=max(int(item.timeout_seconds or 90), 1),
+                    is_new_session=bool(item.is_new_session),
+                )
+            )
+        active_provider_id = (self.active_provider_id or "").strip()
+        if not active_provider_id or active_provider_id not in seen:
+            active_provider_id = deduped[0].provider_id
+        return LlmProviderRegistry(providers=tuple(deduped), active_provider_id=active_provider_id)
 
 
 @dataclass(slots=True, frozen=True)
@@ -165,7 +219,7 @@ class LlmLogEntry:
 
 
 class LlmProviderConfigRepository(BaseRepository):
-    async def load(self) -> tuple[LlmProviderConfig, str | None] | None:
+    async def load(self) -> tuple[dict[str, Any], str | None] | None:
         row = await self.fetch_one(
             "SELECT config_value, updated_at FROM config WHERE config_key = ?",
             (_DB_PROVIDER_CONFIG_KEY,),
@@ -173,12 +227,12 @@ class LlmProviderConfigRepository(BaseRepository):
         if row is None:
             return None
         payload = _parse_config_value(row.get("config_value"))
-        value = payload.get("config") if isinstance(payload.get("config"), Mapping) else payload
-        config = LlmProviderConfig.from_payload(value if isinstance(value, Mapping) else None)
-        return config, _normalize_config_timestamp(row.get("updated_at"))
+        if not isinstance(payload, Mapping):
+            payload = {}
+        return dict(payload), _normalize_config_timestamp(row.get("updated_at"))
 
-    async def save(self, config: LlmProviderConfig) -> str:
-        serialized = json.dumps({"config": config.to_payload()}, ensure_ascii=False, separators=(",", ":"))
+    async def save(self, payload: Mapping[str, Any]) -> str:
+        serialized = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":"))
         result = await self.execute(
             "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
             (serialized, _DB_PROVIDER_CONFIG_DESCRIPTION, _DB_PROVIDER_CONFIG_KEY),
@@ -244,7 +298,7 @@ class LlmProviderConfigStore:
     ) -> None:
         self._path = path
         self._repository = repository
-        self._config = LlmProviderConfig()
+        self._registry = LlmProviderRegistry(providers=(LlmProviderConfig(),), active_provider_id="web-ai")
         self._updated_at: str | None = None
         self._loaded_from_file = False
         self._load_from_file()
@@ -254,49 +308,122 @@ class LlmProviderConfigStore:
         return self._updated_at
 
     def get_config(self) -> LlmProviderConfig:
-        return self._config
+        registry = self._registry.normalized()
+        active_provider_id = registry.active_provider_id
+        for item in registry.providers:
+            if item.provider_id == active_provider_id:
+                return item
+        return registry.providers[0]
+
+    def list_providers(self) -> list[LlmProviderConfig]:
+        return list(self._registry.normalized().providers)
+
+    def get_active_provider_id(self) -> str | None:
+        return self._registry.normalized().active_provider_id
+
+    async def save_provider_registry(
+        self,
+        providers: Sequence[LlmProviderConfig],
+        *,
+        active_provider_id: str | None,
+    ) -> tuple[list[LlmProviderConfig], str]:
+        self._registry = LlmProviderRegistry(
+            providers=tuple(providers),
+            active_provider_id=active_provider_id,
+        ).normalized()
+        self._updated_at = datetime.now(UTC).isoformat()
+        payload = self._registry_to_payload()
+        if self._repository is not None:
+            try:
+                self._updated_at = await self._repository.save(payload)
+                self._loaded_from_file = False
+                self._persist_file()
+                return list(self._registry.providers), self._updated_at
+            except Exception:
+                LOGGER.exception("Failed to persist LLM provider registry")
+        self._persist_file()
+        return list(self._registry.providers), self._updated_at
+
+    async def save_provider(
+        self,
+        config: LlmProviderConfig,
+        *,
+        set_active: bool = False,
+    ) -> tuple[LlmProviderConfig, str]:
+        providers = self.list_providers()
+        updated = False
+        for index, item in enumerate(providers):
+            if item.provider_id == config.provider_id:
+                providers[index] = config
+                updated = True
+                break
+        if not updated:
+            providers.append(config)
+        active_provider_id = config.provider_id if set_active else self.get_active_provider_id()
+        saved, updated_at = await self.save_provider_registry(
+            providers,
+            active_provider_id=active_provider_id,
+        )
+        for item in saved:
+            if item.provider_id == config.provider_id:
+                return item, updated_at
+        return saved[0], updated_at
+
+    async def delete_provider(self, provider_id: str) -> tuple[list[LlmProviderConfig], str]:
+        normalized = provider_id.strip()
+        providers = [item for item in self.list_providers() if item.provider_id != normalized]
+        active_provider_id = self.get_active_provider_id()
+        if active_provider_id == normalized:
+            active_provider_id = providers[0].provider_id if providers else None
+        return await self.save_provider_registry(providers, active_provider_id=active_provider_id)
 
     async def initialize(self) -> None:
         if self._repository is None:
             return
         loaded = await self._repository.load()
         if loaded is not None:
-            self._config, self._updated_at = loaded
+            payload, updated_at = loaded
+            self._registry = self._registry_from_payload(payload)
+            self._updated_at = updated_at
             self._loaded_from_file = False
             return
         if self._loaded_from_file:
             try:
-                self._updated_at = await self._repository.save(self._config)
+                self._updated_at = await self._repository.save(self._registry_to_payload())
                 self._loaded_from_file = False
             except Exception:
                 LOGGER.exception("Failed to migrate LLM provider config")
 
     async def save_config(self, config: LlmProviderConfig) -> tuple[LlmProviderConfig, str]:
-        self._config = config
-        self._updated_at = datetime.now(UTC).isoformat()
-        if self._repository is not None:
-            try:
-                self._updated_at = await self._repository.save(config)
-                self._loaded_from_file = False
-                self._persist_file()
-                return self._config, self._updated_at
-            except Exception:
-                LOGGER.exception("Failed to persist LLM provider config")
-        self._persist_file()
-        return self._config, self._updated_at
+        target_provider_id = config.provider_id.strip() or self.get_active_provider_id() or "web-ai"
+        existing = self.get_config()
+        effective = LlmProviderConfig(
+            provider_id=target_provider_id,
+            provider=config.provider.strip().lower() or existing.provider or "local_http",
+            name=config.name.strip() or existing.name or target_provider_id,
+            enabled=bool(config.enabled),
+            url=config.url,
+            token=config.token,
+            model=config.model,
+            timeout_seconds=config.timeout_seconds,
+            is_new_session=config.is_new_session,
+        )
+        return await self.save_provider(effective, set_active=True)
 
     async def refresh(self) -> None:
         if self._repository is not None:
             loaded = await self._repository.load()
             if loaded is not None:
-                self._config, self._updated_at = loaded
+                payload, updated_at = loaded
+                self._registry = self._registry_from_payload(payload)
+                self._updated_at = updated_at
                 self._loaded_from_file = False
                 return
         self._load_from_file()
 
     def _persist_file(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"config": self._config.to_payload(), "updatedAt": self._updated_at}
+        payload = {**self._registry_to_payload(), "updatedAt": self._updated_at}
         self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         self._loaded_from_file = True
 
@@ -309,10 +436,37 @@ class LlmProviderConfigStore:
             return
         if not isinstance(payload, Mapping):
             return
-        config_payload = payload.get("config", payload)
-        self._config = LlmProviderConfig.from_payload(config_payload if isinstance(config_payload, Mapping) else None)
+        self._registry = self._registry_from_payload(payload)
         self._updated_at = _string_or_none(payload.get("updatedAt"))
         self._loaded_from_file = True
+
+    def _registry_to_payload(self) -> dict[str, Any]:
+        registry = self._registry.normalized()
+        active = registry.active_provider_id or registry.providers[0].provider_id
+        active_provider = next((item for item in registry.providers if item.provider_id == active), registry.providers[0])
+        return {
+            "providers": [item.to_payload() for item in registry.providers],
+            "activeProviderId": active,
+            "config": active_provider.to_payload(),
+        }
+
+    def _registry_from_payload(self, payload: Mapping[str, Any] | None) -> LlmProviderRegistry:
+        if not isinstance(payload, Mapping):
+            return LlmProviderRegistry(providers=(LlmProviderConfig(),), active_provider_id="web-ai")
+        raw_providers = payload.get("providers")
+        providers: list[LlmProviderConfig] = []
+        if isinstance(raw_providers, Sequence) and not isinstance(raw_providers, (str, bytes, bytearray)):
+            for item in raw_providers:
+                if isinstance(item, Mapping):
+                    providers.append(LlmProviderConfig.from_payload(item))
+        if not providers:
+            config_payload = payload.get("config", payload)
+            providers = [LlmProviderConfig.from_payload(config_payload if isinstance(config_payload, Mapping) else None)]
+        active_provider_id = _string_or_none(payload.get("activeProviderId", payload.get("active_provider_id")))
+        return LlmProviderRegistry(
+            providers=tuple(providers),
+            active_provider_id=active_provider_id,
+        ).normalized()
 
 
 class LlmPromptTemplateStore:

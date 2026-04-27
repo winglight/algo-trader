@@ -25,7 +25,12 @@ router = APIRouter(tags=["agents"])
 
 
 class LlmProviderConfigRequest(BaseModel):
+    provider_id: str = Field(default="web-ai", alias="providerId")
+    provider: str = Field(default="local_http")
+    name: str = Field(default="Web AI")
+    enabled: bool = Field(default=True)
     url: str = Field(default="")
+    base_url: str | None = Field(default=None, alias="baseUrl")
     token: str = Field(default="")
     model: str = Field(default="gpt-4o-mini")
     timeout_seconds: int = Field(default=90, ge=1, le=600)
@@ -34,6 +39,11 @@ class LlmProviderConfigRequest(BaseModel):
 
 class LlmProviderConfigUpdateRequest(BaseModel):
     config: LlmProviderConfigRequest
+
+
+class LlmProviderRegistryUpdateRequest(BaseModel):
+    providers: list[LlmProviderConfigRequest] = Field(default_factory=list)
+    active_provider_id: str | None = Field(default=None, alias="activeProviderId")
 
 
 class LlmProviderHealthCheckRequest(BaseModel):
@@ -103,12 +113,40 @@ def _llm_service(request: Request):
 
 def _serialize_llm_provider_config(config: LlmProviderConfig) -> dict[str, object]:
     return {
+        "providerId": config.provider_id,
+        "provider": config.provider,
+        "name": config.name,
+        "enabled": bool(config.enabled),
         "url": config.url,
+        "baseUrl": config.url,
         "token": config.token,
         "model": config.model,
         "timeout_seconds": int(config.timeout_seconds),
+        "timeoutSeconds": int(config.timeout_seconds),
         "is_new_session": bool(config.is_new_session),
+        "isNewSession": bool(config.is_new_session),
     }
+
+
+def _to_llm_provider_config(payload: LlmProviderConfigRequest, existing: LlmProviderConfig | None = None) -> LlmProviderConfig:
+    current = existing or LlmProviderConfig()
+    raw_token = payload.token.strip()
+    token = raw_token if raw_token else current.token
+    url = (payload.base_url or payload.url).strip()
+    provider_id = payload.provider_id.strip() or current.provider_id or "web-ai"
+    provider = payload.provider.strip().lower() or current.provider or "local_http"
+    name = payload.name.strip() or current.name or provider_id
+    return LlmProviderConfig(
+        provider_id=provider_id,
+        provider=provider,
+        name=name,
+        enabled=bool(payload.enabled),
+        url=url,
+        token=token,
+        model=payload.model.strip() or current.model or "gpt-4o-mini",
+        timeout_seconds=max(int(payload.timeout_seconds), 1),
+        is_new_session=bool(payload.is_new_session),
+    )
 
 
 def _serialize_llm_template(template: LlmPromptTemplate) -> dict[str, object]:
@@ -269,18 +307,81 @@ async def get_llm_config(request: Request) -> dict[str, object]:
 @router.put("/agents/llm/config", summary="Update unified LLM provider configuration")
 async def update_llm_config(payload: LlmProviderConfigUpdateRequest, request: Request) -> dict[str, object]:
     store = _llm_config_store(request)
-    existing = store.get_config()
-    raw_token = payload.config.token.strip()
-    token = raw_token if raw_token else existing.token
-    config = LlmProviderConfig(
-        url=payload.config.url.strip(),
-        token=token,
-        model=payload.config.model.strip() or "gpt-4o-mini",
-        timeout_seconds=max(int(payload.config.timeout_seconds), 1),
-        is_new_session=bool(payload.config.is_new_session),
+    existing = next(
+        (item for item in store.list_providers() if item.provider_id == (payload.config.provider_id.strip() or store.get_active_provider_id())),
+        store.get_config(),
     )
+    config = _to_llm_provider_config(payload.config, existing)
     saved, updated_at = await store.save_config(config)
     return {"config": _serialize_llm_provider_config(saved), "updated_at": updated_at}
+
+
+@router.get("/agents/llm/providers", summary="List configured LLM providers")
+async def list_llm_providers(request: Request) -> dict[str, object]:
+    store = _llm_config_store(request)
+    providers = store.list_providers()
+    return {
+        "providers": [_serialize_llm_provider_config(item) for item in providers],
+        "activeProviderId": store.get_active_provider_id(),
+        "updated_at": store.updated_at,
+    }
+
+
+@router.post("/agents/llm/providers", summary="Create a LLM provider")
+async def create_llm_provider(payload: LlmProviderConfigRequest, request: Request) -> dict[str, object]:
+    store = _llm_config_store(request)
+    existing = next((item for item in store.list_providers() if item.provider_id == payload.provider_id.strip()), None)
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Provider already exists")
+    config = _to_llm_provider_config(payload)
+    saved, updated_at = await store.save_provider(config, set_active=False)
+    return {"provider": _serialize_llm_provider_config(saved), "updated_at": updated_at}
+
+
+@router.put("/agents/llm/providers/{provider_id}", summary="Update a LLM provider")
+async def update_llm_provider(provider_id: str, payload: LlmProviderConfigRequest, request: Request) -> dict[str, object]:
+    store = _llm_config_store(request)
+    existing = next((item for item in store.list_providers() if item.provider_id == provider_id), None)
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
+    config = _to_llm_provider_config(
+        payload.model_copy(update={"provider_id": provider_id}),
+        existing,
+    )
+    saved, updated_at = await store.save_provider(config, set_active=provider_id == store.get_active_provider_id())
+    return {"provider": _serialize_llm_provider_config(saved), "updated_at": updated_at}
+
+
+@router.delete("/agents/llm/providers/{provider_id}", summary="Delete a LLM provider")
+async def delete_llm_provider(provider_id: str, request: Request) -> dict[str, object]:
+    store = _llm_config_store(request)
+    if not any(item.provider_id == provider_id for item in store.list_providers()):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
+    providers, updated_at = await store.delete_provider(provider_id)
+    return {
+        "providers": [_serialize_llm_provider_config(item) for item in providers],
+        "activeProviderId": store.get_active_provider_id(),
+        "updated_at": updated_at,
+    }
+
+
+@router.put("/agents/llm/providers", summary="Replace LLM provider registry")
+async def replace_llm_provider_registry(payload: LlmProviderRegistryUpdateRequest, request: Request) -> dict[str, object]:
+    store = _llm_config_store(request)
+    existing_by_id = {item.provider_id: item for item in store.list_providers()}
+    providers = [
+        _to_llm_provider_config(item, existing_by_id.get(item.provider_id.strip()))
+        for item in payload.providers
+    ]
+    saved, updated_at = await store.save_provider_registry(
+        providers,
+        active_provider_id=payload.active_provider_id,
+    )
+    return {
+        "providers": [_serialize_llm_provider_config(item) for item in saved],
+        "activeProviderId": store.get_active_provider_id(),
+        "updated_at": updated_at,
+    }
 
 
 @router.post("/agents/llm/healthz", summary="Probe upstream LLM provider health")

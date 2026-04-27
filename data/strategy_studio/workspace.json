@@ -277300,11 +277300,24 @@
           "tickerCacheKeyTemplate": "md:ticker:{symbol}",
           "domCacheKeyTemplate": "md:dom:{symbol}"
         },
-        "specHash": "8d636470853189259fb6928d1fd9ad64e2ca8995b493e7cc00992dfe957749e8"
+        "specHash": "ae56891f4a6ee8ab7cb72ffb3b8b38c174d2155b470091b73b4dab0387fd9109"
       },
-      "strategySpecHash": "8d636470853189259fb6928d1fd9ad64e2ca8995b493e7cc00992dfe957749e8",
-      "strategySpecUpdatedAt": "2026-04-25T00:56:12.547028+00:00",
+      "strategySpecHash": "9ecf77be0a23ffceacde21b9227c35d9d5ae451a2cc154c6c9718968ed89d4d5",
+      "strategySpecUpdatedAt": "2026-04-27T04:32:09.107632+00:00",
       "specDeployments": [
+        {
+          "deploymentId": "spec-deploy-strategy-studio-20260424122950-c8a04c-0002",
+          "deployVersion": 2,
+          "workspaceId": "strategy-studio-20260424122950-c8a04c",
+          "workflowId": "wf-3f9e024ed7",
+          "workflowName": "Options Key Level Retest",
+          "schemaVersion": "2020-12",
+          "specHash": "ae56891f4a6ee8ab7cb72ffb3b8b38c174d2155b470091b73b4dab0387fd9109",
+          "deployedAt": "2026-04-27T04:32:09.108847+00:00",
+          "specDeployTopic": "studio.spec.deploy",
+          "changeNote": null,
+          "published": true
+        },
         {
           "deploymentId": "spec-deploy-strategy-studio-20260424122950-c8a04c-0001",
           "deployVersion": 1,
@@ -277321,5 +277334,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-04-25T00:56:12.549034+00:00"
+  "updatedAt": "2026-04-27T04:32:09.110787+00:00"
 }
