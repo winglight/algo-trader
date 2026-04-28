@@ -1,0 +1,84 @@
+{
+  "runs": [
+    {
+      "runId": "agent-run-494beae02f03",
+      "sessionId": "agent-session-02b80e58b12e",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "queued",
+      "progress": 0,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "pending"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-04-28T02:21:23.169346+00:00",
+      "updatedAt": "2026-04-28T02:21:23.169346+00:00"
+    },
+    {
+      "runId": "agent-run-4b1bc4a85d49",
+      "sessionId": "agent-session-02b80e58b12e",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "queued",
+      "progress": 0,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "pending"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "pending"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-04-28T02:23:45.130964+00:00",
+      "updatedAt": "2026-04-28T02:23:45.130964+00:00"
+    }
+  ],
+  "events": {
+    "agent-run-494beae02f03": [
+      {
+        "eventId": "evt-902c78fb25",
+        "runId": "agent-run-494beae02f03",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-02b80e58b12e",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-04-28T02:21:23.169346+00:00"
+      }
+    ],
+    "agent-run-4b1bc4a85d49": [
+      {
+        "eventId": "evt-7f85c86855",
+        "runId": "agent-run-4b1bc4a85d49",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-02b80e58b12e",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-04-28T02:23:45.130964+00:00"
+      }
+    ]
+  },
+  "updatedAt": "2026-04-28T02:23:45.132075+00:00"
+}

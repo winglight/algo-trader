@@ -397,6 +397,23 @@ def create_app(
         else:
             publisher_obj = publisher
 
+        async def _backfill_trade_attributions(service: OrderExecutionService) -> None:
+            try:
+                updated = await service.backfill_missing_trade_attributions()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("Failed to backfill missing trade attributions on startup")
+            else:
+                if updated:
+                    LOGGER.info(
+                        "Backfilled missing trade attributions on startup",
+                        extra={
+                            "event": "orders.trade_attribution.backfilled",
+                            "updated_orders": updated,
+                        },
+                    )
+
         database_engine = None
         if repository is None:
             if resources.database_factory is None:
@@ -451,6 +468,12 @@ def create_app(
         app.state.publisher = publisher_obj
 
         await service.startup()
+        background_tasks.append(
+            asyncio.create_task(
+                _backfill_trade_attributions(service),
+                name="orders_trade_attribution_backfill",
+            )
+        )
 
         try:
             yield

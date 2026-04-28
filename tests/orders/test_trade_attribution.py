@@ -122,3 +122,83 @@ def test_close_order_can_match_accountless_entry_lot() -> None:
     assert attribution.opened_at == _dt(1, 33)
     assert attribution.strategy_ids == ["18"]
     assert [link.order_id for link in attribution.entry_links] == ["5350"]
+
+
+def test_entry_lot_with_zero_realized_pnl_still_opens_position() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=1,
+            symbol="MNQ",
+            account="DU1",
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(10, 0),
+            realized_pnl=0.0,
+            strategy_id="18",
+            strategy_name="Trend",
+        ),
+        FilledOrderSnapshot(
+            order_id=2,
+            symbol="MNQ",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(10, 5),
+            realized_pnl=25.0,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    attribution = result["2"]
+    assert attribution.position_side == "Short"
+    assert attribution.opened_at == _dt(10, 0)
+    assert attribution.strategy_ids == ["18"]
+    assert attribution.strategy_names == ["Trend"]
+    assert [link.order_id for link in attribution.entry_links] == ["1"]
+
+
+def test_reversing_fill_closes_existing_lot_and_opens_new_residual_lot() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=10,
+            symbol="MES",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(11, 0),
+            realized_pnl=0.0,
+            strategy_id="1",
+            strategy_name="Long1",
+        ),
+        FilledOrderSnapshot(
+            order_id=11,
+            symbol="MES",
+            account="DU1",
+            side="SELL",
+            quantity=2.0,
+            executed_at=_dt(11, 5),
+            realized_pnl=40.0,
+            strategy_id="2",
+            strategy_name="Short2",
+        ),
+        FilledOrderSnapshot(
+            order_id=12,
+            symbol="MES",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(11, 10),
+            realized_pnl=15.0,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    first_close = result["11"]
+    assert first_close.position_side == "Long"
+    assert [link.order_id for link in first_close.entry_links] == ["10"]
+
+    second_close = result["12"]
+    assert second_close.position_side == "Short"
+    assert [link.order_id for link in second_close.entry_links] == ["11"]

@@ -51,3 +51,26 @@ def test_strategy_intent_exit_uses_ee_with_strategy_name() -> None:
 
     assert payload["display_source_label"] == "EE-Mrs"
     assert payload["display_action_label"] == "平仓"
+
+
+def test_stop_loss_trigger_is_not_misclassified_by_exit_config_take_profit_fields() -> None:
+    service = _build_service()
+    order = OrderRecord(
+        order_source=OrderSource.RISK,
+        rule_id="Exit Rule: Trail Atr",
+        notes=(
+            'Exit Rule: Trail Atr | exit_config: {"take_profit_mode":"atr","stop_loss_mode":"atr"}'
+            " | Price 27524.25 fell 1.19 below stop threshold 27525.44 | strategy_exit_stop_loss"
+        ),
+        raw_payload={
+            "exit_id": "exit-3",
+            "metadata": {
+                "execution_kind": "exit",
+                "close_position": True,
+            },
+        },
+    )
+
+    payload = service._resolve_order_display_payload(order)
+
+    assert payload["display_action_label"] == "退出-止损"

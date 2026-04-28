@@ -151,7 +151,7 @@ __all__ = [
 _TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS = 1.0
 _TRANSIENT_MARKET_TERMINAL_STATUS_GRACE_SECONDS = 3.0
 _TRANSIENT_TERMINAL_STATUS_SOURCES: frozenset[str] = frozenset(
-    {"orderStatusEvent", "poll.open_orders"}
+    {"orderStatusEvent", "poll.open_orders", "errorEvent"}
 )
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
@@ -1134,33 +1134,75 @@ class OrderExecutionService:
         return False
 
     def _resolve_order_exit_reason_label(self, order: OrderRecord) -> str | None:
-        notes = (order.notes or "").strip().lower()
-        rule_id = (order.rule_id or "").strip().upper()
-        if (
-            "strategy_exit_take_profit" in notes
-            or "take_profit" in notes
-            or "take-profit" in notes
-            or rule_id == "TP"
-        ):
-            return "止盈"
-        if (
-            "strategy_exit_stop_loss" in notes
-            or "stop_loss" in notes
-            or "stop-loss" in notes
-            or "loss_breach" in notes
-            or "unrealized_loss_threshold" in notes
-            or rule_id == "SL"
-        ):
-            return "止损"
-        if (
-            "strategy_exit_timeout" in notes
-            or "timeout" in notes
-            or "loss_duration_breach" in notes
-            or "unrealized_loss_duration_threshold" in notes
-            or rule_id == "TIME"
-        ):
-            return "超时"
-        return None
+        def _label_from_reason_code(value: Any) -> str | None:
+            text = str(value or "").strip().upper()
+            if text in {"TP", "TAKE_PROFIT", "TAKEPROFIT"}:
+                return "止盈"
+            if text in {"SL", "STOP_LOSS", "STOPLOSS"}:
+                return "止损"
+            if text in {"TIME", "TIMEOUT"}:
+                return "超时"
+            return None
+
+        def _label_from_text(value: str | None) -> str | None:
+            text = str(value or "").strip().lower()
+            if not text:
+                return None
+            if (
+                "strategy_exit_stop_loss" in text
+                or "stoploss" in text
+                or "stop_loss" in text
+                or "stop-loss" in text
+                or "loss_breach" in text
+                or "unrealized_loss_threshold" in text
+                or "stop threshold" in text
+            ):
+                return "止损"
+            if (
+                "strategy_exit_take_profit" in text
+                or "takeprofit" in text
+                or "take_profit" in text
+                or "take-profit" in text
+                or "take profit" in text
+                or "profit threshold" in text
+            ):
+                return "止盈"
+            if (
+                "strategy_exit_timeout" in text
+                or "timeout" in text
+                or "loss_duration_breach" in text
+                or "unrealized_loss_duration_threshold" in text
+            ):
+                return "超时"
+            return None
+
+        label = _label_from_reason_code(order.rule_id)
+        if label is not None:
+            return label
+
+        note_parts = [
+            part.strip().lower()
+            for part in str(order.notes or "").split("|")
+            if part and part.strip()
+        ]
+        explicit_parts = [part for part in note_parts if not part.startswith("exit_config:")]
+        for part in explicit_parts:
+            label = _label_from_text(part)
+            if label is not None:
+                return label
+
+        for container in self._iter_order_payload_mappings(order):
+            label = _label_from_reason_code(
+                self._metadata_text(container, "reason_code", "reasonCode")
+            )
+            if label is not None:
+                return label
+            label = _label_from_text(self._metadata_text(container, "reason"))
+            if label is not None:
+                return label
+
+        combined_notes = " | ".join(explicit_parts)
+        return _label_from_text(combined_notes)
 
     def _resolve_order_display_payload(self, order: OrderRecord) -> dict[str, str | None]:
         source = self._normalise_order_source(order.order_source)
