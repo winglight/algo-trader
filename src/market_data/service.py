@@ -1339,14 +1339,14 @@ class _SubscriptionHandle:
                                 emit_history=False,
                             )
                         )
-                    async with aclosing(stream) as stream:
+                    try:
                         self.bar_request_id = getattr(stream, "req_id", None)
-                        try:
-                            async for bar in stream:
-                                await self.service._handle_bar_update(self, bar)
-                                competing_session_failures = 0
-                        finally:
-                            self.bar_request_id = None
+                        async for bar in stream:
+                            await self.service._handle_bar_update(self, bar)
+                            competing_session_failures = 0
+                    finally:
+                        self.bar_request_id = None
+                        await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -1466,18 +1466,17 @@ class _SubscriptionHandle:
                             )
                     
                     contract = await self.ensure_contract()
-                    async with aclosing(
-                        await _resolve_async_iterator(
-                            client.stream_market_depth(contract, depth=depth)
-                        )
-                    ) as stream:
+                    stream = await _resolve_async_iterator(
+                        client.stream_market_depth(contract, depth=depth)
+                    )
+                    try:
                         self.dom_request_id = getattr(stream, "req_id", None)
-                        try:
-                            async for snapshot in stream:
-                                had_data = True
-                                await self.service._handle_dom_snapshot(self, snapshot)
-                        finally:
-                            self.dom_request_id = None
+                        async for snapshot in stream:
+                            had_data = True
+                            await self.service._handle_dom_snapshot(self, snapshot)
+                    finally:
+                        self.dom_request_id = None
+                        await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -1647,18 +1646,17 @@ class _SubscriptionHandle:
                             )
 
                     contract = await self.ensure_contract()
-                    async with aclosing(
-                        await _resolve_async_iterator(
-                            client.stream_real_time_price(contract, snapshot=snapshot_flag)
-                        )
-                    ) as stream:
+                    stream = await _resolve_async_iterator(
+                        client.stream_real_time_price(contract, snapshot=snapshot_flag)
+                    )
+                    try:
                         self.ticker_request_id = getattr(stream, "req_id", None)
-                        try:
-                            async for tick in stream:
-                                had_data = True
-                                await self.service._handle_price_tick(self, tick)
-                        finally:
-                            self.ticker_request_id = None
+                        async for tick in stream:
+                            had_data = True
+                            await self.service._handle_price_tick(self, tick)
+                    finally:
+                        self.ticker_request_id = None
+                        await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -6006,3 +6004,24 @@ async def _resolve_async_iterator(value: Any) -> Any:
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+async def _close_async_iterator(value: Any) -> None:
+    """Best-effort async iterator cleanup for long-lived IB streams.
+
+    Stream tasks are often cancelled while the underlying async generator is
+    blocked awaiting broker data. Calling ``aclose()`` at that exact moment can
+    raise ``RuntimeError: aclose(): asynchronous generator is already running``.
+    Suppress that specific shutdown race so stream restarts do not poison the
+    subscription service.
+    """
+
+    close = getattr(value, "aclose", None)
+    if not callable(close):
+        return
+    try:
+        await close()
+    except RuntimeError as exc:
+        if "asynchronous generator is already running" not in str(exc):
+            raise
+        LOGGER.debug("Suppressed async iterator close race", exc_info=True)

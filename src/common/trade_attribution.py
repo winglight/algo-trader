@@ -203,7 +203,7 @@ def build_close_order_attributions(
             if abs(lot_remaining) <= _EPSILON:
                 lots.pop(match_index)
 
-        if record.realized_pnl is not None and matched_links:
+        if matched_links:
             matched_links.sort(
                 key=lambda link: (
                     link.opened_at or datetime.min,
@@ -240,7 +240,7 @@ def build_close_order_attributions(
                 strategy_names=strategy_names,
             )
 
-        if record.realized_pnl is None and abs(remaining) > _EPSILON:
+        if abs(remaining) > _EPSILON:
             lots.append(
                 {
                     "remaining": remaining,

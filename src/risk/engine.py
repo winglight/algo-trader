@@ -588,7 +588,7 @@ class RiskEngine:
                 rule.take_profit_price,
             )
         )
-        if static_exit_configured:
+        if static_exit_configured and exit_mode != "trail_atr":
             event = self._check_static_exits(rule, context, state, now)
             if event:
                 events.append(event)
@@ -1063,7 +1063,7 @@ class RiskEngine:
                         )
                     else:
                         message = (
-                            f"Price {price:.2f} retreated {difference:.2f} past take-profit threshold {threshold:.2f}"
+                            f"Price {price:.2f} fell {difference:.2f} below take-profit threshold {threshold:.2f}"
                         )
                     metrics = {
                         **base_metrics,
