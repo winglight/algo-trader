@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 __all__ = ["router"]
 
@@ -15,34 +16,55 @@ router = APIRouter(tags=["system"])
 
 
 @router.get("/healthz", summary="Health check")
-async def health(request: Request) -> dict[str, object]:
+async def health(request: Request) -> JSONResponse:
     """Report readiness of the underlying storage components."""
 
     provider_ready = getattr(request.app.state, "market_data_provider", None) is not None
     indexer_ready = getattr(request.app.state, "market_data_indexer", None) is not None
     service = getattr(request.app.state, "market_data_service", None)
-    ib_connected = _resolve_ib_connected(service)
+    upstream = await _resolve_upstream_health(service)
 
     dependencies: dict[str, bool] = {
         "provider": provider_ready,
         "indexer": indexer_ready,
     }
+    if upstream["ib_connection_required"]:
+        dependencies["ib"] = upstream["ib_connected"]
+    dependencies["streams"] = upstream["stale_stream_count"] == 0
 
     status = "ok" if all(dependencies.values()) else "degraded"
-
-    return {
+    payload = {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "dependencies": dependencies,
-        "upstream": {
-            "ib_connected": ib_connected,
-        },
+        "upstream": upstream,
     }
+    return JSONResponse(status_code=200 if status == "ok" else 503, content=payload)
 
 
-def _resolve_ib_connected(service: Any) -> bool:
+async def _resolve_upstream_health(service: Any) -> dict[str, Any]:
     if service is None:
-        return False
+        return {
+            "ib_connected": False,
+            "ib_connection_required": True,
+            "active_subscription_count": 0,
+            "stale_stream_count": 0,
+            "stale_streams": [],
+        }
+
+    health_snapshot = getattr(service, "health_snapshot", None)
+    if callable(health_snapshot):
+        try:
+            payload = await health_snapshot()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            payload.setdefault("ib_connected", False)
+            payload.setdefault("ib_connection_required", True)
+            payload.setdefault("active_subscription_count", 0)
+            payload.setdefault("stale_stream_count", 0)
+            payload.setdefault("stale_streams", [])
+            return payload
 
     client = getattr(service, "_ib_client", None)
     snapshot_fn = getattr(client, "connection_state_snapshot", None)
@@ -50,10 +72,15 @@ def _resolve_ib_connected(service: Any) -> bool:
         try:
             snapshot = snapshot_fn()
         except Exception:
-            return False
+            snapshot = None
         if isinstance(snapshot, dict):
-            return bool(snapshot.get("connected"))
-        return False
+            return {
+                "ib_connected": bool(snapshot.get("connected")),
+                "ib_connection_required": True,
+                "active_subscription_count": 0,
+                "stale_stream_count": 0,
+                "stale_streams": [],
+            }
 
     supervisor = getattr(service, "_ib_supervisor", None)
     status_fn = getattr(supervisor, "status", None)
@@ -61,8 +88,20 @@ def _resolve_ib_connected(service: Any) -> bool:
         try:
             snapshot = status_fn()
         except Exception:
-            return False
+            snapshot = None
         if isinstance(snapshot, dict):
-            return bool(snapshot.get("connected"))
+            return {
+                "ib_connected": bool(snapshot.get("connected")),
+                "ib_connection_required": True,
+                "active_subscription_count": 0,
+                "stale_stream_count": 0,
+                "stale_streams": [],
+            }
 
-    return False
+    return {
+        "ib_connected": False,
+        "ib_connection_required": True,
+        "active_subscription_count": 0,
+        "stale_stream_count": 0,
+        "stale_streams": [],
+    }

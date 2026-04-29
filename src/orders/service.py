@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import httpx
 
+from src.common.runtime_control import invoke_runtime_action
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
 from src.ib.exceptions import IBOrderError
@@ -471,16 +472,15 @@ class OrderExecutionService:
                 return
             url = f"{self._ib_gateway_restart_base_url}/system/runtime/ib-gateway/restart"
             try:
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    response = await client.post(url)
-                if response.status_code >= 400:
+                result = await invoke_runtime_action(url, timeout=5.0)
+                if not result["succeeded"]:
                     LOGGER.error(
                         "IB gateway auto-restart request failed with status %s",
-                        response.status_code,
+                        result["status_code"],
                         extra={
                             "event": "orders.ib_gateway.restart_failed",
                             "context": context,
-                            "status_code": response.status_code,
+                            "status_code": result["status_code"],
                         },
                     )
                     return

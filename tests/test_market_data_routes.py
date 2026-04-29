@@ -91,6 +91,38 @@ class _FakeIbClient:
         return {"connected": self._connected}
 
 
+class _FakeHealthService:
+    def __init__(
+        self,
+        *,
+        connected: bool,
+        stale_stream_count: int = 0,
+    ) -> None:
+        self._ib_client = _FakeIbClient(connected)
+        self._stale_stream_count = stale_stream_count
+
+    async def health_snapshot(self) -> dict[str, object]:
+        return {
+            "ib_connected": self._ib_client.connection_state_snapshot()["connected"],
+            "ib_connection_required": True,
+            "active_subscription_count": 1,
+            "stale_stream_count": self._stale_stream_count,
+            "stale_streams": (
+                []
+                if self._stale_stream_count <= 0
+                else [
+                    {
+                        "subscription_id": "MNQ",
+                        "symbol": "MNQ",
+                        "stream": "bars",
+                        "timeout_seconds": 30.0,
+                        "staleness_seconds": 61.0,
+                    }
+                ]
+            ),
+        }
+
+
 def _build_subscription_app(service: _FakeSubscriptionService) -> FastAPI:
     app = FastAPI()
     app.include_router(subscription_router)
@@ -98,12 +130,15 @@ def _build_subscription_app(service: _FakeSubscriptionService) -> FastAPI:
     return app
 
 
-def _build_system_app(*, connected: bool) -> FastAPI:
+def _build_system_app(*, connected: bool, stale_stream_count: int = 0) -> FastAPI:
     app = FastAPI()
     app.include_router(system_router)
     app.state.market_data_provider = object()
     app.state.market_data_indexer = object()
-    app.state.market_data_service = SimpleNamespace(_ib_client=_FakeIbClient(connected))
+    app.state.market_data_service = _FakeHealthService(
+        connected=connected,
+        stale_stream_count=stale_stream_count,
+    )
     return app
 
 
@@ -238,11 +273,13 @@ def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:
     with TestClient(app) as client:
         response = client.get("/healthz")
 
-    assert response.status_code == 200
+    assert response.status_code == 503
     payload = response.json()
-    assert payload["status"] == "ok"
+    assert payload["status"] == "degraded"
     assert payload["dependencies"]["provider"] is True
     assert payload["dependencies"]["indexer"] is True
+    assert payload["dependencies"]["ib"] is False
+    assert payload["dependencies"]["streams"] is True
     assert payload["upstream"]["ib_connected"] is False
 
 
@@ -256,6 +293,20 @@ def test_market_healthz_reports_connected_ib_as_ok() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["upstream"]["ib_connected"] is True
+
+
+def test_market_healthz_reports_stale_streams_as_degraded() -> None:
+    app = _build_system_app(connected=True, stale_stream_count=1)
+
+    with TestClient(app) as client:
+        response = client.get("/healthz")
+
+    assert response.status_code == 503
+    payload = response.json()
+    assert payload["status"] == "degraded"
+    assert payload["dependencies"]["ib"] is True
+    assert payload["dependencies"]["streams"] is False
+    assert payload["upstream"]["stale_stream_count"] == 1
 
 
 @pytest.mark.asyncio
