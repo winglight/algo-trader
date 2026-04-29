@@ -4339,16 +4339,29 @@ class OrderExecutionService:
                 updates["remaining_quantity"] = remaining_candidate
 
         avg_price = aggregated_metrics.get("avg_price")
+        avg_price_updated = False
         if avg_price is not None:
             rounded_price = self._round_price(avg_price)
             rounded_price_value = self._safe_float(rounded_price)
             if rounded_price_value is not None and abs(rounded_price_value) > tolerance:
-                existing_avg = self._safe_float(order.avg_fill_price)
-                if existing_avg is None or abs(existing_avg) <= tolerance:
+                if _should_apply_metric(rounded_price, order.avg_fill_price):
                     updates["avg_fill_price"] = rounded_price
-                existing_fill = self._safe_float(order.fill_price)
-                if existing_fill is None or abs(existing_fill) <= tolerance:
-                    updates["fill_price"] = rounded_price
+                    avg_price_updated = True
+
+        last_fill_price = aggregated_metrics.get("last_fill_price")
+        if last_fill_price is not None:
+            rounded_last_fill = self._round_price(last_fill_price)
+            rounded_last_fill_value = self._safe_float(rounded_last_fill)
+            if (
+                rounded_last_fill_value is not None
+                and abs(rounded_last_fill_value) > tolerance
+                and _should_apply_metric(rounded_last_fill, order.fill_price)
+            ):
+                updates["fill_price"] = rounded_last_fill
+        elif avg_price_updated and "avg_fill_price" in updates:
+            rounded_avg_fill = updates["avg_fill_price"]
+            if _should_apply_metric(rounded_avg_fill, order.fill_price):
+                updates["fill_price"] = rounded_avg_fill
 
         commission_total = aggregated_metrics.get("costs_total")
         if allow_trade_metrics and commission_total is not None:

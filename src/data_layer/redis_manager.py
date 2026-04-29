@@ -121,7 +121,7 @@ class _RedisEventBus(EventBusProtocol):
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
-        self._tasks: dict[str, tuple[asyncio.Task[Any], PubSubListener]] = {}
+        self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._cleanup_tasks: set[asyncio.Task[Any]] = set()
         self._stopping = False
 
@@ -142,13 +142,11 @@ class _RedisEventBus(EventBusProtocol):
             return
 
         def _cancel() -> None:
-            entry = self._tasks.pop(token.identifier, None)
-            if entry is None:
+            task = self._tasks.pop(token.identifier, None)
+            if task is None:
                 return
-            task, listener = entry
             if not task.done():
                 task.cancel()
-            self._schedule_listener_cleanup(loop, task, listener)
 
         loop.call_soon_threadsafe(_cancel)
 
@@ -158,56 +156,75 @@ class _RedisEventBus(EventBusProtocol):
         pattern: str,
         callback: Callable[[EventEnvelope], Any],
     ) -> None:
-        async def _runner(listener: PubSubListener) -> None:
-            try:
-                async for message in listener:
-                    if not isinstance(message, Mapping):
-                        continue
-                    symbol = message.get("symbol")
-                    ts_ns = _extract_timestamp_ns(message)
-                    envelope = EventEnvelope(
-                        topic=pattern,
-                        symbol=str(symbol).strip().upper() if symbol else None,
-                        payload=message,
-                        ts_ns=ts_ns,
-                    )
-                    try:
-                        callback(envelope)
-                    except Exception:  # pragma: no cover - defensive callback guard
-                        LOGGER.exception(
-                            "Event bus callback failed for pattern %s", pattern
+        async def _open_listener() -> PubSubListener:
+            attempt = 0
+            while True:
+                try:
+                    return await self._pubsub.listen(pattern)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    attempt = min(attempt + 1, 10)
+                    delay = min(5.0, 0.5 * (2 ** (attempt - 1)))
+                    ensure = getattr(self._redis_manager, "ensure_connected", None)
+                    if callable(ensure):
+                        with contextlib.suppress(Exception):
+                            await ensure()
+                    await asyncio.sleep(delay)
+
+        async def _runner() -> None:
+            restart_attempt = 0
+            while True:
+                listener: PubSubListener | None = None
+                try:
+                    listener = await _open_listener()
+                    restart_attempt = 0
+                    async for message in listener:
+                        if not isinstance(message, Mapping):
+                            continue
+                        symbol = message.get("symbol")
+                        ts_ns = _extract_timestamp_ns(message)
+                        envelope = EventEnvelope(
+                            topic=pattern,
+                            symbol=str(symbol).strip().upper() if symbol else None,
+                            payload=message,
+                            ts_ns=ts_ns,
                         )
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # pragma: no cover - defensive runtime guard
-                LOGGER.exception("Redis event bus listener crashed for %s", pattern)
+                        try:
+                            callback(envelope)
+                        except Exception:  # pragma: no cover - defensive callback guard
+                            LOGGER.exception(
+                                "Event bus callback failed for pattern %s", pattern
+                            )
+                    LOGGER.warning(
+                        "Redis event bus listener ended unexpectedly for %s; restarting",
+                        pattern,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # pragma: no cover - defensive runtime guard
+                    LOGGER.exception(
+                        "Redis event bus listener crashed for %s; restarting",
+                        pattern,
+                    )
+                finally:
+                    if listener is not None:
+                        with contextlib.suppress(Exception):
+                            await listener.aclose()
+                if self._stopping:
+                    return
+                restart_attempt = min(restart_attempt + 1, 10)
+                delay = min(5.0, 0.5 * (2 ** (restart_attempt - 1)))
+                await asyncio.sleep(delay)
 
         loop = asyncio.get_running_loop()
-        attempt = 0
-        while True:
-            try:
-                listener = await self._pubsub.listen(pattern)
-                break
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                attempt = min(attempt + 1, 10)
-                delay = min(5.0, 0.5 * (2 ** (attempt - 1)))
-                ensure = getattr(self._redis_manager, "ensure_connected", None)
-                if callable(ensure):
-                    with contextlib.suppress(Exception):
-                        ok = await ensure()
-                        if not ok:
-                            pass
-                await asyncio.sleep(delay)
-                continue
-        task = loop.create_task(_runner(listener))
+        task = loop.create_task(_runner())
 
         def _finalize(_: asyncio.Future[Any]) -> None:
             self._tasks.pop(identifier, None)
 
         task.add_done_callback(_finalize)
-        self._tasks[identifier] = (task, listener)
+        self._tasks[identifier] = task
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         with self._lock:
@@ -249,17 +266,15 @@ class _RedisEventBus(EventBusProtocol):
             return
 
         async def _shutdown() -> None:
-            for task, listener in list(self._tasks.values()):
+            self._stopping = True
+            for task in list(self._tasks.values()):
                 if not task.done():
                     task.cancel()
-                self._schedule_listener_cleanup(loop, task, listener)
             self._tasks.clear()
 
-            if self._cleanup_tasks:
-                await asyncio.gather(
-                    *list(self._cleanup_tasks), return_exceptions=True
-                )
-                self._cleanup_tasks.clear()
+            pending_tasks = [task for task in asyncio.all_tasks(loop) if task is not asyncio.current_task(loop)]
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
 
             loop.stop()
 
@@ -268,35 +283,6 @@ class _RedisEventBus(EventBusProtocol):
 
         if thread is not None:
             thread.join(timeout=5.0)
-
-    def _register_cleanup_task(self, task: asyncio.Task[Any]) -> None:
-        self._cleanup_tasks.add(task)
-
-        def _discard(_: asyncio.Future[Any]) -> None:
-            self._cleanup_tasks.discard(task)
-
-        task.add_done_callback(_discard)
-
-    def _schedule_listener_cleanup(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        task: asyncio.Task[Any],
-        listener: PubSubListener,
-    ) -> None:
-        async def _cleanup() -> None:
-            try:
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-            except Exception:  # pragma: no cover - defensive cleanup
-                LOGGER.exception("Redis event bus listener cleanup failed")
-            try:
-                await listener.aclose()
-            except Exception:  # pragma: no cover - defensive cleanup
-                LOGGER.exception("Redis event bus listener close failed")
-
-        cleanup_task = loop.create_task(_cleanup())
-        self._register_cleanup_task(cleanup_task)
-
 
 class RedisDataLayerManager(DataSourceManagerProtocol):
     """Redis-backed unified data source manager implementation."""
