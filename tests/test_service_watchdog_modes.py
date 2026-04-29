@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from datetime import datetime, timedelta, timezone
 from types import ModuleType
 
 import tools.service_watchdog as service_watchdog
@@ -407,3 +408,76 @@ def test_run_once_restarts_only_one_service_per_cycle(monkeypatch) -> None:
     )
 
     assert restart_calls["count"] == 1
+
+
+def test_ib_gateway_restart_allowed_blocks_during_us_equity_market_hours(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(service_watchdog, "_us_equity_market_open", lambda now=None: True)
+    config = service_watchdog.IBGatewayWatchdogConfig(
+        enabled=True,
+        container="ib-gateway",
+        docker_host="unix:///var/run/docker.sock",
+        restart_timeout=30.0,
+        max_uptime_seconds=12 * 3600.0,
+        restart_cooldown_seconds=3600.0,
+        post_restart_grace_seconds=60.0,
+        skip_us_equity_market_hours=True,
+    )
+
+    allowed, reason = service_watchdog._ib_gateway_restart_allowed(config)
+
+    assert allowed is False
+    assert reason == "us_equity_market_open"
+
+
+def test_ib_gateway_watchdog_restarts_when_uptime_exceeded(monkeypatch) -> None:
+    now = datetime(2026, 4, 29, 1, 0, tzinfo=timezone.utc)
+    started_at = now - timedelta(hours=15)
+
+    class _FakeController:
+        def __init__(self, host: str, timeout: float) -> None:
+            self.host = host
+            self.timeout = timeout
+
+        async def fetch_container_status(self, container_id: str) -> dict[str, object]:
+            return {"exists": True, "running": True, "container": container_id}
+
+        async def fetch_container_started_at(self, container_id: str) -> datetime:
+            return started_at
+
+        async def container_action(self, container_id: str, action: str) -> dict[str, object]:
+            return {
+                "container": container_id,
+                "action": action,
+                "succeeded": True,
+                "status_code": 204,
+                "detail": "ok",
+            }
+
+    monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
+    monkeypatch.setattr(service_watchdog, "_utc_now", lambda: now)
+    monkeypatch.setattr(service_watchdog, "_us_equity_market_open", lambda now=None: False)
+
+    config = service_watchdog.IBGatewayWatchdogConfig(
+        enabled=True,
+        container="ib-gateway",
+        docker_host="unix:///var/run/docker.sock",
+        restart_timeout=30.0,
+        max_uptime_seconds=14 * 3600.0,
+        restart_cooldown_seconds=3600.0,
+        post_restart_grace_seconds=60.0,
+        skip_us_equity_market_hours=True,
+    )
+
+    result = asyncio.run(
+        service_watchdog._run_ib_gateway_watchdog_once(
+            config,
+            last_restart_at=None,
+        )
+    )
+
+    assert result is not None
+    assert result["succeeded"] is True
+    assert str(result["reason"]).startswith("uptime_exceeded:")
+    assert float(result["uptime_seconds"]) >= 15 * 3600.0

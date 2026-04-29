@@ -24,6 +24,13 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from src.common.market_hours import is_market_open
+from src.common.runtime_control import DockerRuntimeController
+
 
 DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
 DEFAULT_SERVICES = (
@@ -212,11 +219,29 @@ class CollectorConfig:
     auth_token: str | None = None
 
 
+@dataclass(frozen=True)
+class IBGatewayWatchdogConfig:
+    enabled: bool
+    container: str
+    docker_host: str
+    restart_timeout: float
+    max_uptime_seconds: float
+    restart_cooldown_seconds: float
+    post_restart_grace_seconds: float
+    skip_us_equity_market_hours: bool = True
+
+
 class EventCollector:
     """HTTP collector embedded in service watchdog."""
 
-    def __init__(self, config: CollectorConfig) -> None:
+    def __init__(
+        self,
+        config: CollectorConfig,
+        *,
+        ib_gateway_watchdog: IBGatewayWatchdogConfig | None = None,
+    ) -> None:
         self._config = config
+        self._ib_gateway_watchdog = ib_gateway_watchdog
         self._lock = threading.Lock()
         self._queue: deque[dict[str, Any]] = deque()
         self._queue_path = Path(config.queue_path).expanduser()
@@ -304,6 +329,23 @@ class EventCollector:
                 self._send_json(404, {"detail": "not found"})
 
             def do_POST(self) -> None:  # noqa: N802
+                if self.path == "/watchdog/actions/ib-gateway/restart":
+                    watchdog_config = collector._ib_gateway_watchdog
+                    if watchdog_config is None or not watchdog_config.enabled:
+                        self._send_json(
+                            503,
+                            {"detail": "ib gateway watchdog disabled"},
+                        )
+                        return
+                    result = asyncio.run(
+                        _restart_ib_gateway(
+                            watchdog_config,
+                            reason="watchdog_api_request",
+                        )
+                    )
+                    status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 503
+                    self._send_json(status_code, result)
+                    return
                 if self.path != "/watchdog/collect/events":
                     self._send_json(404, {"detail": "not found"})
                     return
@@ -615,6 +657,139 @@ def _build_collector_config_from_env(env: Mapping[str, str]) -> CollectorConfig:
         queue_path=queue_path,
         auth_token=auth_token,
     )
+
+
+def _build_ib_gateway_watchdog_config_from_env(
+    env: Mapping[str, str],
+    *,
+    default_restart_timeout: float,
+) -> IBGatewayWatchdogConfig:
+    enabled = _env_truthy(env.get("SERVICE_WATCHDOG_IB_GATEWAY_ENABLED"))
+    container = (env.get("SERVICE_WATCHDOG_IB_GATEWAY_CONTAINER") or "ib-gateway").strip()
+    docker_host = (
+        env.get("SERVICE_WATCHDOG_IB_GATEWAY_DOCKER_HOST") or "unix:///var/run/docker.sock"
+    ).strip() or "unix:///var/run/docker.sock"
+
+    def _parse_float(name: str, default: float) -> float:
+        raw = env.get(name)
+        if raw is None or not str(raw).strip():
+            return default
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            return default
+
+    return IBGatewayWatchdogConfig(
+        enabled=enabled and bool(container),
+        container=container,
+        docker_host=docker_host,
+        restart_timeout=max(1.0, _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_RESTART_TIMEOUT", default_restart_timeout)),
+        max_uptime_seconds=max(0.0, _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_MAX_UPTIME_SECONDS", 0.0)),
+        restart_cooldown_seconds=max(
+            0.0, _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_RESTART_COOLDOWN_SECONDS", 0.0)
+        ),
+        post_restart_grace_seconds=max(
+            0.0, _parse_float("SERVICE_WATCHDOG_IB_GATEWAY_POST_RESTART_GRACE_SECONDS", 120.0)
+        ),
+        skip_us_equity_market_hours=_env_truthy(
+            env.get("SERVICE_WATCHDOG_IB_GATEWAY_SKIP_US_EQUITY_MARKET_HOURS") or "1"
+        ),
+    )
+
+
+def _us_equity_market_open(now: datetime | None = None) -> bool:
+    moment = now or _utc_now()
+    return is_market_open(
+        moment,
+        symbol="SPY",
+        exchange="SMART",
+        sec_type="STK",
+    )
+
+
+def _ib_gateway_restart_allowed(
+    config: IBGatewayWatchdogConfig,
+    *,
+    now: datetime | None = None,
+) -> tuple[bool, str | None]:
+    if not config.enabled:
+        return False, "ib gateway watchdog disabled"
+    if config.skip_us_equity_market_hours and _us_equity_market_open(now):
+        return False, "us_equity_market_open"
+    return True, None
+
+
+async def _restart_ib_gateway(
+    config: IBGatewayWatchdogConfig,
+    *,
+    reason: str,
+) -> dict[str, Any]:
+    allowed, blocked_reason = _ib_gateway_restart_allowed(config)
+    if not allowed:
+        return {
+            "container": config.container,
+            "action": "restart",
+            "succeeded": False,
+            "blocked": True,
+            "reason": blocked_reason,
+            "detail": "美股开市期间禁止自动重启 IB Gateway",
+        }
+
+    controller = DockerRuntimeController(
+        host=config.docker_host,
+        timeout=config.restart_timeout,
+    )
+    result = await controller.container_action(config.container, "restart")
+    result["reason"] = reason
+    return result
+
+
+async def _run_ib_gateway_watchdog_once(
+    config: IBGatewayWatchdogConfig,
+    *,
+    last_restart_at: datetime | None,
+) -> dict[str, Any] | None:
+    if not config.enabled or config.max_uptime_seconds <= 0:
+        return None
+
+    controller = DockerRuntimeController(
+        host=config.docker_host,
+        timeout=config.restart_timeout,
+    )
+    status = await controller.fetch_container_status(config.container)
+    if not status.get("exists"):
+        return {
+            "action": "inspect",
+            "succeeded": False,
+            "reason": "container_not_found",
+            "detail": f"IB Gateway container '{config.container}' not found",
+        }
+    if status.get("running") is False:
+        return None
+
+    started_at = await controller.fetch_container_started_at(config.container)
+    if started_at is None:
+        return None
+    now = _utc_now()
+    uptime_seconds = max(0.0, (now - started_at).total_seconds())
+    if uptime_seconds < config.max_uptime_seconds:
+        return None
+    if last_restart_at is not None and config.restart_cooldown_seconds > 0:
+        elapsed = max(0.0, (now - last_restart_at).total_seconds())
+        if elapsed < config.restart_cooldown_seconds:
+            return {
+                "action": "restart",
+                "succeeded": False,
+                "blocked": True,
+                "reason": "cooldown",
+                "detail": f"IB Gateway restart cooldown active ({config.restart_cooldown_seconds - elapsed:.1f}s remaining)",
+            }
+    result = await _restart_ib_gateway(
+        config,
+        reason=f"uptime_exceeded:{int(uptime_seconds)}",
+    )
+    result["uptime_seconds"] = round(uptime_seconds, 3)
+    return result
 
 
 async def _flush_collector_events(collector: EventCollector) -> None:
@@ -1513,7 +1688,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         queue_path=str(args.collector_queue_path).strip() or str(_collector_queue_path()),
         auth_token=collector_auth_token,
     )
-    collector: EventCollector | None = EventCollector(collector_config) if collector_config.enabled else None
+    ib_gateway_watchdog = _build_ib_gateway_watchdog_config_from_env(
+        os.environ,
+        default_restart_timeout=restart_timeout,
+    )
+    collector: EventCollector | None = (
+        EventCollector(
+            collector_config,
+            ib_gateway_watchdog=ib_gateway_watchdog,
+        )
+        if collector_config.enabled
+        else None
+    )
 
     loaded = _load_state()
     states, reset_count = _restore_states(loaded.get("services"), reset_failures=True)
@@ -1534,11 +1720,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"restart_mode={strategy_stream_restart_mode}, "
             f"restart_cooldown={strategy_stream_restart_cooldown:.1f}s)"
         )
+    if ib_gateway_watchdog.enabled:
+        _log(
+            "ib gateway watchdog enabled "
+            f"(container={ib_gateway_watchdog.container}, "
+            f"max_uptime={ib_gateway_watchdog.max_uptime_seconds:.1f}s, "
+            f"cooldown={ib_gateway_watchdog.restart_cooldown_seconds:.1f}s, "
+            f"skip_us_equity_hours={ib_gateway_watchdog.skip_us_equity_market_hours})"
+        )
     if collector is not None:
         collector.start()
 
     async def _loop() -> None:
         next_strategy_stream_probe_at: float = 0.0
+        last_ib_gateway_restart_at: datetime | None = None
         if startup_delay > 0:
             _log(f"startup delay {startup_delay:.1f}s")
             await asyncio.sleep(startup_delay)
@@ -1588,6 +1783,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                         post_restart_grace=strategy_stream_post_restart_grace,
                     )
                     next_strategy_stream_probe_at = now_monotonic + strategy_stream_interval
+            if ib_gateway_watchdog.enabled:
+                ib_result = await _run_ib_gateway_watchdog_once(
+                    ib_gateway_watchdog,
+                    last_restart_at=last_ib_gateway_restart_at,
+                )
+                if ib_result is not None:
+                    if ib_result.get("succeeded"):
+                        last_ib_gateway_restart_at = _utc_now()
+                        _log(
+                            "ib gateway restart triggered "
+                            f"(reason={ib_result.get('reason')} uptime={ib_result.get('uptime_seconds')})"
+                        )
+                        if ib_gateway_watchdog.post_restart_grace_seconds > 0:
+                            await asyncio.sleep(ib_gateway_watchdog.post_restart_grace_seconds)
+                    elif ib_result.get("blocked"):
+                        _log(
+                            "ib gateway restart deferred "
+                            f"(reason={ib_result.get('reason')} detail={ib_result.get('detail')})"
+                        )
+                    elif ib_result.get("reason") == "container_not_found":
+                        _log(str(ib_result.get("detail")))
             if collector is not None:
                 await _flush_collector_events(collector)
             _save_state(
@@ -1620,8 +1836,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "collector_port": collector_config.port,
                         "collector_audit_url": collector_config.audit_service_url,
                         "collector_queue_path": collector_config.queue_path,
+                        "ib_gateway_watchdog_enabled": ib_gateway_watchdog.enabled,
+                        "ib_gateway_watchdog_container": ib_gateway_watchdog.container,
+                        "ib_gateway_watchdog_max_uptime_seconds": ib_gateway_watchdog.max_uptime_seconds,
+                        "ib_gateway_watchdog_restart_cooldown_seconds": ib_gateway_watchdog.restart_cooldown_seconds,
                     },
                     "collector": collector.stats() if collector is not None else None,
+                    "ib_gateway_watchdog": {
+                        "enabled": ib_gateway_watchdog.enabled,
+                        "container": ib_gateway_watchdog.container,
+                        "last_restart_at": (
+                            last_ib_gateway_restart_at.isoformat()
+                            if last_ib_gateway_restart_at is not None
+                            else None
+                        ),
+                    },
                 }
             )
             if interval <= 0:

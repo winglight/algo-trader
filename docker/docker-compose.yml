@@ -79,6 +79,7 @@ services:
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
       MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "0"
       MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "false"
+      MARKET_DATA_IB_RESTART_URL: "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     command: ["./scripts/run/backend.sh", "--no-reload", "market-data"]
     restart: unless-stopped
@@ -253,6 +254,13 @@ services:
       SERVICE_WATCHDOG_COLLECTOR_ENABLED: "1"
       SERVICE_WATCHDOG_COLLECTOR_HOST: "0.0.0.0"
       SERVICE_WATCHDOG_COLLECTOR_PORT: "8110"
+      SERVICE_WATCHDOG_IB_GATEWAY_ENABLED: "1"
+      SERVICE_WATCHDOG_IB_GATEWAY_CONTAINER: "ib-gateway"
+      SERVICE_WATCHDOG_IB_GATEWAY_DOCKER_HOST: "unix:///var/run/docker.sock"
+      SERVICE_WATCHDOG_IB_GATEWAY_MAX_UPTIME_SECONDS: "50400"
+      SERVICE_WATCHDOG_IB_GATEWAY_RESTART_COOLDOWN_SECONDS: "14400"
+      SERVICE_WATCHDOG_IB_GATEWAY_POST_RESTART_GRACE_SECONDS: "180"
+      SERVICE_WATCHDOG_IB_GATEWAY_SKIP_US_EQUITY_MARKET_HOURS: "1"
       AUDIT_SERVICE_URL: "http://audit-service:8109"
     ports:
       - "8110:8110"

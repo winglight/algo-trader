@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from ib_async import Contract, TagValue, ScannerSubscription
 
+from src.common.runtime_control import invoke_runtime_action
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
 from src.ib.exceptions import IBMarketDataError
@@ -3197,6 +3198,83 @@ class MarketDataService:
                 )
             return snapshots
 
+    async def health_snapshot(self) -> dict[str, Any]:
+        ib_connected = False
+        client = self._ib_client
+        if client is not None:
+            try:
+                connection_snapshot = client.connection_state_snapshot()
+            except Exception:
+                connection_snapshot = {}
+            if isinstance(connection_snapshot, Mapping):
+                ib_connected = bool(connection_snapshot.get("connected"))
+
+        timeout_seconds = max(
+            1.0, float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
+        )
+        async with self._subscriptions_lock:
+            handles = list(self._subscriptions.values())
+            owner_snapshot = {
+                subscription_id: dict(owners)
+                for subscription_id, owners in self._subscription_owners.items()
+            }
+            push_snapshot = {
+                subscription_id: dict(streams)
+                for subscription_id, streams in self._stream_push_marks.items()
+            }
+
+        now = datetime.now(UTC)
+        stale_streams: list[dict[str, Any]] = []
+        for handle in handles:
+            subscription_id = handle.config.subscription_id
+            owners = owner_snapshot.get(subscription_id)
+            if not owners:
+                continue
+            active_streams = {
+                "bars": handle.config.enable_bars
+                and any(state.bars > 0 for state in owners.values()),
+                "dom": handle.config.enable_dom
+                and any(state.dom > 0 for state in owners.values()),
+                "ticker": handle.config.enable_ticker
+                and any(state.ticker > 0 for state in owners.values()),
+            }
+            for stream, enabled in active_streams.items():
+                if not enabled:
+                    continue
+                stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
+                    handle, stream, timeout_seconds
+                )
+                last_push = push_snapshot.get(subscription_id, {}).get(stream)
+                stale = False
+                staleness_seconds: float | None = None
+                if last_push is None:
+                    stream_started_at = handle.stream_started_at(stream)
+                    if stream_started_at is not None:
+                        staleness_seconds = max(0.0, monotonic() - stream_started_at)
+                        stale = staleness_seconds > stream_timeout_seconds
+                else:
+                    staleness_seconds = max(0.0, (now - last_push).total_seconds())
+                    stale = staleness_seconds > stream_timeout_seconds
+                if not stale:
+                    continue
+                stale_streams.append(
+                    {
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "stream": stream,
+                        "timeout_seconds": stream_timeout_seconds,
+                        "staleness_seconds": round(staleness_seconds or 0.0, 3),
+                    }
+                )
+
+        return {
+            "ib_connected": ib_connected,
+            "ib_connection_required": bool(self.settings.ib_connection_required),
+            "active_subscription_count": len(handles),
+            "stale_stream_count": len(stale_streams),
+            "stale_streams": stale_streams,
+        }
+
     async def resolve_active_subscription(
         self,
         symbol: str,
@@ -5308,9 +5386,11 @@ class MarketDataService:
     async def _invoke_ib_restart(self, restart_url: str) -> None:
         timeout = float(self.settings.ib_restart_timeout_seconds)
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(restart_url)
-                response.raise_for_status()
+            result = await invoke_runtime_action(restart_url, timeout=timeout)
+            if not result["succeeded"]:
+                raise RuntimeError(
+                    f"status={result['status_code']} detail={result['detail']}"
+                )
         except Exception as exc:  # pragma: no cover - network errors
             LOGGER.error(
                 "ib.healthcheck.restart_failed",
