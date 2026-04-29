@@ -565,6 +565,7 @@ class OrderRepository(BaseRepository):
         commission_total = 0.0
         realized_total = 0.0
         last_fill: datetime | None = None
+        last_fill_price: float | None = None
         tolerance = 1e-9
 
         for f in fills:
@@ -579,6 +580,10 @@ class OrderRepository(BaseRepository):
                 realized_total += _f(f.realized_pnl) * (mul or 1.0)
             if f.fill_time is not None:
                 last_fill = f.fill_time
+                if price > 0:
+                    last_fill_price = price
+            elif price > 0:
+                last_fill_price = price
 
         avg_price = (notional / filled_qty) if filled_qty else None
         # Ensure commissions are rounded and treated as costs (negative or zero)
@@ -597,6 +602,7 @@ class OrderRepository(BaseRepository):
             "costs_total": commission_total_value,
             "realized_pnl": realized_total_value,
             "last_fill_time": last_fill,
+            "last_fill_price": last_fill_price,
         }
 
     async def _build_filters(self, query: OrderQuery) -> tuple[str, List[Any]]:

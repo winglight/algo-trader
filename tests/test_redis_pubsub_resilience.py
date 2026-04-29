@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
 from src.redis_client.pubsub import PubSubChannel
+from src.data_layer.redis_manager import _RedisEventBus
 
 
 class _TimeoutPublishClient:
@@ -95,3 +97,58 @@ async def test_listen_reconnect_failure_stays_in_retry_loop_without_system_exit(
         await asyncio.wait_for(listener.__anext__(), timeout=0.1)
     await listener.aclose()
 
+
+class _SequenceListener:
+    def __init__(self, messages):
+        self._messages = list(messages)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._messages:
+            raise StopAsyncIteration
+        return self._messages.pop(0)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class _SequencePubSub:
+    def __init__(self) -> None:
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    async def listen(self, pattern: str) -> _SequenceListener:
+        del pattern
+        with self._lock:
+            self.calls += 1
+            if self.calls == 1:
+                return _SequenceListener([])
+            return _SequenceListener([{"symbol": "MNQ", "price": 1, "timestamp": "2026-04-28T00:00:00+00:00"}])
+
+
+def test_redis_event_bus_restarts_listener_after_unexpected_stop() -> None:
+    pubsub = _SequencePubSub()
+    bus = _RedisEventBus(pubsub)  # type: ignore[arg-type]
+    received: list[str] = []
+    token = bus.subscribe("market.bar-*", lambda envelope: received.append(envelope.symbol or ""))
+
+    async def _wait_for_message() -> None:
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while asyncio.get_running_loop().time() < deadline:
+            if received:
+                return
+            await asyncio.sleep(0.02)
+        raise AssertionError("timed out waiting for event bus restart")
+
+    loop = bus._loop
+    assert loop is not None
+    future = asyncio.run_coroutine_threadsafe(_wait_for_message(), loop)
+    future.result(timeout=2.0)
+
+    assert received == ["MNQ"]
+    assert pubsub.calls >= 2
+
+    bus.unsubscribe(token)
+    bus.close()
