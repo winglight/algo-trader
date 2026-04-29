@@ -169,11 +169,12 @@ class StrategyRunner:
         self._stop_signals[strategy_id] = stop_event
         self._starting.add(strategy_id)
         try:
+            was_active = bool(getattr(strategy, "active", False))
             started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
             self._start_runtime_telemetry(strategy)
             if not started and not strategy.active:
                 return
-            if started:
+            if started or was_active:
                 await self._dispatch_started(strategy)
             task = asyncio.create_task(
                 self._strategy_loop(strategy, queue_map, stop_event)

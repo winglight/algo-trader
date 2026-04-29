@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from ib_async import Contract, TagValue, ScannerSubscription
 
-from src.common.runtime_control import invoke_runtime_action
+from src.common.runtime_control import DockerRuntimeController, invoke_runtime_action
 from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
 from src.ib.exceptions import IBMarketDataError
@@ -1214,35 +1214,50 @@ class _SubscriptionHandle:
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
             )
 
-    async def stop_bar_stream(self) -> None:
-        task = self.bar_task
+    async def _stop_stream_task(self, stream: str, *, timeout: float = 5.0) -> bool:
+        attr = {
+            "bars": "bar_task",
+            "dom": "dom_task",
+            "ticker": "ticker_task",
+        }.get(stream)
+        if attr is None:
+            raise ValueError(f"Unsupported stream type: {stream}")
+        task = getattr(self, attr)
         if task is None:
-            return
-        task.cancel()
-        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=5.0)
-        self.bar_task = None
-        self._mark_stream_stopped("bars")
+            return True
+        if not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=timeout)
+            except asyncio.CancelledError:
+                pass
+            except asyncio.TimeoutError:
+                LOGGER.warning(
+                    "Timed out waiting for %s stream to stop for %s",
+                    stream,
+                    self.config.subscription_id,
+                    extra={
+                        "event": "market.subscription.stream_stop_timeout",
+                        "subscription_id": self.config.subscription_id,
+                        "symbol": self.config.symbol,
+                        "stream": stream,
+                        "timeout_seconds": timeout,
+                    },
+                )
+                return False
+        if getattr(self, attr) is task:
+            setattr(self, attr, None)
+        self._mark_stream_stopped(stream)
+        return True
 
-    async def stop_dom_stream(self) -> None:
-        task = self.dom_task
-        if task is None:
-            return
-        task.cancel()
-        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=5.0)
-        self.dom_task = None
-        self._mark_stream_stopped("dom")
+    async def stop_bar_stream(self) -> bool:
+        return await self._stop_stream_task("bars")
 
-    async def stop_ticker_stream(self) -> None:
-        task = self.ticker_task
-        if task is None:
-            return
-        task.cancel()
-        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
-            await asyncio.wait_for(task, timeout=5.0)
-        self.ticker_task = None
-        self._mark_stream_stopped("ticker")
+    async def stop_dom_stream(self) -> bool:
+        return await self._stop_stream_task("dom")
+
+    async def stop_ticker_stream(self) -> bool:
+        return await self._stop_stream_task("ticker")
 
     async def start(self) -> None:
         self.started_at = monotonic()
@@ -1255,33 +1270,17 @@ class _SubscriptionHandle:
                 "features": self._enabled_features(),
             },
         )
-        if self.config.enable_bars:
-            self._mark_stream_started("bars")
-            self.bar_task = asyncio.create_task(
-                self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
-            )
-        if self.config.enable_dom:
-            self._mark_stream_started("dom")
-            self.dom_task = asyncio.create_task(
-                self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
-            )
-        if self.config.enable_ticker:
-            self._mark_stream_started("ticker")
-            self.ticker_task = asyncio.create_task(
-                self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
-            )
+        self.ensure_bar_stream_started()
+        self.ensure_dom_stream_started()
+        self.ensure_ticker_stream_started()
 
-    async def stop(self, *, reason: str | None = None) -> None:
-        tasks = [
-            task
-            for task in (self.bar_task, self.dom_task, self.ticker_task)
-            if task is not None
-        ]
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            with suppress(asyncio.CancelledError, asyncio.TimeoutError):
-                await asyncio.wait_for(task, timeout=5.0)
+    async def stop(self, *, reason: str | None = None) -> bool:
+        stop_results = {
+            "bars": await self.stop_bar_stream(),
+            "dom": await self.stop_dom_stream(),
+            "ticker": await self.stop_ticker_stream(),
+        }
+        all_stopped = all(stop_results.values())
         duration = None
         if self.started_at is not None:
             duration = monotonic() - self.started_at
@@ -1297,11 +1296,16 @@ class _SubscriptionHandle:
         }
         if duration is not None:
             log_payload["duration_seconds"] = round(duration, 6)
+        pending_streams = [stream for stream, stopped in stop_results.items() if not stopped]
+        if pending_streams:
+            log_payload["pending_streams"] = pending_streams
         LOGGER.info(event_name, extra=log_payload)
-        self.started_at = None
-        self.bar_started_at = None
-        self.dom_started_at = None
-        self.ticker_started_at = None
+        if all_stopped:
+            self.started_at = None
+            self.bar_started_at = None
+            self.dom_started_at = None
+            self.ticker_started_at = None
+        return all_stopped
 
     async def _run_bar_stream(self) -> None:
         competing_session_failures = 0
@@ -1423,7 +1427,9 @@ class _SubscriptionHandle:
                     await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
         finally:
             self.bar_request_id = None
-            self.bar_task = None
+            current_task = _safe_current_task()
+            if self.bar_task is current_task:
+                self.bar_task = None
             self._mark_stream_stopped("bars")
 
     async def _run_dom_stream(self) -> None:
@@ -1620,7 +1626,9 @@ class _SubscriptionHandle:
             with suppress(Exception):
                 gate.release()
             self.dom_request_id = None
-            self.dom_task = None
+            current_task = _safe_current_task()
+            if self.dom_task is current_task:
+                self.dom_task = None
             self._mark_stream_stopped("dom")
 
     async def _run_price_stream(self) -> None:
@@ -1767,7 +1775,9 @@ class _SubscriptionHandle:
                         await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
         finally:
             self.ticker_request_id = None
-            self.ticker_task = None
+            current_task = _safe_current_task()
+            if self.ticker_task is current_task:
+                self.ticker_task = None
             self._mark_stream_stopped("ticker")
 
 
@@ -3532,17 +3542,32 @@ class MarketDataService:
             },
         )
 
+        handles_to_restart: list[_SubscriptionHandle] = []
         for handle in handles:
             try:
-                await handle.stop(reason="ib_reconnect")
+                stopped = await handle.stop(reason="ib_reconnect")
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
                     "Failed to stop subscription %s during IB reconnect",
                     handle.config.subscription_id,
                 )
+                continue
+            if not stopped:
+                LOGGER.warning(
+                    "Skipping immediate restart for %s because one or more stream tasks did not stop cleanly during IB reconnect",
+                    handle.config.subscription_id,
+                    extra={
+                        "event": "market.subscriptions.resubscribe.skip_restart",
+                        "subscription_id": handle.config.subscription_id,
+                        "symbol": handle.config.symbol,
+                        "reason": "stop_timeout",
+                    },
+                )
+                continue
+            handles_to_restart.append(handle)
 
         restarted = 0
-        for handle in handles:
+        for handle in handles_to_restart:
             try:
                 await handle.start()
             except Exception:  # pragma: no cover - defensive logging
@@ -5371,17 +5396,103 @@ class MarketDataService:
         reason: str,
         details: Mapping[str, Any] | None = None,
     ) -> bool:
-        payload: dict[str, Any] = {
-            "event": "market.service.restart.suppressed",
-            "reason": reason,
-        }
-        if details:
-            payload["details"] = dict(details)
-        LOGGER.error(
-            "market.service.restart_suppressed",
-            extra=payload,
-        )
-        return True
+        if not bool(getattr(self.settings, "service_self_restart_enabled", False)):
+            payload: dict[str, Any] = {
+                "event": "market.service.restart.disabled",
+                "reason": reason,
+            }
+            if details:
+                payload["details"] = dict(details)
+            LOGGER.error("market.service.restart_disabled", extra=payload)
+            return False
+
+        async with self._service_restart_lock:
+            cooldown_seconds = max(
+                1.0,
+                float(
+                    getattr(
+                        self.settings,
+                        "service_self_restart_cooldown_seconds",
+                        300.0,
+                    )
+                    or 300.0
+                ),
+            )
+            now = monotonic()
+            if (
+                self._last_service_restart_at is not None
+                and (now - self._last_service_restart_at) < cooldown_seconds
+            ):
+                payload = {
+                    "event": "market.service.restart.cooldown",
+                    "reason": reason,
+                    "cooldown_seconds": cooldown_seconds,
+                    "next_allowed_in_seconds": round(
+                        cooldown_seconds - (now - self._last_service_restart_at), 3
+                    ),
+                }
+                if details:
+                    payload["details"] = dict(details)
+                LOGGER.error("market.service.restart_cooldown", extra=payload)
+                return False
+
+            restart_mode = _normalise_string(
+                getattr(self.settings, "service_registry_restart_mode", None)
+            )
+            container_id = _normalise_string(
+                getattr(self.settings, "service_registry_docker_container", None)
+            )
+            docker_host = _normalise_string(
+                getattr(self.settings, "service_registry_docker_host", None)
+            ) or ""
+            if restart_mode != "docker" or not container_id:
+                payload = {
+                    "event": "market.service.restart.unconfigured",
+                    "reason": reason,
+                    "restart_mode": restart_mode,
+                    "docker_container": container_id,
+                }
+                if details:
+                    payload["details"] = dict(details)
+                LOGGER.error("market.service.restart_unconfigured", extra=payload)
+                return False
+
+            controller = DockerRuntimeController(host=docker_host, timeout=10.0)
+            try:
+                result = await controller.container_action(container_id, "restart")
+            except Exception as exc:
+                payload = {
+                    "event": "market.service.restart.failed",
+                    "reason": reason,
+                    "docker_container": container_id,
+                    "error": str(exc),
+                }
+                if details:
+                    payload["details"] = dict(details)
+                LOGGER.exception("market.service.restart_failed", extra=payload)
+                return False
+
+            succeeded = bool(result.get("succeeded"))
+            payload = {
+                "event": (
+                    "market.service.restart.triggered"
+                    if succeeded
+                    else "market.service.restart.failed"
+                ),
+                "reason": reason,
+                "docker_container": container_id,
+                "status_code": result.get("status_code"),
+                "detail": result.get("detail"),
+            }
+            if details:
+                payload["details"] = dict(details)
+            if succeeded:
+                self._last_service_restart_at = now
+                LOGGER.error("market.service.restart_triggered", extra=payload)
+                return True
+
+            LOGGER.error("market.service.restart_failed", extra=payload)
+            return False
 
     async def _invoke_ib_restart(self, restart_url: str) -> None:
         timeout = float(self.settings.ib_restart_timeout_seconds)
@@ -5432,13 +5543,19 @@ class MarketDataService:
                 return
         try:
             if stream == "bars":
-                await handle.stop_bar_stream()
+                stopped = await handle.stop_bar_stream()
+                if not stopped:
+                    return
                 handle.ensure_bar_stream_started()
             elif stream == "dom":
-                await handle.stop_dom_stream()
+                stopped = await handle.stop_dom_stream()
+                if not stopped:
+                    return
                 handle.ensure_dom_stream_started()
             elif stream == "ticker":
-                await handle.stop_ticker_stream()
+                stopped = await handle.stop_ticker_stream()
+                if not stopped:
+                    return
                 handle.ensure_ticker_stream_started()
         except Exception:  # pragma: no cover - defensive restart logging
             LOGGER.exception(
@@ -5628,6 +5745,10 @@ class MarketDataService:
                 bar_payload.setdefault("start", start_ts)
             if end_ts is not None:
                 bar_payload.setdefault("end", end_ts)
+            bar_payload.setdefault(
+                "is_closed",
+                bool(end_ts is not None and end_ts <= datetime.now(UTC)),
+            )
         if interval_token is None:
             LOGGER.warning(
                 "Bar update missing interval metadata",
@@ -5653,6 +5774,8 @@ class MarketDataService:
             "is_snapshot": False,
             "metadata": metadata,
         }
+        if "is_closed" in bar_payload:
+            payload["is_closed"] = bar_payload["is_closed"]
         payload["price_scale"] = ctx.scale
         payload["price_scale_source"] = ctx.source
         return payload
@@ -6105,3 +6228,12 @@ async def _close_async_iterator(value: Any) -> None:
         if "asynchronous generator is already running" not in str(exc):
             raise
         LOGGER.debug("Suppressed async iterator close race", exc_info=True)
+
+
+def _safe_current_task() -> asyncio.Task[Any] | None:
+    """Return the current asyncio task without exploding during loop teardown."""
+
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None

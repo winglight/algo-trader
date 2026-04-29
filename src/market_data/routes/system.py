@@ -17,7 +17,7 @@ router = APIRouter(tags=["system"])
 
 @router.get("/healthz", summary="Health check")
 async def health(request: Request) -> JSONResponse:
-    """Report readiness of the underlying storage components."""
+    """Report service readiness without treating stale streams as full downtime."""
 
     provider_ready = getattr(request.app.state, "market_data_provider", None) is not None
     indexer_ready = getattr(request.app.state, "market_data_indexer", None) is not None
@@ -30,15 +30,22 @@ async def health(request: Request) -> JSONResponse:
     }
     if upstream["ib_connection_required"]:
         dependencies["ib"] = upstream["ib_connected"]
-    dependencies["streams"] = upstream["stale_stream_count"] == 0
+    streams_healthy = upstream["stale_stream_count"] == 0
+    dependencies["streams"] = streams_healthy
 
-    status = "ok" if all(dependencies.values()) else "degraded"
+    service_ready_dependencies = {
+        key: value for key, value in dependencies.items() if key != "streams"
+    }
+    status = "ok" if all(service_ready_dependencies.values()) else "degraded"
     payload = {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "dependencies": dependencies,
         "upstream": upstream,
     }
+    if not streams_healthy:
+        payload["stream_status"] = "degraded"
+        payload["warnings"] = ["stale_streams_detected"]
     return JSONResponse(status_code=200 if status == "ok" else 503, content=payload)
 
 

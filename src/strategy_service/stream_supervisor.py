@@ -451,11 +451,13 @@ class StrategyStreamSupervisor:
         demands: Iterable[StrategySubscriptionDemand],
     ) -> float:
         threshold = self._inactivity_threshold
+        strategy_threshold: float | None = None
         resolver = getattr(strategy, "_bar_inactivity_threshold_seconds", None)
         if callable(resolver):
             try:
                 resolved = float(resolver())
                 if resolved > 0:
+                    strategy_threshold = resolved
                     threshold = max(threshold, resolved)
             except Exception:
                 LOGGER.debug(
@@ -463,18 +465,21 @@ class StrategyStreamSupervisor:
                     getattr(strategy, "name", "<unknown>"),
                     exc_info=True,
                 )
-        max_interval_seconds = 0
+        min_interval_seconds: float | None = None
         for demand in demands:
             if "bar" not in demand.streams:
                 continue
             seconds = _interval_seconds(demand.timeframe)
             if seconds is None:
                 continue
-            max_interval_seconds = max(max_interval_seconds, seconds)
-        if max_interval_seconds > 0:
+            if min_interval_seconds is None:
+                min_interval_seconds = float(seconds)
+            else:
+                min_interval_seconds = min(min_interval_seconds, float(seconds))
+        if strategy_threshold is None and min_interval_seconds is not None:
             threshold = max(
                 threshold,
-                float(max_interval_seconds) * 2.0,
+                min_interval_seconds * 2.0,
                 120.0,
             )
         return threshold

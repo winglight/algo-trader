@@ -2589,7 +2589,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 subscription_channel=channel,
                 event_pattern=pattern,
             )
-        self.logger.warning(
+        self.logger.debug(
             "Unified candle subscription configured",
             extra={
                 "event": "strategy.candle.subscription_configured",

@@ -959,8 +959,13 @@ async def get_latest_bar(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    subscription_id_value = (
+        subscription_id.strip()
+        if isinstance(subscription_id, str) and subscription_id.strip()
+        else None
+    )
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
-        subscription_id=subscription_id,
+        subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
@@ -968,9 +973,9 @@ async def get_latest_bar(
         local_symbol=local_symbol,
     )
     try:
-        if subscription_id:
+        if subscription_id_value:
             latest = await service.get_latest_bar(
-                subscription_id,
+                subscription_id_value,
                 force_refresh=force_refresh,
             )
         else:
@@ -985,18 +990,23 @@ async def get_latest_bar(
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
-        if subscription_id and exc.reason == "subscription_missing":
+        if subscription_id_value and exc.reason == "subscription_missing":
+            latest = await service.get_latest_bar_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                ensure_snapshot=force_refresh,
+            )
+        else:
+            detail: dict[str, Any] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
             raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                detail="No bar data available for subscription",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
             ) from exc
-        detail: dict[str, Any] = {"message": str(exc)}
-        if exc.reason:
-            detail["reason"] = exc.reason
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=detail,
-        ) from exc
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1021,8 +1031,13 @@ async def get_latest_ticker(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    subscription_id_value = (
+        subscription_id.strip()
+        if isinstance(subscription_id, str) and subscription_id.strip()
+        else None
+    )
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
-        subscription_id=subscription_id,
+        subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
@@ -1030,9 +1045,9 @@ async def get_latest_ticker(
         local_symbol=local_symbol,
     )
     try:
-        if subscription_id:
+        if subscription_id_value:
             latest = await service.get_latest_price(
-                subscription_id,
+                subscription_id_value,
                 force_refresh=snapshot,
                 snapshot=snapshot,
             )
@@ -1049,18 +1064,24 @@ async def get_latest_ticker(
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
-        if subscription_id and exc.reason == "subscription_missing":
+        if subscription_id_value and exc.reason == "subscription_missing":
+            latest = await service.get_latest_ticker_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                ensure_snapshot=snapshot,
+                snapshot=snapshot,
+            )
+        else:
+            detail: dict[str, Any] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
             raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                detail="No ticker data available for subscription",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
             ) from exc
-        detail: dict[str, Any] = {"message": str(exc)}
-        if exc.reason:
-            detail["reason"] = exc.reason
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=detail,
-        ) from exc
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1086,8 +1107,13 @@ async def get_latest_dom(
     ),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
+    subscription_id_value = (
+        subscription_id.strip()
+        if isinstance(subscription_id, str) and subscription_id.strip()
+        else None
+    )
     symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
-        subscription_id=subscription_id,
+        subscription_id=subscription_id_value,
         symbol=symbol,
         sec_type=sec_type,
         exchange=exchange,
@@ -1095,9 +1121,9 @@ async def get_latest_dom(
         local_symbol=local_symbol,
     )
     try:
-        if subscription_id:
+        if subscription_id_value:
             latest = await service.get_latest_dom(
-                subscription_id,
+                subscription_id_value,
                 force_refresh=ensure_snapshot,
                 depth_rows=depth_rows,
             )
@@ -1114,18 +1140,24 @@ async def get_latest_dom(
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
-        if subscription_id and exc.reason == "subscription_missing":
+        if subscription_id_value and exc.reason == "subscription_missing":
+            latest = await service.get_latest_dom_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                depth_rows=depth_rows,
+                ensure_snapshot=ensure_snapshot,
+            )
+        else:
+            detail: dict[str, Any] = {"message": str(exc)}
+            if exc.reason:
+                detail["reason"] = exc.reason
             raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                detail="No DOM data available for subscription",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
             ) from exc
-        detail: dict[str, Any] = {"message": str(exc)}
-        if exc.reason:
-            detail["reason"] = exc.reason
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=detail,
-        ) from exc
     except asyncio.CancelledError as exc:
         LOGGER.warning(
             "DOM latest lookup cancelled for symbol=%s",
