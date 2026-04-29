@@ -58,7 +58,8 @@ class AuditSignalMonitor:
             self._last_order_totals = {}
             self._seen_strategy_order_ids = {}
         await self._seed_strategies()
-        await self._start_refresh_task()
+        await self._refresh_subscription_snapshot()
+        await self._refresh_runtime_signals()
         async with self._lock:
             if self._running:
                 now = datetime.now(timezone.utc).isoformat()

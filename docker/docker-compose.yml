@@ -73,6 +73,7 @@ services:
       - "8102:8102"
     volumes:
       - ../:/app
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE: docker
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-market-data

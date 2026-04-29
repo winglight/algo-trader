@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -37,6 +38,33 @@ async def test_restart_stream_does_not_mark_push_without_new_data(monkeypatch) -
     stop_dom.assert_awaited_once()
     start_dom.assert_called_once_with()
     mark_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restart_stream_skips_restart_when_stream_does_not_stop(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=True,
+        enable_bars=False,
+        enable_ticker=False,
+    )
+    stop_dom = AsyncMock(return_value=False)
+    start_dom = Mock()
+    handle = SimpleNamespace(
+        config=config,
+        stop_dom_stream=stop_dom,
+        ensure_dom_stream_started=start_dom,
+    )
+
+    monkeypatch.setattr(service, "_request_service_restart", AsyncMock(return_value=False))
+
+    await service._restart_stream(handle, "dom")
+
+    stop_dom.assert_awaited_once()
+    start_dom.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -147,3 +175,48 @@ async def test_startup_does_not_block_on_ib_warmup() -> None:
     supervisor.add_resub_task.assert_called_once_with(service._resubscribe_active_streams)
     supervisor.start.assert_awaited_once()
     assert service._ib_startup_task is None
+
+
+def test_serialize_bar_update_marks_closed_bars_for_strategy_consumers() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+    handle = SimpleNamespace(config=config)
+
+    closed_payload = service._serialize_bar_update(
+        handle,
+        {
+            "timestamp": datetime(2026, 4, 29, 11, 25, tzinfo=timezone.utc).isoformat(),
+            "open": 1.0,
+            "high": 2.0,
+            "low": 0.5,
+            "close": 1.5,
+            "volume": 10.0,
+        },
+    )
+    assert closed_payload["is_closed"] is True
+    assert closed_payload["bar"]["is_closed"] is True
+
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    open_timestamp = now.replace(minute=(now.minute // 5) * 5) + timedelta(minutes=1)
+
+    open_payload = service._serialize_bar_update(
+        handle,
+        {
+            "timestamp": open_timestamp.isoformat(),
+            "open": 1.0,
+            "high": 2.0,
+            "low": 0.5,
+            "close": 1.5,
+            "volume": 10.0,
+        },
+    )
+    assert open_payload["is_closed"] is False
+    assert open_payload["bar"]["is_closed"] is False

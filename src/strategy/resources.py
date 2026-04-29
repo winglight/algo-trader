@@ -134,6 +134,28 @@ _MARKET_DATA_COORDINATOR_CALL_TIMEOUT_CAP = 20.0
 _FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
 
 
+def _market_data_health_payload_ready(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
+    status = str(payload.get("status") or "").strip().lower()
+    if status == "ok":
+        return True, None
+
+    dependencies = payload.get("dependencies")
+    if not isinstance(dependencies, Mapping):
+        return False, f"market_data_{status or 'unknown'}"
+
+    provider_ready = bool(dependencies.get("provider"))
+    indexer_ready = bool(dependencies.get("indexer"))
+    upstream = payload.get("upstream")
+    ib_connection_required = True
+    if isinstance(upstream, Mapping):
+        ib_connection_required = bool(upstream.get("ib_connection_required", True))
+    ib_ready = True if not ib_connection_required else bool(dependencies.get("ib"))
+
+    if provider_ready and indexer_ready and ib_ready:
+        return True, None
+    return False, f"market_data_{status or 'unknown'}"
+
+
 @dataclass(slots=True)
 class ThresholdModelHttpClient:
     endpoint: str
@@ -1670,13 +1692,24 @@ class StrategyMarketDataCoordinator:
             LOGGER.debug(f"DEBUG: calling client.healthz() for {strategy_id}")
             payload = await client.healthz()
             LOGGER.debug(f"DEBUG: client.healthz() returned {payload} for {strategy_id}")
-            status = None
             if isinstance(payload, Mapping):
-                status = payload.get("status")
-            ready = (status == "ok")
-            reason = None if ready else f"market_data_{status or 'unknown'}"
-            if not ready:
-                LOGGER.warning(f"Market data health check failed for {strategy_id}: {status}, payload: {payload}")
+                ready, reason = _market_data_health_payload_ready(payload)
+                if not ready:
+                    LOGGER.warning(
+                        "Market data health check failed for %s: %s, payload: %s",
+                        strategy_id,
+                        payload.get("status"),
+                        payload,
+                    )
+                elif str(payload.get("stream_status") or "").strip().lower() == "degraded":
+                    LOGGER.warning(
+                        "Market data stream health degraded for %s; continuing because core dependencies are healthy: %s",
+                        strategy_id,
+                        payload,
+                    )
+            else:
+                ready = False
+                reason = "market_data_unknown"
         except Exception as e:
             LOGGER.warning(f"Market data health check exception for {strategy_id}: {e}")
             ready = False
