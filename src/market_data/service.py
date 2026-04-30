@@ -1842,6 +1842,7 @@ class MarketDataService:
         self._stream_watchdog_task: asyncio.Task[None] | None = None
         self._ib_health_task: asyncio.Task[None] | None = None
         self._ib_startup_task: asyncio.Task[None] | None = None
+        self._bootstrap_tasks: dict[str, asyncio.Task[None]] = {}
         self._ib_health_failures: int = 0
         self._last_ib_alert_at: datetime | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
@@ -1897,6 +1898,13 @@ class MarketDataService:
             startup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await startup_task
+        bootstrap_tasks = list(self._bootstrap_tasks.values())
+        self._bootstrap_tasks.clear()
+        for task in bootstrap_tasks:
+            task.cancel()
+        for task in bootstrap_tasks:
+            with suppress(asyncio.CancelledError):
+                await task
         if supervisor is not None:
             try:
                 await supervisor.stop()
@@ -2497,7 +2505,10 @@ class MarketDataService:
 
         if plan_action == "upgrade" and upgrade_handle is not None:
             if "bars" in upgrade_features:
-                await self._bootstrap_subscription(upgrade_handle)
+                self._ensure_bootstrap_task(
+                    upgrade_handle,
+                    reason="subscription_upgrade",
+                )
             self._ensure_handle_streams(upgrade_handle)
             self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
@@ -2576,13 +2587,17 @@ class MarketDataService:
                 self._dom_processors.pop(replaced_subscription_id, None)
 
         if handle_to_start is not None:
-            await self._bootstrap_subscription(handle_to_start)
+            self._ensure_bootstrap_task(
+                handle_to_start,
+                reason="subscription_start",
+            )
             await handle_to_start.start()
             self._ensure_stream_watchdog()
             created_new_stream = True
 
         for previous_handle, stop_reason in handles_to_stop:
             if previous_handle is not handle_to_start:
+                self._cancel_bootstrap_task(previous_handle.config.subscription_id)
                 await previous_handle.stop(reason=stop_reason)
 
         return SubscriptionUpsertResult(
@@ -2781,6 +2796,7 @@ class MarketDataService:
                 return
 
         if handle_to_stop is not None:
+            self._cancel_bootstrap_task(subscription_id)
             await handle_to_stop.stop(reason=stop_reason or "owner_release")
             async with self._state_lock:
                 self._latest_dom.pop(subscription_id, None)
@@ -3285,6 +3301,77 @@ class MarketDataService:
             "stale_streams": stale_streams,
         }
 
+    def _cancel_bootstrap_task(self, subscription_id: str) -> None:
+        task = self._bootstrap_tasks.pop(subscription_id, None)
+        if task is None:
+            return
+        task.cancel()
+
+    def _ensure_bootstrap_task(
+        self,
+        handle: _SubscriptionHandle,
+        *,
+        reason: str,
+    ) -> None:
+        if not handle.config.enable_bars:
+            return
+        subscription_id = handle.config.subscription_id
+        existing = self._bootstrap_tasks.get(subscription_id)
+        if existing is not None and not existing.done():
+            return
+
+        async def _run() -> None:
+            try:
+                retry_delay = max(
+                    0.01,
+                    float(
+                        getattr(self.settings, "bootstrap_retry_delay_seconds", 15.0)
+                        or 15.0
+                    ),
+                )
+                while True:
+                    should_retry = await self._bootstrap_subscription(handle)
+                    if not should_retry or self._subscription_has_bar_data(
+                        handle.config.subscription_id
+                    ):
+                        break
+                    await asyncio.sleep(retry_delay)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover - defensive background logging
+                LOGGER.exception(
+                    "Background bootstrap failed for %s",
+                    subscription_id,
+                    extra={
+                        "event": "market.subscription.bootstrap_failed",
+                        "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
+                        "reason": reason,
+                    },
+                )
+            finally:
+                with suppress(RuntimeError):
+                    current = asyncio.current_task()
+                if "current" not in locals():
+                    return
+                if self._bootstrap_tasks.get(subscription_id) is current:
+                    self._bootstrap_tasks.pop(subscription_id, None)
+
+        self._bootstrap_tasks[subscription_id] = asyncio.create_task(
+            _run(),
+            name=f"market-bootstrap-{subscription_id}",
+        )
+
+    def _subscription_has_bar_data(self, subscription_id: str) -> bool:
+        latest_bar = self._latest_bar.get(subscription_id)
+        if latest_bar and latest_bar.get("timestamp"):
+            return True
+        history = self._historical_bars.get(subscription_id)
+        if history:
+            return True
+        push_marks = self._stream_push_marks.get(subscription_id, {})
+        return push_marks.get("bars") is not None
+
     async def resolve_active_subscription(
         self,
         symbol: str,
@@ -3306,11 +3393,11 @@ class MarketDataService:
         )
         return config
 
-    async def _bootstrap_subscription(self, handle: _SubscriptionHandle) -> None:
+    async def _bootstrap_subscription(self, handle: _SubscriptionHandle) -> bool:
         if not handle.config.enable_bars:
             async with self._state_lock:
                 self._enforce_bar_history_limit(handle.config)
-            return
+            return False
 
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         end_time = datetime.now(UTC)
@@ -3353,26 +3440,45 @@ class MarketDataService:
             )
 
         new_bars: list[dict[str, Any]] = []
+        bootstrap_blocked = False
         if needs_backfill:
-            client = await self._ensure_ib_client()
-            contract = await handle.ensure_contract()
-            historical_semaphore = self._historical_semaphore
-            try:
-                async with _optional_semaphore(historical_semaphore):
-                    fetched = await client.get_historical_data(
-                        contract,
-                        end_datetime="",
-                        duration=handle.config.resolved_bar_duration(self.settings),
-                        bar_size=handle.config.resolved_bar_size(self.settings),
-                        what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
-                        use_rth=handle.config.resolved_bar_use_rth(self.settings),
-                    )
-            except Exception:
-                LOGGER.exception(
-                    "Failed to fetch historical bars for %s",
-                    handle.config.subscription_id,
+            fetched: list[Any] = []
+            client = self._ib_client
+            connection_snapshot: Mapping[str, Any] = {}
+            if client is not None:
+                with suppress(Exception):
+                    connection_snapshot = client.connection_state_snapshot()
+            if client is None or not bool(connection_snapshot.get("connected")):
+                LOGGER.warning(
+                    "Skipping synchronous historical bootstrap because IB is not connected",
+                    extra={
+                        "event": "market.subscription.bootstrap_skipped",
+                        "subscription_id": handle.config.subscription_id,
+                        "symbol": handle.config.symbol,
+                        "timeframe": timeframe,
+                    },
                 )
-                fetched = []
+                bootstrap_blocked = True
+            else:
+                contract = await handle.ensure_contract()
+                historical_semaphore = self._historical_semaphore
+                try:
+                    async with _optional_semaphore(historical_semaphore):
+                        fetched = await client.get_historical_data(
+                            contract,
+                            end_datetime="",
+                            duration=handle.config.resolved_bar_duration(self.settings),
+                            bar_size=handle.config.resolved_bar_size(self.settings),
+                            what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
+                            use_rth=handle.config.resolved_bar_use_rth(self.settings),
+                        )
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to fetch historical bars for %s",
+                        handle.config.subscription_id,
+                    )
+                    bootstrap_blocked = True
+                    fetched = []
 
             if fetched:
                 for bar in fetched:
@@ -3415,6 +3521,9 @@ class MarketDataService:
             payload = self._serialize_bar_snapshot(handle, trimmed_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
             await self._mark_stream_push(handle.config.subscription_id, "bars")
+            return False
+
+        return needs_backfill and bootstrap_blocked
 
     def _ensure_handle_streams(self, handle: _SubscriptionHandle) -> None:
         """Start any requested streams that are not currently running."""
@@ -5547,6 +5656,10 @@ class MarketDataService:
                 if not stopped:
                     return
                 handle.ensure_bar_stream_started()
+                self._ensure_bootstrap_task(
+                    handle,
+                    reason="stream_restart",
+                )
             elif stream == "dom":
                 stopped = await handle.stop_dom_stream()
                 if not stopped:

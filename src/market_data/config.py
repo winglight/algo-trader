@@ -111,6 +111,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "stream_watchdog_interval": 5.0,
     "stream_watchdog_timeout": 30.0,
     "stream_watchdog_restart_threshold": 0,
+    "bootstrap_retry_delay_seconds": 15.0,
     "service_self_restart_enabled": False,
     "service_self_restart_cooldown_seconds": 300.0,
     "default_bar_size": "1 min",
@@ -638,6 +639,10 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD"),
         default=int(defaults.get("stream_watchdog_restart_threshold", 6)),
     )
+    bootstrap_retry_delay_seconds = _coerce_float(
+        env.get("MARKET_DATA_BOOTSTRAP_RETRY_DELAY_SECONDS"),
+        default=float(defaults.get("bootstrap_retry_delay_seconds", 15.0)),
+    )
     service_self_restart_enabled = _coerce_bool(
         env.get("MARKET_DATA_SERVICE_SELF_RESTART_ENABLED"),
         default=bool(defaults.get("service_self_restart_enabled", True)),
@@ -792,6 +797,7 @@ def _resolve_market_data_service_settings(
         "stream_watchdog_interval": stream_watchdog_interval,
         "stream_watchdog_timeout": stream_watchdog_timeout,
         "stream_watchdog_restart_threshold": stream_watchdog_restart_threshold,
+        "bootstrap_retry_delay_seconds": bootstrap_retry_delay_seconds,
         "service_self_restart_enabled": service_self_restart_enabled,
         "service_self_restart_cooldown_seconds": service_self_restart_cooldown_seconds,
         "default_bar_size": default_bar_size,
@@ -1195,6 +1201,11 @@ class MarketDataServiceSettings:
     stream_watchdog_restart_threshold: int = field(
         default_factory=lambda: int(
             _market_data_service_defaults().get("stream_watchdog_restart_threshold", 6)
+        )
+    )
+    bootstrap_retry_delay_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get("bootstrap_retry_delay_seconds", 15.0)
         )
     )
     service_self_restart_enabled: bool = field(

@@ -1446,15 +1446,16 @@ async def get_historical(
                 start=start,
                 end=end,
             )
-            items = await _supplement_latest_historical_bars(
-                request,
-                symbol=symbol,
-                timeframe=timeframe_value,
-                cached_items=items,
-                start=start,
-                end=end,
-                timezone=timezone,
-            )
+            if not items:
+                items = await _supplement_latest_historical_bars(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    cached_items=[],
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                )
         except MarketDataQueryError as exc:
             if _should_use_ib_fallback(exc):
                 items = await _supplement_latest_historical_bars(
