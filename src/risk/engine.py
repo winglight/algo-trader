@@ -566,7 +566,7 @@ class RiskEngine:
             )
         )
         should_check_trailing = is_trailing_rule
-        if is_trailing_rule and not has_loss_limit:
+        if is_trailing_rule and not has_loss_limit and not is_atr_trailing:
             if not state.missing_loss_limit_warned:
                 logger.warning(
                     "Trailing risk rule %s is missing a positive loss_limit; trailing stop disabled",
@@ -1523,19 +1523,67 @@ class RiskEngine:
         events: list[RiskEvent] = []
         threshold = atr_value * multiplier
         tolerance = 1e-9
+        take_profit_multiplier = self._resolve_atr_take_profit_multiplier(rule)
+        take_profit_threshold = (
+            atr_value * take_profit_multiplier
+            if take_profit_multiplier is not None and take_profit_multiplier > 0
+            else None
+        )
 
         if quantity > 0:
+            if take_profit_threshold is not None:
+                take_profit_price = context.avg_cost + take_profit_threshold
+                take_profit_triggered = price >= take_profit_price - tolerance
+                logger.debug(
+                    "ATR trailing take-profit check | rule=%s symbol=%s side=long price=%s threshold_price=%s comparator='>=', threshold=%s triggered=%s",
+                    rule.id,
+                    context.symbol,
+                    price,
+                    take_profit_price,
+                    take_profit_threshold,
+                    take_profit_triggered,
+                )
+                if take_profit_triggered:
+                    metrics = {
+                        "atr": atr_value,
+                        "atr_multiplier": multiplier,
+                        "atr_take_profit_multiplier": take_profit_multiplier,
+                        "atr_threshold": threshold,
+                        "take_profit_threshold": take_profit_threshold,
+                        "take_profit_price": take_profit_price,
+                        "market_price": price,
+                    }
+                    event = self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Price {price:.2f} reached take-profit price {take_profit_price:.2f}",
+                        level=self.settings.warning_event_level,
+                        extra_metrics=metrics,
+                    )
+                    if event is not None:
+                        events.append(event)
+                    state.peak_price = None
+                    state.trough_price = None
+                    if events:
+                        if self.settings.trailing_cooldown_seconds > 0:
+                            state.cooldown_until = now + timedelta(
+                                seconds=self.settings.trailing_cooldown_seconds
+                            )
+                        return tuple(events), True
             if state.peak_price is None or price > state.peak_price:
                 state.peak_price = price
             peak = state.peak_price or price
-            stop_price = peak - threshold
+            entry_stop_price = context.avg_cost - threshold
+            stop_price = max(entry_stop_price, peak - threshold)
             triggered = price <= stop_price + tolerance
             logger.debug(
-                "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s comparator='<=', threshold=%s triggered=%s",
+                "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s entry_stop_price=%s comparator='<=', threshold=%s triggered=%s",
                 rule.id,
                 context.symbol,
                 price,
                 stop_price,
+                entry_stop_price,
                 threshold,
                 triggered,
             )
@@ -1545,6 +1593,7 @@ class RiskEngine:
                     "atr_multiplier": multiplier,
                     "atr_threshold": threshold,
                     "peak_price": peak,
+                    "entry_stop_price": entry_stop_price,
                     "stop_price": stop_price,
                     "market_price": price,
                 }
@@ -1560,17 +1609,59 @@ class RiskEngine:
                 state.peak_price = None
                 state.trough_price = None
         else:
+            if take_profit_threshold is not None:
+                take_profit_price = context.avg_cost - take_profit_threshold
+                take_profit_triggered = price <= take_profit_price + tolerance
+                logger.debug(
+                    "ATR trailing take-profit check | rule=%s symbol=%s side=short price=%s threshold_price=%s comparator='<=', threshold=%s triggered=%s",
+                    rule.id,
+                    context.symbol,
+                    price,
+                    take_profit_price,
+                    take_profit_threshold,
+                    take_profit_triggered,
+                )
+                if take_profit_triggered:
+                    metrics = {
+                        "atr": atr_value,
+                        "atr_multiplier": multiplier,
+                        "atr_take_profit_multiplier": take_profit_multiplier,
+                        "atr_threshold": threshold,
+                        "take_profit_threshold": take_profit_threshold,
+                        "take_profit_price": take_profit_price,
+                        "market_price": price,
+                    }
+                    event = self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Price {price:.2f} reached take-profit price {take_profit_price:.2f}",
+                        level=self.settings.warning_event_level,
+                        extra_metrics=metrics,
+                    )
+                    if event is not None:
+                        events.append(event)
+                    state.peak_price = None
+                    state.trough_price = None
+                    if events:
+                        if self.settings.trailing_cooldown_seconds > 0:
+                            state.cooldown_until = now + timedelta(
+                                seconds=self.settings.trailing_cooldown_seconds
+                            )
+                        return tuple(events), True
             if state.trough_price is None or price < state.trough_price:
                 state.trough_price = price
             trough = state.trough_price or price
-            stop_price = trough + threshold
+            entry_stop_price = context.avg_cost + threshold
+            stop_price = min(entry_stop_price, trough + threshold)
             triggered = price >= stop_price - tolerance
             logger.debug(
-                "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s comparator='>=', threshold=%s triggered=%s",
+                "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s entry_stop_price=%s comparator='>=', threshold=%s triggered=%s",
                 rule.id,
                 context.symbol,
                 price,
                 stop_price,
+                entry_stop_price,
                 threshold,
                 triggered,
             )
@@ -1580,6 +1671,7 @@ class RiskEngine:
                     "atr_multiplier": multiplier,
                     "atr_threshold": threshold,
                     "trough_price": trough,
+                    "entry_stop_price": entry_stop_price,
                     "stop_price": stop_price,
                     "market_price": price,
                 }
@@ -1600,6 +1692,22 @@ class RiskEngine:
                 seconds=self.settings.trailing_cooldown_seconds
             )
         return tuple(events), True
+
+    def _resolve_atr_take_profit_multiplier(self, rule: RiskRule) -> float | None:
+        take_profit_offset = rule.take_profit_offset
+        if (rule.rule_type or "").strip().lower() == "strategy_exit":
+            config = self._extract_strategy_exit_config(rule.notes)
+            if config:
+                take_profit_mode = self._to_text(config.get("take_profit_mode"))
+                if take_profit_mode == "atr":
+                    take_profit_offset = (
+                        self._coerce_float(config.get("take_profit_offset"))
+                        or take_profit_offset
+                    )
+                elif take_profit_mode not in {"trail_atr", "trailing_atr", "atr"}:
+                    return None
+        multiplier = self._coerce_positive(take_profit_offset)
+        return multiplier
 
     def _apply_directional_offset(
         self,
@@ -1737,6 +1845,7 @@ class RiskEngine:
                             candidate = float(raw_value)
                         except (TypeError, ValueError):
                             candidate = None
+        if candidate is None:
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
                     "Resolved ATR multiplier | rule=%s source=%s -> None",

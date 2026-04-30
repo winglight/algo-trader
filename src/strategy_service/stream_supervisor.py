@@ -89,6 +89,14 @@ def _canonical_stream_name(value: str | None) -> str | None:
     return lowered
 
 
+def _is_transient_market_data_health_reason(reason: str | None) -> bool:
+    token = str(reason or "").strip().lower()
+    return token in {
+        "market_data_health_request_failed",
+        "market_data_unknown",
+    }
+
+
 def _interval_seconds(value: str | None) -> int | None:
     token = _normalise_timeframe_token(value)
     if token is None:
@@ -554,13 +562,20 @@ class StrategyStreamSupervisor:
                 ready = True
                 reason = None
             if ready is False:
-                self._log_recovery_event(
-                    strategy,
-                    f"{action}_skipped",
-                    streams,
-                    str(reason or "market_data_unavailable"),
-                )
-                return False, str(reason or "market_data_unavailable")
+                if _is_transient_market_data_health_reason(reason):
+                    LOGGER.warning(
+                        "Proceeding with strategy stream recovery for %s despite transient market data health failure: %s",
+                        strategy.name,
+                        reason,
+                    )
+                else:
+                    self._log_recovery_event(
+                        strategy,
+                        f"{action}_skipped",
+                        streams,
+                        str(reason or "market_data_unavailable"),
+                    )
+                    return False, str(reason or "market_data_unavailable")
 
         if action == "listener_restart":
             invoked = await self._runner.recover_strategy_streams(

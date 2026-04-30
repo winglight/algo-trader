@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from src.risk.config import RiskEngineSettings
 from src.risk.engine import PositionRiskContext, RiskEngine
-from src.risk.models import RiskRule
+from src.risk.models import RiskActionType, RiskRule
 
 
-def test_trail_atr_does_not_trigger_static_take_profit_for_short_position() -> None:
+def test_trail_atr_triggers_take_profit_for_short_position() -> None:
     engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
     rule = RiskRule(
         id="mnq:trail-atr",
@@ -29,4 +29,33 @@ def test_trail_atr_does_not_trigger_static_take_profit_for_short_position() -> N
 
     events = list(engine.evaluate_position(context))
 
-    assert events == []
+    assert any(any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions) for event in events)
+    assert any("take-profit price" in event.message for event in events)
+
+
+def test_trail_atr_triggers_initial_stop_loss_for_long_position() -> None:
+    engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
+    rule = RiskRule(
+        id="mes:trail-atr-stop",
+        symbol="MES",
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","stop_loss_mode":"atr",'
+            '"take_profit_mode":"atr","trailing_enabled":true,"trailing_offset":2.0}'
+        ),
+    )
+    engine.upsert_rule(rule)
+    context = PositionRiskContext(
+        symbol="MESM26",
+        quantity=1.0,
+        avg_cost=5000.0,
+        market_price=4994.0,
+        daily_atr=2.0,
+    )
+
+    events = list(engine.evaluate_position(context))
+
+    assert any(any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions) for event in events)
+    assert any("ATR trailing stop" in event.message for event in events)

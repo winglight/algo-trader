@@ -1919,17 +1919,28 @@ class IBAsyncClient:
         async def iterator() -> AsyncIterator[RealTimePrice]:
             try:
                 while True:
+                    queue_task = asyncio.create_task(queue.get())
                     pending: set[asyncio.Task[Any] | asyncio.Future[Any]] = {
-                        asyncio.create_task(queue.get())
+                        queue_task
                     }
                     if failure_future is not None:
                         pending.add(failure_future)
-                    done, unfinished = await asyncio.wait(
-                        pending,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
+                    try:
+                        done, unfinished = await asyncio.wait(
+                            pending,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    except asyncio.CancelledError:
+                        queue_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await queue_task
+                        raise
                     for task in unfinished:
                         task.cancel()
+                    for task in unfinished:
+                        if isinstance(task, asyncio.Task):
+                            with suppress(asyncio.CancelledError):
+                                await task
                     if failure_future is not None and failure_future in done:
                         code, message = failure_future.result()
                         raise IBMarketDataError(

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from src.market_data.config import MarketDataSubscription
 from src.market_data.query import MarketDataQueryError
+from src.market_data.routes import market as market_routes
 from src.market_data.routes.market import get_historical
 from src.market_data.routes.subscription import router as subscription_router
 from src.market_data.routes.system import router as system_router
@@ -440,3 +441,21 @@ async def test_get_historical_uses_ib_when_latest_window_missing_from_cache(monk
     assert payload["count"] == 1
     assert payload["items"][0]["timestamp"] == (now - timedelta(minutes=10)).isoformat()
     provider.cache_bars.assert_awaited_once()
+
+
+def test_historical_backoff_is_scoped_per_symbol_and_timeframe() -> None:
+    market_routes._IB_HISTORICAL_BACKOFFS.clear()
+
+    delay = market_routes._advance_historical_backoff(
+        "MES",
+        "bar_1m",
+        now_mono=100.0,
+    )
+
+    assert delay > 0
+    assert market_routes._historical_backoff_next_allowed("MES", "bar_1m") > 100.0
+    assert market_routes._historical_backoff_next_allowed("MNQ", "bar_1m") == 0.0
+    assert market_routes._historical_backoff_next_allowed("MES", "bar_5m") == 0.0
+
+    market_routes._reset_historical_backoff("MES", "bar_1m")
+    assert market_routes._historical_backoff_next_allowed("MES", "bar_1m") == 0.0
