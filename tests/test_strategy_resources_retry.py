@@ -22,7 +22,7 @@ from src.strategy.resources import (
     _resolve_strategy_streams,
 )
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
-from src.common.market_data.api import MarketDataServiceUnavailable
+from src.common.market_data.api import MarketDataServiceClient, MarketDataServiceUnavailable
 from src.strategies.news_llm_trade_strategy import NewsLlmTradeStrategy
 
 
@@ -44,13 +44,21 @@ class _FakeClient:
         return []
 
 
-class _CaptureRefreshClient:
+class _CaptureRefreshClient(MarketDataServiceClient):
     def __init__(self) -> None:
+        super().__init__("http://localhost:8000")
         self.last_request = None
+        self.start_calls = 0
+        self.list_calls = 0
 
     async def start_subscription(self, request):
+        self.start_calls += 1
         self.last_request = request
         return None
+
+    async def list_subscriptions(self):
+        self.list_calls += 1
+        return []
 
 
 @pytest.mark.asyncio
@@ -123,6 +131,48 @@ async def test_refresh_subscription_falls_back_to_requested_streams_when_counts_
     assert refreshed is True
     assert capture.last_request is not None
     assert capture.last_request.enable_bars is True
+
+
+@pytest.mark.asyncio
+async def test_reconcile_once_refreshes_missing_ticker_stream() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    coord = StrategyMarketDataCoordinator(
+        bootstrapper,
+        owner_id="strategy-service",
+        throttles={"ticker": 0.5},
+    )
+    capture = _CaptureRefreshClient()
+    coord._reconciliation_client = capture
+
+    strategy_id = "Trend Coded Signal"
+    demand = StrategySubscriptionDemand(
+        symbol="M2K",
+        timeframe=None,
+        streams=frozenset({"ticker"}),
+        channels={"ticker": "market.ticker-M2K"},
+    )
+    key = ("M2K", None)
+    coord._strategy_targets[strategy_id] = {key: demand}
+    coord._subscription_counts[key] = StrategyMarketDataCoordinator._SubscriptionState(
+        total=1,
+        stream_counts={"ticker": 1},
+        active_streams=frozenset(),
+        channels={"ticker": "market.ticker-M2K"},
+        subscription_id="M2K",
+        subscribers={
+            strategy_id: StrategyMarketDataCoordinator._SubscriberInfo(
+                streams=frozenset({"ticker"}),
+                metadata={"strategy_name": strategy_id},
+            )
+        },
+    )
+
+    await coord._reconcile_once()
+
+    assert capture.list_calls == 1
+    assert capture.start_calls == 1
+    assert capture.last_request is not None
+    assert capture.last_request.enable_ticker is True
 
 
 def test_ensure_targets_lock_is_shared_across_event_loops():

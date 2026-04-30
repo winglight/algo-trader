@@ -102,10 +102,57 @@ _FALLBACK_REASONS = {
     "index_out_of_date",
 }
 
-_IB_BACKOFF_DELAY_SECONDS = 5.0
 _IB_BACKOFF_MAX_SECONDS = 300.0
-_IB_BACKOFF_NEXT_ALLOWED = 0.0
 _IB_HISTORICAL_TIMEOUT_SECONDS = 45.0
+_IB_BACKOFF_INITIAL_SECONDS = 5.0
+_IB_HISTORICAL_BACKOFFS: dict[tuple[str, str], dict[str, float]] = {}
+
+
+def _historical_backoff_key(symbol: str, timeframe: str) -> tuple[str, str]:
+    return (
+        str(symbol or "").strip().upper(),
+        str(timeframe or "").strip().lower(),
+    )
+
+
+def _historical_backoff_state(symbol: str, timeframe: str) -> dict[str, float]:
+    key = _historical_backoff_key(symbol, timeframe)
+    state = _IB_HISTORICAL_BACKOFFS.get(key)
+    if state is None:
+        state = {
+            "delay_seconds": _IB_BACKOFF_INITIAL_SECONDS,
+            "next_allowed": 0.0,
+        }
+        _IB_HISTORICAL_BACKOFFS[key] = state
+    return state
+
+
+def _historical_backoff_next_allowed(symbol: str, timeframe: str) -> float:
+    state = _historical_backoff_state(symbol, timeframe)
+    return float(state.get("next_allowed", 0.0) or 0.0)
+
+
+def _reset_historical_backoff(symbol: str, timeframe: str) -> None:
+    state = _historical_backoff_state(symbol, timeframe)
+    state["delay_seconds"] = _IB_BACKOFF_INITIAL_SECONDS
+    state["next_allowed"] = 0.0
+
+
+def _advance_historical_backoff(
+    symbol: str,
+    timeframe: str,
+    *,
+    now_mono: float,
+) -> float:
+    state = _historical_backoff_state(symbol, timeframe)
+    current_delay = float(state.get("delay_seconds", _IB_BACKOFF_INITIAL_SECONDS) or _IB_BACKOFF_INITIAL_SECONDS)
+    next_delay = min(
+        _IB_BACKOFF_MAX_SECONDS,
+        max(_IB_BACKOFF_INITIAL_SECONDS, current_delay * 2.0),
+    )
+    state["delay_seconds"] = next_delay
+    state["next_allowed"] = now_mono + next_delay
+    return next_delay
 
 
 def _get_market_service(request: Request) -> MarketDataService | None:
@@ -550,9 +597,9 @@ async def _fetch_ib_bars(
     end: datetime | None,
     timezone: str | None = None,
 ) -> list[dict[str, Any]]:
-    global _IB_BACKOFF_DELAY_SECONDS, _IB_BACKOFF_NEXT_ALLOWED
     now_mono = time.monotonic()
-    if now_mono < _IB_BACKOFF_NEXT_ALLOWED:
+    next_allowed = _historical_backoff_next_allowed(symbol, timeframe)
+    if now_mono < next_allowed:
         LOGGER.info(
             "IB historical backoff active; skipping request",
             extra={
@@ -560,7 +607,7 @@ async def _fetch_ib_bars(
                 "timeframe": timeframe,
                 "start": start,
                 "end": end,
-                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+                "next_allowed_in_seconds": round(next_allowed - now_mono, 3),
             },
         )
         return []
@@ -594,8 +641,7 @@ async def _fetch_ib_bars(
             ),
             timeout=timeout_seconds,
         )
-        _IB_BACKOFF_DELAY_SECONDS = 5.0
-        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        _reset_historical_backoff(symbol, timeframe)
         LOGGER.info(
             "IB historical request completed",
             extra={
@@ -619,8 +665,7 @@ async def _fetch_ib_bars(
             ),
             timeout=timeout_seconds,
         )
-        _IB_BACKOFF_DELAY_SECONDS = 5.0
-        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        _reset_historical_backoff(symbol, timeframe)
         LOGGER.info(
             "IB historical request completed",
             extra={
@@ -634,10 +679,7 @@ async def _fetch_ib_bars(
         )
         return items
     except asyncio.TimeoutError:
-        _IB_BACKOFF_DELAY_SECONDS = min(
-            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
-        )
-        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
             "IB historical request timed out",
             extra={
@@ -663,10 +705,7 @@ async def _fetch_ib_bars(
                 },
             )
             return []
-        _IB_BACKOFF_DELAY_SECONDS = min(
-            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
-        )
-        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        next_delay = _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
             "IB historical request failed",
             extra={
@@ -675,7 +714,7 @@ async def _fetch_ib_bars(
                 "start": start,
                 "end": end,
                 "error": str(exc),
-                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+                "next_allowed_in_seconds": round(next_delay, 3),
             },
         )
         # Falling back to Interactive Brokers is a best-effort attempt. When the
@@ -685,10 +724,7 @@ async def _fetch_ib_bars(
         # allows the UI to render without blocking on IB availability.
         return []
     except IBError as exc:
-        _IB_BACKOFF_DELAY_SECONDS = min(
-            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
-        )
-        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        next_delay = _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
             "IB historical request failed",
             extra={
@@ -697,17 +733,14 @@ async def _fetch_ib_bars(
                 "start": start,
                 "end": end,
                 "error": str(exc),
-                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+                "next_allowed_in_seconds": round(next_delay, 3),
             },
         )
         return []
     except Exception as exc:
         if isinstance(exc, asyncio.CancelledError):
             raise
-        _IB_BACKOFF_DELAY_SECONDS = min(
-            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
-        )
-        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        next_delay = _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
             "IB historical request failed",
             extra={
@@ -716,7 +749,7 @@ async def _fetch_ib_bars(
                 "start": start,
                 "end": end,
                 "error": str(exc),
-                "next_allowed_in_seconds": round(_IB_BACKOFF_NEXT_ALLOWED - now_mono, 3),
+                "next_allowed_in_seconds": round(next_delay, 3),
             },
         )
         return []
@@ -1258,10 +1291,10 @@ async def _stream_historical_generator(
             pass
 
     # Fetch from IB with heartbeats
-    global _IB_BACKOFF_DELAY_SECONDS, _IB_BACKOFF_NEXT_ALLOWED
     now_mono = time.monotonic()
-    
-    if now_mono < _IB_BACKOFF_NEXT_ALLOWED:
+    next_allowed = _historical_backoff_next_allowed(symbol, timeframe)
+
+    if now_mono < next_allowed:
         yield json.dumps({
             "items": [], 
             "count": 0, 
@@ -1294,10 +1327,7 @@ async def _stream_historical_generator(
     while not task.done():
         if time.monotonic() - start_mono > timeout_seconds:
             task.cancel()
-            _IB_BACKOFF_DELAY_SECONDS = min(
-                _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
-            )
-            _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+            _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
             yield json.dumps({"error": "IB request timed out", "status_code": 504})
             return
         
@@ -1307,8 +1337,7 @@ async def _stream_historical_generator(
     # Process result
     try:
         items = await task
-        _IB_BACKOFF_DELAY_SECONDS = 5.0
-        _IB_BACKOFF_NEXT_ALLOWED = 0.0
+        _reset_historical_backoff(symbol, timeframe)
         
         # Cache logic (similar to _historical_ib_fallback)
         provider = _get_historical_provider(request)
@@ -1353,12 +1382,9 @@ async def _stream_historical_generator(
         # Handle errors similarly to _fetch_ib_bars
         if isinstance(exc, asyncio.CancelledError):
             raise
-        
+
         # Backoff logic
-        _IB_BACKOFF_DELAY_SECONDS = min(
-            _IB_BACKOFF_MAX_SECONDS, max(5.0, _IB_BACKOFF_DELAY_SECONDS * 2.0)
-        )
-        _IB_BACKOFF_NEXT_ALLOWED = now_mono + _IB_BACKOFF_DELAY_SECONDS
+        _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         
         error_msg = str(exc)
         if isinstance(exc, MarketDataServiceError):

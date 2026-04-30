@@ -2295,11 +2295,7 @@ class StrategyMarketDataCoordinator:
                     state.symbol_state = owned_symbol_states.get(key)
                     if not actual_streams:
                         state.subscription_id = entry["subscription_id"]
-                if (
-                    suppressed_missing
-                    and entry["subscription_id"]
-                    and {"dom", "bar"} & set(suppressed_missing)
-                ):
+                if suppressed_missing and entry["subscription_id"]:
                     refresh_requests.append(
                         (
                             key,

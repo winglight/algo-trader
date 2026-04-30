@@ -68,8 +68,11 @@ async def test_refresh_dom_snapshot_returns_none_when_dom_absent() -> None:
 class _TickerClient:
     def __init__(self) -> None:
         self.ticker_calls: list[str] = []
+        self.start_calls: list[str] = []
 
     async def start_subscription(self, _request):  # type: ignore[no-untyped-def]
+        self.start_calls.append(getattr(_request, "source", None))
+        source = getattr(_request, "source", None)
         return SimpleNamespace(
             subscription_id="M2K|FUT|CME",
             symbol="M2K",
@@ -77,9 +80,9 @@ class _TickerClient:
             enable_ticker=True,
             enable_bars=False,
             symbol_state=None,
-            subscribers=[],
+            subscribers=[{"owner_id": "account-service", "source": source}],
             dom_subscribers=[],
-            ticker_subscribers=[],
+            ticker_subscribers=[{"owner_id": "account-service", "source": source}],
             bar_subscribers=[],
         )
 
@@ -120,3 +123,29 @@ async def test_refresh_ticker_snapshot_uses_cached_subscription_id() -> None:
     assert result.subscription_id == "M2K|FUT|CME"
     assert payload == {"subscription_id": "M2K|FUT|CME", "symbol": "M2K"}
     assert client.ticker_calls == ["M2K|FUT|CME"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_subscription_replays_for_new_source_on_shared_stream() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    first = await bootstrapper.ensure_subscription(
+        owner_id="strategy-service",
+        symbol="M2K",
+        timeframe=None,
+        source="Trend Coded Signal",
+        streams=("ticker",),
+    )
+    second = await bootstrapper.ensure_subscription(
+        owner_id="strategy-service",
+        symbol="M2K",
+        timeframe=None,
+        source="Mrs",
+        streams=("ticker",),
+    )
+
+    assert first.success is True
+    assert second.success is True
+    assert client.start_calls == ["Trend Coded Signal", "Mrs"]

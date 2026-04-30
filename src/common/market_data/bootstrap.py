@@ -170,6 +170,21 @@ def _clone_subscribers(collection: Sequence[Any] | None) -> list[dict[str, Any]]
     return cloned
 
 
+def _subscriber_source_present(
+    subscribers: Sequence[Mapping[str, Any]] | None,
+    *,
+    target_source: str,
+) -> bool:
+    target = str(target_source).strip() if target_source is not None else ""
+    if not target or not subscribers:
+        return False
+    for entry in subscribers:
+        source = str(entry.get("source")).strip() if isinstance(entry, Mapping) and entry.get("source") is not None else ""
+        if source == target:
+            return True
+    return False
+
+
 def _resolve_enable_flag(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
         return value
@@ -749,7 +764,10 @@ class MarketDataSubscriptionBootstrapper:
         async with self._lock:
             record = self._subscriptions.get(subscription_key)
             if record is not None:
-                if requested_streams.issubset(record.streams):
+                if requested_streams.issubset(record.streams) and _subscriber_source_present(
+                    record.subscribers,
+                    target_source=normalized_source,
+                ):
                     record.count += 1
                     return SubscriptionEnsureResult(
                         success=True,
