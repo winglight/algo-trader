@@ -311,7 +311,7 @@ def test_market_healthz_reports_stale_streams_as_degraded() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_historical_refreshes_latest_gap_from_ib(monkeypatch) -> None:
+async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
@@ -363,23 +363,8 @@ async def test_get_historical_refreshes_latest_gap_from_ib(monkeypatch) -> None:
     provider = SimpleNamespace(cache_bars=AsyncMock())
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
 
-    async def _fake_fetch_ib_bars(
-        _request,
-        *,
-        symbol: str,
-        timeframe: str,
-        start: datetime | None,
-        end: datetime | None,
-        timezone: str | None = None,
-    ) -> list[dict[str, object]]:
-        assert symbol == "MNQ"
-        assert timeframe == "bar_5m"
-        assert start == now - timedelta(minutes=20)
-        assert end == now
-        assert timezone is None
-        return ib_items
-
-    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", _fake_fetch_ib_bars)
+    fetch_ib_bars = AsyncMock(return_value=ib_items)
+    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
 
     payload = await get_historical(
         request,
@@ -394,9 +379,10 @@ async def test_get_historical_refreshes_latest_gap_from_ib(monkeypatch) -> None:
         default_timeframe="bar_1m",
     )
 
-    assert payload["count"] == 4
-    assert payload["items"][-1]["timestamp"] == (now - timedelta(minutes=15)).isoformat()
-    provider.cache_bars.assert_awaited_once()
+    assert payload["count"] == len(cached_items)
+    assert payload["items"][-1]["timestamp"] == cached_items[-1]["timestamp"]
+    fetch_ib_bars.assert_not_awaited()
+    provider.cache_bars.assert_not_awaited()
 
 
 @pytest.mark.asyncio
