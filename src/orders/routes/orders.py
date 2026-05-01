@@ -497,6 +497,14 @@ def _resolve_trade_amount(record: OrderRecord) -> float | None:
     return amount if amount > 0 else None
 
 
+def _resolve_net_roi(net_pnl: Any, trade_amount: Any) -> float | None:
+    pnl_value = _coerce_float(net_pnl)
+    amount_value = _coerce_float(trade_amount)
+    if pnl_value is None or amount_value is None or amount_value <= 0:
+        return None
+    return pnl_value / amount_value
+
+
 def _resolve_trade_side(record: OrderRecord) -> str:
     side_value = getattr(record.side, "value", record.side)
     return "Sell" if str(side_value or "").lower() == "sell" else "Buy"
@@ -505,16 +513,19 @@ def _resolve_trade_side(record: OrderRecord) -> str:
 def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
     date_time = _resolve_order_datetime(record)
     strategy, strategy_name = _resolve_strategy_fields(record)
+    trade_amount = _resolve_trade_amount(record)
+    realized_pnl = float(record.realized_pnl if record.realized_pnl is not None else (record.pnl or 0))
     return {
         "TransactionID": str(record.id) if record.id is not None else (record.command_id or ""),
         "Symbol": record.symbol or "",
         "TradeDate": _resolve_trade_date(date_time),
         "DateTime": _to_iso_string(date_time) or "",
         "Quantity": record.filled_quantity if record.filled_quantity is not None else (record.quantity or 0),
-        "FifoPnlRealized": float(record.realized_pnl if record.realized_pnl is not None else (record.pnl or 0)),
+        "FifoPnlRealized": realized_pnl,
         "Buy/Sell": _resolve_trade_side(record),
         "OpenDateTime": _to_iso_string(record.position_opened_at or _resolve_open_datetime(record)),
-        "TradeAmount": _resolve_trade_amount(record),
+        "TradeAmount": trade_amount,
+        "NetRoi": _resolve_net_roi(realized_pnl, trade_amount),
         "Instrument": _resolve_instrument(record),
         "Strategy": strategy,
         "StrategyName": strategy_name,
@@ -658,6 +669,8 @@ def _build_pnl_calendar_overview(
         day["_symbolSet"].add(symbol)
 
     for group in group_map.values():
+        group["netRoi"] = _resolve_net_roi(group.get("netPnl"), group.get("tradeAmount"))
+        group["roi"] = group["netRoi"]
         day = day_store.get(str(group["date"]))
         if day is not None:
             day["groups"].append(group)
