@@ -122,6 +122,9 @@ class AgentsService:
         command = message.content.strip()
         if command.startswith("/"):
             return await self._handle_command(session, command)
+        manual_override = await self._try_apply_manual_result(session, command)
+        if manual_override is not None:
+            return manual_override
         if self._uses_auto_generation_flow(session):
             run = await self._queue_action_run(session, "generate_strategy_intent")
             asyncio.create_task(self._execute_action_run(run.run_id))
@@ -329,12 +332,18 @@ class AgentsService:
                 error_message=str(exc),
             )
             latest_session = self._session_store.get_session(session.session_id)
-            latest_session.state = "failed"
+            latest_session.state = (
+                "awaiting_manual_strategy_intent"
+                if run.action_id == "generate_strategy_intent"
+                else "awaiting_manual_preset_yaml"
+                if run.action_id == "generate_preset_yaml"
+                else "failed"
+            )
             await self._append_assistant_message(
                 latest_session,
-                content=f"`{run.action_id}` 执行失败：{exc}",
+                content=self._build_failure_guidance(run.action_id, str(exc)),
                 actions=self._build_contextual_actions(latest_session),
-                state="failed",
+                state=latest_session.state,
             )
 
     async def _execute_generate_strategy_intent(self, run: AgentActionRun, session: AgentChatSession) -> None:
@@ -459,8 +468,15 @@ class AgentsService:
         )
 
     async def _execute_create_workflow_from_preset(self, run: AgentActionRun, session: AgentChatSession) -> None:
-        preset_yaml = self._artifact_content(session, "preset_yaml")
-        if not isinstance(preset_yaml, str) or not preset_yaml.strip():
+        preset_artifact = self._latest_artifact(session, "preset_yaml")
+        preset_content = preset_artifact.content if preset_artifact is not None else None
+        preset_content_type = "yaml"
+        if preset_artifact is not None:
+            preset_content_type = str(preset_artifact.metadata.get("contentType") or "yaml").strip().lower() or "yaml"
+        if isinstance(preset_content, str):
+            if not preset_content.strip():
+                raise RuntimeError("preset yaml artifact is missing")
+        elif not isinstance(preset_content, Mapping):
             raise RuntimeError("preset yaml artifact is missing")
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
@@ -471,7 +487,7 @@ class AgentsService:
             event_kind="agent.preset.import.requested",
             event_message="Importing preset into Strategy Studio",
         )
-        imported = await self._import_preset_yaml(preset_yaml)
+        imported = await self._import_preset_content(preset_content, content_type=preset_content_type)
         preset = imported.get("preset")
         if not isinstance(preset, Mapping):
             raise RuntimeError("preset import response is invalid")
@@ -661,6 +677,20 @@ class AgentsService:
                 actions.append(
                     self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary")
                 )
+        if session.state == "awaiting_manual_strategy_intent":
+            actions.extend(
+                [
+                    self._make_action("generate_strategy_intent", "重新生成 Strategy Intent", "/generate_strategy_intent", variant="primary"),
+                    self._make_action("examples", "查看示例", "/examples"),
+                ]
+            )
+        if session.state == "awaiting_manual_preset_yaml":
+            actions.extend(
+                [
+                    self._make_action("generate_preset_yaml", "重新生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+                    self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
+                ]
+            )
         return actions
 
     @staticmethod
@@ -767,6 +797,172 @@ class AgentsService:
         artifact = self._latest_artifact(session, artifact_type)
         return artifact.content if artifact is not None else None
 
+    async def _try_apply_manual_result(
+        self,
+        session: AgentChatSession,
+        content: str,
+    ) -> AgentChatSession | None:
+        normalized = (content or "").strip()
+        if not normalized:
+            return None
+        if session.state == "awaiting_manual_strategy_intent":
+            return await self._apply_manual_strategy_intent(session, normalized)
+        if session.state == "awaiting_manual_preset_yaml":
+            return await self._apply_manual_preset(session, normalized)
+        return None
+
+    async def _apply_manual_strategy_intent(
+        self,
+        session: AgentChatSession,
+        raw_content: str,
+    ) -> AgentChatSession:
+        try:
+            payload = json.loads(raw_content)
+        except json.JSONDecodeError as exc:
+            return await self._append_assistant_message(
+                session,
+                content=(
+                    "手工 `Strategy Intent` 解析失败：内容不是合法 JSON。"
+                    f" 错误：{exc.msg}。请直接发送符合预期结构的 JSON 字符串。"
+                ),
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_strategy_intent",
+            )
+        validation_error = self._validate_strategy_intent_payload(payload)
+        if validation_error is not None:
+            return await self._append_assistant_message(
+                session,
+                content=(
+                    "手工 `Strategy Intent` 校验失败："
+                    f"{validation_error}。请修改后重新发送 JSON。"
+                ),
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_strategy_intent",
+            )
+        updated_session = await self._save_artifact(
+            session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="strategy_intent",
+                title="Strategy Intent",
+                content=payload,
+                metadata={"source": "manual_user_input"},
+                createdAt=_now(),
+            ),
+            state="intent_ready",
+        )
+        updated_session = await self._append_assistant_message(
+            updated_session,
+            content="已采纳你手工输入的 `Strategy Intent`，开始生成 `Preset YAML`。",
+            state="running",
+        )
+        next_run = await self._queue_action_run(
+            self._session_store.get_session(updated_session.session_id),
+            "generate_preset_yaml",
+        )
+        asyncio.create_task(self._execute_action_run(next_run.run_id))
+        return self._session_store.get_session(updated_session.session_id)
+
+    async def _apply_manual_preset(
+        self,
+        session: AgentChatSession,
+        raw_content: str,
+    ) -> AgentChatSession:
+        content_type = self._detect_preset_content_type(raw_content)
+        preset_content: str | dict[str, Any]
+        if content_type == "json":
+            try:
+                parsed_json = json.loads(raw_content)
+            except json.JSONDecodeError as exc:
+                return await self._append_assistant_message(
+                    session,
+                    content=f"手工 `Preset` 解析失败：JSON 不合法，错误：{exc.msg}。",
+                    actions=self._build_contextual_actions(session),
+                    state="awaiting_manual_preset_yaml",
+                )
+            if not isinstance(parsed_json, Mapping):
+                return await self._append_assistant_message(
+                    session,
+                    content="手工 `Preset` 校验失败：JSON 顶层必须是对象。",
+                    actions=self._build_contextual_actions(session),
+                    state="awaiting_manual_preset_yaml",
+                )
+            preset_content = dict(parsed_json)
+        else:
+            preset_content = self._extract_yaml_text(raw_content, None)
+            if not preset_content.strip():
+                return await self._append_assistant_message(
+                    session,
+                    content="手工 `Preset YAML` 不能为空，请直接发送完整 YAML。",
+                    actions=self._build_contextual_actions(session),
+                    state="awaiting_manual_preset_yaml",
+                )
+        validation = await self._validate_preset_content(preset_content, content_type=content_type)
+        if not bool(validation.get("ok")):
+            issues = validation.get("issues")
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Preset` 校验失败：{issues}。请修正后重新发送。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_preset_yaml",
+            )
+        artifacts = [
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="preset_yaml",
+                title="Preset YAML" if content_type == "yaml" else "Preset JSON",
+                content=preset_content,
+                metadata={"source": "manual_user_input", "contentType": content_type},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="preset_validation",
+                title="Preset Validation",
+                content=validation,
+                metadata={"source": "manual_user_input", "contentType": content_type},
+                createdAt=_now(),
+            ),
+        ]
+        updated_session = self._session_store.get_session(session.session_id)
+        for artifact in artifacts:
+            updated_session = await self._save_artifact(updated_session, artifact, state="preset_ready")
+        return await self._append_assistant_message(
+            updated_session,
+            content="已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+            actions=[
+                self._make_action("create_workflow_from_preset", "创建 Workflow", "/create_workflow_from_preset", variant="primary"),
+                self._make_action("artifacts", "查看 YAML", "/artifacts"),
+            ],
+            state="preset_ready",
+        )
+
+    @staticmethod
+    def _validate_strategy_intent_payload(payload: Any) -> str | None:
+        if not isinstance(payload, Mapping):
+            return "顶层必须是 JSON 对象"
+        required_mapping_fields = ("market", "strategy", "rules", "constraints")
+        for field in required_mapping_fields:
+            if not isinstance(payload.get(field), Mapping):
+                return f"`{field}` 必须是对象"
+        if not isinstance(payload.get("summary"), str):
+            return "`summary` 必须是字符串"
+        if not isinstance(payload.get("notes"), list):
+            return "`notes` 必须是数组"
+        rules = payload.get("rules")
+        if isinstance(rules, Mapping):
+            for field in ("entry", "exit", "risk"):
+                if field in rules and not isinstance(rules.get(field), list):
+                    return f"`rules.{field}` 必须是数组"
+        return None
+
+    @staticmethod
+    def _detect_preset_content_type(raw_content: str) -> str:
+        normalized = raw_content.strip()
+        if normalized.startswith("{"):
+            return "json"
+        return "yaml"
+
     @staticmethod
     def _extract_yaml_text(text: str | None, payload: Any) -> str:
         if isinstance(payload, Mapping):
@@ -790,17 +986,33 @@ class AgentsService:
         return []
 
     async def _validate_preset_yaml(self, yaml_text: str) -> dict[str, Any]:
+        return await self._validate_preset_content(yaml_text, content_type="yaml")
+
+    async def _validate_preset_content(
+        self,
+        content: str | Mapping[str, Any],
+        *,
+        content_type: str,
+    ) -> dict[str, Any]:
         return await self._strategy_studio_request(
             "POST",
             "/strategy-studio/presets/validate",
-            json_payload={"contentType": "yaml", "content": yaml_text},
+            json_payload={"contentType": content_type, "content": content},
         )
 
     async def _import_preset_yaml(self, yaml_text: str) -> dict[str, Any]:
+        return await self._import_preset_content(yaml_text, content_type="yaml")
+
+    async def _import_preset_content(
+        self,
+        content: str | Mapping[str, Any],
+        *,
+        content_type: str,
+    ) -> dict[str, Any]:
         return await self._strategy_studio_request(
             "POST",
             "/strategy-studio/presets/import",
-            json_payload={"contentType": "yaml", "content": yaml_text, "conflictPolicy": "overwrite"},
+            json_payload={"contentType": content_type, "content": content, "conflictPolicy": "overwrite"},
         )
 
     async def _install_preset(self, preset_id: str) -> dict[str, Any]:
@@ -840,6 +1052,21 @@ class AgentsService:
             return path.read_text(encoding="utf-8")
         except Exception:
             return ""
+
+    @staticmethod
+    def _build_failure_guidance(action_id: str, error_text: str) -> str:
+        if action_id == "generate_strategy_intent":
+            return (
+                f"`{action_id}` 执行失败：{error_text}\n"
+                "你可以直接在对话框里发送符合预期结构的 JSON，系统会把它当作 `Strategy Intent` 结果继续往下执行。"
+            )
+        if action_id == "generate_preset_yaml":
+            return (
+                f"`{action_id}` 执行失败：{error_text}\n"
+                "你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；"
+                "系统会先校验，通过后直接作为 `Preset` 结果使用。"
+            )
+        return f"`{action_id}` 执行失败：{error_text}"
 
     async def _publish_session_update(self, session: AgentChatSession) -> None:
         if self._event_publisher is None:
