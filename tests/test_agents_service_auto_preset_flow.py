@@ -43,7 +43,16 @@ async def _build_service(tmp_path: Path, llm_results: list[LlmRunResult]) -> Age
     )
 
     async def fake_fetch_node_registry() -> list[dict[str, object]]:
-        return [{"nodeType": "signal_source", "title": "Signal Source"}]
+        return [
+            {"nodeType": "source.market_bars", "title": "Market Bars"},
+            {"nodeType": "source.market_quote", "title": "Market Quote"},
+            {"nodeType": "source.account_positions", "title": "Account Positions"},
+            {"nodeType": "feature.indicator_pack", "title": "Indicator Pack"},
+            {"nodeType": "decision.signal_rule_engine", "title": "Signal Rule Engine"},
+            {"nodeType": "risk.signal_guardrails", "title": "Signal Guardrails"},
+            {"nodeType": "execution.trade_signal_batch", "title": "Trade Signal Batch"},
+            {"nodeType": "signal.trade_plan", "title": "Trade Plan"},
+        ]
 
     async def fake_validate_preset_content(content: object, *, content_type: str) -> dict[str, object]:
         return {"ok": True, "issues": [], "normalizedPreset": content, "contentType": content_type}
@@ -68,35 +77,6 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
                 ok=True,
                 text=None,
                 json_payload={"summary": "MNQ trend", "market": {"symbols": ["MNQ"]}},
-                error=None,
-                duration_ms=10,
-                model="test-model",
-                log_id=None,
-            ),
-            LlmRunResult(
-                ok=True,
-                text='{"preset":{"id":"mnq_trend","version":"1.0.0","name":"MNQ Trend","lifecycle":{"status":"draft","requires_review":true},"workflow":{"workflowId":"mnq_trend","name":"MNQ Trend","nodes":[],"edges":[],"executionProfile":{},"outputContract":{"type":"trade_signal_batch","publishable":false,"reviewRequired":true}}},"summary":"ok"}',
-                json_payload={
-                    "preset": {
-                        "id": "mnq_trend",
-                        "version": "1.0.0",
-                        "name": "MNQ Trend",
-                        "lifecycle": {"status": "draft", "requires_review": True},
-                        "workflow": {
-                            "workflowId": "mnq_trend",
-                            "name": "MNQ Trend",
-                            "nodes": [],
-                            "edges": [],
-                            "executionProfile": {},
-                            "outputContract": {
-                                "type": "trade_signal_batch",
-                                "publishable": False,
-                                "reviewRequired": True,
-                            },
-                        },
-                    },
-                    "summary": "ok",
-                },
                 error=None,
                 duration_ms=10,
                 model="test-model",
@@ -128,23 +108,14 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
     final_session = service.get_session(session.session_id)
     artifact_types = [artifact.type for artifact in final_session.artifacts]
     assert artifact_types == ["strategy_intent", "preset_yaml", "preset_validation"]
-    assert any("开始生成 `Preset YAML`" in message.content for message in final_session.messages)
+    assert any("开始生成 `Preset`" in message.content for message in final_session.messages)
     assert any("已生成并校验 Preset" in message.content for message in final_session.messages)
-    preset_call_variables = service._llm_service.calls[1]["variables"]  # type: ignore[attr-defined,index]
-    preset_call_files = preset_call_variables["files"]
-    assert any(item["name"] == "strategy_intent.json" for item in preset_call_files)
-    assert any(item["name"] == "preset_schema.md" for item in preset_call_files)
-    assert any(item["name"] == "preset_authoring_guide.md" for item in preset_call_files)
-    assert any(item["name"] == "node_registry.json" for item in preset_call_files)
-    assert all(item["name"] != "strategy_request.md" for item in preset_call_files)
-    assert "strategy_intent" not in preset_call_variables
-    assert "conversation" not in preset_call_variables
-    assert "preset_schema_doc" not in preset_call_variables
-    assert "preset_authoring_guide" not in preset_call_variables
-    assert "node_registry" not in preset_call_variables
+    assert len(service._llm_service.calls) == 1  # type: ignore[attr-defined]
     preset_artifact = next(item for item in final_session.artifacts if item.type == "preset_yaml")
     assert isinstance(preset_artifact.content, dict)
     assert preset_artifact.metadata.get("contentType") == "json"
+    assert preset_artifact.metadata.get("source") == "deterministic_builder"
+    assert preset_artifact.content.get("workflow", {}).get("nodes")
 
     action_labels = [action.label for message in final_session.messages for action in message.actions]
     assert "查看进度" not in action_labels
